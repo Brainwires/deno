@@ -100,3 +100,34 @@ wait_for_file() { # <file> <pid>
   done
   return 1
 }
+
+# Run a `codesign --timestamp ...` command, again while Apple's timestamp
+# service is briefly unavailable: codesign then fails with "The timestamp
+# service is not available." (errSecTimestampServiceNotAvailable, -67733).
+# Up to 5 tries, waiting 10, 20, 40 and 60 s between them
+# (SIGN_TIMESTAMP_DELAYS, space separated seconds, overrides the waits and so
+# the number of tries). Any other failure, and the last try's, returns its
+# status at once with codesign's output shown.
+#   codesign_retrying codesign --force --timestamp --sign "$identity" "$f"
+codesign_retrying() {
+  local out status delay
+  # Word splitting, not an array: macOS's /bin/bash 3.2 fails on an empty
+  # array's expansion under `set -u`.
+  # shellcheck disable=SC2086
+  for delay in ${SIGN_TIMESTAMP_DELAYS-10 20 40 60} ""; do
+    status=0
+    out=$("$@" 2>&1) || status=$?
+    [ -z "$out" ] || printf '%s\n' "$out" >&2
+    if [ "$status" -eq 0 ]; then return 0; fi
+    if ! printf '%s' "$out" |
+      grep -Eqi 'timestamp service is not available|errSecTimestampServiceNotAvailable|-67733'; then
+      return "$status"
+    fi
+    if [ -z "$delay" ]; then
+      echo "::error::Apple's timestamp service stayed unavailable for every try: $*" >&2
+      return "$status"
+    fi
+    echo "::warning::Apple's timestamp service is not available; trying again in ${delay}s" >&2
+    sleep "$delay"
+  done
+}

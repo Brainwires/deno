@@ -17,7 +17,8 @@
 #          glibc_ceiling_test.py, self_binding_test.py, denort_pins_test.py,
 #          linux_needed_test.py, toolchain_info_test.py, plan_matrix_test.py,
 #          apt_install_test.py, guard_verified_test.py, setup_cache_test.py,
-#          targeted_tests_test.py, release_upload_test.py)
+#          targeted_tests_test.py, release_upload_test.py,
+#          codesign_retry_test.py)
 #          and the bare-assertion guard over the release scripts
 #          (assert_guard.py and its test).
 # - cargo-audit: RustSec advisories against Cargo.lock; .cargo/audit.toml
@@ -359,6 +360,11 @@ jobs:
       - name: apt_install_test.py
         if: runner.os == 'Linux'
         run: python3 -I .github/denext-runtime/apt_install_test.py
+      # The macOS signing step's retry over timestamp-service outages
+      # (lib.sh's codesign_retrying, sign_macos.sh).
+      - name: codesign_retry_test.py
+        if: runner.os == 'Linux'
+        run: python3 -I .github/denext-runtime/codesign_retry_test.py
       # The test jobs' Rust cache saves only from GitHub's images and bounds
       # its restore (.github/denext-tests/setup/action.yml).
       - name: setup_cache_test.py

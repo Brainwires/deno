@@ -23349,6 +23349,29 @@ where the changes are discussed.
        values, malformed entries refused, the committed file parsed).
      - Node tests enabled: none.
 
+575. **`ci(denext-runtime)`: macOS signing retries a timestamp-service outage**
+     (CI; `.github/denext-runtime/lib.sh`, `sign_macos.sh`,
+     `codesign_retry_test.py`, `.github/workflows/denext_tests.yml`).
+     `codesign --timestamp` asks Apple's timestamp service for a secure
+     timestamp, and when that service is briefly unavailable it fails with "The
+     timestamp service is not available." (errSecTimestampServiceNotAvailable,
+     -67733), which failed the release's signing step and with it the whole
+     macOS leg.
+     - `lib.sh` `codesign_retrying` runs the codesign command and, when its
+       output names that error, runs it again after 10, 20, 40 and 60 s: at most
+       5 tries over 130 s of waiting. Any other failure (no identity, a bad
+       entitlements file, a damaged binary) returns at once with codesign's
+       output, and the last try's outage fails with an `::error::` naming it.
+       `SIGN_TIMESTAMP_DELAYS` (space separated seconds) overrides the waits for
+       tests.
+     - `sign_macos.sh` signs each file through it; the verification and
+       notarization that follow are unchanged.
+     - Tests: `codesign_retry_test.py` (stand-in `codesign` and `sleep`: a
+       first-try success, an outage retried with the backoff, the error code's
+       name matched, giving up after 5 tries, another error not retried, the
+       delay override), run by the denext tests lint job.
+     - Node tests enabled: none.
+
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
 118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,
