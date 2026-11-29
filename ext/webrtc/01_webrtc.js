@@ -4,9 +4,9 @@
 // `RTCRtpTransceiver` / `RTCRtpSender` / `RTCRtpReceiver`, `MediaStream`,
 // `MediaStreamTrack`, `RTCCertificate`, the transports, their events and
 // `RTCStatsReport`, as globals, and the `Deno.webrtc` server extension. The
-// ops are in `lib.rs`, the engine around them in `peer.rs` and `media.rs`;
-// this module is the W3C surface: argument handling, the state attributes,
-// the event pump, the data channel and media objects.
+// ops are in `lib.rs`, the engine around them in the `rtci-host` crate; this
+// module is the W3C surface: argument handling, the state attributes, the
+// event pump, the data channel and media objects.
 
 /// <reference path="../../core/internal.d.ts" />
 
@@ -32,7 +32,18 @@
 // `Deno.errors.NotCapable`). Three return a Promise: `pc_next_events` and
 // `ice_next_events` (the next batch of events, `null` once the object is
 // closed) and `generate_certificate`. Events carry their binary payload
-// (data channel messages, RTP packets, frames) as a `Uint8Array`. The 62:
+// (data channel messages, RTP packets, frames) as a `Uint8Array`. Two are
+// two-phase: `pc_set_remote_description` and `pc_add_ice_candidate` throw
+// only for an argument error and return an operation id; the outcome is the
+// connection's `{ type: "opdone", op, error? }` event for that id, in
+// `pc_next_events` (operations finish in the order they were made; `error`
+// is `{ kind, message }`, `kind` a DOMException name, "TypeError",
+// "NotCapable" for a refused address, or "Error"). A transport may instead
+// return a Promise settled by the outcome (an `Error` as the rejection), or
+// `undefined` for an operation already done. `network_create` returns the
+// network's id, or a Promise of it where the transport binds
+// asynchronously; `Deno.webrtc.createNetwork()` then returns a Promise of
+// the network. The 62:
 // capabilities, certificate_drop, certificate_from_pem, certificate_to_pem,
 //   dc_close, dc_id, dc_send, dc_set_low_threshold, fake_media_devices,
 //   generate_certificate, ice_add_remote_candidate, ice_create, ice_gather,
@@ -57,8 +68,9 @@
 // - `primordials`; `internals`, the object 04_sframe.js puts its test hook
 //   on;
 // - `core`: `encode`, `decode`, `isAnyArrayBuffer`, `isDataView`,
-//   `hostObjectBrand`, `createSystemTimer(fn, ms, refed)`, `refOpPromise`,
-//   `unrefOpPromise` (on the transport's event promises and on
+//   `hostObjectBrand`, `NotCapable` (the class of `Deno.errors.NotCapable`,
+//   for an `opdone` refusal), `createSystemTimer(fn, ms, refed)`,
+//   `refOpPromise`, `unrefOpPromise` (on the transport's event promises and on
 //   `op_void_async_deferred`'s, so an idle connection doesn't keep the
 //   process alive), `getTransferableResource` (05_transfer.js);
 // - `ops`: the runtime ops that aren't WebRTC's, `op_void_async_deferred`
@@ -200,6 +212,7 @@ function createWebRtc(transport, env) {
     ArrayPrototypeSome,
     ArrayPrototypeSplice,
     DateNow,
+    Error,
     JSONStringify,
     MathFloor,
     MathMax,
@@ -5144,6 +5157,9 @@ function createWebRtc(transport, env) {
         // set*Description / addIceCandidate / replaceTrack run one at a
         // time, in call order.
         operations: [],
+        // The engine's two-phase operations waiting for their `opdone`
+        // event, by operation id (awaitEngineOp).
+        engineOps: new SafeMap(),
       };
       if (config.network !== null) {
         SetPrototypeAdd(config.network[_state].connections, this);
@@ -5462,7 +5478,16 @@ function createWebRtc(transport, env) {
             this[_state].signalingState === "stable";
           const before = offerFromStable ? remoteTrackSnapshot(this) : null;
           if (type === "offer") syncDirections(this);
-          op_webrtc_pc_set_remote_description(this[_rid], type, sdp);
+          // Two-phase: the rest runs once the engine has applied the
+          // description (its permission checks answered).
+          const op = op_webrtc_pc_set_remote_description(this[_rid], type, sdp);
+          return awaitEngineOp(
+            this,
+            op,
+            () => applied(sdp, offerFromStable, before),
+          );
+        };
+        const applied = (sdp, offerFromStable, before) => {
           const state = this[_state];
           if (offerFromStable) state.remoteTracksBeforeOffer = before;
           if (type !== "rollback") {
@@ -5571,13 +5596,16 @@ function createWebRtc(transport, env) {
           // The engine checks a usernameFragment against its media description's
           // ice-ufrag (each m-section may have its own).
           const ufrag = candidate.usernameFragment ?? null;
-          op_webrtc_pc_add_ice_candidate(this[_rid], {
+          // Two-phase: a refused address rejects through the operation's
+          // `opdone` event (NotCapable).
+          const op = op_webrtc_pc_add_ice_candidate(this[_rid], {
             candidate: line,
             sdpMid: sdpMid === null ? null : String(sdpMid),
             sdpMLineIndex,
             usernameFragment: ufrag,
           });
-          if (line !== "") {
+          return awaitEngineOp(this, op, () => {
+            if (line === "") return;
             ArrayPrototypePush(
               this[_state].remoteCandidates,
               new RTCIceCandidate({
@@ -5587,7 +5615,7 @@ function createWebRtc(transport, env) {
                 usernameFragment: ufrag,
               }),
             );
-          }
+          });
         });
       });
     }
@@ -6120,6 +6148,7 @@ function createWebRtc(transport, env) {
       }
       state.closed = true;
       state.active = false;
+      rejectEngineOps(this);
       SetPrototypeForEach(state.timers, (timer) => clearTimeout(timer));
       state.timers = new SafeSet();
       state.signalingState = "closed";
@@ -7206,25 +7235,143 @@ function createWebRtc(transport, env) {
   function activate(pc) {
     const state = pc[_state];
     if (state.closed || state.active) return;
+    const before = keepsAlive(state);
     state.active = true;
-    if (state.pending) core.refOpPromise(state.pending);
+    if (!before && state.pending) core.refOpPromise(state.pending);
   }
 
   function deactivate(pc) {
     const state = pc[_state];
     if (!state.active) return;
     state.active = false;
-    if (state.pending) core.unrefOpPromise(state.pending);
+    if (!keepsAlive(state) && state.pending) {
+      core.unrefOpPromise(state.pending);
+    }
+  }
+
+  // Whether the connection's pending event promise keeps the process alive:
+  // while it is active, and while a two-phase operation waits for its
+  // `opdone` (an `await pc.setRemoteDescription()` must not let the process
+  // exit before it settles).
+  function keepsAlive(state) {
+    return state.active || MapPrototypeGetSize(state.engineOps) > 0;
+  }
+
+  // The exception an `opdone` event's `error` (`{ kind, message }`) maps to:
+  // the class lib.rs' `WebRtcError` throws for that `rtci_host::ErrorKind`.
+  function engineOpError(error) {
+    const kind = error?.kind;
+    const message = typeof error?.message === "string" ? error.message : "";
+    switch (kind) {
+      case "TypeError":
+        return new TypeError(message);
+      case "NotCapable":
+        return new (core.NotCapable ?? Error)(message);
+      case "SyntaxError":
+      case "InvalidAccessError":
+      case "InvalidStateError":
+      case "OperationError":
+      case "InvalidModificationError":
+      case "NotSupportedError":
+        return new DOMException(message, kind);
+      case "Error":
+        return new Error(message);
+      default:
+        return new DOMException(
+          `The WebRTC engine failed with ${String(kind)}: ${message}`,
+          "OperationError",
+        );
+    }
+  }
+
+  // A two-phase engine operation (`op` is what `pc_set_remote_description` /
+  // `pc_add_ice_candidate` returned): resolves with `then()`'s result once
+  // the operation succeeded, or rejects with its error. With an operation id
+  // `then` runs when the event pump reaches the operation's `opdone` event
+  // (before the other events of that batch, as it ran right after the op
+  // when the op finished synchronously); operations finish in the order they
+  // were made. A Promise (a transport that settles the outcome itself) is
+  // awaited, and `undefined` is an operation already done.
+  function awaitEngineOp(pc, op, then) {
+    if (op === undefined || op === null) return then();
+    if (typeof op !== "number") return PromisePrototypeThen(op, () => then());
+    const state = pc[_state];
+    if (state.closed) {
+      return PromiseReject(invalidState("RTCPeerConnection is closed"));
+    }
+    return new Promise((resolve, reject) => {
+      const before = keepsAlive(state);
+      MapPrototypeSet(state.engineOps, op, (error) => {
+        if (error !== null) {
+          reject(error);
+          return;
+        }
+        try {
+          resolve(then());
+        } catch (thrown) {
+          reject(thrown);
+        }
+      });
+      if (!before && state.pending) core.refOpPromise(state.pending);
+    });
+  }
+
+  // Settles the operations whose `opdone` is in `events`, in order, and
+  // returns the other events.
+  function settleEngineOps(pc, events) {
+    const state = pc[_state];
+    let rest = null;
+    for (let i = 0; i < events.length; ++i) {
+      const event = events[i];
+      if (event.type !== "opdone") {
+        if (rest !== null) ArrayPrototypePush(rest, event);
+        continue;
+      }
+      rest ??= ArrayPrototypeSlice(events, 0, i);
+      if (state.closed) continue;
+      const settle = MapPrototypeGet(state.engineOps, event.op);
+      if (settle === undefined) continue;
+      MapPrototypeDelete(state.engineOps, event.op);
+      try {
+        settle(
+          event.error === undefined || event.error === null
+            ? null
+            : engineOpError(event.error),
+        );
+      } catch (error) {
+        reportException(error);
+      }
+    }
+    return rest ?? events;
+  }
+
+  // close(): the operations still waiting for their `opdone` reject with
+  // InvalidStateError (the operations chain drops a closed connection's
+  // outcomes, so this only lets them go).
+  function rejectEngineOps(pc) {
+    const ops = pc[_state].engineOps;
+    if (MapPrototypeGetSize(ops) === 0) return;
+    const settles = ArrayFrom(MapPrototypeValues(ops));
+    ops.clear();
+    for (let i = 0; i < settles.length; ++i) {
+      settles[i](invalidState("RTCPeerConnection is closed"));
+    }
   }
 
   function pump(pc) {
     const state = pc[_state];
     const promise = op_webrtc_pc_next_events(pc[_rid]);
     state.pending = promise;
-    if (!state.active) core.unrefOpPromise(promise);
-    PromisePrototypeThen(promise, (events) => {
+    if (!keepsAlive(state)) core.unrefOpPromise(promise);
+    PromisePrototypeThen(promise, (received) => {
       state.pending = null;
-      if (events === null || state.closed) return;
+      if (received === null) {
+        rejectEngineOps(pc);
+        return;
+      }
+      if (state.closed) return;
+      const events = settleEngineOps(pc, received);
+      if (state.closed) return;
       if (events.length === 0) pump(pc);
       else dispatchEngineEvents(pc, events, 0);
     }, () => {
@@ -7267,7 +7414,7 @@ function createWebRtc(transport, env) {
     }
     const next = op_void_async_deferred();
     state.pending = next;
-    if (!state.active) core.unrefOpPromise(next);
+    if (!keepsAlive(state)) core.unrefOpPromise(next);
     PromisePrototypeThen(next, () => {
       state.pending = null;
       if (!state.closed) dispatchEngineEvents(pc, events, from + 1);
@@ -8142,10 +8289,20 @@ function createWebRtc(transport, env) {
   webidl.configureInterface(RtcNetwork);
   const RtcNetworkPrototype = RtcNetwork.prototype;
 
+  // The built-in op binds synchronously (its permission checks answer at
+  // once), so the network comes back as it is; a transport whose binds wait
+  // for an asynchronous gate returns a Promise of the id, and so does this
+  // then.
   function createNetwork(options = undefined) {
     const converted = convertNetworkOptions(options);
     const rid = op_webrtc_network_create(converted);
-    return new RtcNetwork(illegalConstructorKey, rid, converted);
+    if (typeof rid === "number") {
+      return new RtcNetwork(illegalConstructorKey, rid, converted);
+    }
+    return PromisePrototypeThen(
+      rid,
+      (id) => new RtcNetwork(illegalConstructorKey, id, converted),
+    );
   }
 
   // How much the WebRTC engine logs to stderr: "off" (the default; its

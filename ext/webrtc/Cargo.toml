@@ -14,28 +14,20 @@ description = "WebRTC (RTCPeerConnection, RTCDataChannel) for the Deno runtime"
 path = "lib.rs"
 
 [dependencies]
-aws-lc-rs.workspace = true
-bytes.workspace = true
 deno_core.workspace = true
 deno_error.workspace = true
 deno_net.workspace = true
 deno_net_route.workspace = true
 deno_permissions.workspace = true
 deno_tls.workspace = true
-log.workspace = true
-netif.workspace = true
-quinn-udp.workspace = true
-rtci.workspace = true
+rtci-host.workspace = true
 rustls.workspace = true
-rustls-tokio-stream.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 socket2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Networking_WinSock"] }
+[dev-dependencies]
+sys_traits = { workspace = true, features = ["libc", "real", "winapi"] }
+tokio = { workspace = true, features = ["macros", "rt"] }

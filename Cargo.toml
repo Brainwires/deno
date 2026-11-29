@@ -347,6 +347,17 @@ rstest = "0"
 # `cargo update -p rtci`. On the aws-lc-rs crypto provider, the one Deno's
 # rustls already uses. Pre-1.0 and not externally audited.
 rtci = { version = "0.2", default-features = false, features = ["crypto-aws-lc-rs"] }
+# The host I/O around `rtci` (DENEXT.md item 581): the peer connection driver,
+# its sockets, timers, STUN/TURN clients, ICE-TCP, mDNS, the media layer and
+# the fake capture devices, extracted from ext/webrtc into a crate of its own
+# with no deno_core, permissions or V8 dependency, as published on crates.io
+# from Brainwires/rtci-host. ext/webrtc is its front end A (the ops, the
+# permission gate over PermissionsContainer, the kernel sandbox's routed
+# sockets); `rtci-ffi`, a dynamic library over the same crate, is front end
+# B for runtimes that load WebRTC through FFI. A semver requirement, so later
+# 0.1.x releases come in with `cargo update -p rtci-host`. Pre-1.0 and not
+# externally audited.
+rtci-host = "0.1"
 rusqlite = { version = "0.41.1", features = ["unlock_notify", "bundled", "session", "modern_sqlite", "limits", "backup", "fallible_uint"] } # "modern_sqlite": need sqlite >= 3.49.0 for some db configs; "fallible_uint": ToSql for u64/usize (needed when crates like deno_cache are published/built standalone, not just feature-unified via denokv_sqlite)
 rustls = { version = "0.23.46", default-features = false, features = ["logging", "std", "tls12", "aws_lc_rs"] }
 rustls-pemfile = "2"
