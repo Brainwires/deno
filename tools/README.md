@@ -291,3 +291,19 @@ gh workflow run denext_tests.yml -R Brainwires/deno --ref pretest/<name> \
   serve it. Delete the branch afterwards (`git push origin --delete <branch>`).
 - `.github/denext-runtime/targeted_tests.py` holds the syntax and the plan each
   leg runs. `targeted_tests_test.py` checks them against the workflows.
+
+## denext/update_laufey_sums.ts
+
+Regenerates `cli/laufey_sums.lock` from a Brainwires/laufey release: it resolves
+the tag to its commit, reads the release's `SHA256SUMS`, downloads every
+`laufey-*` archive it lists and hashes each one, so the unsigned `SHA256SUMS` is
+never trusted on its own, then writes the digests with `# version:` and
+`# commit:` directives. `cli/build.rs` fails the build unless those equal the
+laufey crate version and rev in the workspace `Cargo.lock`, so move the pin
+first (`rev` in `cli/rt_desktop/Cargo.toml`, then `cargo update -p laufey`).
+
+```sh
+deno run -A tools/denext/update_laufey_sums.ts v0.9.1
+# verify the committed lock against the release, write nothing
+deno run -A tools/denext/update_laufey_sums.ts --check v0.9.1
+```
