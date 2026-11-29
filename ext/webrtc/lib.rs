@@ -5,118 +5,72 @@
 //! (DENEXT.md item 370).
 //!
 //! The protocol stack (ICE, DTLS, SCTP, the data channel protocol) is
-//! webrtc-rs's sans-I/O `rtci` engine; `peer.rs` owns the sockets, the
-//! timers and the STUN/TURN clients around it. The JavaScript side is
-//! `01_webrtc.js`.
+//! webrtc-rs's sans-I/O `rtci` engine, and the host around it (the sockets,
+//! timers, STUN/TURN clients, ICE-TCP, mDNS and the media layer) is the
+//! `rtci-host` crate (DENEXT.md item 582). This extension is `rtci-host`'s
+//! front end A: the ops, their resources, the certificate store, the
+//! permission gate (`gate.rs`) and the kernel sandbox's routed sockets
+//! (`io.rs`). The JavaScript side is `00_frontend.js` over `01_webrtc.js` to
+//! `06_identity.js`.
 //!
 //! Permissions (least-privilege guardrails, like every other net API): the
 //! constructor checks each ICE server's host and port (`--allow-net`, or
 //! `--allow-net-connect`); every datagram is sent only to an address the net
 //! permission allows (checked once per address); a remote candidate whose
 //! address is refused makes `addIceCandidate` / `setRemoteDescription`
-//! reject; a socket is bound on an address only with the listen-direction
-//! permission for it; and the machine's interface addresses (host
-//! candidates beyond `127.0.0.1`) are gathered only with
-//! `--allow-sys=networkInterfaces`, the permission `Deno.networkInterfaces()`
-//! needs.
+//! reject (through the operation's `opdone` event); a socket is bound on an
+//! address only with the listen-direction permission for it; and the
+//! machine's interface addresses (host candidates beyond `127.0.0.1`) are
+//! gathered only with `--allow-sys=networkInterfaces`, the permission
+//! `Deno.networkInterfaces()` needs.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::net::IpAddr;
-use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 
 use deno_core::OpState;
 use deno_core::Resource;
 use deno_core::ResourceId;
+use deno_core::ToJsBuffer;
 use deno_core::op2;
 use deno_core::v8;
 use deno_net::DefaultTlsOptions;
 use deno_net::UnsafelyIgnoreCertificateErrors;
 use deno_permissions::PermissionsContainer;
-use rtci::data_channel::RTCDataChannelInit;
-use rtci::peer_connection::certificate::CertificateParams;
-use rtci::peer_connection::certificate::RTCCertificate;
-use rtci::peer_connection::configuration::RTCBundlePolicy;
-use serde::Deserialize;
-use serde::Serialize;
+use rtci_host::CandidateArg;
+use rtci_host::CertificateInfo;
+use rtci_host::CertificateStore;
+use rtci_host::ConfigArg;
+use rtci_host::CreatedChannel;
+use rtci_host::DataChannelArg;
+use rtci_host::IceEvent;
+use rtci_host::IceServerArg;
+use rtci_host::IceServerSpec;
+use rtci_host::IceTransport;
+use rtci_host::JsEvent;
+use rtci_host::KeygenArg;
+use rtci_host::Network;
+use rtci_host::NetworkArg;
+use rtci_host::NetworkOptions;
+use rtci_host::Payload;
+use rtci_host::Peer;
+use rtci_host::PeerDescriptions;
+use rtci_host::PeerOptions;
+use rtci_host::SelectedPair;
+use rtci_host::media_types;
 
-mod ecn;
-mod encoded_frames;
-mod fake_media;
-// wpt100:ice
-mod ice_transport;
-// wpt100:hdrext
-mod header_extensions;
-mod media;
-mod media_sink;
-mod net;
-mod peer;
+mod gate;
+mod io;
 
-pub use peer::IceServerSpec;
-pub use peer::JsEvent;
-pub use peer::NetGuard;
-pub use peer::Peer;
-pub use peer::PeerOptions;
-pub use peer::ServerTransport;
+pub use gate::PermissionsGate;
+pub use io::RoutedNetIo;
+/// The engine's log level (`Deno.webrtc.setLogLevel`), which the runtime's
+/// logger applies to the `rtci` crates' records.
+pub use rtci_host::engine_log_level;
+pub use rtci_host::is_engine_log_target;
+pub use rtci_host::set_engine_log_level;
 
 const API_NAME: &str = "RTCPeerConnection";
-
-/// How verbose the engine's log is (`Deno.webrtc.setLogLevel`), as a
-/// `log::LevelFilter` (0 = off, the default). Process-wide, like the log.
-static ENGINE_LOG_LEVEL: AtomicUsize = AtomicUsize::new(0);
-
-const LOG_LEVELS: [log::LevelFilter; 6] = [
-  log::LevelFilter::Off,
-  log::LevelFilter::Error,
-  log::LevelFilter::Warn,
-  log::LevelFilter::Info,
-  log::LevelFilter::Debug,
-  log::LevelFilter::Trace,
-];
-
-/// Whether a log record comes from the WebRTC engine (the `rtci` and `rtci_*`
-/// crates), whose records `Deno.webrtc.setLogLevel` governs.
-pub fn is_engine_log_target(target: &str) -> bool {
-  target == "rtci"
-    || target.starts_with("rtci::")
-    || target.starts_with("rtci_")
-}
-
-/// The engine's log level (`Deno.webrtc.setLogLevel`; off by default: its
-/// outcomes are `RTCPeerConnection` events). The runtime's logger shows
-/// engine records at or above it, and no others.
-pub fn engine_log_level() -> log::LevelFilter {
-  LOG_LEVELS
-    .get(ENGINE_LOG_LEVEL.load(Ordering::Relaxed))
-    .copied()
-    .unwrap_or(log::LevelFilter::Off)
-}
-
-/// Sets the engine's log level by name: `off`, `error`, `warn`, `info`,
-/// `debug` or `trace`.
-pub fn set_engine_log_level(name: &str) -> Result<(), WebRtcError> {
-  let Some(index) = LOG_LEVELS
-    .iter()
-    .position(|l| l.as_str().eq_ignore_ascii_case(name))
-  else {
-    return Err(WebRtcError::Type(format!(
-      "'{name}' is not a log level: use 'off', 'error', 'warn', 'info', \
-       'debug' or 'trace'"
-    )));
-  };
-  ENGINE_LOG_LEVEL.store(index, Ordering::Relaxed);
-  // The `log` macros skip records above the global maximum before asking
-  // the logger, so it has to admit the engine's level (it is never lowered
-  // here: other targets may need it).
-  if LOG_LEVELS[index] > log::max_level() {
-    log::set_max_level(LOG_LEVELS[index]);
-  }
-  Ok(())
-}
 
 deno_core::extension!(
   deno_webrtc,
@@ -302,6 +256,10 @@ pub enum WebRtcError {
   #[class("NotCapable")]
   #[error("{0}")]
   Permission(String),
+  /// `rtci_host::ErrorKind::Internal`: a failure no W3C class fits.
+  #[class(generic)]
+  #[error("{0}")]
+  Internal(String),
   #[class(inherit)]
   #[error(transparent)]
   PermissionCheck(#[from] deno_permissions::PermissionCheckError),
@@ -310,36 +268,38 @@ pub enum WebRtcError {
   Resource(#[from] deno_core::error::ResourceError),
 }
 
-/// The runtime's permissions as a [`NetGuard`].
-struct PermissionsGuard(RefCell<PermissionsContainer>);
-
-impl NetGuard for PermissionsGuard {
-  fn connect(&self, addr: SocketAddr) -> Result<(), String> {
-    let mut perms = self.0.borrow_mut();
-    let ip = addr.ip().to_string();
-    perms
-      .check_net_connect(&(ip.as_str(), Some(addr.port())), API_NAME)
-      .and_then(|()| {
-        perms.check_net_connect_resolved(&addr.ip(), addr.port(), API_NAME)
-      })
-      .map_err(|e| e.to_string())
+/// Each `rtci-host` error kind as the class the extension throws.
+impl From<rtci_host::Error> for WebRtcError {
+  fn from(e: rtci_host::Error) -> Self {
+    use rtci_host::ErrorKind as K;
+    let message = e.message;
+    match e.kind {
+      K::Type => Self::Type(message),
+      K::Syntax => Self::Syntax(message),
+      K::InvalidAccess => Self::InvalidAccess(message),
+      K::InvalidState => Self::InvalidState(message),
+      K::Operation => Self::Operation(message),
+      K::InvalidModification => Self::InvalidModification(message),
+      K::NotSupported => Self::NotSupported(message),
+      K::NotCapable => Self::Permission(message),
+      // `ErrorKind` is non-exhaustive: a kind added later is internal until
+      // it gets a class of its own here.
+      _ => Self::Internal(message),
+    }
   }
+}
 
-  fn listen(&self, ip: IpAddr) -> Result<(), String> {
-    let mut perms = self.0.borrow_mut();
-    let host = ip.to_string();
-    perms
-      .check_net_listen(&(host.as_str(), None), API_NAME)
-      .map_err(|e| e.to_string())
-  }
+/// A gate over this isolate's permissions.
+fn permissions_gate(state: &OpState) -> Rc<PermissionsGate> {
+  Rc::new(PermissionsGate::new(
+    state.borrow::<PermissionsContainer>().clone(),
+  ))
+}
 
-  fn interfaces(&self) -> Result<(), String> {
-    self
-      .0
-      .borrow()
-      .check_sys("networkInterfaces", API_NAME)
-      .map_err(|e| e.to_string())
-  }
+/// A received payload handed to V8 without a copy (the engine's `Bytes` is
+/// unique by then).
+fn js_buffer(payload: Payload) -> ToJsBuffer {
+  ToJsBuffer::from(Vec::from(payload.into_bytes()))
 }
 
 struct PeerResource(Rc<Peer>);
@@ -358,49 +318,34 @@ fn peer(state: &OpState, rid: ResourceId) -> Result<Rc<Peer>, WebRtcError> {
   Ok(state.resource_table.get::<PeerResource>(rid)?.0.clone())
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct IceServerArg {
-  urls: Vec<String>,
-  username: Option<String>,
-  credential: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ConfigArg {
-  ice_servers: Vec<IceServerArg>,
-  ice_transport_policy: String,
-  #[serde(default)]
-  bundle_policy: Option<String>,
-  /// `RTCCertificate` ids (the certificate store's).
-  #[serde(default)]
-  certificates: Vec<u32>,
-  /// `RTCConfiguration.denoNetwork`: a `Deno.webrtc.Network` resource.
-  #[serde(default)]
-  network: Option<ResourceId>,
-}
-
-/// Parses and permission-checks `RTCConfiguration.iceServers`.
+/// Parses and permission-checks `RTCConfiguration.iceServers`: each URL's
+/// host and port before DNS, a refusal being the `PermissionCheckError`
+/// itself (`NotCapable`, or the prompt's own error), as `Deno.connect`
+/// throws. The engine asks its gate again for each server's host and its
+/// resolved address when it uses the server.
 fn ice_server_specs(
-  permissions: &mut PermissionsContainer,
+  state: &OpState,
   servers: &[IceServerArg],
 ) -> Result<Vec<IceServerSpec>, WebRtcError> {
-  let mut specs = Vec::new();
-  for server in servers {
-    for url in &server.urls {
-      specs.push(IceServerSpec::parse(
-        url,
-        server.username.as_deref(),
-        server.credential.as_deref(),
-      )?);
-    }
-  }
+  let specs = rtci_host::parse_ice_servers(servers)?;
+  let mut permissions = state.borrow::<PermissionsContainer>().clone();
   for spec in &specs {
     permissions
       .check_net_connect(&(spec.host.as_str(), Some(spec.port)), API_NAME)?;
   }
   Ok(specs)
+}
+
+/// The TLS configuration when a server needs one (`turns:` / `stuns:`).
+fn tls_for(
+  state: &OpState,
+  specs: &[IceServerSpec],
+) -> Result<Option<Arc<rustls::ClientConfig>>, WebRtcError> {
+  if rtci_host::needs_tls(specs) {
+    Ok(Some(tls_config(state)?))
+  } else {
+    Ok(None)
+  }
 }
 
 #[op2(stack_trace)]
@@ -409,17 +354,12 @@ fn op_webrtc_pc_create(
   state: &mut OpState,
   #[serde] config: ConfigArg,
 ) -> Result<ResourceId, WebRtcError> {
-  let mut permissions = state.borrow::<PermissionsContainer>().clone();
-  let specs = ice_server_specs(&mut permissions, &config.ice_servers)?;
-  let tls = if specs.iter().any(|s| s.transport == ServerTransport::Tls) {
-    Some(tls_config(state)?)
-  } else {
-    None
-  };
+  let specs = ice_server_specs(state, &config.ice_servers)?;
+  let tls = tls_for(state, &specs)?;
   let mut certificates = Vec::new();
   let now = std::time::SystemTime::now();
   for id in &config.certificates {
-    let cert = certificate(state, *id)?;
+    let cert = certificate_store(state).get(*id)?;
     // The constructor checks `expires` against `Date.now()` first; a
     // certificate that expired since, by this clock, is the same
     // InvalidAccessError, never the engine's OperationError.
@@ -430,11 +370,6 @@ fn op_webrtc_pc_create(
     }
     certificates.push(cert);
   }
-  let bundle_policy = match config.bundle_policy.as_deref() {
-    Some("max-bundle") => RTCBundlePolicy::MaxBundle,
-    Some("max-compat") => RTCBundlePolicy::MaxCompat,
-    _ => RTCBundlePolicy::Balanced,
-  };
   let network = match config.network {
     Some(rid) => {
       Some(state.resource_table.get::<NetworkResource>(rid)?.0.clone())
@@ -446,17 +381,17 @@ fn op_webrtc_pc_create(
       "The Deno.webrtc.Network is closed".to_string(),
     ));
   }
-  let guard = Rc::new(PermissionsGuard(RefCell::new(permissions)));
   let peer = Peer::new(
     PeerOptions {
       ice_servers: specs,
-      relay_only: config.ice_transport_policy == "relay",
+      relay_only: config.relay_only(),
       tls,
       certificates,
-      bundle_policy,
+      bundle_policy: config.bundle_policy(),
       network,
     },
-    guard,
+    permissions_gate(state),
+    Rc::new(RoutedNetIo),
   )?;
   Ok(state.resource_table.add(PeerResource(peer)))
 }
@@ -493,7 +428,7 @@ fn op_webrtc_pc_create_offer(
   #[smi] rid: ResourceId,
   ice_restart: bool,
 ) -> Result<String, WebRtcError> {
-  peer(state, rid)?.create_offer(ice_restart)
+  Ok(peer(state, rid)?.create_offer(ice_restart)?)
 }
 
 #[op2]
@@ -502,7 +437,7 @@ fn op_webrtc_pc_create_answer(
   state: &mut OpState,
   #[smi] rid: ResourceId,
 ) -> Result<String, WebRtcError> {
-  peer(state, rid)?.create_answer()
+  Ok(peer(state, rid)?.create_answer()?)
 }
 
 #[op2(fast)]
@@ -512,41 +447,38 @@ fn op_webrtc_pc_set_local_description(
   #[string] kind: String,
   #[string] sdp: String,
 ) -> Result<(), WebRtcError> {
-  peer(state, rid)?.set_local_description(&kind, sdp)
+  Ok(peer(state, rid)?.set_local_description(&kind, sdp)?)
 }
 
+/// Two-phase: returns the operation's id, and its outcome (the description
+/// applied, a refused candidate's NotCapable, or the engine's error) is the
+/// connection's `opdone` event for that id. This front end's gate answers
+/// at once, so the `opdone` is queued before the op returns. A thrown error
+/// is an argument error (a closed connection, an oversized description, an
+/// invalid type).
 #[op2(fast)]
 fn op_webrtc_pc_set_remote_description(
   state: &mut OpState,
   #[smi] rid: ResourceId,
   #[string] kind: String,
   #[string] sdp: String,
-) -> Result<(), WebRtcError> {
-  peer(state, rid)?.set_remote_description(&kind, sdp)
+) -> Result<u32, WebRtcError> {
+  Ok(peer(state, rid)?.set_remote_description(&kind, sdp)?)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CandidateArg {
-  candidate: String,
-  sdp_mid: Option<String>,
-  #[serde(rename = "sdpMLineIndex")]
-  sdp_m_line_index: Option<u16>,
-  username_fragment: Option<String>,
-}
-
+/// Two-phase, as `op_webrtc_pc_set_remote_description`.
 #[op2(stack_trace)]
 fn op_webrtc_pc_add_ice_candidate(
   state: &mut OpState,
   #[smi] rid: ResourceId,
   #[serde] candidate: CandidateArg,
-) -> Result<(), WebRtcError> {
-  peer(state, rid)?.add_ice_candidate(
+) -> Result<u32, WebRtcError> {
+  Ok(peer(state, rid)?.add_ice_candidate(
     candidate.candidate,
     candidate.sdp_mid,
     candidate.sdp_m_line_index,
     candidate.username_fragment,
-  )
+  )?)
 }
 
 #[op2]
@@ -554,33 +486,8 @@ fn op_webrtc_pc_add_ice_candidate(
 fn op_webrtc_pc_descriptions(
   state: &mut OpState,
   #[smi] rid: ResourceId,
-) -> Result<peer::PeerDescriptions, WebRtcError> {
+) -> Result<PeerDescriptions, WebRtcError> {
   Ok(peer(state, rid)?.descriptions())
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DataChannelArg {
-  label: String,
-  ordered: bool,
-  max_packet_life_time: Option<u16>,
-  max_retransmits: Option<u16>,
-  protocol: String,
-  negotiated: bool,
-  id: Option<u16>,
-  // wpt100:S2 the DCEP priority (webrtc-priority 4.3), 256 when absent.
-  #[serde(default = "default_channel_priority")]
-  priority: u16,
-}
-
-fn default_channel_priority() -> u16 {
-  256
-}
-
-#[derive(Serialize)]
-struct CreatedChannel {
-  channel: u32,
-  id: Option<u16>,
 }
 
 #[op2]
@@ -596,24 +503,8 @@ fn op_webrtc_pc_create_data_channel(
       "RTCPeerConnection is closed".to_string(),
     ));
   }
-  let negotiated = if arg.negotiated {
-    Some(arg.id.ok_or_else(|| {
-      WebRtcError::Type("A negotiated RTCDataChannel needs an id".to_string())
-    })?)
-  } else {
-    None
-  };
-  let (channel, id) = peer.create_data_channel(
-    &arg.label,
-    RTCDataChannelInit {
-      ordered: arg.ordered,
-      max_packet_life_time: arg.max_packet_life_time,
-      max_retransmits: arg.max_retransmits,
-      protocol: arg.protocol,
-      negotiated,
-      priority: arg.priority,
-    },
-  )?;
+  let init = arg.to_init()?;
+  let (channel, id) = peer.create_data_channel(&arg.label, init)?;
   Ok(CreatedChannel { channel, id })
 }
 
@@ -622,7 +513,7 @@ fn op_webrtc_pc_create_data_channel(
 async fn op_webrtc_pc_next_events(
   state: Rc<RefCell<OpState>>,
   #[smi] rid: ResourceId,
-) -> Result<Option<Vec<JsEvent>>, WebRtcError> {
+) -> Result<Option<Vec<JsEvent<ToJsBuffer>>>, WebRtcError> {
   let peer = {
     let state = state.borrow();
     match state.resource_table.get::<PeerResource>(rid) {
@@ -630,7 +521,12 @@ async fn op_webrtc_pc_next_events(
       Err(_) => return Ok(None),
     }
   };
-  Ok(peer.next_events().await)
+  Ok(peer.next_events().await.map(|events| {
+    events
+      .into_iter()
+      .map(|e| e.map_payload(js_buffer))
+      .collect()
+  }))
 }
 
 /// `getStats(selector)`: with `selected`, `key` names a transceiver whose
@@ -644,7 +540,7 @@ fn op_webrtc_pc_get_stats(
   selected: bool,
   sender: bool,
 ) -> Result<Vec<serde_json::Value>, WebRtcError> {
-  peer(state, rid)?.stats(selected.then_some((key, sender)))
+  Ok(peer(state, rid)?.stats(selected.then_some((key, sender)))?)
 }
 
 /// `RTCSctpTransport.maxMessageSize`, or 0 before SCTP is up.
@@ -676,7 +572,7 @@ fn op_webrtc_dc_send(
   text: bool,
   #[buffer] data: &[u8],
 ) -> Result<u32, WebRtcError> {
-  peer(state, rid)?.send(channel, text, data)
+  Ok(peer(state, rid)?.send(channel, text, data)?)
 }
 
 /// `RTCDataChannel.id` while it is still null on the JavaScript side: the
@@ -716,17 +612,10 @@ fn op_webrtc_dc_close(
 
 // --- RTCCertificate --------------------------------------------------------
 
-/// The `RTCCertificate`s of an isolate, by id: each holds a key and an X.509
-/// certificate for the DTLS handshakes of the connections given it. An
-/// entry goes when its `RTCCertificate` is garbage collected (a
+/// The `RTCCertificate`s of an isolate, by id (`rtci_host::CertificateStore`):
+/// an entry goes when its `RTCCertificate` is garbage collected (a
 /// `FinalizationRegistry` in `01_webrtc.js`); a connection keeps its own
 /// copy.
-#[derive(Default)]
-struct CertificateStore {
-  next: u32,
-  certs: HashMap<u32, RTCCertificate>,
-}
-
 fn certificate_store(state: &mut OpState) -> &mut CertificateStore {
   if state.try_borrow::<CertificateStore>().is_none() {
     state.put(CertificateStore::default());
@@ -734,177 +623,13 @@ fn certificate_store(state: &mut OpState) -> &mut CertificateStore {
   state.borrow_mut::<CertificateStore>()
 }
 
-fn certificate(
-  state: &mut OpState,
-  id: u32,
-) -> Result<RTCCertificate, WebRtcError> {
-  certificate_store(state)
-    .certs
-    .get(&id)
-    .cloned()
-    .ok_or_else(|| {
-      WebRtcError::InvalidAccess("Unknown RTCCertificate".to_string())
-    })
-}
-
 #[op2(fast)]
 fn op_webrtc_certificate_drop(state: &mut OpState, id: u32) {
-  certificate_store(state).certs.remove(&id);
+  certificate_store(state).remove(id);
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct KeygenArg {
-  name: String,
-  named_curve: Option<String>,
-  modulus_length: Option<u32>,
-  public_exponent: Option<Vec<u8>>,
-  hash: Option<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CertificateInfo {
-  id: u32,
-  /// Milliseconds since the epoch.
-  expires: f64,
-  fingerprints: Vec<FingerprintInfo>,
-}
-
-#[derive(Serialize)]
-struct FingerprintInfo {
-  algorithm: String,
-  value: String,
-}
-
-fn certificate_info(
-  state: &mut OpState,
-  cert: RTCCertificate,
-) -> Result<CertificateInfo, WebRtcError> {
-  let provider = rtci::crypto::default_provider()
-    .map_err(|e| WebRtcError::Operation(e.to_string()))?;
-  let fingerprints = cert
-    .get_fingerprints(provider.crypto())
-    .map_err(|e| WebRtcError::Operation(e.to_string()))?
-    .into_iter()
-    .map(|f| FingerprintInfo {
-      algorithm: f.algorithm,
-      value: f.value,
-    })
-    .collect();
-  // A DOMTimeStamp: whole milliseconds.
-  let expires = cert
-    .expires
-    .duration_since(std::time::SystemTime::UNIX_EPOCH)
-    .map(|d| d.as_millis() as f64)
-    .unwrap_or(0.0);
-  let store = certificate_store(state);
-  store.next += 1;
-  let id = store.next;
-  store.certs.insert(id, cert);
-  Ok(CertificateInfo {
-    id,
-    expires,
-    fingerprints,
-  })
-}
-
-/// The DTLS key: ECDSA P-256 (what browsers default to), or RSASSA-PKCS1-v1_5
-/// with SHA-256 and the public exponent 65537 (WebCrypto's algorithm
-/// dictionaries, as `generateCertificate` takes them).
-fn generate_certificate(
-  alg: &KeygenArg,
-  expires_at_ms: f64,
-) -> Result<RTCCertificate, WebRtcError> {
-  use rtci::crypto::SignatureScheme;
-  let provider = rtci::crypto::default_provider()
-    .map_err(|e| WebRtcError::Operation(e.to_string()))?;
-  let name = alg.name.to_ascii_uppercase();
-  let (scheme, signing_key) = match name.as_str() {
-    "ECDSA" => {
-      if alg.named_curve.as_deref() != Some("P-256") {
-        return Err(WebRtcError::NotSupported(format!(
-          "ECDSA curve {:?} is not supported (P-256 is)",
-          alg.named_curve.as_deref().unwrap_or("")
-        )));
-      }
-      let key = provider
-        .crypto()
-        .generate_signing_key(SignatureScheme::EcdsaP256Sha256)
-        .map_err(|e| WebRtcError::Operation(e.to_string()))?;
-      (SignatureScheme::EcdsaP256Sha256, key)
-    }
-    "RSASSA-PKCS1-V1_5" => {
-      let hash = alg
-        .hash
-        .as_deref()
-        .unwrap_or("SHA-256")
-        .to_ascii_uppercase();
-      if hash != "SHA-256" {
-        return Err(WebRtcError::NotSupported(format!(
-          "RSASSA-PKCS1-v1_5 with {hash} is not supported (SHA-256 is)"
-        )));
-      }
-      let exponent = alg.public_exponent.as_deref().unwrap_or(&[1, 0, 1]);
-      let trimmed: Vec<u8> =
-        exponent.iter().copied().skip_while(|b| *b == 0).collect();
-      if trimmed != [1, 0, 1] {
-        return Err(WebRtcError::NotSupported(
-          "Only the RSA public exponent 65537 is supported".to_string(),
-        ));
-      }
-      let size = match alg.modulus_length.unwrap_or(2048) {
-        2048 => aws_lc_rs::rsa::KeySize::Rsa2048,
-        3072 => aws_lc_rs::rsa::KeySize::Rsa3072,
-        4096 => aws_lc_rs::rsa::KeySize::Rsa4096,
-        other => {
-          return Err(WebRtcError::NotSupported(format!(
-            "An RSA modulus of {other} bits is not supported (2048, 3072 or 4096 are)"
-          )));
-        }
-      };
-      let pair = aws_lc_rs::rsa::KeyPair::generate(size)
-        .map_err(|e| WebRtcError::Operation(e.to_string()))?;
-      let der = aws_lc_rs::encoding::AsDer::<
-        aws_lc_rs::encoding::Pkcs8V1Der<'static>,
-      >::as_der(&pair)
-      .map_err(|e| WebRtcError::Operation(e.to_string()))?;
-      let key = provider
-        .crypto()
-        .import_signing_key(SignatureScheme::RsaPkcs1Sha256, der.as_ref())
-        .map_err(|e| WebRtcError::Operation(e.to_string()))?;
-      (SignatureScheme::RsaPkcs1Sha256, key)
-    }
-    _ => {
-      return Err(WebRtcError::NotSupported(format!(
-        "'{}' is not a supported certificate algorithm",
-        alg.name
-      )));
-    }
-  };
-  let params = CertificateParams::new(vec!["WebRTC".to_owned()])
-    .map_err(|e| WebRtcError::Operation(e.to_string()))?;
-  let mut cert =
-    RTCCertificate::generate_from_signing_key(params, scheme, signing_key)
-      .map_err(|e| WebRtcError::Operation(e.to_string()))?;
-  // W3C `expires`: the certificate stops being usable for new connections
-  // then (the X.509 validity is the engine's; DTLS peers check fingerprints,
-  // not validity). `expires_at_ms` is a time on the JS clock (`Date.now()`
-  // plus the `expires` the page asked for): the attribute, the constructor's
-  // expiry check and the page all read that clock, which on Windows can lag
-  // the system clock by a few milliseconds, so the instant is kept as given
-  // (at most a year ahead) instead of being re-based on `SystemTime::now()`.
-  let max_ms = std::time::SystemTime::now()
-    .duration_since(std::time::SystemTime::UNIX_EPOCH)
-    .map(|d| d.as_millis() as f64)
-    .unwrap_or(0.0)
-    + 365.0 * 24.0 * 3600.0 * 1000.0;
-  let expires_at_ms = expires_at_ms.clamp(0.0, max_ms);
-  cert.expires = std::time::SystemTime::UNIX_EPOCH
-    + std::time::Duration::from_millis(expires_at_ms as u64);
-  Ok(cert)
-}
-
+/// `generateCertificate`: the key is made off the isolate's thread (an RSA
+/// key takes a while).
 #[op2]
 #[serde]
 async fn op_webrtc_generate_certificate(
@@ -913,11 +638,11 @@ async fn op_webrtc_generate_certificate(
   expires_at_ms: f64,
 ) -> Result<CertificateInfo, WebRtcError> {
   let cert = tokio::task::spawn_blocking(move || {
-    generate_certificate(&alg, expires_at_ms)
+    rtci_host::generate_certificate(&alg, expires_at_ms)
   })
   .await
   .map_err(|e| WebRtcError::Operation(e.to_string()))??;
-  certificate_info(&mut state.borrow_mut(), cert)
+  Ok(certificate_store(&mut state.borrow_mut()).insert(cert)?)
 }
 
 /// `Deno.webrtc.exportCertificate`: the key and certificate as PEM, with
@@ -928,9 +653,8 @@ fn op_webrtc_certificate_to_pem(
   state: &mut OpState,
   id: u32,
 ) -> Result<String, WebRtcError> {
-  certificate(state, id)?
-    .serialize_pem()
-    .map_err(|e| WebRtcError::Operation(e.to_string()))
+  let cert = certificate_store(state).get(id)?;
+  Ok(rtci_host::certificate_to_pem(&cert)?)
 }
 
 #[op2]
@@ -939,13 +663,8 @@ fn op_webrtc_certificate_from_pem(
   state: &mut OpState,
   #[string] pem: String,
 ) -> Result<CertificateInfo, WebRtcError> {
-  let provider = rtci::crypto::default_provider()
-    .map_err(|e| WebRtcError::Operation(e.to_string()))?;
-  let cert =
-    RTCCertificate::from_pem(&pem, provider.crypto()).map_err(|e| {
-      WebRtcError::Syntax(format!("Not an exported RTCCertificate: {e}"))
-    })?;
-  certificate_info(state, cert)
+  let cert = rtci_host::certificate_from_pem(&pem)?;
+  Ok(certificate_store(state).insert(cert)?)
 }
 
 // --- Media -----------------------------------------------------------------
@@ -955,17 +674,17 @@ fn op_webrtc_certificate_from_pem(
 fn op_webrtc_capabilities(
   #[string] kind: String,
   sender: bool,
-) -> Result<Option<media::Capabilities>, WebRtcError> {
-  media::capabilities(&kind, sender)
+) -> Result<Option<media_types::Capabilities>, WebRtcError> {
+  Ok(media_types::capabilities(&kind, sender)?)
 }
 
 #[op2]
 fn op_webrtc_pc_add_transceiver(
   state: &mut OpState,
   #[smi] rid: ResourceId,
-  #[serde] arg: media::TransceiverArg,
+  #[serde] arg: media_types::TransceiverArg,
 ) -> Result<u32, WebRtcError> {
-  peer(state, rid)?.media(|core| core.add_transceiver(arg))
+  Ok(peer(state, rid)?.add_transceiver(arg)?)
 }
 
 #[op2]
@@ -973,10 +692,10 @@ fn op_webrtc_pc_attach_track(
   state: &mut OpState,
   #[smi] rid: ResourceId,
   key: u32,
-  #[serde] track: media::TrackArg,
+  #[serde] track: media_types::TrackArg,
   #[serde] streams: Vec<String>,
 ) -> Result<(), WebRtcError> {
-  peer(state, rid)?.media(|core| core.attach_track(key, track, streams))
+  Ok(peer(state, rid)?.attach_track(key, track, streams)?)
 }
 
 #[op2]
@@ -984,12 +703,8 @@ fn op_webrtc_pc_attach_track(
 fn op_webrtc_pc_transceivers(
   state: &mut OpState,
   #[smi] rid: ResourceId,
-) -> Result<Vec<media::TransceiverInfo>, WebRtcError> {
-  let peer = peer(state, rid)?;
-  if peer.is_closed() {
-    return Ok(Vec::new());
-  }
-  peer.media(|core| Ok(core.transceivers()))
+) -> Result<Vec<media_types::TransceiverInfo>, WebRtcError> {
+  Ok(peer(state, rid)?.transceivers()?)
 }
 
 #[op2(fast)]
@@ -999,7 +714,7 @@ fn op_webrtc_transceiver_set_direction(
   key: u32,
   #[string] direction: String,
 ) -> Result<(), WebRtcError> {
-  peer(state, rid)?.media(|core| core.set_direction(key, &direction))
+  Ok(peer(state, rid)?.set_transceiver_direction(key, &direction)?)
 }
 
 #[op2(fast)]
@@ -1008,7 +723,7 @@ fn op_webrtc_transceiver_stop(
   #[smi] rid: ResourceId,
   key: u32,
 ) -> Result<(), WebRtcError> {
-  peer(state, rid)?.media(|core| core.stop_transceiver(key))
+  Ok(peer(state, rid)?.stop_transceiver(key)?)
 }
 
 #[op2]
@@ -1016,9 +731,9 @@ fn op_webrtc_transceiver_set_codec_preferences(
   state: &mut OpState,
   #[smi] rid: ResourceId,
   key: u32,
-  #[serde] codecs: Vec<media::CodecArg>,
+  #[serde] codecs: Vec<media_types::CodecArg>,
 ) -> Result<(), WebRtcError> {
-  peer(state, rid)?.media(|core| core.set_codec_preferences(key, codecs))
+  Ok(peer(state, rid)?.set_codec_preferences(key, codecs)?)
 }
 
 // wpt100:hdrext
@@ -1029,8 +744,7 @@ fn op_webrtc_transceiver_set_header_extensions(
   key: u32,
   #[serde] uris: Vec<String>,
 ) -> Result<(), WebRtcError> {
-  peer(state, rid)?
-    .media(|core| core.set_header_extensions_to_negotiate(key, uris))
+  Ok(peer(state, rid)?.set_header_extensions_to_negotiate(key, uris)?)
 }
 
 // wpt100:hdrext
@@ -1041,12 +755,10 @@ fn op_webrtc_pc_set_negotiation_options(
   #[string] rtp_header_encryption_policy: String,
   always_negotiate_data_channels: bool,
 ) -> Result<(), WebRtcError> {
-  peer(state, rid)?.media(|core| {
-    core.set_negotiation_options(
-      &rtp_header_encryption_policy,
-      always_negotiate_data_channels,
-    )
-  })
+  Ok(peer(state, rid)?.set_negotiation_options(
+    &rtp_header_encryption_policy,
+    always_negotiate_data_channels,
+  )?)
 }
 
 /// The sender's new track is an `EncodedMediaTrack` of `codec` (what its
@@ -1056,12 +768,9 @@ fn op_webrtc_sender_set_track_codec(
   state: &mut OpState,
   #[smi] rid: ResourceId,
   key: u32,
-  #[serde] codec: Option<media::CodecArg>,
+  #[serde] codec: Option<media_types::CodecArg>,
 ) -> Result<(), WebRtcError> {
-  peer(state, rid)?.media(|core| {
-    core.set_sender_track_codec(key, codec);
-    Ok(())
-  })
+  Ok(peer(state, rid)?.set_sender_track_codec(key, codec)?)
 }
 
 #[op2(fast)]
@@ -1071,10 +780,7 @@ fn op_webrtc_sender_set_paused(
   key: u32,
   paused: bool,
 ) -> Result<(), WebRtcError> {
-  peer(state, rid)?.media(|core| {
-    core.set_sender_paused(key, paused);
-    Ok(())
-  })
+  Ok(peer(state, rid)?.set_sender_paused(key, paused)?)
 }
 
 #[op2]
@@ -1084,7 +790,7 @@ fn op_webrtc_sender_set_streams(
   key: u32,
   #[serde] streams: Vec<String>,
 ) -> Result<(), WebRtcError> {
-  peer(state, rid)?.media(|core| core.set_streams(key, streams))
+  Ok(peer(state, rid)?.set_sender_streams(key, streams)?)
 }
 
 #[op2]
@@ -1094,7 +800,7 @@ fn op_webrtc_sender_parameters(
   #[smi] rid: ResourceId,
   key: u32,
 ) -> Result<serde_json::Value, WebRtcError> {
-  peer(state, rid)?.media(|core| core.sender_parameters(key))
+  Ok(peer(state, rid)?.sender_parameters(key)?)
 }
 
 #[op2]
@@ -1104,7 +810,7 @@ fn op_webrtc_receiver_parameters(
   #[smi] rid: ResourceId,
   key: u32,
 ) -> Result<serde_json::Value, WebRtcError> {
-  peer(state, rid)?.media(|core| core.receiver_parameters(key))
+  Ok(peer(state, rid)?.receiver_parameters(key)?)
 }
 
 #[op2]
@@ -1115,7 +821,7 @@ fn op_webrtc_receiver_sources(
   key: u32,
   contributing: bool,
 ) -> Result<Vec<serde_json::Value>, WebRtcError> {
-  peer(state, rid)?.media(|core| core.receiver_sources(key, contributing))
+  Ok(peer(state, rid)?.receiver_sources(key, contributing)?)
 }
 
 #[op2(fast)]
@@ -1125,7 +831,7 @@ fn op_webrtc_sender_write_rtp(
   key: u32,
   #[buffer] data: &[u8],
 ) -> Result<bool, WebRtcError> {
-  peer(state, rid)?.media(|core| core.write_rtp(key, data))
+  Ok(peer(state, rid)?.write_rtp(key, data)?)
 }
 
 #[op2(fast)]
@@ -1136,7 +842,7 @@ fn op_webrtc_sender_write_frame(
   #[buffer] data: &[u8],
   duration_ms: f64,
 ) -> Result<bool, WebRtcError> {
-  peer(state, rid)?.media(|core| core.write_frame(key, data, duration_ms))
+  Ok(peer(state, rid)?.write_frame(key, data, duration_ms)?)
 }
 
 #[op2(fast)]
@@ -1146,7 +852,7 @@ fn op_webrtc_sender_write_fake(
   key: u32,
   stereo: bool,
 ) -> Result<bool, WebRtcError> {
-  peer(state, rid)?.media(|core| core.write_fake(key, stereo))
+  Ok(peer(state, rid)?.write_fake(key, stereo)?)
 }
 
 /// A fake device's next frame for a sender with an encoded transform (it
@@ -1158,8 +864,12 @@ fn op_webrtc_sender_fake_frame(
   #[smi] rid: ResourceId,
   key: u32,
   stereo: bool,
-) -> Result<Option<media::FakeFrame>, WebRtcError> {
-  peer(state, rid)?.media(|core| core.fake_frame(key, stereo))
+) -> Result<Option<media_types::FakeFrame<ToJsBuffer>>, WebRtcError> {
+  Ok(
+    peer(state, rid)?
+      .fake_frame(key, stereo)?
+      .map(|f| f.map_payload(js_buffer)),
+  )
 }
 
 /// Takes the RTP timestamp of a sender's next frame, for an encoded
@@ -1171,8 +881,8 @@ fn op_webrtc_sender_reserve_frame(
   #[smi] rid: ResourceId,
   key: u32,
   duration_ms: f64,
-) -> Result<Option<media::SenderFrameInfo>, WebRtcError> {
-  peer(state, rid)?.media(|core| core.reserve_frame(key, duration_ms))
+) -> Result<Option<media_types::SenderFrameInfo>, WebRtcError> {
+  Ok(peer(state, rid)?.reserve_frame(key, duration_ms)?)
 }
 
 /// Writes an encoded transform's frame at the RTP timestamp it reserved.
@@ -1185,9 +895,7 @@ fn op_webrtc_sender_write_frame_at(
   duration_ms: f64,
   rtp_timestamp: u32,
 ) -> Result<bool, WebRtcError> {
-  peer(state, rid)?.media(|core| {
-    core.write_frame_at(key, data, duration_ms, Some(rtp_timestamp))
-  })
+  Ok(peer(state, rid)?.write_frame_at(key, data, duration_ms, rtp_timestamp)?)
 }
 
 /// `receiver.transform` set or cleared: the receiver's frames are
@@ -1199,14 +907,14 @@ fn op_webrtc_receiver_transform(
   key: u32,
   on: bool,
 ) -> Result<(), WebRtcError> {
-  peer(state, rid)?.media(|core| core.receiver_transform(key, on))
+  Ok(peer(state, rid)?.set_receiver_transform(key, on)?)
 }
 
 /// Whether `navigator.mediaDevices` has its fake devices
 /// (`DENO_FAKE_MEDIA_DEVICES=1`).
 #[op2(fast)]
 fn op_webrtc_fake_media_devices() -> bool {
-  fake_media::enabled()
+  rtci_host::fake_media_devices()
 }
 
 #[op2(fast)]
@@ -1216,14 +924,7 @@ fn op_webrtc_receiver_read_rtp(
   key: u32,
   on: bool,
 ) -> Result<(), WebRtcError> {
-  peer(state, rid)?.media(|core| {
-    if on {
-      core.media.reading.insert(key);
-    } else {
-      core.media.reading.remove(&key);
-    }
-    Ok(())
-  })
+  Ok(peer(state, rid)?.set_receiver_read_rtp(key, on)?)
 }
 
 // wpt100:mediasink
@@ -1236,7 +937,7 @@ fn op_webrtc_receiver_read_frames(
   key: u32,
   on: bool,
 ) -> Result<(), WebRtcError> {
-  peer(state, rid)?.media(|core| core.receiver_read_frames(key, on))
+  Ok(peer(state, rid)?.set_receiver_read_frames(key, on)?)
 }
 
 /// A receiver's track was muted (its remote side stopped sending): the next
@@ -1248,10 +949,7 @@ fn op_webrtc_receiver_muted(
   key: u32,
   generation: u32,
 ) -> Result<(), WebRtcError> {
-  peer(state, rid)?.media(|core| {
-    core.receiver_muted(key, generation);
-    Ok(())
-  })
+  Ok(peer(state, rid)?.set_receiver_muted(key, generation)?)
 }
 
 /// `RTCDTMFSender`: one telephone event.
@@ -1263,8 +961,7 @@ fn op_webrtc_sender_send_dtmf(
   event: u32,
   duration_ms: u32,
 ) -> Result<bool, WebRtcError> {
-  peer(state, rid)?
-    .media(|core| core.send_dtmf(key, event.min(15) as u8, duration_ms))
+  Ok(peer(state, rid)?.send_dtmf(key, event, duration_ms)?)
 }
 
 #[op2(fast)]
@@ -1273,7 +970,7 @@ fn op_webrtc_receiver_request_key_frame(
   #[smi] rid: ResourceId,
   key: u32,
 ) -> Result<bool, WebRtcError> {
-  peer(state, rid)?.media(|core| core.request_key_frame(key))
+  Ok(peer(state, rid)?.request_key_frame(key)?)
 }
 
 /// `setConfiguration`: new ICE servers and policy, for the next gathering
@@ -1284,18 +981,9 @@ fn op_webrtc_pc_set_ice_servers(
   #[smi] rid: ResourceId,
   #[serde] config: ConfigArg,
 ) -> Result<(), WebRtcError> {
-  let mut permissions = state.borrow::<PermissionsContainer>().clone();
-  let specs = ice_server_specs(&mut permissions, &config.ice_servers)?;
-  let tls = if specs.iter().any(|s| s.transport == ServerTransport::Tls) {
-    Some(tls_config(state)?)
-  } else {
-    None
-  };
-  peer(state, rid)?.set_ice_servers(
-    specs,
-    config.ice_transport_policy == "relay",
-    tls,
-  );
+  let specs = ice_server_specs(state, &config.ice_servers)?;
+  let tls = tls_for(state, &specs)?;
+  peer(state, rid)?.set_ice_servers(specs, config.relay_only(), tls);
   Ok(())
 }
 
@@ -1324,15 +1012,14 @@ fn op_webrtc_pc_selected_pair(
 fn op_webrtc_pc_ice_selected_pair(
   state: &mut OpState,
   #[smi] rid: ResourceId,
-) -> Result<Option<peer::SelectedPair>, WebRtcError> {
-  let peer = peer(state, rid)?;
-  Ok(peer.ice_selected_pair())
+) -> Result<Option<SelectedPair>, WebRtcError> {
+  Ok(peer(state, rid)?.ice_selected_pair())
 }
 
 // --- RTCIceTransport (W3C webrtc-ice) ---------------------------------------
 // wpt100:ice: the standalone transport of `new RTCIceTransport()`.
 
-struct IceTransportResource(Rc<ice_transport::IceTransport>);
+struct IceTransportResource(Rc<IceTransport>);
 
 impl Resource for IceTransportResource {
   fn name(&self) -> std::borrow::Cow<'_, str> {
@@ -1347,7 +1034,7 @@ impl Resource for IceTransportResource {
 fn ice_transport(
   state: &OpState,
   rid: ResourceId,
-) -> Result<Rc<ice_transport::IceTransport>, WebRtcError> {
+) -> Result<Rc<IceTransport>, WebRtcError> {
   Ok(
     state
       .resource_table
@@ -1362,9 +1049,8 @@ fn ice_transport(
 fn op_webrtc_ice_create(
   state: &mut OpState,
 ) -> Result<ResourceId, WebRtcError> {
-  let permissions = state.borrow::<PermissionsContainer>().clone();
-  let guard = Rc::new(PermissionsGuard(RefCell::new(permissions)));
-  let transport = ice_transport::IceTransport::new(guard)?;
+  let transport =
+    IceTransport::new(permissions_gate(state), Rc::new(RoutedNetIo))?;
   Ok(state.resource_table.add(IceTransportResource(transport)))
 }
 
@@ -1388,9 +1074,8 @@ fn op_webrtc_ice_gather(
   relay_only: bool,
 ) -> Result<(), WebRtcError> {
   let transport = ice_transport(state, rid)?;
-  let mut permissions = state.borrow::<PermissionsContainer>().clone();
-  ice_server_specs(&mut permissions, &ice_servers)?;
-  transport.gather(relay_only)
+  ice_server_specs(state, &ice_servers)?;
+  Ok(transport.gather(relay_only)?)
 }
 
 #[op2(fast)]
@@ -1401,7 +1086,7 @@ fn op_webrtc_ice_start(
   #[string] pwd: String,
   controlling: bool,
 ) -> Result<(), WebRtcError> {
-  ice_transport(state, rid)?.start(ufrag, pwd, controlling)
+  Ok(ice_transport(state, rid)?.start(ufrag, pwd, controlling)?)
 }
 
 #[op2(fast)]
@@ -1410,7 +1095,7 @@ fn op_webrtc_ice_add_remote_candidate(
   #[smi] rid: ResourceId,
   #[string] candidate: String,
 ) -> Result<(), WebRtcError> {
-  ice_transport(state, rid)?.add_remote_candidate(&candidate)
+  Ok(ice_transport(state, rid)?.add_remote_candidate(&candidate)?)
 }
 
 #[op2]
@@ -1418,7 +1103,7 @@ fn op_webrtc_ice_add_remote_candidate(
 fn op_webrtc_ice_selected_pair(
   state: &mut OpState,
   #[smi] rid: ResourceId,
-) -> Result<Option<peer::SelectedPair>, WebRtcError> {
+) -> Result<Option<SelectedPair>, WebRtcError> {
   Ok(ice_transport(state, rid)?.selected_pair())
 }
 
@@ -1434,7 +1119,7 @@ fn op_webrtc_ice_stop(state: &mut OpState, #[smi] rid: ResourceId) {
 async fn op_webrtc_ice_next_events(
   state: Rc<RefCell<OpState>>,
   #[smi] rid: ResourceId,
-) -> Result<Option<Vec<ice_transport::IceEvent>>, WebRtcError> {
+) -> Result<Option<Vec<IceEvent>>, WebRtcError> {
   let transport = {
     let state = state.borrow();
     match state.resource_table.get::<IceTransportResource>(rid) {
@@ -1447,7 +1132,7 @@ async fn op_webrtc_ice_next_events(
 
 // --- Deno.webrtc.Network ---------------------------------------------------
 
-struct NetworkResource(Rc<net::Network>);
+struct NetworkResource(Rc<Network>);
 
 impl Resource for NetworkResource {
   fn name(&self) -> std::borrow::Cow<'_, str> {
@@ -1461,16 +1146,18 @@ impl Resource for NetworkResource {
 
 /// `Deno.webrtc.createNetwork(options)`. A `port` network binds its shared
 /// sockets now (each bind needs the listen permission for its address).
+/// Synchronous: `Network::new` asks the gate synchronously, which this front
+/// end's gate always answers (`Network::create`, its asynchronous form, is
+/// for a gate that may answer later).
 #[op2(stack_trace)]
 #[smi]
 fn op_webrtc_network_create(
   state: &mut OpState,
-  #[serde] arg: net::NetworkArg,
+  #[serde] arg: NetworkArg,
 ) -> Result<ResourceId, WebRtcError> {
-  let options = net::NetworkOptions::parse(arg)?;
-  let permissions = state.borrow::<PermissionsContainer>().clone();
-  let guard = PermissionsGuard(RefCell::new(permissions));
-  let network = net::Network::new(options, &guard)?;
+  let options = NetworkOptions::parse(arg)?;
+  let gate = permissions_gate(state);
+  let network = Network::new(options, &*gate, &RoutedNetIo)?;
   Ok(state.resource_table.add(NetworkResource(network)))
 }
 
@@ -1507,7 +1194,7 @@ fn op_webrtc_network_tcp_addresses(
 /// `Deno.webrtc.setLogLevel(level)`.
 #[op2(fast)]
 fn op_webrtc_set_log_level(#[string] level: &str) -> Result<(), WebRtcError> {
-  set_engine_log_level(level)
+  Ok(set_engine_log_level(level)?)
 }
 
 #[op2(fast)]

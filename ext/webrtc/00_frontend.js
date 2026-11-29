@@ -170,6 +170,7 @@ const env = ObjectFreeze({
     isAnyArrayBuffer: core.isAnyArrayBuffer,
     isDataView: core.isDataView,
     hostObjectBrand: core.hostObjectBrand,
+    NotCapable: core.NotCapable,
     createSystemTimer: core.createSystemTimer,
     refOpPromise: core.refOpPromise,
     unrefOpPromise: core.unrefOpPromise,

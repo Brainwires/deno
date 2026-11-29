@@ -1129,13 +1129,18 @@ function createIdentity(transport, env) {
             },
           );
       }
+      // `apply` settles once the engine has applied the description (its
+      // two-phase operation, 01_webrtc.js awaitEngineOp); the validation is
+      // queued then, and not for a description that failed.
       return () => {
-        const applied = apply();
-        PromisePrototypeThen(
-          queueValidation(pc, id, sdp, attribute, null),
-          noop,
-          noop,
-        );
+        const applied = PromiseResolve(apply());
+        PromisePrototypeThen(applied, () => {
+          PromisePrototypeThen(
+            queueValidation(pc, id, sdp, attribute, null),
+            noop,
+            noop,
+          );
+        }, noop);
         return applied;
       };
     }
