@@ -23600,7 +23600,7 @@ one a file should carry; that is the rule above.
      `00_frontend.js`, `01_webrtc.js`, `06_identity.js`, the root `Cargo.toml`,
      `tests/unit/webrtc_test.ts`). Step F1 of the two-front-end WebRTC plan.
      - Moved to `rtci-host` (crates.io, from Brainwires/rtci-host; a workspace
-       dependency next to `rtci`, `rtci-host = "0.1"`): the peer connection
+       dependency, `rtci-host = "0.2"`, on `rtci` 0.4): the peer connection
        driver (`peer.rs`), the media layer (`media.rs`, `media_sink.rs`,
        `encoded_frames.rs`, `header_extensions.rs`), `ice_transport.rs`,
        `net.rs`, `ecn.rs`, the fake capture devices and their samples, and the
@@ -23608,6 +23608,15 @@ one a file should carry; that is the rule above.
        engine log level. The crate has no deno_core, permissions, net or V8
        dependency; `rtci-ffi`, a dynamic library over it, is front end B for
        runtimes that load WebRTC through FFI.
+     - `rtci-host` 0.2 (`rtci` 0.4) also brings: the ICE restart into
+       `iceTransportPolicy: "relay"` leaving the previous generation's host pair
+       (relay-only now applies to the new gathering phase's I/O, so the peer
+       neither stays connected over a host pair nor leaks local addresses; WPT
+       `RTCConfiguration-iceTransportPolicy.html?rest` passes again), a send
+       refused for its size reported to the engine as datagram-too-big, and the
+       pacer's per-stream accounting under `rtci` 0.4's priority queue. With
+       `rtci` 0.3's jsep-86 / jsep-87, WPT `simulcast-answer` and
+       `rid-manipulation` pass in full.
      - Stays here: the ops (same names), their resources, the per-isolate
        certificate store, the lazy interface objects, the TLS configuration for
        `turns:` servers, and the error classes: `rtci_host::ErrorKind` maps to

@@ -341,9 +341,9 @@ rstest = "0"
 # externally audited. The engine underneath is the sans-I/O `rtci` crates
 # (ICE, DTLS, SCTP, data channels, SRTP, RTP / RTCP, JSEP; DENEXT.md item
 # 370), published on crates.io from Brainwires/rtci (our fork of webrtc-rs's
-# `rtc`); rtci-host pins `rtci` 0.3 on the aws-lc-rs crypto provider, the one
+# `rtc`); rtci-host pins `rtci` 0.4 on the aws-lc-rs crypto provider, the one
 # Deno's rustls already uses, so this workspace names no `rtci` itself.
-rtci-host = "0.1"
+rtci-host = "0.2"
 rusqlite = { version = "0.41.1", features = ["unlock_notify", "bundled", "session", "modern_sqlite", "limits", "backup", "fallible_uint"] } # "modern_sqlite": need sqlite >= 3.49.0 for some db configs; "fallible_uint": ToSql for u64/usize (needed when crates like deno_cache are published/built standalone, not just feature-unified via denokv_sqlite)
 rustls = { version = "0.23.46", default-features = false, features = ["logging", "std", "tls12", "aws_lc_rs"] }
 rustls-pemfile = "2"
