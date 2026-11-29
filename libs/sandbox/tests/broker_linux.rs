@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The broker's exact write deny, end to end on a real kernel, without the
 //! runtime: a child applies an enforcement plan whose write allow is

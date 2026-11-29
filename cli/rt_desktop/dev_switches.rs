@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The development switches a desktop runtime reads from its environment,
 //! honoured only in a development build.

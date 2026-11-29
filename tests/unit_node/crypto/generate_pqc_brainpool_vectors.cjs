@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Writes pqc_brainpool_vectors.json with real Node.js (OpenSSL 3.5+):
 // brainpool keys, ECDH secrets and ECDSA signatures on all three brainpool
 // curves, and ML-DSA / ML-KEM keys with a signature and a ciphertext, for

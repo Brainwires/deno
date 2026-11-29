@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 //
 // A minimal Node-API addon for the denext runtime smoke test. It declares the
 // few Node-API functions it uses itself (no node headers) and resolves them the

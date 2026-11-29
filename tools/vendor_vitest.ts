@@ -1,5 +1,5 @@
 #!/usr/bin/env -S deno run --allow-net --allow-read --allow-write --allow-run=tar
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Vendors the parts of Vitest's runtime that `deno test` serves to test
 // modules importing `vitest` (see cli/tools/test/vitest/). The output goes to

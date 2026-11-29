@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Loads the test addon in a worker (node:worker_threads or web) and reads
 // and closes the pipe it opens through node:fs (fd_test.js).

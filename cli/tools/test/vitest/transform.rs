@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The program transforms behind Vitest's module mocking under `deno test`,
 //! applied when a user module (a `file:` module outside `node_modules`) of a

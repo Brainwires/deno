@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // The confined worker of a brokered run whose supervisor is PID 1.
 console.log(`the supervisor is PID 1: ${Deno.ppid === 1}`);

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // A repository with one untracked file, and a home folder with a git config.
 Deno.mkdirSync("repo");
 Deno.mkdirSync("home");

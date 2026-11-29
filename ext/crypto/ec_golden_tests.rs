@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Known-answer ("golden") tests for the WebCrypto elliptic-curve paths
 //! (`importKey`/`exportKey`, ECDSA `sign`/`verify`, ECDH `deriveBits`).

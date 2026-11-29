@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The low-download check on `deno add` (DENEXT.md item 85): a typosquat
 //! guard. A package added by name that the lockfile doesn't know yet, and

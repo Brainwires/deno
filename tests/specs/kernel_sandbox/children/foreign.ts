@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // macOS: a deno under someone else's Seatbelt profile (an agent's sandbox,
 // here a permissive sandbox-exec one) with no carrier is not this runtime's

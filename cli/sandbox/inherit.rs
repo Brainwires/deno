@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext: the inherited kernel policy (DENEXT.md items 449, 450). The
 //! carrier, its acceptance and the intersection live in

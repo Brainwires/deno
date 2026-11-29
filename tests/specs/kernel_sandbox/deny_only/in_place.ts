@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // A deny ceiling on macOS (-A with --deny-read=secret,box/inner
 // --deny-write=held/inner,gone/inner; `gone` doesn't exist): a deny holds
 // what its path names, so for native code the denied paths and the folders

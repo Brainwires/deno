@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The tree manifest of a Windows app: every file but the executable that
 //! carries it, and the app's identity and version, under the executable's

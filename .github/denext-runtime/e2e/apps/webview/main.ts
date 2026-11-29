@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // e2e: embedded web views (laufey API 58): BrowserWindow.createWebView(),
 // Deno.WebView's methods and events, its isolation from the app (no bridge,
 // no bindings, its own storage partition), stacking, capture sizes and

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The workspace's synthetic import map: the root config's import map with
 //! every other config (workspace members, `links` packages, auto-linked config

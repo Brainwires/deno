@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Writes legacy_cipher_vectors.json with Node.js (run it with `node`, not
 // Deno): one encryption per cipher of ext/node_crypto/cipher_legacy.rs, and
 // ECDH key pairs and secrets on the brainpool curves (DENEXT.md item 292).

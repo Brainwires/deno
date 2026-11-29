@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Postgres binary-format values to JavaScript values, built directly in V8
 //! (no intermediate serde tree). The text helpers here reproduce the server's

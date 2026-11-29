@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // The native desktop classes need the desktop backend, which only the main
 // scope has: a worker gets none of them (constructing one used to panic).
 // deno-lint-ignore-file no-explicit-any

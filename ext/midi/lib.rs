@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Web MIDI (`navigator.requestMIDIAccess()`), MIDI 1.0 (denext, DENEXT.md).
 //!

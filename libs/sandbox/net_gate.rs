@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! `connect(2)` answered by the supervisor (Linux): what makes a
 //! host-scoped network grant exact for native code and child processes on

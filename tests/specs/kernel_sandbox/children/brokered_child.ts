@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // A `deno run -A` started inside a brokered run. The kernel gives this
 // process no IP socket and no change directly in bout/ (it holds a write

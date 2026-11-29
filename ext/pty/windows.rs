@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The Windows pseudo-terminal: a ConPTY (`CreatePseudoConsole`, Windows 10
 //! 1809 and later, looked up at run time so an older Windows gets a

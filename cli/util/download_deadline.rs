@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext (DENEXT.md item 149): deadlines and retries for the CLI's downloads.
 //!

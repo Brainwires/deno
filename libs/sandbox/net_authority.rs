@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The network half of the supervising broker (Mode B of
 //! `--kernel-sandbox`): the operations a confined process asks for through

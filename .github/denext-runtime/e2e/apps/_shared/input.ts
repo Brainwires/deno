@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // What a person at the machine would do, done from inside the test app:
 // press a key combination and click a window's close button.
 //

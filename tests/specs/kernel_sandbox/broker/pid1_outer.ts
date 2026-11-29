@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // A brokered run as PID 1 of a PID namespace, as in a container: `unshare`
 // forks, and the `deno` it executes is the namespace's init. After the

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // A module the origin app ships (compile.include) and forks with
 // `node:child_process`, the way a framework dev server forks its workers:
 // the app's own executable runs it headless and it answers over IPC.

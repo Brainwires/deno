@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // P6 (D3): with --allow-run=sh, a shell may start; whether it may start
 // another program (cat) depends on --kernel-sandbox-exec=strict.

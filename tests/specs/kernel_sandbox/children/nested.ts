@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // P6: a deno this confined process starts inherits its grant (the policy
 // handed down), even with -A, even with a cleared environment.

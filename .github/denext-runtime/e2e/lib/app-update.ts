@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Publishing a full-app update the way `Deno.desktop.updater` reads it
 // (runtime/ops/desktop_update): the packaged app as a `.tar.gz` with one
 // top-level entry, and the signed manifest envelope

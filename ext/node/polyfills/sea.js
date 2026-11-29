@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // node:sea for `deno compile` programs: a compiled program is Deno's single
 // executable application, and its assets are the files it carries (the main

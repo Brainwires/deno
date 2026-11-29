@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // P3 (g) as the model holds it: native dlopen of a library outside the READ
 // scope is refused (Linux: Landlock read rights; macOS: Seatbelt, which

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // e2e: Deno.desktop.passkeys error paths. Every check that needs no person
 // at the machine: argument refusals, the envelope of every refusal laufey
 // and the OS produce, one ceremony at a time, an explicit window, and the

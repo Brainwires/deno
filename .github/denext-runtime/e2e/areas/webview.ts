@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Embedded web views (laufey API 58): one launch; the app makes the checks
 // (apps/webview/main.ts) and must end itself with Deno.desktop.quit().
 

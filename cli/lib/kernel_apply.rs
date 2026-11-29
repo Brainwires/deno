@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext: what the CLI and `denort` share when the kernel sandbox applies
 //! (DENEXT.md items 425 and 901): the machine's mechanisms, the context

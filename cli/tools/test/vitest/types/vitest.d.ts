@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Types for `vitest` under `deno test` and `deno check`, used when the vitest
 // package itself (and its types) is not installed: an installed vitest's own

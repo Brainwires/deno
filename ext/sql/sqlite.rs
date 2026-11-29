@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The SQLite engine behind the same `Deno.SQL` surface, on the runtime's
 //! bundled SQLite (the `rusqlite` that `node:sqlite` uses). Opening a file

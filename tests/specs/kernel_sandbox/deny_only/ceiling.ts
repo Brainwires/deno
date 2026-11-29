@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // A deny ceiling (D2: -A with --deny-read / --deny-write under auto at R4):
 // native code and a child are refused the denied folder and nothing else.

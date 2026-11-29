@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 #
 # Links a Linux release build against upstream Deno's own sysroot, an Ubuntu
 # 18.04 tree with glibc 2.27, so the binaries run on any glibc >= 2.27 (RHEL /

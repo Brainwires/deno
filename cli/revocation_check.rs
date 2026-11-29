@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext (DENEXT.md item 516): the `deno` CLI checks denext's signed
 //! revoked-runtimes list at startup.

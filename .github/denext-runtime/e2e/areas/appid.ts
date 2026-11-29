@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // The app identifier: web storage lives in a per-app data directory that
 // persists across launches and is not shared with another app at the same
 // origin.

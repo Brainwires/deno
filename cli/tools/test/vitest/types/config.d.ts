@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Fallback types for `vitest/config` under `deno test`, used only when the
 // vitest package itself is not installed.

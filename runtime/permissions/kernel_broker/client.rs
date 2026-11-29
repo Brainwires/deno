@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The confined side of the broker: the process-wide client the file
 //! operations turn to for what the kernel sandbox refuses them but Deno's

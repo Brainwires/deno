@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The carrier of the inherited kernel policy: how a confined process tells
 //! the `deno` processes it starts (children, grandchildren) which grants the

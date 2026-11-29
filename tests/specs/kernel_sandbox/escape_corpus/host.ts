@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // The confined side: corpus.ts runs this under a fixed, partial grant (see
 // corpus.ts) and it drives every probe through ONE vector, printing one JSON

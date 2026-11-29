@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Node-API addons on Windows look the Node-API functions up in the host
 //! *executable*, never in the library that implements them:

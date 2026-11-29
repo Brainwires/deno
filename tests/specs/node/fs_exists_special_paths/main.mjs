@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // node:fs.existsSync() / fs.exists() answer `false` for a special path
 // (/proc, /dev, /sys) the read grant doesn't reach, as Node does, instead of

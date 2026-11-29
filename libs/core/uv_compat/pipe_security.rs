@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The security descriptor of a listening Windows named pipe (DENEXT.md
 //! item 484).

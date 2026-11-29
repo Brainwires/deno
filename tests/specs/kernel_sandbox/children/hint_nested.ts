@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // P6: the child-failure hint in a nested deno (confined by the sandbox it
 // inherited, with no layer of its own).

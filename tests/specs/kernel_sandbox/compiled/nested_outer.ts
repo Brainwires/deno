@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // A compiled program baked with enforce, started by a confined `deno run`:
 // Linux stacks its own layer (the narrower grant holds for native code);

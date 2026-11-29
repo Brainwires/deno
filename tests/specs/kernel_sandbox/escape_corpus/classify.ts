@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Who refused a probe? probe.c sees only an errno: EPERM / EACCES is "held".
 // But the host may refuse the same call with no Deno sandbox in force: a
 // container's seccomp profile (io_uring_setup, keyctl), a prohibit route

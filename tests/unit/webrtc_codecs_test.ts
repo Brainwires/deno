@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // RTCRtpParameters: encodings[].codec, the dictionary members, the
 // transaction rules, the negotiated codec lists, simulcast encodings and the

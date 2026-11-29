@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Cryptographically secure random bytes for `crypto.getRandomValues`,
 //! `crypto.randomUUID`, `node:crypto`'s random functions and WASI's

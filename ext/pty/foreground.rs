@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! What runs in a terminal right now: the foreground process of a pty, with
 //! its name, arguments and working directory (`Deno.Pty.foreground()`,

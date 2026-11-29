@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // denext runtime e2e: package one small app per feature area with the STOCK
 // `deno desktop` CLI against the runtime under test, launch it, and assert
 // on what it reports. Run by e2e.sh (which sets up the display on Linux):

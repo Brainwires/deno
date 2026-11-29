@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // P3 (d): --deny-read inside --allow-read holds against native code.
 import { openRead } from "./native.ts";
 

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The broker end to end: a real [`Server`] with the file handler on one
 //! end of a channel, the [`BrokerClient`] (or raw bytes) on the other.

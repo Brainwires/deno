@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // e2e, E2E_DISPLAY=wayland only: the window really is a native Wayland one, seen
 // from the compositor's side (sway's tree), and it follows what the compositor
 // tells it. The other areas ask the app; this one asks the other end, so a host

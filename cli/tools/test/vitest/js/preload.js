@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Loaded by `deno test` before a Vitest test module: resolves the file's
 // Vitest config, then collects the module with Vitest's runner and registers

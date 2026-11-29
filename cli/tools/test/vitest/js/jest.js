@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Jest on top of the Vitest layer: the `jest` object (mapped onto `vi`),
 // Jest's test API semantics (a declared parameter of a test or hook is the

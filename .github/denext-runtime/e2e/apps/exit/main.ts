@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // e2e: how an app ends. Each launch reads what the previous launch stored in
 // localStorage and IndexedDB, stores its own value, reports both, and then
 // ends at once (no pause for the engine to flush) the way the runner's params

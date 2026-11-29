@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // A Deno op the kernel sandbox refuses carries the note: on Linux reading a
 // file made after start in a folder whose read allow is expanded around a

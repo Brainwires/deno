@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext: which kernel-sandbox mode a process runs in (DENEXT.md item 420).
 //!

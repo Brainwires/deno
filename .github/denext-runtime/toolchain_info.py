@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """Record the toolchain a release build ran with, for BUILD_INFO.json (the
 production audit's P9).
 

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The Postgres engine: one `PgConnection` resource per pooled connection
 //! (the pool itself lives in `01_sql.js`), on `tokio-postgres` over a socket

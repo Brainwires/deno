@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // denext: preloaded into every node_compat test the harness runs with
 // `deno run` (tests/node_compat/mod.rs). Node's `common.skip(msg)` prints

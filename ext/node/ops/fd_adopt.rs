@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Which raw descriptors `net.Socket({ fd })`, `server.listen({ fd })` and
 //! `tty.ReadStream(fd)` may wrap, shared by `PipeWrap::open`,

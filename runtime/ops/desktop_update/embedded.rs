@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The staged app's OWN version, compared with the version the manifest
 //! offers before the app is staged.

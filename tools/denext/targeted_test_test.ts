@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // denext: the targeted-run dispatcher's argument checks and commands
 // (tools/README.md, "denext/targeted_test.ts"). Run with:

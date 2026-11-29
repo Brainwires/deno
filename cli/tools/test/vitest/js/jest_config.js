@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Maps a Jest config (jest.config.*, a package.json "jest" key, or Jest's
 // defaults) onto the project shape config_loader.js produces for a Vitest

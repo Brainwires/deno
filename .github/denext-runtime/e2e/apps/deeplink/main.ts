@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // e2e: deep links, opened files, second instances and scheme registration.
 //
 // Every launch records what it was launched with (Deno.desktop.launchUrls /

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // The regular files this process holds open for writing (descriptors 3 and
 // up), one path per line in `out`; returns how many.
 #include <fcntl.h>

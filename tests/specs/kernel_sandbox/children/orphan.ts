@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // P6: a grandchild that orphans itself. The shell starts a subshell in the
 // background and exits; the subshell waits for this process to exit too,

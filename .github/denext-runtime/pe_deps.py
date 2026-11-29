@@ -1,4 +1,4 @@
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """Check a Windows PE file: its machine type, and that every DLL it imports
 (the import table; delay-loaded DLLs are optional by design and only listed)
 resolves next to it or to the system.

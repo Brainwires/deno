@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // WebRTC extensions: RTP header extension control on `RTCRtpTransceiver`,
 // `rtpHeaderEncryptionPolicy` (Cryptex, RFC 9335),

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! ML-DSA (FIPS 204) and ML-KEM (FIPS 203) keys for `node:crypto`'s
 //! `KeyObject` layer: PKCS#8 / SPKI / JWK / raw import and export,

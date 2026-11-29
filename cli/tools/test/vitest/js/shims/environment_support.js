@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Helpers that let Vitest's vendored test environments (jsdom, happy-dom)
 // run from a `deno-vitest:` module.

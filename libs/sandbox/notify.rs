@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! A seccomp user-notification supervisor for what Landlock doesn't confine
 //! on every kernel: signals, file metadata changes and (before Landlock ABI

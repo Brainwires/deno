@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // The confined test run still wrote its coverage and its JUnit report.
 const names = [...Deno.readDirSync("cov")].map((e) => e.name);

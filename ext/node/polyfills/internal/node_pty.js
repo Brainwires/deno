@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // The API follows node-pty's lib/ (Copyright (c) 2012-2015 Christopher
 // Jeffrey, 2016 Daniel Imms, 2018 Microsoft Corporation, MIT license).
 

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The tracing observer of an explicit `--kernel-sandbox=warn` on Linux
 //! (denext; `would_deny::Observer::SupervisorTrace`).

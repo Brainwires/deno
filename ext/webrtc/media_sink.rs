@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! What a remote track really receives, for `Deno.webrtc.readFrames()` and
 //! for the track's own state:

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The cost of a race-safe open against a plain one: a file five
 //! directories below an allowed root, opened by `File::open`, by

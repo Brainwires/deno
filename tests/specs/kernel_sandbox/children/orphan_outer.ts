@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // P6: measures, from outside the sandbox, that a grandchild the confined
 // process orphaned is still confined (Linux: /proc/<pid>/status; macOS:

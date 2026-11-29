@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """Tests for apt_install.sh against stand-in dpkg-query / dpkg / apt-get /
 sudo / timeout / sleep commands: nothing is fetched when every package is
 installed, apt runs with retries and timeouts, a failed try is repeated, and

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! A descriptor the addon opens itself, as node-pty's `fork` opens its pty
 //! master, for node:fs to read and close (denext, DENEXT.md item 371).

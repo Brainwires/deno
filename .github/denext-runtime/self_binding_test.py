@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """Tests for self_binding.py, denext_runtime.yml's check that the Linux
 libdenort binds its own symbols to itself (-Bsymbolic, DENEXT.md item 187):
 the SYMBOLIC flag is read from `readelf -d`, the defined symbols from `readelf --dyn-syms` and the relocated ones

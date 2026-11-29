@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! CoreMIDI (macOS) and WinMM (Windows) through `midir`. On macOS the port
 //! list comes from CoreMIDI directly (the `coremidi` crate midir is built

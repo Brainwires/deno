@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // e2e: Deno.desktop.runOnMainThread and Deno.desktop.authSession (laufey API
 // 42, cancel() 43). runOnMainThread is proven to run on the UI thread (and not the
 // JavaScript thread) with each OS's own thread id; authSession runs a real

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // A confined compiled program's environment holds only what its grant
 // names (and the runtime's own short list): a child sees the same.

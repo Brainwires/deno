@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext: what a packaged desktop app's kernel-sandbox startup needs from
 //! the binary (DENEXT.md item 489): the baked grant as the runtime applies

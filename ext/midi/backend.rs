@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The OS MIDI APIs behind one interface: CoreMIDI on macOS and WinMM on
 //! Windows (both through `midir`), the ALSA sequencer on Linux (`alsa.rs`,

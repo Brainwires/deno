@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // Under a baked enforce the set is fixed: a permission that isn't granted
 // is refused, never asked for.

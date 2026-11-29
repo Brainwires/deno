@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Build the `.rpm` rpm_smoke.sh installs, with denext's own packager, so its
 // dependency list is the one denext apps ship with.
 //

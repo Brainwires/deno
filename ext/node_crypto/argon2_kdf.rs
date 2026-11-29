@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! `crypto.argon2()` / `crypto.argon2Sync()` (Node 24.7+), backed by the
 //! RustCrypto `argon2` crate. The JS layer (`internal/crypto/argon2.ts`)

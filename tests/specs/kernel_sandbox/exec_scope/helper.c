@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // A program on the run list that makes one exec call, in the form its first
 // argument names, and says how the call ended when it returns:
 //

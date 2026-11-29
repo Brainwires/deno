@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Requests that carry cookies complete whatever the Secret Service can do
 // (laufey API 45; apps/keyring/main.ts). On Linux the session has either no
 // secret service (e2e.sh masks it: activatable, never startable) or, with

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // denext: `deno bundle` uses an esbuild shipped next to the `deno`
 // executable (denext's CLI archives) or named by DENO_ESBUILD_BINARY

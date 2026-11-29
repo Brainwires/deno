@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Stands in for Vitest's RPC channel to its main process. Under `deno test`
 // each test file reports through the Deno test runner instead, so every

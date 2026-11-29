@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """Rejects a bare assertion in the release and test scripts (DENEXT.md item
 141, the production audit's P6).
 

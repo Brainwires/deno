@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // Linux: a deny ceiling (-A with a --deny-read, auto at R4) leaves the
 // process as it was: no seccomp filter and no no-new-privileges beyond

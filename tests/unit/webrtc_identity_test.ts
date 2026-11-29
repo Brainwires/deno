@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Identity for WebRTC 1.0 (ext/webrtc/06_identity.js): the RTCPeerConnection
 // members, RTCIdentityAssertion, RTCConfiguration.peerIdentity, the IdP

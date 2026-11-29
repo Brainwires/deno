@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The Seatbelt (SBPL) profile of a jailed lifecycle script on macOS, run
 //! under `sandbox-exec` by [`crate::macos`]: the script's process tree gets a

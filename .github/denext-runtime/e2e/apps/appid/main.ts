@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // e2e: the app identifier and the per-app web data directory.
 //
 // Packaged twice (identifiers A and B, the same origin). Each launch reads

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Types for `vitest/globals` under `deno test`, `deno check` and the LSP, used
 // when the vitest package itself is not installed: the globals a Vitest config

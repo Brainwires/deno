@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext: whether the kernel sandbox enforces this process's grant
 //! (`--kernel-sandbox=enforce`), set once by the CLI when it applies, read

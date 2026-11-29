@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! `Deno.desktop.systemStats`: aggregate CPU, GPU and memory figures of the
 //! machine, sampled natively inside the runtime (no subprocess, no FFI from

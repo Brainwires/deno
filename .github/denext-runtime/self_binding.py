@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """Check that a Linux shared library binds its own symbols to itself.
 
 A desktop backend (laufey) dlopen()s libdenort into a process that has

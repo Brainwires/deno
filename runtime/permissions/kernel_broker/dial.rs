@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The dial: how a `deno` or `denort` process started inside a brokered run
 //! reaches the run's broker (denext).

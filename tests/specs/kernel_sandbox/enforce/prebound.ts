@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Under --kernel-sandbox=enforce --allow-net-listen=127.0.0.1:<port> on
 // Linux: the address was bound before the sandbox applied, the process has
 // no IP socket of its own, and every listener on the address is handed the

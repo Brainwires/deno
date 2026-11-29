@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Vitest's `include` / `exclude` globs (picomatch syntax) as regexes.
 //!

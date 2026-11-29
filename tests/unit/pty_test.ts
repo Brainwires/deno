@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // `Deno.openPty` and `Deno.Command` with `pty` (DENEXT.md items 259 and
 // 260). Every test here fails on a build without the API (`Deno.openPty is

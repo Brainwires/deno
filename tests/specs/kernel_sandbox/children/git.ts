@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // P6: `git status` works under the kernel sandbox with the documented
 // grants: --allow-run=git, read on the repository and on the git config

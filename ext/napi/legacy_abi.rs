@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Recognises native addons built on Node's V8 C++ ABI (NAN, `NODE_MODULE`,
 //! `NODE_MODULE_INIT`, raw `v8::` / `node::` symbols) rather than Node-API, so

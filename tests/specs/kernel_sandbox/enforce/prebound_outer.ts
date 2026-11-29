@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // The unconfined half: a free port, the confined server on it, and the
 // clients (the confined process can't connect to itself).
 const probe = Deno.listen({ hostname: "127.0.0.1", port: 0 });

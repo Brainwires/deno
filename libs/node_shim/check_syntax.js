@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // denext: `node --check <file>`. Compiles the file the way Node loads it
 // (an ES module or a CommonJS module, the latter retried as a module when its

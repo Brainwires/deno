@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext (DENEXT.md item 232): programs a packaged app carries in its binary
 //! and may spawn only with the bytes it was packaged with.

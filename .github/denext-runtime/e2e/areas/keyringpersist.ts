@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // A profile's cookies encrypted with the OS key survive a launch that can't
 // reach the key (laufey API 45; apps/keyringpersist/main.ts).
 //

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Race-safe opens (denext): a path check that hands back an open
 //! descriptor instead of a yes / no, so the object the check looked at is the

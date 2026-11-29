@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // A Vitest suite as written for Vitest, run unchanged by this fork's
 // `deno test` (DENEXT.md item 23). The CLI smoke (cli_smoke.sh) runs it.
 import { describe, expect, it, vi } from "vitest";

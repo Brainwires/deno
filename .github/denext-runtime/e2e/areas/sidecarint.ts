@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // A program the app carries runs only as it was packaged (DENEXT.md item 232):
 // packaged with a run grant that records its SHA-256, swapped by this runner
 // after the first launch, refused at the next spawn, then written again.

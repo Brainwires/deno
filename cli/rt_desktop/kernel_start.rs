@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext: the kernel-sandbox startup of a packaged desktop app (DENEXT.md
 //! item 489).

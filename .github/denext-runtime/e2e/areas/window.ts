@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // The window API: one launch; the app makes the checks (apps/window/main.ts)
 // and must end itself with Deno.desktop.quit().
 

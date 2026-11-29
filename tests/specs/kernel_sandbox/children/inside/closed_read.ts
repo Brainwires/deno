@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // A nested deno whose grants are unknown: every read is refused by Deno's
 // own check (NotCapable), inside the parent's grant too, and the error says

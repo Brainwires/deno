@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // Inside the sandbox, a nested deno refuses the subcommands that write the
 // project, the lockfile or the caches (DENEXT.md item 450), before they

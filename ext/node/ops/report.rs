@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext: the native sections of `process.report` (Node's diagnostic
 //! report): `userLimits` (getrlimit) and `sharedObjects` (the libraries

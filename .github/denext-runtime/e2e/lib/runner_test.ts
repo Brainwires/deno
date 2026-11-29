@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // The e2e runner's own logic, without a runtime or a display:
 //
 //   deno test -A --no-config --no-lock .github/denext-runtime/e2e/lib/

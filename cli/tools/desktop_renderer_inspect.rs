@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! `deno desktop --inspect-renderer[=<addr>]` on its own (without
 //! `--inspect`): the app runs as a development build and its window's

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """Tests of plan_matrix.py and of the denext_runtime.yml jobs that use it.
 Run: python3 -I .github/denext-runtime/plan_matrix_test.py"""
 import json

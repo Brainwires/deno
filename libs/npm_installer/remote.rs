@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! package.json dependencies that aren't registry packages: tarball URLs
 //! (`"x": "https://host/x-1.0.0.tgz"`, a `file:` path to a `.tgz`) and git

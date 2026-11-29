@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // WebRTC Encoded Transform beyond the basics in webrtc_media_test.ts: a
 // transform's owner, the write rules of a script transformer, key frame

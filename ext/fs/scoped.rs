@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext: the real file system's operations on a path the permission check
 //! scoped ([`deno_permissions::CheckedPath::open_scope`]). Each one opens

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! `npm` as Deno: the command line of the `npm` shim that
 //! `deno x --install-node-shims` writes, translated to Deno's own commands.

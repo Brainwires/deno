@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! A `JsRuntime` must be created inside a tokio runtime context: V8's
 //! delayed foreground tasks are scheduled on it, and without one deno_core

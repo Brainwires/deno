@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The jail's built-in per-package exceptions: npm packages whose approved
 //! lifecycle scripts download a prebuilt binary (or, building from source,

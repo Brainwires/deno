@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // A compiled program (`denort`) started inside the sandbox honours the
 // inherited grant (DENEXT.md item 450): its baked -A is intersected with the
 // parent's, so a read outside it is NotCapable, not the kernel's bare

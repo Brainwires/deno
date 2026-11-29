@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! npm supply-chain gates (denext): the malicious-version gate
 //! (`advisory-check`), the low-download check on `deno add`

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // denext (DENEXT.md item 472): what must hold before `--kernel-sandbox=auto`
 // moves to stage R4 (enforce wherever the permission set is fixed, a bare run

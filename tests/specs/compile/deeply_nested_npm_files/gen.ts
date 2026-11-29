@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Writes an npm package with files nested deeper than the 2 MiB (release) /
 // 8 MiB (debug) blocking-pool threads could analyze (denoland/deno#36746).

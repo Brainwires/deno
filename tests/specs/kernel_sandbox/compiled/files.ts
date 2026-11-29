@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // P3 (a) / P4: native code under --allow-read=inside --allow-write=inside.
 import { check, cstr, libc, openRead } from "./native.ts";
 

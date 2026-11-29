@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Evaluates a vitest.config.* / vite.config.* file (or, with `flavor=jest`, a
 // Jest config, see jest_config.js) and reduces it to what

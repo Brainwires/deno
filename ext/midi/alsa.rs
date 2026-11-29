@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The ALSA sequencer, through `libasound.so.2` loaded at run time.
 //!

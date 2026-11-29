@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """Tests of tag_reuse.py (which builds a tag run takes from an earlier run of
 the commit) and of the denext_runtime.yml wiring that uses it.
 Run: python3 -I .github/denext-runtime/tag_reuse_test.py"""

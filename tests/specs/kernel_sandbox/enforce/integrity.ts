@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Confined (--allow-write=inside): every write-class attempt on outside.txt.
 import { cstr, libc, O_TRUNC, O_WRONLY } from "./native.ts";
 

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext: the kernel-sandbox policy model (DENEXT.md item 420). Pure data,
 //! no enforcement.
