@@ -20,7 +20,9 @@
 // cannot run on this runner (never a silent skip). The n/a checks must be
 // the ones expected-na.json lists for <target>/<backend>/<E2E_VARIANT>: a
 // new one fails the run (enforce: the default under GitHub Actions; report
-// elsewhere, where a developer's host has other capabilities). Writes
+// elsewhere, where a developer's host has other capabilities). An entry
+// marked `"on": "github-hosted"` is expected only where RUNNER_ENVIRONMENT
+// is github-hosted (unset counts as self-hosted). Writes
 // $E2E_OUT/e2e-<target>-<backend>.json and a table to $GITHUB_STEP_SUMMARY.
 // Exits 1 when any check failed or an n/a was unexpected.
 
@@ -35,7 +37,12 @@ import {
   short,
   unregisterBundles,
 } from "./lib/runner.ts";
-import { baselineKey, compareNa, type NaBaseline } from "./lib/na_baseline.ts";
+import {
+  baselineKey,
+  compareNa,
+  parseNaBaseline,
+  runnerEnvironment,
+} from "./lib/na_baseline.ts";
 
 const AREAS: Record<
   string,
@@ -204,9 +211,11 @@ const naMode = Deno.env.get("E2E_NA_BASELINE") ??
 if (naMode !== "enforce" && naMode !== "report") {
   throw new Error(`E2E_NA_BASELINE: enforce or report, not ${naMode}`);
 }
-const baseline = JSON.parse(
+const baseline = parseNaBaseline(
   await Deno.readTextFile(new URL("./expected-na.json", import.meta.url)),
-) as NaBaseline;
+);
+// An `on: "github-hosted"` entry is expected n/a only on GitHub's images.
+const runner = runnerEnvironment(Deno.env.get("RUNNER_ENVIRONMENT"));
 // A FORK_CLI_AREAS area is n/a under the stock CLI by design (see the
 // header): the packager's n/a, not the runner's.
 const baselined = reports.filter((r) =>
@@ -223,6 +232,7 @@ const na = compareNa(
       reason: c.reason,
     }))
   ),
+  runner,
 );
 const unexpectedNa = naMode === "enforce" ? na.unexpected : [];
 const summary = {
@@ -234,6 +244,7 @@ const summary = {
   naBaseline: {
     key: na.key,
     mode: naMode,
+    runner,
     unexpected: na.unexpected,
     noLongerNa: na.noLongerNa,
   },

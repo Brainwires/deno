@@ -23322,6 +23322,32 @@ where the changes are discussed.
        (a VP8 `EncodedMediaTrack` given that answer: `writeFrame` and `writeRtp`
        send nothing) and `sending_codec_follows_the_negotiated_list`.
      - Node tests enabled: none.
+574. **`ci(denext)`: the e2e n/a baseline can expect an n/a on GitHub's images
+     only** (CI; `.github/denext-runtime/e2e/lib/na_baseline.ts`,
+     `na_baseline_test.ts`, `run.ts`, `expected-na.json`). The win-arm64 pool
+     runs the aarch64-pc-windows-msvc package job in an interactive desktop
+     session, so its e2e runs the menus and webview input checks (keys and
+     clicks injected into a context menu, an accelerator and web views) that
+     GitHub's windows-11-arm image reports n/a. Listed plainly they hid a
+     regression on the pool (an n/a there passed); dropped, they failed the e2e
+     whenever the job overflowed to the image.
+     - An area's entry may now be `{ "check": <name>, "on": "github-hosted" }`
+       besides a check name: expected n/a only where `RUNNER_ENVIRONMENT` is
+       `github-hosted`. On a self-hosted runner it is not listed, so its n/a is
+       unexpected (a failure in enforce mode) and a run of it gives no "remove
+       it" notice. Unset `RUNNER_ENVIRONMENT` (a local run, which only reports)
+       counts as self-hosted; any other value is an error.
+     - `parseNaBaseline` checks the file's shape when run.ts loads it: an object
+       entry has exactly `check` (a string) and `on` (`"github-hosted"`).
+       run.ts's summary JSON records the runner kind under `naBaseline.runner`.
+     - expected-na.json: the seven input checks (menus' keyboard context menu
+       and application-menu accelerator, webview's five click, scroll and key
+       checks) on aarch64-pc-windows-msvc's webview and cef legs are
+       hosted-only. origin's WebView2 backpressure check stays a plain entry.
+     - Tests: `na_baseline_test.ts` (a plain entry on either runner, a
+       hosted-only entry's n/a and its run on each runner, `RUNNER_ENVIRONMENT`
+       values, malformed entries refused, the committed file parsed).
+     - Node tests enabled: none.
 
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,

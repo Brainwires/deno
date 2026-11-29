@@ -4,12 +4,27 @@
 //
 //   deno test -A --no-config --no-lock .github/denext-runtime/e2e/lib/
 
-import { baselineKey, compareNa, type NaBaseline } from "./na_baseline.ts";
+import {
+  baselineKey,
+  compareNa,
+  type NaBaseline,
+  parseNaBaseline,
+  runnerEnvironment,
+} from "./na_baseline.ts";
 
 function assertEquals(actual: unknown, expected: unknown, what: string) {
   const a = JSON.stringify(actual);
   const e = JSON.stringify(expected);
   if (a !== e) throw new Error(`${what}: got ${a}, want ${e}`);
+}
+
+function assertThrows(fn: () => unknown, what: string) {
+  try {
+    fn();
+  } catch {
+    return;
+  }
+  throw new Error(`${what}: did not throw`);
 }
 
 const baseline: NaBaseline = {
@@ -25,7 +40,7 @@ Deno.test("an expected n/a passes", () => {
   const r = compareNa(baseline, key, ["menus", "window"], [
     { area: "menus", name: "launch: a click on the body fires click" },
     { area: "window", name: "launch: share() shows the OS share sheet" },
-  ]);
+  ], "self-hosted");
   assertEquals(r.unexpected, [], "unexpected");
   assertEquals(r.noLongerNa, [], "noLongerNa");
 });
@@ -35,7 +50,7 @@ Deno.test("a new n/a is unexpected", () => {
     { area: "menus", name: "launch: a click on the body fires click" },
     { area: "menus", name: "launch: a notification shows", reason: "r" },
     { area: "window", name: "launch: share() shows the OS share sheet" },
-  ]);
+  ], "self-hosted");
   assertEquals(
     r.unexpected,
     [{ area: "menus", name: "launch: a notification shows", reason: "r" }],
@@ -46,7 +61,7 @@ Deno.test("a new n/a is unexpected", () => {
 Deno.test("the same name in another area is unexpected", () => {
   const r = compareNa(baseline, key, ["origin"], [
     { area: "origin", name: "launch: share() shows the OS share sheet" },
-  ]);
+  ], "self-hosted");
   assertEquals(r.unexpected.length, 1, "unexpected");
 });
 
@@ -58,12 +73,12 @@ Deno.test("a key the baseline lacks expects no n/a", () => {
   );
   const r = compareNa(baseline, other, ["menus"], [
     { area: "menus", name: "launch: a click on the body fires click" },
-  ]);
+  ], "self-hosted");
   assertEquals(r.unexpected.length, 1, "unexpected");
 });
 
 Deno.test("a check that now runs is reported, only for areas that ran", () => {
-  const r = compareNa(baseline, key, ["menus"], []);
+  const r = compareNa(baseline, key, ["menus"], [], "self-hosted");
   assertEquals(
     r.noLongerNa,
     [{ area: "menus", name: "launch: a click on the body fires click" }],
@@ -71,9 +86,107 @@ Deno.test("a check that now runs is reported, only for areas that ran", () => {
   );
 });
 
+const hosted: NaBaseline = {
+  "x86_64-unknown-linux-gnu/cef/default": {
+    menus: [
+      "launch: a click on the body fires click",
+      { check: "launch: a menu accelerator fires", on: "github-hosted" },
+    ],
+  },
+};
+const plainNa = {
+  area: "menus",
+  name: "launch: a click on the body fires click",
+};
+const hostedNa = { area: "menus", name: "launch: a menu accelerator fires" };
+
+Deno.test("a plain entry is expected on either runner", () => {
+  for (const runner of ["github-hosted", "self-hosted"] as const) {
+    const na = compareNa(hosted, key, ["menus"], [plainNa], runner);
+    assertEquals(na.unexpected, [], `${runner}: unexpected`);
+    const ran = compareNa(hosted, key, ["menus"], [], runner);
+    assertEquals(
+      ran.noLongerNa.filter((c) => c.name === plainNa.name).length,
+      1,
+      `${runner}: noLongerNa`,
+    );
+  }
+});
+
+Deno.test("a hosted-only entry's n/a is expected on github-hosted", () => {
+  const na = [plainNa, hostedNa];
+  const r = compareNa(hosted, key, ["menus"], na, "github-hosted");
+  assertEquals(r.unexpected, [], "unexpected");
+  assertEquals(r.noLongerNa, [], "noLongerNa");
+});
+
+Deno.test("a hosted-only entry's n/a is unexpected on self-hosted", () => {
+  const na = [plainNa, hostedNa];
+  const r = compareNa(hosted, key, ["menus"], na, "self-hosted");
+  assertEquals(r.unexpected, [hostedNa], "unexpected");
+});
+
+Deno.test("a hosted-only entry that runs on self-hosted is no news", () => {
+  const r = compareNa(hosted, key, ["menus"], [plainNa], "self-hosted");
+  assertEquals(r.unexpected, [], "unexpected");
+  assertEquals(r.noLongerNa, [], "noLongerNa");
+});
+
+Deno.test("a hosted-only entry that runs on github-hosted is reported", () => {
+  const r = compareNa(hosted, key, ["menus"], [plainNa], "github-hosted");
+  assertEquals(r.noLongerNa, [hostedNa], "noLongerNa");
+});
+
+Deno.test("RUNNER_ENVIRONMENT: unset is self-hosted, others refused", () => {
+  assertEquals(runnerEnvironment(undefined), "self-hosted", "unset");
+  assertEquals(runnerEnvironment(""), "self-hosted", "empty");
+  assertEquals(runnerEnvironment("github-hosted"), "github-hosted", "hosted");
+  assertEquals(runnerEnvironment("self-hosted"), "self-hosted", "self");
+  assertThrows(() => runnerEnvironment("GitHub-hosted"), "other value");
+});
+
+Deno.test("malformed entries are refused", () => {
+  const k = "x86_64-unknown-linux-gnu/cef/default";
+  const bad: unknown[] = [
+    { check: "c" },
+    { on: "github-hosted" },
+    { check: "c", on: "self-hosted" },
+    { check: "c", on: "github-hosted", why: "x" },
+    { check: 1, on: "github-hosted" },
+    { name: "c", on: "github-hosted" },
+    ["c"],
+    null,
+    3,
+  ];
+  for (const entry of bad) {
+    const text = JSON.stringify({ [k]: { menus: [entry] } });
+    assertThrows(() => parseNaBaseline(text), JSON.stringify(entry));
+  }
+  assertThrows(
+    () => parseNaBaseline(JSON.stringify({ [k]: { menus: "c" } })),
+    "an area that is not a list",
+  );
+  assertThrows(
+    () => parseNaBaseline(JSON.stringify({ [k]: ["c"] })),
+    "a key that is not an object",
+  );
+  assertThrows(
+    () => parseNaBaseline(JSON.stringify({ "$comment": 1 })),
+    "a $comment that is not a string",
+  );
+  const good = {
+    [k]: { menus: ["c", { check: "d", on: "github-hosted" }] },
+  };
+  assertEquals(
+    parseNaBaseline(JSON.stringify(good)),
+    good,
+    "a well-formed baseline",
+  );
+});
+
 Deno.test("the committed expected-na.json is well formed", async () => {
   const file = new URL("../expected-na.json", import.meta.url);
-  const data = JSON.parse(await Deno.readTextFile(file)) as NaBaseline;
+  const data = parseNaBaseline(await Deno.readTextFile(file));
   // The areas run.ts registers (its AREAS map), so a new area is known here
   // the moment it can run, and none drifts out of this list (webview,
   // sidecarint were missing from a copy of it).
@@ -94,11 +207,8 @@ Deno.test("the committed expected-na.json is well formed", async () => {
       throw new Error(`bad key ${k}`);
     }
     if (typeof v !== "object") throw new Error(`${k}: not an object`);
-    for (const [area, names] of Object.entries(v)) {
+    for (const area of Object.keys(v)) {
       if (!areas.has(area)) throw new Error(`${k}: unknown area ${area}`);
-      if (!Array.isArray(names) || names.some((n) => typeof n !== "string")) {
-        throw new Error(`${k}/${area}: not a list of check names`);
-      }
     }
   }
 });
