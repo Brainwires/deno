@@ -94,7 +94,7 @@ PipeWrap.prototype.fchmod = function (mode: number): number {
 
   // The "other" bits are spelled out: Windows has no S_IROTH / S_IWOTH
   // constant, and there the op reads them as "Everyone may read / write the
-  // named pipe" (DENEXT.md item 484).
+  // named pipe" (DENEXT.md item 499).
   let desiredMode = 0;
   if (mode & constants.UV_READABLE) {
     desiredMode |= fs.S_IRUSR | fs.S_IRGRP | fs.S_IROTH | 0o004;

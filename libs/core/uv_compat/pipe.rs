@@ -1280,7 +1280,7 @@ pub unsafe fn uv_pipe_listen(
     // instance `uv_pipe_accept` creates for the next client failed
     // (ERROR_PIPE_BUSY) once four clients were connected, and the server
     // never accepted again (DENEXT.md item 464).
-    // The first instance of this server's pipe (item 484):
+    // The first instance of this server's pipe (item 499):
     // FILE_FLAG_FIRST_PIPE_INSTANCE, so a name some other process already
     // serves fails the listen and this server never becomes one more
     // instance of a pipe it does not own. Every later instance comes from

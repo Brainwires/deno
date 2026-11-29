@@ -3514,7 +3514,7 @@ fn prestart(engine: std::ffi::c_int) -> Result<(), i32> {
 }
 
 /// The host's first call, at the top of its `main`: before it starts its
-/// web engine, a thread, or anything else (DENEXT.md item 489). The kernel
+/// web engine, a thread, or anything else (DENEXT.md item 504). The kernel
 /// sandbox of a packaged app is decided and applied here, in place.
 /// `engine` is the host's own engine (1: the OS web view, 2: CEF, 3: GPUI;
 /// anything else: not said). Returns 1 to go on starting the app, or 0 with
@@ -3774,7 +3774,7 @@ laufey::main!(|| {
     }
   }
 
-  // denext (DENEXT.md item 489): the kernel sandbox. A host that calls the
+  // denext (DENEXT.md item 504): the kernel sandbox. A host that calls the
   // prestart applied it before its engine started; one that doesn't gets
   // it here, where macOS can still confine the process and Linux reports
   // the app headless-only. A refusal (a baked enforce the OS can't hold)
@@ -4274,7 +4274,7 @@ fn run_headless_worker() {
       }
     };
     let dev = dev_switches::init(data.metadata.desktop_dev);
-    // denext (DENEXT.md item 489): a fork of the app is held by the app's
+    // denext (DENEXT.md item 504): a fork of the app is held by the app's
     // kernel sandbox when the app has one (inherited), and confines itself
     // like a compiled program when the app's own process can't be confined
     // (done already when the host called the prestart).

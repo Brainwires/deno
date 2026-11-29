@@ -21444,7 +21444,7 @@ where the changes are discussed.
        declares GPUI's own Linux libraries: Vulkan, xkbcommon, xcb,
        wayland-client, fontconfig and FreeType. These are to be checked against
        the first `laufey_gpui` build.
-     - The kernel sandbox (item 489) knows the engine: `Engine::Gpui`
+     - The kernel sandbox (item 504) knows the engine: `Engine::Gpui`
        (`desktop.backend: "gpui"` when packaged, or the host's
        `laufey_runtime_prestart(3)`; no laufey host passes 3 for anything else).
        It is confined on macOS and Linux (on Linux when the host calls the
@@ -22175,7 +22175,7 @@ where the changes are discussed.
      `DENO_INTERNAL_LIFECYCLE_JAIL` and `DENO_PERMISSION_BROKER_PATH`. The
      kernel sandbox's policy and its `auto` mode are built from them as they are
      from the command line, so they count only as the environment the run was
-     started with had them, like `DENO_KERNEL_SANDBOX` (item 420). Each is
+     started with had them, like `DENO_KERNEL_SANDBOX` (item 422). Each is
      ignored with the existing warning, in `--env-file` and in a watched reload.
      - User-facing note: a certificate named only in an env file
        (`DENO_CERT=ca.pem` in `.env`) is no longer used; set the variable in the
@@ -22475,7 +22475,7 @@ where the changes are discussed.
      `libs/core/uv_compat/{pipe.rs,pipe_security.rs}`,
      `ext/node/ops/pipe_wrap.rs`, `runtime/js/90_deno_ns.js`,
      `cli/tsc/dts/lib.deno.ns.d.ts`). A `node:net` server of this runtime owns
-     its Windows named pipe (item 484: the first instance, a descriptor that
+     its Windows named pipe (item 499: the first instance, a descriptor that
      names the account it runs as), but a client had no way to ask who serves
      the pipe it connected to. `Deno.pipeServerIdentity(socket)` answers for a
      `node:net` socket connected to a named pipe:
@@ -23429,6 +23429,30 @@ where the changes are discussed.
        with Homebrew's llvm-rc for x86_64-pc-windows-msvc (the script has the
        version strings and the icon; the `.res` compiles). Not checked: a full
        cross build and link.
+     - Node tests enabled: none.
+
+578. **`docs(denext)`: code comments name the DENEXT items they mean** (comments
+     only; 43 files across `cli/`, `ext/`, `libs/`, `runtime/`, `tests/`,
+     `tools/`, `.github/` and `Cargo.toml`, plus three cross-references in this
+     file). The item list itself was in order (1-577, no gaps or duplicates),
+     but references written while an item had a placeholder number, or before a
+     train renumbered its items, still named the old number:
+     - `item 901` (a placeholder) is item 473; `item 5NN` (a placeholder) is
+       item 553.
+     - The kernel sandbox preview is item 422, not 420 (420 is the
+       `deno_sandbox` refactor, which item 419's reference keeps).
+     - The kernel sandbox for packaged desktop apps is item 504, not 489; the
+       desktop path tokens in `unix:` grants and the detached sidecars' marker
+       are item 501, not 486; a Windows named-pipe server's pipe is item 499,
+       not 484; ECN / L4S is item 497, not 482 (482 stays where it means the
+       node:fs watch races); the WPT-100 work is items 493 to 496, not 477 to
+       481; V8 15.6.75.63 is item 447, not 444 (444 stays where it means the
+       lint plugins under the kernel sandbox); the targeted `denext tests` run
+       is item 492, not 496.
+     - The jail's seccomp goldens (`jail_os_tests.rs`) cite items 440 and 442
+       (the seccomp and process / file-metadata hardening), not 425 and 427.
+     - Found by matching each `DENEXT.md item N` reference against the item's
+       text; references whose words matched were not all read one by one.
      - Node tests enabled: none.
 
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,

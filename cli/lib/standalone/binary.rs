@@ -191,12 +191,12 @@ pub struct Metadata {
   /// `permissions.kernelSandbox`): the program's kernel-sandbox mode, its
   /// author's choice. The runtime ignores `DENO_KERNEL_SANDBOX` and any flag
   /// for it. `None` (absent, or a binary from a CLI that predates the field)
-  /// is `auto` (DENEXT.md item 420).
+  /// is `auto` (DENEXT.md item 422).
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub kernel_sandbox: Option<crate::kernel_sandbox::KernelSandboxMode>,
   /// `deno compile --kernel-sandbox-exec=strict`: under the baked `enforce`
   /// the whole process tree may execute only the `--allow-run` programs
-  /// (DENEXT.md items 449 and 901).
+  /// (DENEXT.md items 449 and 473).
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub kernel_sandbox_exec_strict: bool,
   /// denext: the web engine `deno desktop` packaged the app for (`--backend`
@@ -205,7 +205,7 @@ pub struct Metadata {
   /// macOS gets headless guarantees only). Desktop builds only; `None` in a
   /// binary from a CLI that predates the field, where the host's own engine
   /// (when it tells the runtime) or the OS web view is assumed (DENEXT.md
-  /// item 489).
+  /// item 504).
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub desktop_engine: Option<crate::kernel_sandbox::Engine>,
 }

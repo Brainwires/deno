@@ -1,6 +1,6 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
-//! denext: the kernel-sandbox policy model (DENEXT.md item 420). Pure data,
+//! denext: the kernel-sandbox policy model (DENEXT.md item 422). Pure data,
 //! no enforcement.
 //!
 //! [`KernelPolicy::compile`] turns a run's [`PermissionsOptions`] plus the

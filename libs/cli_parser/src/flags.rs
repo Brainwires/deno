@@ -1158,7 +1158,7 @@ pub struct PermissionFlags {
   #[serde(default)]
   pub clean_run_env: Option<Vec<String>>,
   /// denext: `--kernel-sandbox=off|warn|auto|enforce|broker`. Not a grant,
-  /// so it is not counted by `has_permission` (DENEXT.md item 420).
+  /// so it is not counted by `has_permission` (DENEXT.md item 422).
   #[serde(default)]
   pub kernel_sandbox: Option<String>,
   /// denext: `--kernel-sandbox-report`: print the kernel sandbox mode and

@@ -3128,7 +3128,7 @@ pub const DESKTOP_JS: &str = r#"
       enumerable: true,
     },
     // Opens an http:, https: or mailto: URL in the user's browser or mail
-    // program (DENEXT.md item 489): true when the system's opener was
+    // program (DENEXT.md item 504): true when the system's opener was
     // started. Needs the run permission for that opener, and works in an
     // app the kernel sandbox holds, where a child process can't open
     // anything outside it.
@@ -5517,7 +5517,7 @@ mod tests {
 
   #[test]
   fn desktop_js_installs_open_external() {
-    // DENEXT.md item 489: Deno.desktop.openExternal(url).
+    // DENEXT.md item 504: Deno.desktop.openExternal(url).
     for needle in [
       "openExternal: {",
       "value: function openExternal(url) {",

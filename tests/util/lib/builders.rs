@@ -1095,7 +1095,7 @@ impl TestCommandBuilder {
         nodejs_org_mirror_unset_url(),
       );
     }
-    // denext (DENEXT.md item 5NN): the kernel sandbox's harness switches
+    // denext (DENEXT.md item 553): the kernel sandbox's harness switches
     // (DENO_INTERNAL_KERNEL_SANDBOX_FORCE / _STAGE, which a test or a bed
     // sets) take effect only with the harness's marker file: every command
     // a suite starts names this process's, and what that command starts
@@ -1588,7 +1588,7 @@ const KERNEL_SANDBOX_HARNESS_ENV_VAR: &str =
   "DENO_INTERNAL_KERNEL_SANDBOX_HARNESS";
 
 /// This test process's marker file for the kernel sandbox's harness
-/// switches (DENEXT.md item 5NN), made on first use in the temp folder:
+/// switches (DENEXT.md item 553), made on first use in the temp folder:
 /// `deno-kernel-sandbox-harness-<pid>-<nanoseconds>`, removed by no one but
 /// a later test process (markers older than a day are swept here). `None`:
 /// the temp folder can't be written (the switches then do nothing, and the

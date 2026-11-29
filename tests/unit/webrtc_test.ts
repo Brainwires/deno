@@ -2408,7 +2408,7 @@ Deno.test("webrtcLaterTransceiverWorksAfterEarlierRemoved", async () => {
   b.close();
 });
 
-// ECN / L4S (DENEXT.md item 482): the offer carries RFC 8888 feedback (`ack
+// ECN / L4S (DENEXT.md item 497): the offer carries RFC 8888 feedback (`ack
 // ccfb`, for every format at once: `a=rtcp-fb:* ack ccfb`, RFC 8888 section
 // 6) and, where the platform reads and writes per-datagram ECN codepoints
 // on UDP (Linux, Android, macOS, FreeBSD, Windows), video negotiated with it

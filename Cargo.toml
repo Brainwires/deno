@@ -317,7 +317,7 @@ prost-build = "0.14"
 qbsdiff = "1.4"
 quick-junit = "0.3.5"
 quinn = { version = "0.11.8", default-features = false }
-# Per-datagram ECN on ext/webrtc's UDP sockets (DENEXT.md item 482); already
+# Per-datagram ECN on ext/webrtc's UDP sockets (DENEXT.md item 497); already
 # in the tree as quinn's socket layer.
 quinn-udp = { version = "0.5.16", default-features = false }
 rand = "=0.8.6"
@@ -339,7 +339,7 @@ rstest = "0"
 # release. It carries everything ext/webrtc was built against on that line:
 # ICE-TCP in both roles, per-address mDNS names, PLI/FIR delivery, the data
 # channel and JSEP work (DENEXT.md items 452, 460), the WPT-100 conformance
-# work (items 477 to 481), ECN / L4S (item 482), RFC 8838 section 11 (a
+# work (items 493 to 496), ECN / L4S (item 497), RFC 8838 section 11 (a
 # signalled candidate replaces the peer-reflexive one a check taught the
 # agent first), and, new in 0.2, a check list that waits at end-of-candidates
 # while a remote active TCP candidate can still dial our passive one (item
@@ -758,7 +758,7 @@ opt-level = 3
 # DENEXT.md). Drop this once tokio-postgres exposes the stream's columns.
 #
 # v8 156.0.0+denext.6: Brainwires/rusty_v8, V8 15.6.75.63 on Chrome Extended
-# Stable 156's branch (DENEXT.md items 218, 235, 332, 444). The rev is a commit of that
+# Stable 156's branch (DENEXT.md items 218, 235, 332, 447). The rev is a commit of that
 # repository's `crate` branch, which holds only the `cargo package` output, so
 # Cargo never clones the V8 submodules. Its build script takes the prebuilt
 # library and binding from RUSTY_V8_ARCHIVE / RUSTY_V8_SRC_BINDING_PATH, which

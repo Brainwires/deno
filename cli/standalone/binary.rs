@@ -1236,7 +1236,7 @@ impl<'a> DenoCompileBinaryWriter<'a> {
         .flags()
         .permissions
         .kernel_sandbox_exec_strict,
-      // denext (DENEXT.md item 489): the engine the app is packaged for
+      // denext (DENEXT.md item 504): the engine the app is packaged for
       desktop_engine: self.is_desktop.then(|| {
         deno_lib::kernel_sandbox::Engine::from_backend(
           self.cli_options.flags().internal.desktop_backend.as_deref(),

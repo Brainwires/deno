@@ -73,7 +73,7 @@
 # Linux-only run never vouches for a release, and refuses a commit that has
 # any failed run at all.
 #
-# Targeted runs (DENEXT.md item 496): a dispatch with `only` runs ONLY the
+# Targeted runs (DENEXT.md item 492): a dispatch with `only` runs ONLY the
 # selected tests, filtered, on the legs `os` names (each leg's debug build,
 # then one job per selected test item and one `test libs` job for the lib
 # items), and skips every other job: lint, cargo audit, the other suites and
@@ -90,7 +90,7 @@
 # windows-arm. tools/denext/targeted_test.ts pushes a throwaway pretest/*
 # branch at a commit and dispatches it, so the candidate's own run list stays
 # the release's. With `only` empty every job condition below reduces to its
-# form before item 496: a push or a full / OS-picked dispatch runs exactly as
+# form before item 492: a push or a full / OS-picked dispatch runs exactly as
 # it did.
 #
 # The test harness asks Deno's "hashy" service whether a test input hash

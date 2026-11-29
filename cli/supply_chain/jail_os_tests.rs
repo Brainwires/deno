@@ -17,14 +17,14 @@
 //! profiles are unchanged.
 //!
 //! All three seccomp goldens were regenerated on the denext.25 train for
-//! DENEXT.md item 425: after the existing rules, one rule keeps netlink
+//! DENEXT.md item 440: after the existing rules, one rule keeps netlink
 //! sockets to `NETLINK_ROUTE`, one refuses datagram socket pairs, and `Deny`
 //! rules refuse `ptrace`, `process_vm_readv`, `process_vm_writev` and
 //! `pidfd_getfd`. They come from a model of the assembler that reproduces the
 //! previous goldens for both architectures byte for byte. The Seatbelt
 //! profiles are unchanged.
 //!
-//! And again for DENEXT.md item 427: two `DenyArgIn` rules after those,
+//! And again for DENEXT.md item 442: two `DenyArgIn` rules after those,
 //! `fcntl` `F_SETOWN` / `F_SETOWN_EX` and the `ioctl`s `FIOSETOWN`,
 //! `SIOCSPGRP`, `FS_IOC_SETFLAGS`, `FS_IOC32_SETFLAGS`, `FS_IOC_FSSETXATTR`
 //! (from the same model). The rules for kernels before Landlock ABI 3 are
