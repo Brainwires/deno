@@ -27,7 +27,9 @@ use crate::util::progress_bar::ProgressBarStyle;
 
 /// Version of the `laufey` capi crate pinned in the workspace Cargo.lock.
 /// Populated by `cli/build.rs` and used to resolve matching prebuilt backend
-/// binaries from `github.com/littledivy/laufey/releases/tag/v{LAUFEY_VERSION}`.
+/// binaries from `github.com/Brainwires/laufey/releases/tag/v{LAUFEY_VERSION}`
+/// (the fork's laufey: `cli/build.rs` requires the pinned rev to be that
+/// release's tag commit).
 const LAUFEY_VERSION: &str = env!("LAUFEY_VERSION");
 
 /// Rustc target triple the deno binary was built for. Used as the default
@@ -2515,22 +2517,29 @@ impl LaufeyBackendResolver {
   }
 }
 
-/// This build's desktop runtime is the Brainwires fork's: it speaks a newer
-/// laufey C ABI than the laufey `v{LAUFEY_VERSION}` release hosts, and
-/// laufey's `init_api` refuses any version mismatch, so an app packaged with
-/// the downloaded hosts only failed at launch. The fork's hosts ship in its
-/// runtime archives (the `laufey/` directory), which `LAUFEY_DEV_DIR` points
-/// at; without it the CLI refuses up front instead of downloading.
+/// This build's desktop runtime is the Brainwires fork's, and its hosts are the
+/// ones its runtime archive ships (the `laufey/` directory, which
+/// `LAUFEY_DEV_DIR` points at): built by the runtime workflow from the same
+/// laufey commit as the linked crate, plus what the archive adds on Linux (the
+/// Hunspell spellcheck dictionaries, fetch_dictionaries.py). Since the pin is a
+/// Brainwires/laufey release tag commit, the `v{LAUFEY_VERSION}` release hosts
+/// speak the same C ABI (laufey's `init_api` refuses any mismatch), and
+/// `cli/laufey_sums.lock` pins that release's digests, but they are a separate
+/// build without the dictionaries, and not every backend the runtime
+/// ships (`gpui`) has a release archive. So the CLI still refuses up front
+/// instead of downloading; flip this once the runtime archives' hosts are the
+/// release's own archives.
 const RELEASED_LAUFEY_INCOMPATIBLE: bool = true;
 
 fn released_laufey_refusal(backend: &str, target: &str) -> AnyError {
   deno_core::anyhow::anyhow!(
-    "this Deno build's desktop runtime needs the laufey hosts built with it, \
-     not the laufey v{LAUFEY_VERSION} release (its C ABI is older, and the \
-     app would fail at launch). Set {LAUFEY_DEV_DIR_ENV} to the `laufey` \
+    "this Deno build's desktop runtime needs the laufey hosts its runtime \
+     archive ships, not a download of the laufey v{LAUFEY_VERSION} release \
+     (a separate build without the runtime's Linux spellcheck dictionaries). \
+     Set {LAUFEY_DEV_DIR_ENV} to the `laufey` \
      directory of the matching denext desktop runtime archive \
      (https://github.com/Brainwires/deno/releases) or of a Brainwires/laufey \
-     `development-denext` build to package the '{backend}' backend for \
+     build of the pinned commit to package the '{backend}' backend for \
      '{target}'"
   )
 }
@@ -2554,7 +2563,7 @@ fn laufey_archive_name(backend: &str, target: &str) -> String {
 
 fn laufey_release_url(file: &str) -> String {
   format!(
-    "https://github.com/littledivy/laufey/releases/download/v{LAUFEY_VERSION}/{file}"
+    "https://github.com/Brainwires/laufey/releases/download/v{LAUFEY_VERSION}/{file}"
   )
 }
 
@@ -8358,8 +8367,8 @@ mod tests {
 
   #[test]
   fn released_laufey_hosts_are_refused_with_the_way_out() {
-    // The fork's runtime can't run on the laufey release hosts: the refusal
-    // names the way out.
+    // The fork's runtime takes the hosts its runtime archive ships, not a
+    // laufey release download: the refusal names the way out.
     let msg =
       released_laufey_refusal("cef", "x86_64-pc-windows-msvc").to_string();
     assert!(msg.contains(LAUFEY_DEV_DIR_ENV), "{msg}");
@@ -8372,7 +8381,7 @@ mod tests {
     let url = laufey_release_url("laufey-cef-aarch64-apple-darwin.tar.gz");
     assert!(
       url.starts_with(
-        "https://github.com/littledivy/laufey/releases/download/v"
+        "https://github.com/Brainwires/laufey/releases/download/v"
       )
     );
     assert!(url.ends_with("/laufey-cef-aarch64-apple-darwin.tar.gz"));

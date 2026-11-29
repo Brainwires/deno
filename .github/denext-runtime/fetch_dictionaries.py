@@ -12,13 +12,14 @@ OS spellchecker and get none.
 
 The files are Chromium's prebuilt `.bdic` files from
 chromium/deps/hunspell_dictionaries at the commit the CEF's Chromium pins in
-its DEPS (CEF 156.0.31 = Chromium 156.0.8078.100, the same commit as
-156.0.8078.80, .88 and .96, whose en-* dictionaries are -10-2; Chromium 149
-and 150 pinned cccf64a8 with -10-1), so each name carries the version that
-Chromium asks for (`spellcheck_common.cc`, `GetVersionedFileName`). Each is
-pinned by SHA-256 here; a download that does not match fails. The license
-README of each dictionary and the repository's LICENSE go into the archive's
-licenses/.
+its DEPS (CEF 158.0.6 = Chromium 158.0.8127.89: en-* stay -10-2, de-DE,
+fr-FR and pt-BR move to -3-1, and the German license README is now
+README_de_DE_neu.txt; Chromium 156 pinned cee14e31 with de/fr/pt at -3-0, and
+Chromium 149 and 150 cccf64a8 with en-* at -10-1), so each name carries the
+version that Chromium asks for (`spellcheck_common.cc`,
+`GetVersionedFileName`). Each is pinned by SHA-256 here; a download that does
+not match fails. The license README of each dictionary and the repository's
+LICENSE go into the archive's licenses/.
 
 Usage:
   fetch_dictionaries.py <dictionaries dir> <licenses dir>   fetch + verify
@@ -33,18 +34,17 @@ import time
 import urllib.request
 
 REPO = "https://chromium.googlesource.com/chromium/deps/hunspell_dictionaries"
-# src/third_party/hunspell_dictionaries in Chromium 156.0.8078.100's DEPS (and
-# .80's, .88's and .96's).
-COMMIT = "cee14e319bb7603a1157bb4d1e216be64ee82b77"
+# src/third_party/hunspell_dictionaries in Chromium 158.0.8127.89's DEPS.
+COMMIT = "eb106bd524eea61487644fffeec0d229fa41791a"
 
 # The common languages: file -> SHA-256.
 DICTIONARIES = {
     "en-US-10-2.bdic": "b0d80e6b6c5491879365e176ecbd98074602a663429bcfcfb0a5a8375c051f13",
     "en-GB-10-2.bdic": "e014c23d2215f093205343b9b8805e17c8d8e115d314d93fd5ba51eadf05cff2",
-    "de-DE-3-0.bdic": "076a470700dbd0aa62bb8b3d24c34e1340bdfe83cbbcfc035ce972f23c140400",
-    "fr-FR-3-0.bdic": "6cffc13b549c33d44180a3a7b13943fe0eadfbe80bcdbccc76f67c55c2012968",
+    "de-DE-3-1.bdic": "b9ef682c934e9ce0d4d476115e3ccd2bf17fbc5bb90572c9ebd6c933bf417b25",
+    "fr-FR-3-1.bdic": "e15e6df43e73e707048f08bcc5774bb455167c021b104bb39d5ea1e12f349e06",
     "es-ES-3-0.bdic": "e6334dcf080aaeca679db70565762a2c296ff5780c1af263530ac7345736bfa9",
-    "pt-BR-3-0.bdic": "6b2850f5a54994a5204a9a88d4b586e9d4e028a0360b67352b04cffdb2a3e0ea",
+    "pt-BR-3-1.bdic": "9e3583738f33cc8cb2cbdf8ce95132fe0caf7f26872317a867f2ebf14ea1b3b3",
     "it-IT-3-0.bdic": "8b83a0d4bba4cfcd4a4e7ee89b703014a00a5c08e721e568a5c552a732827fff",
 }
 
@@ -53,7 +53,7 @@ LICENSES = {
     "LICENSE": "d63c6240d6f6330a025aade63d317d7ff04f95fc3325fe6aea3848ca452f64ea",
     "README_en_US.txt": "168b4c01cb841f766a72f310b065c04d09cff46376c37a81d799593ce751c371",
     "README_en_GB.txt": "0bcf1616b29dee3fbcbef1428b0c3d4d77f6a36cc88b9e130ee65e5382899029",
-    "README_de_DE.txt": "b45a23299baa504f16579dd701b5b5e9437d747261436a0f23259e1d114e5d0f",
+    "README_de_DE_neu.txt": "9ef26e87938c4432ba4854663ba0196124880447a007c87d126fae87fdcade8c",
     "README_fr_FR.txt": "c22ed899c73989a145655cf7401422a5a682e88da0574e4a8e8c9c1b274b9b60",
     "README_es_ES.txt": "fd1c372edc60847a4c60b5a368864e760e39117adb0a5a80a4bf96a128620f2a",
     "README_pt_BR.txt": "36383a89f3f98b5d7b2b7a7620d46ed5867dafb5b1bb2c1c11a15eddb29fdb6a",

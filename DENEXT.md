@@ -23534,6 +23534,59 @@ one a file should carry; that is the rule above.
        first line), run by `denext_tests.yml`'s release tooling step.
      - Node tests enabled: none.
 
+581. **laufey v0.9.1 (CEF 158.0.6 / Chromium 158) and a live
+     `cli/laufey_sums.lock`** (`ab06b219..f34870c4`; laufey API 60; runtime
+     3.0.0-denext.34; `cli/rt_desktop/Cargo.toml`, `Cargo.lock`,
+     `.github/workflows/denext_runtime.yml`,
+     `.github/denext-runtime/fetch_dictionaries.py`, `cli/build.rs`,
+     `cli/tools/desktop.rs`, `cli/laufey_sums.lock`,
+     `tools/denext/update_laufey_sums.ts`, `tools/README.md`). The laufey pin
+     moves to the Brainwires/laufey v0.9.1 tag's commit (crate 0.9.1), and
+     `LAUFEY_SHA` with it, so the runtime archives' hosts are built from the
+     same commit (the laufey job checks out `LAUFEY_SHA`; the tag gate requires
+     it to equal the crate's `rev`).
+     - laufey `ab06b219..f34870c4` (`development-denext`, tag v0.9.1): CEF
+       158.0.6+g23f1736 (Chromium 158.0.8127.89, CEF branch 8127, API 15800,
+       additive for the host; CEF published no 157), the staleness waiver
+       dropped (Chrome stable is 159); CEF 158's `AperitifHelpers` default
+       re-added to the host's own disabled features, since a deep-link launch
+       strips `--disable-features` and Chromium 158 turns the feature on, which
+       would launch Aperitif helpers a CEF bundle doesn't have on macOS;
+       `KeychainKeyProviderUserDataDirProtection` disabled, since under Chromium
+       158 a non-default user data directory (every laufey profile) seals
+       cookies with a `v11` key and no longer opens `v10` ones, which lost a
+       Chromium 156 profile's cookies and stopped the app keychain migration (it
+       re-keys only `v10`); url 2.5.9 (RUSTSEC-2026-0592). The C API
+       (`LAUFEY_API_VERSION` 60) is unchanged.
+     - Linux spellcheck: `fetch_dictionaries.py` takes Chromium 158's
+       `hunspell_dictionaries` commit (`eb106bd5`): `de-DE`, `fr-FR` and `pt-BR`
+       are `-3-1` (`spellcheck_common.cc`), English stays `-10-2`, `es-ES` and
+       `it-IT` `-3-0`; the German license README is `README_de_DE_neu.txt`. Each
+       new file was downloaded and hashed.
+     - `cli/laufey_sums.lock` described upstream laufey v0.7.0, older than the C
+       API the runtime links. The build skipped the lock check for any git pin,
+       so it passed with crate 0.9.0. Now the lock pins the Brainwires/ laufey
+       release the crate comes from, with `# version:` and a new `# commit:`
+       directive (the tag's commit); `cli/build.rs` reads a Brainwires/laufey
+       git pin's version and `rev` and fails the build unless the lock's version
+       equals the crate's and its commit the `rev`, so a stale lock, or a `rev`
+       between releases, is a compile error again.
+       `tools/denext/update_laufey_sums.ts <tag>` writes it from the release's
+       `SHA256SUMS`, downloading and hashing every archive itself (`--check`
+       verifies the committed lock). The download URL is
+       `github.com/Brainwires/laufey/releases/download/v<version>/`.
+     - `RELEASED_LAUFEY_INCOMPATIBLE` stays `true`: the release hosts now speak
+       the runtime's C ABI, but they are a separate build without the Linux
+       spellcheck dictionaries the runtime archive adds, and the `gpui` backend
+       has no release archive, so `deno desktop` still takes the hosts from the
+       runtime archive (`LAUFEY_DEV_DIR`) and refuses a download.
+     - User-facing note: the CEF backend embeds Chromium 158.0.8127.89; cookies
+       and other profile data written by a Chromium 156 build keep opening.
+     - Tests: laufey's CI on the commit and its tag (storage-e2e and
+       native-e2e-keychain cover the cookie key); the desktop window and runtime
+       workflows on the new pin.
+     - Node tests enabled: none; no Node API changes.
+
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
 118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,
@@ -23545,8 +23598,8 @@ The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 390, 392, 393, 394, 397, 398, 401, 403, 404, 407, 408, 409, 410, 411, 412, 415,
 416, 418, 422, 426, 429, 430, 431, 432, 433-436, 438, 439, 441, 446, 447, 448,
 449, 450, 452, 455, 457, 460-468, 470, 472-486, 488-491, 493, 494, 499, 501-504,
-506-510, 511, 512, 513, 515, 517, 518-538, 554-556, 560, 561, 563-573, 579 and
-the runtime parts of 540-551) are what the prebuilt `libdenort` carries. The
+506-510, 511, 512, 513, 515, 517, 518-538, 554-556, 560, 561, 563-573, 579, 582
+and the runtime parts of 540-551) are what the prebuilt `libdenort` carries. The
 CLI-side parts (for example writing `LAUFEY_CUSTOM_SCHEMES` / `LAUFEY_APP_ID`
 into a packaged app's launchers) are in the branch too, but a stock CLI does not
 run them; denext's own launcher provides that environment.
@@ -23599,10 +23652,12 @@ item 368; and, for runtime 3.0.0-denext.25, laufey v0.8.1, item 445; and, for
 runtime 3.0.0-denext.26, laufey v0.8.2, item 453; and, for runtime
 3.0.0-denext.28, API 59, web view downloads and permission requests the app
 decides and menu read-back, item 461, and API 60, the window order and the
-pointer, item 463, released as laufey v0.9.0 with CEF 156.0.31, item 475), at
-the commit pinned by `LAUFEY_SHA` in the workflow (or the `laufey_ref` input).
-The same commit is the `laufey` git dependency of `cli/rt_desktop/Cargo.toml`
-(crate 0.9.0, API 60, CEF 156.0.31).
+pointer, item 463, released as laufey v0.9.0 with CEF 156.0.31, item 475; and,
+for runtime 3.0.0-denext.34, laufey v0.9.1 with CEF 158.0.6, item 582), at the
+commit pinned by `LAUFEY_SHA` in the workflow (or the `laufey_ref` input). The
+same commit is the `laufey` git dependency of `cli/rt_desktop/Cargo.toml` (crate
+0.9.1, API 60, CEF 158.0.6), a release tag's commit (`cli/laufey_sums.lock`,
+item 582).
 
 laufey's `init_api` rejects any C ABI version mismatch between the runtime and
 the host, so the `laufey` crate libdenort links and the hosts are built from the

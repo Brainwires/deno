@@ -267,14 +267,18 @@ fn compress_sources(out_dir: &Path) {
 
 /// Read the pinned `laufey` capi crate version from the workspace Cargo.lock and
 /// expose it as the `LAUFEY_VERSION` rustc env var. Desktop backend downloads are
-/// resolved against `github.com/littledivy/laufey/releases/tag/v{LAUFEY_VERSION}`, so
-/// tying this to Cargo.lock keeps a single source of truth.
+/// resolved against `github.com/Brainwires/laufey/releases/tag/v{LAUFEY_VERSION}`,
+/// so tying this to Cargo.lock keeps a single source of truth.
 ///
 /// Also asserts that `cli/laufey_sums.lock` (the trust anchor for those downloads)
 /// pins the same version, failing the build if someone bumps the crate without
-/// refreshing the digests. This is a pure consistency check between two
-/// checked-in files, so it runs here rather than at runtime — a stale lock file
-/// becomes a compile error instead of a first-launch failure.
+/// refreshing the digests. For a Brainwires/laufey git pin it also asserts that
+/// the pinned rev is the commit the lock's `# commit:` directive records for the
+/// `v{version}` tag (written by `tools/denext/update_laufey_sums.ts`), so the
+/// crate is a release's and the digests are that release's. This is a pure
+/// consistency check between checked-in files, so it runs here rather than at
+/// runtime — a stale lock file becomes a compile error instead of a
+/// first-launch failure.
 fn emit_laufey_version() {
   let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
   let workspace_lock = Path::new(&manifest_dir).join("../Cargo.lock");
@@ -290,9 +294,12 @@ fn emit_laufey_version() {
   // `deno` crate's own resolved lockfile. Fall back to the `# version:`
   // directive committed in `cli/laufey_sums.lock`, which is always bundled into
   // the published tarball.
-  if let Some(version) = laufey_version_from_lock(&workspace_lock) {
-    println!("cargo:rustc-env=LAUFEY_VERSION={version}");
-    check_laufey_pinned_sums_version(&manifest_dir, &version);
+  if let Some(pin) = laufey_version_from_lock(&workspace_lock) {
+    println!("cargo:rustc-env=LAUFEY_VERSION={}", pin.version);
+    check_laufey_pinned_sums_version(&manifest_dir, &pin.version);
+    if let Some(rev) = &pin.brainwires_rev {
+      check_laufey_pinned_sums_commit(&manifest_dir, &pin.version, rev);
+    }
     return;
   }
 
@@ -301,46 +308,75 @@ fn emit_laufey_version() {
   }
 }
 
-/// Parse the pinned `laufey` crate version out of a Cargo.lock file. Returns
-/// `None` when the file is missing, has no `laufey` package entry, or pins
-/// `laufey` from git rather than a crates.io release: then the crate version
-/// names no laufey release, so the release `cli/laufey_sums.lock` pins (and
-/// `deno desktop` would download) is that file's own `# version:`. (The denext
-/// fork links a Brainwires/laufey revision whose crate version is ahead of
-/// every release.)
-fn laufey_version_from_lock(lock_path: &Path) -> Option<String> {
+/// Where the fork takes the `laufey` crate from: a commit of this repository.
+const LAUFEY_BRAINWIRES_GIT: &str =
+  "source = \"git+https://github.com/Brainwires/laufey?rev=";
+
+/// The `laufey` pin in the workspace Cargo.lock.
+struct LaufeyLockPin {
+  /// The crate version (`0.9.1`), which names the laufey release.
+  version: String,
+  /// The full commit, when the crate comes from Brainwires/laufey by `rev`.
+  brainwires_rev: Option<String>,
+}
+
+/// Parse the pinned `laufey` crate out of a Cargo.lock file. Returns `None`
+/// when the file is missing, has no `laufey` package entry, or pins `laufey`
+/// from a git source other than a Brainwires/laufey `rev` (then the crate
+/// version names no release, and `cli/laufey_sums.lock`'s own `# version:`
+/// stands). A Brainwires/laufey pin carries its rev, which
+/// `check_laufey_pinned_sums_commit` requires to be the `v{version}` tag's
+/// commit.
+fn laufey_version_from_lock(lock_path: &Path) -> Option<LaufeyLockPin> {
   let lock = std::fs::read_to_string(lock_path).ok()?;
 
   let mut in_laufey = false;
   let mut version = None;
+  let mut brainwires_rev = None;
   for line in lock.lines() {
     if line == "name = \"laufey\"" {
       in_laufey = true;
       continue;
     }
-    if in_laufey {
-      if let Some(rest) = line.strip_prefix("version = \"")
-        && let Some(v) = rest.strip_suffix('"')
-      {
-        version = Some(v.to_string());
+    if !in_laufey {
+      continue;
+    }
+    if let Some(rest) = line.strip_prefix("version = \"")
+      && let Some(v) = rest.strip_suffix('"')
+    {
+      version = Some(v.to_string());
+    } else if let Some(rest) = line.strip_prefix(LAUFEY_BRAINWIRES_GIT) {
+      // `<rev>#<resolved commit>"`: both the same full commit for a rev pin.
+      let (rev, resolved) = rest.strip_suffix('"')?.split_once('#')?;
+      let full = |s: &str| {
+        s.len() == 40
+          && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+      };
+      if !full(rev) || rev != resolved {
+        panic!(
+          "Cargo.lock pins laufey from Brainwires/laufey at '{rev}' \
+           (resolved '{resolved}'): pin the full commit of a laufey release tag \
+           with `rev = \"<40-hex sha>\"` in cli/rt_desktop/Cargo.toml"
+        );
       }
-      if line.starts_with("source = \"git+") {
-        return None;
-      }
-      if line.starts_with("dependencies = [") || line.starts_with("[[package]]")
-      {
-        return version;
-      }
+      brainwires_rev = Some(rev.to_string());
+    } else if line.starts_with("source = \"git+") {
+      return None;
+    } else if line.starts_with("dependencies = [")
+      || line.starts_with("[[package]]")
+      || line.is_empty()
+    {
+      break;
     }
   }
-  version
+  Some(LaufeyLockPin {
+    version: version?,
+    brainwires_rev,
+  })
 }
 
-/// Read the `# version: vX.Y.Z` directive from `cli/laufey_sums.lock`. This file
-/// is committed and bundled into the published crate, so it is the version
-/// source of truth during the `cargo publish` verification build where no
-/// Cargo.lock pins `laufey`.
-fn laufey_version_from_sums(manifest_dir: &str) -> Option<String> {
+/// Read a `# <key>: <value>` directive from `cli/laufey_sums.lock`.
+fn laufey_sums_directive(manifest_dir: &str, key: &str) -> Option<String> {
   let sums_path = Path::new(manifest_dir).join("laufey_sums.lock");
   println!("cargo:rerun-if-changed={}", sums_path.display());
 
@@ -349,15 +385,59 @@ fn laufey_version_from_sums(manifest_dir: &str) -> Option<String> {
     let Some(rest) = line.trim_start().strip_prefix('#') else {
       continue;
     };
-    let Some(version) = rest.trim().strip_prefix("version:") else {
+    let Some(value) = rest.trim().strip_prefix(key) else {
       continue;
     };
-    let pinned = version.trim().trim_start_matches('v');
-    if !pinned.is_empty() {
-      return Some(pinned.to_string());
+    let Some(value) = value.strip_prefix(':') else {
+      continue;
+    };
+    let value = value.trim();
+    if !value.is_empty() {
+      return Some(value.to_string());
     }
   }
   None
+}
+
+/// Confirm `cli/laufey_sums.lock` was generated for the Brainwires/laufey commit
+/// the build links: its `# commit:` directive (the `v{laufey_version}` tag's
+/// commit, resolved and recorded by `tools/denext/update_laufey_sums.ts`) must
+/// equal Cargo.lock's rev. A rev between releases, or a lock regenerated for
+/// another tag, is a compile error.
+fn check_laufey_pinned_sums_commit(
+  manifest_dir: &str,
+  laufey_version: &str,
+  rev: &str,
+) {
+  let regenerate = format!(
+    "pin cli/rt_desktop/Cargo.toml's laufey rev to the Brainwires/laufey \
+     v{laufey_version} tag's commit and regenerate the lock: `deno run -A \
+     tools/denext/update_laufey_sums.ts v{laufey_version}`"
+  );
+  let Some(commit) = laufey_sums_directive(manifest_dir, "commit") else {
+    panic!(
+      "cli/laufey_sums.lock records no `# commit:` for laufey \
+       v{laufey_version}, but Cargo.lock pins Brainwires/laufey at {rev}: \
+       {regenerate}"
+    );
+  };
+  if commit != rev {
+    panic!(
+      "cli/laufey_sums.lock is for Brainwires/laufey v{laufey_version} at \
+       {commit}, but Cargo.lock pins laufey at {rev} (not that release's tag \
+       commit): {regenerate}"
+    );
+  }
+}
+
+/// Read the `# version: vX.Y.Z` directive from `cli/laufey_sums.lock`. This file
+/// is committed and bundled into the published crate, so it is the version
+/// source of truth during the `cargo publish` verification build where no
+/// Cargo.lock pins `laufey`.
+fn laufey_version_from_sums(manifest_dir: &str) -> Option<String> {
+  let version = laufey_sums_directive(manifest_dir, "version")?;
+  let pinned = version.trim_start_matches('v');
+  (!pinned.is_empty()).then(|| pinned.to_string())
 }
 
 /// Confirm `cli/laufey_sums.lock` targets `laufey_version`. The lock file carries a
@@ -373,7 +453,8 @@ fn check_laufey_pinned_sums_version(manifest_dir: &str, laufey_version: &str) {
   if pinned != laufey_version {
     panic!(
       "cli/laufey_sums.lock pins Laufey v{pinned} but this build expects \
-       v{laufey_version} — refresh the lock file from the upstream SHA256SUMS"
+       v{laufey_version} — regenerate it from that release's SHA256SUMS: \
+       `deno run -A tools/denext/update_laufey_sums.ts v{laufey_version}`"
     );
   }
 }
