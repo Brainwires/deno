@@ -23534,6 +23534,66 @@ one a file should carry; that is the rule above.
        first line), run by `denext_tests.yml`'s release tooling step.
      - Node tests enabled: none.
 
+581. **`refactor(ext/webrtc)`: the WebRTC engine host is the `rtci-host` crate,
+     and `ext/webrtc` its front end A** (runtime; `ext/webrtc/lib.rs`,
+     `gate.rs`, `io.rs`, `tests.rs`, `Cargo.toml`, `README.md`,
+     `00_frontend.js`, `01_webrtc.js`, `06_identity.js`, the root `Cargo.toml`,
+     `tests/unit/webrtc_test.ts`). Step F1 of the two-front-end WebRTC plan.
+     - Moved to `rtci-host` (crates.io, from Brainwires/rtci-host; a workspace
+       dependency next to `rtci`, `rtci-host = "0.1"`): the peer connection
+       driver (`peer.rs`), the media layer (`media.rs`, `media_sink.rs`,
+       `encoded_frames.rs`, `header_extensions.rs`), `ice_transport.rs`,
+       `net.rs`, `ecn.rs`, the fake capture devices and their samples, and the
+       engine's tests, with the argument types, the certificate helpers and the
+       engine log level. The crate has no deno_core, permissions, net or V8
+       dependency; `rtci-ffi`, a dynamic library over it, is front end B for
+       runtimes that load WebRTC through FFI.
+     - Stays here: the ops (same names), their resources, the per-isolate
+       certificate store, the lazy interface objects, the TLS configuration for
+       `turns:` servers, and the error classes: `rtci_host::ErrorKind` maps to
+       the same `WebRtcError` classes as before (a refused address is
+       `NotCapable`; an internal failure, which no op hit before, is a plain
+       `Error`). `gate.rs`'s `PermissionsGate` is the old `PermissionsGuard` as
+       `rtci-host`'s `NetGate`: the same `check_net_connect` (+ the
+       resolved-address deny check), `check_net_listen` and
+       `check_sys("networkInterfaces")` calls with the same messages, always
+       answered synchronously (prompting on the isolate's thread, with the ops'
+       stack traces as before). The constructor and `setConfiguration` still
+       check each ICE server's host themselves, so a refusal stays the
+       `PermissionCheckError`. `io.rs`'s `RoutedNetIo` is the socket factory
+       (`NetIo`): the kernel sandbox broker's UDP sockets, mDNS socket, TCP
+       listeners and connections and name resolution (`deno_net_route`,
+       `deno_net::resolve_addr`), else the plain sockets, as the engine did
+       inline. `deno_webrtc` re-exports the engine log level functions the CLI's
+       logger uses.
+     - Two-phase operations: `op_webrtc_pc_set_remote_description` and
+       `op_webrtc_pc_add_ice_candidate` return an operation id (an argument
+       error still throws), and the outcome is the connection's
+       `{type: "opdone", op, error?}` event. `01_webrtc.js` runs the rest of
+       `setRemoteDescription()` / `addIceCandidate()` when the event pump
+       reaches the `opdone` (ahead of the batch's other events, which is where
+       it ran when the op finished synchronously), and rejects with the class
+       the error kind maps to (a refused candidate: `Deno.errors.NotCapable`).
+       Operations settle in order; while one waits, the connection's event
+       promise keeps the process alive; `close()` lets the waiting ones go
+       (InvalidStateError, which the closed operations chain drops). This front
+       end's gate answers at once, so the `opdone` is queued before the op
+       returns. A transport may instead return a Promise of the outcome (front
+       end B's shim does). `06_identity.js` queues the a=identity validation
+       once the description is applied, not when the call starts. `env.core`
+       gains `NotCapable`.
+     - `Deno.webrtc.createNetwork()` stays synchronous over the built-in op
+       (`Network::new`, which asks the gate synchronously); when a transport's
+       `network_create` returns a Promise (an asynchronous gate), it returns a
+       Promise of the network.
+     - Tests: `ext/webrtc` (`cargo test -p deno_webrtc`): the gate's checks
+       (allow lists, the split net flags, deny lists, ICE server names, the
+       interfaces), the error classes, a network bound through the gate and
+       `RoutedNetIo`, and a refused remote candidate as a NotCapable `opdone` in
+       order; `webrtcRefusedCandidateOpdoneInOrder` in
+       `tests/unit/webrtc_test.ts`. The engine's tests run in `rtci-host`.
+     - Node tests enabled: none.
+
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
 118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,
@@ -23545,8 +23605,8 @@ The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 390, 392, 393, 394, 397, 398, 401, 403, 404, 407, 408, 409, 410, 411, 412, 415,
 416, 418, 422, 426, 429, 430, 431, 432, 433-436, 438, 439, 441, 446, 447, 448,
 449, 450, 452, 455, 457, 460-468, 470, 472-486, 488-491, 493, 494, 499, 501-504,
-506-510, 511, 512, 513, 515, 517, 518-538, 554-556, 560, 561, 563-573, 579 and
-the runtime parts of 540-551) are what the prebuilt `libdenort` carries. The
+506-510, 511, 512, 513, 515, 517, 518-538, 554-556, 560, 561, 563-573, 579, 581
+and the runtime parts of 540-551) are what the prebuilt `libdenort` carries. The
 CLI-side parts (for example writing `LAUFEY_CUSTOM_SCHEMES` / `LAUFEY_APP_ID`
 into a packaged app's launchers) are in the branch too, but a stock CLI does not
 run them; denext's own launcher provides that environment.
