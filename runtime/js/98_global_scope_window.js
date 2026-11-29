@@ -126,9 +126,8 @@ const navigator = webidl.createBranded(Navigator);
 let _mediaDevicesMod;
 const loadMediaDevices = () =>
   _mediaDevicesMod ??
-    (_mediaDevicesMod = core.loadExtScript(
-      "ext:deno_webrtc/02_media_devices.js",
-    ));
+    (_mediaDevicesMod = core.loadExtScript("ext:deno_webrtc/00_frontend.js")
+      .module("mediaDevices"));
 
 // wpt100:identity: WebRTC (ext/webrtc's 01_webrtc.js) for the Window-only
 // RTCIdentityAssertion; the module loads once (98_global_scope_shared.js
@@ -136,7 +135,8 @@ const loadMediaDevices = () =>
 let _webrtcWindowMod;
 const loadWebRtcWindow = () =>
   _webrtcWindowMod ??
-    (_webrtcWindowMod = core.loadExtScript("ext:deno_webrtc/01_webrtc.js"));
+    (_webrtcWindowMod = core.loadExtScript("ext:deno_webrtc/00_frontend.js")
+      .module("webrtc"));
 
 function memoizeLazy(f) {
   let v_ = null;

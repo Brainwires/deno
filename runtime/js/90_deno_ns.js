@@ -79,7 +79,10 @@ const lazyPty = () =>
 // `Deno.webrtc` (ext/webrtc's server extension): loaded on first access.
 let _webrtc;
 const lazyWebRtc = () =>
-  _webrtc ?? (_webrtc = core.loadExtScript("ext:deno_webrtc/01_webrtc.js"));
+  _webrtc ??
+    (_webrtc = core.loadExtScript("ext:deno_webrtc/00_frontend.js").module(
+      "webrtc",
+    ));
 let _telemetry;
 const lazyTelemetry = () =>
   _telemetry ??

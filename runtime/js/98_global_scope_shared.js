@@ -122,25 +122,26 @@ const loadWebSocketStream = core.createLazyLoader(
 const loadWebTransport = core.createLazyLoader(
   "ext:deno_web/webtransport.js",
 );
-// WebRTC (ext/webrtc, DENEXT.md item 370): loaded on first access.
+// WebRTC (ext/webrtc, DENEXT.md item 370): loaded on first access. Each
+// module is a factory that ext/webrtc's 00_frontend.js instantiates over the
+// ops, once.
+const loadWebRtcModule = (name) =>
+  core.loadExtScript("ext:deno_webrtc/00_frontend.js").module(name);
 let _webrtcMod;
 const loadWebRtc = () =>
-  _webrtcMod ??
-    (_webrtcMod = core.loadExtScript("ext:deno_webrtc/01_webrtc.js"));
+  _webrtcMod ?? (_webrtcMod = loadWebRtcModule("webrtc"));
 // WebRTC Encoded Transform (ext/webrtc's 03_encoded_transform.js): loaded on
 // first access. Its frames are Serializable, so every realm can deserialize
 // one before the module is loaded.
 let _encodedTransformMod;
 const loadEncodedTransform = () =>
   _encodedTransformMod ??
-    (_encodedTransformMod = core.loadExtScript(
-      "ext:deno_webrtc/03_encoded_transform.js",
-    ));
+    (_encodedTransformMod = loadWebRtcModule("encodedTransform"));
 // SFrame (ext/webrtc's 04_sframe.js): loaded on first access.
 let _sframeMod;
 const loadSFrame = () =>
   _sframeMod ??
-    (_sframeMod = core.loadExtScript("ext:deno_webrtc/04_sframe.js"));
+    (_sframeMod = loadWebRtcModule("sframe"));
 core.registerCloneableResource(
   "RTCEncodedVideoFrame",
   (data) => loadEncodedTransform().deserializeFrame(data),
@@ -160,9 +161,7 @@ core.registerCloneableResource(
 let _webrtcTransferMod;
 const loadWebRtcTransfer = () =>
   _webrtcTransferMod ??
-    (_webrtcTransferMod = core.loadExtScript(
-      "ext:deno_webrtc/05_transfer.js",
-    ));
+    (_webrtcTransferMod = loadWebRtcModule("transfer"));
 core.registerTransferableResource(
   "RTCDataChannel",
   (channel) => loadWebRtcTransfer().transferSteps(channel),

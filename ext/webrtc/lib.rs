@@ -192,6 +192,8 @@ deno_core::extension!(
     op_webrtc_receiver_muted,
   ],
   lazy_loaded_js = [
+    // Front end A: builds the transport and env 01-06 are factories over.
+    "00_frontend.js",
     "01_webrtc.js",
     "02_media_devices.js",
     "03_encoded_transform.js",
