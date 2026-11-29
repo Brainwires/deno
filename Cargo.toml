@@ -776,6 +776,7 @@ opt-level = 3
 # .github/denext-runtime/fetch_rusty_v8.py fetches from the matching release
 # and checks against rusty_v8.sha256.
 [patch.crates-io]
+rtci-host = { path = "../rtci-host-main/crates/rtci-host" }
 # denokv_sqlite 0.14.0 (the latest) with its rusqlite requirement raised to
 # 0.41, which bundles a fixed SQLite (RUSTSEC-2026-0459; DENEXT.md item 286).
 # Remove when a denokv_sqlite release takes rusqlite 0.41.
