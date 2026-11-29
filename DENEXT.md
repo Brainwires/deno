@@ -23598,7 +23598,7 @@ The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 390, 392, 393, 394, 397, 398, 401, 403, 404, 407, 408, 409, 410, 411, 412, 415,
 416, 418, 422, 426, 429, 430, 431, 432, 433-436, 438, 439, 441, 446, 447, 448,
 449, 450, 452, 455, 457, 460-468, 470, 472-486, 488-491, 493, 494, 499, 501-504,
-506-510, 511, 512, 513, 515, 517, 518-538, 554-556, 560, 561, 563-573, 579, 582
+506-510, 511, 512, 513, 515, 517, 518-538, 554-556, 560, 561, 563-573, 579, 581
 and the runtime parts of 540-551) are what the prebuilt `libdenort` carries. The
 CLI-side parts (for example writing `LAUFEY_CUSTOM_SCHEMES` / `LAUFEY_APP_ID`
 into a packaged app's launchers) are in the branch too, but a stock CLI does not
@@ -23653,11 +23653,11 @@ runtime 3.0.0-denext.26, laufey v0.8.2, item 453; and, for runtime
 3.0.0-denext.28, API 59, web view downloads and permission requests the app
 decides and menu read-back, item 461, and API 60, the window order and the
 pointer, item 463, released as laufey v0.9.0 with CEF 156.0.31, item 475; and,
-for runtime 3.0.0-denext.34, laufey v0.9.1 with CEF 158.0.6, item 582), at the
+for runtime 3.0.0-denext.34, laufey v0.9.1 with CEF 158.0.6, item 581), at the
 commit pinned by `LAUFEY_SHA` in the workflow (or the `laufey_ref` input). The
 same commit is the `laufey` git dependency of `cli/rt_desktop/Cargo.toml` (crate
 0.9.1, API 60, CEF 158.0.6), a release tag's commit (`cli/laufey_sums.lock`,
-item 582).
+item 581).
 
 laufey's `init_api` rejects any C ABI version mismatch between the runtime and
 the host, so the `laufey` crate libdenort links and the hosts are built from the
