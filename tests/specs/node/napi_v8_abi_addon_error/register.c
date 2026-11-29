@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // What NAN's `NODE_MODULE(name, init)` expands to: a static constructor that
 // hands a `node_module` with `nm_version` = NODE_MODULE_VERSION to

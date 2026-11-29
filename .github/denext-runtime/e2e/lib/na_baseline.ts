@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // The e2e n/a baseline (P7): which checks are expected to be n/a on each
 // <target>/<backend>/<variant> (../expected-na.json). An n/a outside it is a
 // regression (a probe that started reporting "unsupported" turns its

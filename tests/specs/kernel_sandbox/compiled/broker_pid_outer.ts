@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // The launcher's view of a compiled program under its own supervisor: the
 // PID it started stays the supervisor's (the program is its child, forked

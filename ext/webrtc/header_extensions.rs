@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! What a sender writes in the RTP header extensions it negotiated, for the
 //! ones whose value comes from the media rather than from the transport:

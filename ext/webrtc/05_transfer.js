@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Transferable RTCDataChannel (W3C WebRTC 6.2, "Transfering data channel";
 // webrtc-extensions exposes it to every worker). A channel posted in a

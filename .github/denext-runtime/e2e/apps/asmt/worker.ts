@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // The auth-session and main-thread ops are excluded from workers.
 // deno-lint-ignore-file no-explicit-any
 const d = (Deno as any).desktop;

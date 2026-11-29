@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! `crypto.encapsulate` / `crypto.decapsulate` and ML-DSA one-shot
 //! `sign` / `verify`.

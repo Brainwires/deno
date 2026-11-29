@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // The launcher's view of a brokered run: the PID it started is the
 // supervisor's for the whole run (the program is a child of it), a signal

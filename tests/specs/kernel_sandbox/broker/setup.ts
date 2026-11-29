@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // out/ (the write allow) with keep/ (the write deny), an existing folder
 // and file beside it, and a link in out/ that leads into the deny.
 Deno.mkdirSync("out/keep", { recursive: true });

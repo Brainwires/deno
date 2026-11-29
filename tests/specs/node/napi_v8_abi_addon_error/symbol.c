@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // An addon calling V8's C++ API whose symbols the loader binds at load time
 // (built with `-z now` on Linux, chained fixups on macOS), so `dlopen` itself

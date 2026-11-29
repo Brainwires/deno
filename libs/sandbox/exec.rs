@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The files a program list needs to execute, for a strict exec scope
 //! (`--kernel-sandbox-exec=strict`): each program, the interpreter a script

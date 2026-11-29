@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // `navigator.mediaDevices` with its fake camera and microphone
 // (`DENO_FAKE_MEDIA_DEVICES=1`, set by tests/unit/mod.rs), the media they

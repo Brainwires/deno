@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """Tests for the Rust cache step of .github/denext-tests/setup/action.yml: it
 saves only from a GitHub-hosted image (a self-hosted pool's upload ran for an
 hour in a job's post step, which no timeout-minutes bounds) and bounds a

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // @ts-check
 
 // The runner's `resources/testdriver-vendor.js`: WPT's designated hook for a

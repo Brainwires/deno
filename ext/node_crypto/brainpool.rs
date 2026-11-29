@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The brainpool curves (RFC 5639) `node:crypto` serves: brainpoolP256r1,
 //! brainpoolP384r1 and brainpoolP512r1, over AWS-LC's built-in brainpool

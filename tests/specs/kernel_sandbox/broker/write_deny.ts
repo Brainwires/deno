@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // --allow-write=out --deny-write=out/keep under the broker.
 import { check, cstr, libc } from "./native.ts";

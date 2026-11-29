@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Result rows built straight into V8: one op call returns every row of a
 //! query, each row created with a single `with_prototype_and_properties`

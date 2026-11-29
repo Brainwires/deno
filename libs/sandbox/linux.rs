@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The OS confinement of a jailed lifecycle script on Linux, applied to the
 //! script's process between `fork` and `exec` and inherited by everything it

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // What `NODE_MODULE_INIT()` expands to: no constructor, an exported
 // `node_register_module_v<NODE_MODULE_VERSION>` that Node calls with V8

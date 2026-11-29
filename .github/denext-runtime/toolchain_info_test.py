@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """Tests for toolchain_info.py, the toolchain record denext_runtime.yml's
 build jobs put in BUILD_INFO.json: rustc's `-vV` is parsed into its release,
 commit and LLVM, an absent tool is null (never an error unless --require'd),

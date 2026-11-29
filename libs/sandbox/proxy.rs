@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The network of a jailed lifecycle script that may reach only some hosts
 //! (DENEXT.md item 111): an allow-listing HTTP proxy on 127.0.0.1, one per

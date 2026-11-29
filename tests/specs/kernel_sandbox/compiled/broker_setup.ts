@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // bout/ (the write allow) with keep/ (the write deny) and a folder beside it.
 Deno.mkdirSync("bout/keep", { recursive: true });
 Deno.mkdirSync("bout/sub", { recursive: true });

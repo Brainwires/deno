@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // The OS's quits reach the app (laufey API 52): on macOS a quit Apple Event,
 // what the Dock's Quit sends, and one with a logout as its reason, as
 // loginwindow sends. The Windows side of laufey is covered by its

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext (DENEXT.md item 517): `DENO_NARROW_PERMISSIONS`, permission flags
 //! that can only narrow a compiled program's baked grant.

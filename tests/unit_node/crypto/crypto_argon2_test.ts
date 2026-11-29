@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 import crypto, {
   argon2,
   type Argon2Algorithm as Algorithm,

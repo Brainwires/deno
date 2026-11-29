@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! `Deno.SQL` / `Deno.sql`: a built-in SQL client with Bun's `Bun.sql`
 //! surface. Postgres (on `tokio-postgres`) and SQLite (on the runtime's

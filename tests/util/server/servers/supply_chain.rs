@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Stand-ins for the web services denext's npm supply-chain gates call
 //! (DENEXT.md items 84 and 85), so their spec tests run offline:

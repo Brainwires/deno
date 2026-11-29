@@ -1,5 +1,5 @@
 #!/usr/bin/env -S deno run --allow-run=git,gh
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 
 // denext: dispatch a targeted `denext tests` run (DENEXT.md item 492): only

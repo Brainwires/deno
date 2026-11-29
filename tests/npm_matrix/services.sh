@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 #
 # The services the npm matrix's database and object-store cases talk to, as
 # throwaway Docker containers on fixed loopback ports:

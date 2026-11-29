@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Builds the descriptor lister into lib/ (the confined run's read scope).
 const isMac = Deno.build.os === "darwin";
 Deno.mkdirSync("lib", { recursive: true });

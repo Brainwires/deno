@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! OS registration of the app's deep-link schemes: the startup registration
 //! and `Deno.desktop.getSchemeOwner()` / `registerScheme()`.

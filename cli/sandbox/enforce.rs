@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext: applying the compiled kernel policy (`--kernel-sandbox=enforce`,
 //! Mode A; DENEXT.md item 425).

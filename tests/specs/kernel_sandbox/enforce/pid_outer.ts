@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // P4: the re-exec keeps the PID, and signals reach the confined process.
 const child = new Deno.Command(Deno.execPath(), {

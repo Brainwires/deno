@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Vitest's benchmark fixture is built on tinybench. Benchmarks are run by
 // `deno bench`, not by the Vitest compatibility layer of `deno test`.

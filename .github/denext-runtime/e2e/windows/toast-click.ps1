@@ -1,4 +1,4 @@
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 # Click one of an app's toasts the way Windows does: CoCreateInstance on the
 # COM activator the app registered for its AppUserModelID (a running app
 # serves it; otherwise COM starts the app with -ToastActivated -Embedding),

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // The unconfined half: the servers, then a program compiled with a
 // host-scoped network grant baked in (the ports are only known now), then

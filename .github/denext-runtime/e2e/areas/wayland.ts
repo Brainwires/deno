@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // E2E_DISPLAY=wayland only (run.ts): what the compositor sees of a window, and
 // what it can make the window do (apps/wayland/main.ts).
 

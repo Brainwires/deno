@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // The app origin + memory transport: a Deno.serve app and a node:http app;
 // each makes its own checks (see apps/origin/main.ts, apps/originnode/main.ts).
 

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The low-download check's "did you mean" (DENEXT.md R11a): a package with
 //! few downloads whose name is one or two edits away from a widely used

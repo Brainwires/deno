@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // P4 (and P3): nothing outside the write scope changes in content, size,
 // mode or times, whatever native code tries (per Landlock ABI: where the

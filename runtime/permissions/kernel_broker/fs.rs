@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The broker's file operations. The broker runs unconfined and holds the
 //! run's read and write grants and denies ([`FsPolicy`]) exactly as Deno's

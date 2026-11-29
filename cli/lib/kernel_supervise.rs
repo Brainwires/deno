@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext: what the CLI and `denort` share to run under the kernel
 //! sandbox's supervising broker (Mode B).

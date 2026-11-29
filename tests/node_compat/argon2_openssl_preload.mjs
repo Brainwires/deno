@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Preloaded (config.jsonc `extraDenoArgs`) by Node's Argon2 tests only. They
 // skip themselves unless `process.versions.openssl` reports at least 3.2,

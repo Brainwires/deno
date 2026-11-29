@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // How an app ends: Deno.exit(code), process.exit(code) and desktop.quit()
 // each end the process (no hang) with that exit code, `unload` runs before
 // Deno.exit(), and what the page stored just before the end (localStorage,

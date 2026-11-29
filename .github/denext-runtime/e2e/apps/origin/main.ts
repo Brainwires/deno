@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // e2e: the configured app origin and the in-process memory transport.
 //
 // The page (served at the app origin through the scheme handler) reports

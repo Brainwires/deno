@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // A deno started through a launcher that drops the policy's carrier
 // (DENEXT.md item 450). `env -i` clears the variable but keeps the

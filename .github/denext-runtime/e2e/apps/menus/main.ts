@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // e2e: menu accelerators and context-menu close, live / scheduled /
 // actionable notifications and their responses.
 //

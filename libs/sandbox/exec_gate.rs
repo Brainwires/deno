@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! `execve` / `execveat` answered by a supervising process (Linux): what
 //! holds a strict exec scope (`--kernel-sandbox-exec=strict`) to the files

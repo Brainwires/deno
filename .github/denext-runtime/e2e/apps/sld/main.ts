@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // e2e: global shortcuts, launch at login and DevTools control.
 //
 // Launched twice: with DevTools on and off (`inspectable` in

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Parts follow better-sqlite3's lib/ (Copyright (c) 2017 Joshua Wise, MIT
 // license): the transaction controller and the argument checks.
 

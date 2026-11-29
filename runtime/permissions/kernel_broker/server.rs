@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The broker's side of a channel: read a request, answer it, repeat until
 //! the channel closes. One thread per channel; [`Request::Channel`] starts

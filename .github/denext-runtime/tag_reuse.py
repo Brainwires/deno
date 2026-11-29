@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """Which builds a release tag's run of denext_runtime.yml takes from an
 earlier run of the same commit instead of building them again.
 

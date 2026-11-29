@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext (kernel sandbox, WP-A of denext.30): the runs only a terminal
 //! shows. A spec has no pseudo-terminal, so these are here: the deny

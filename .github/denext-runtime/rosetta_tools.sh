@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 # Writes <dir>/<tool> wrappers that run the Command Line Tools' /usr/bin
 # shims (make, cc, ar, xcrun, ...) as arm64, for an x86_64-apple-darwin build
 # on an arm64 Mac with the x86_64 Rust toolchain under Rosetta 2

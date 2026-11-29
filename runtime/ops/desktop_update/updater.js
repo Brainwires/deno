@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // This is not a bootstrap module: cli/rt/run.rs evaluates it with
 // `execute_script` after bootstrap (like the rest of the `Deno.desktop` JS in

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Confined npm lifecycle scripts (`jail-scripts`, DENEXT.md item 83).
 //!

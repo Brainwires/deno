@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // e2e: a program the app carries, under a run grant that records its hash
 // (DENEXT.md item 232). The runner packages it with `--allow-write` unscoped,
 // so what keeps the app from the program is the runtime's denial and check,

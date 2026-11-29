@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Web MIDI (https://webaudio.github.io/web-midi-api/), MIDI 1.0 (denext,
 // DENEXT.md). `navigator.requestMIDIAccess()` checks `--allow-midi`

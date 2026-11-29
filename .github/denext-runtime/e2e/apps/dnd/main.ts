@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // e2e: drag and drop, native file dialogs and the rich clipboard.
 //
 // The clipboard round-trips every format through the OS clipboard. A real

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // A module the kernelsandbox app ships and forks (a sidecar): it says what
 // holds it, and tries the same native write outside the grant as the app.
 

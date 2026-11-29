@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // e2e: a packaged app launched with the development switches set
 // (DENO_DESKTOP_HMR, DENO_DESKTOP_DEV_URL, DENO_DESKTOP_INSPECT_INTERNAL_PORT)
 // must ignore them: no hot reload of its modules from the given directory,

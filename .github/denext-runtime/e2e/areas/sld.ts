@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Global shortcuts, launch at login and DevTools control. The package ships
 // `"inspectable": false` in laufey-launch.json (what denext writes for a
 // release build). The first launch sets LAUFEY_INSPECTABLE=1, which a

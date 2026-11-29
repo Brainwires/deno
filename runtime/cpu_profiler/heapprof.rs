@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext: Node's `--heap-prof`. A sampling heap profile (V8's
 //! `HeapProfiler.startSampling`) taken from startup to exit and written as a

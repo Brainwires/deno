@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // node:fs reaches a descriptor a native addon opened (node-pty's pty master
 // is one), in the main thread and in workers, as Node's fs reaches every

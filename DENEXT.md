@@ -149,6 +149,27 @@ compares none of its own versions: `deno upgrade` refuses in a release build
 point. Nothing here is proposed back from this fork; the upstream PRs below are
 where the changes are discussed.
 
+## Copyright headers
+
+A file says who wrote it (item 580):
+
+- **A file from upstream Deno** keeps Deno's header,
+  `// Copyright 2018-2026 the Deno authors. MIT license.`, however much the fork
+  has changed it. So does a file the fork took from a denoland/deno pull request
+  (merged, reverted or closed unmerged) or built from one: its code is Deno
+  contributors' work.
+- **A file the fork wrote**, one upstream Deno never had, takes
+  `// Copyright 2026 the Denext authors. MIT license.` (`#` instead of `//` in
+  TOML, shell and Python). Use it on every new file: a new extension, test,
+  spec, tool or CI script. A port of Node.js code keeps Node's line below it.
+- **Vendored third-party code** keeps its own original header, never ours (the
+  copyright checker skips the vendor trees).
+
+`tools/copyright_checker.js` accepts either header: Deno's exact line, or
+`Copyright <year>[-<year>] the Denext authors. MIT license.` with years from
+2026 to its current year (`tools/copyright_header.js`). It does not decide which
+one a file should carry; that is the rule above.
+
 ## What is patched (on top of `v2.9.8`)
 
 1. **`feat(net,http)`: in-process memory transport for `Deno.serve`** —
@@ -23485,6 +23506,32 @@ where the changes are discussed.
        data channels (`05_transfer.js`), the exported names.
      - Tests: none new (no behaviour change); the unit `webrtc_*` tests and the
        WPT webrtc expectations cover it.
+     - Node tests enabled: none.
+
+580. **`chore(denext)`: fork-written files carry the Denext copyright header**
+     (repository; `tools/copyright_checker.js`, `tools/copyright_header.js`,
+     `tools/README.md`, `.github/workflows/denext_tests.yml`, and the header
+     line of 472 files). Every file had Deno's header because the copyright
+     checker accepted nothing else, including whole extensions upstream Deno
+     never had (`ext/webrtc`). The rule is now in
+     [Copyright headers](#copyright-headers).
+     - Switched to `Copyright 2026 the Denext authors. MIT license.`: the files
+       upstream Deno never had, by path, against upstream's tree at the fork's
+       merge base with `main`, `main` itself, `v2.9.8` and every path added on
+       `main` since the merge base. Left on Deno's header: those that came from
+       a denoland/deno pull request (the `HTMLRewriter` and cookie jar ports,
+       `node:stream/iter`, `patchedDependencies`' `patch.rs`, the memory
+       transport and the scheme bridge, the tsgo LSP and tsgolint backends, and
+       the community fixes the fork took with their tests). Vendored code is
+       unchanged.
+     - The checker accepts Deno's exact line or
+       `Copyright <year>[-<year>] the Denext authors. MIT license.` (years from
+       2026 to its current year, a range forward); anything else fails as
+       before. The rule is in `tools/copyright_header.js`, without the file
+       listing, so it is tested alone.
+     - Tests: `tools/denext/copyright_header_test.ts` (both lines, the years,
+       near misses, the lines allowed before the header, CRLF, `Cargo.toml`'s
+       first line), run by `denext_tests.yml`'s release tooling step.
      - Node tests enabled: none.
 
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,

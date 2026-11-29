@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // The `vitest/config` module: config helpers are identities, so a
 // vitest.config.* / vite.config.* file can be evaluated without Vite.

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The Unix pseudo-terminal: a `/dev/ptmx` master and its slave, both
 //! opened close-on-exec, the child started by `std::process::Command` with

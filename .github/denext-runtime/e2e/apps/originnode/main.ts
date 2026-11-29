@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // e2e: a `node:http` server as the desktop app's server. The runtime's
 // DENO_SERVE_ADDRESS=memory:<name> must reach node:http too (frameworks
 // built on it: Express, Next's standalone server, ...), not only Deno.serve:

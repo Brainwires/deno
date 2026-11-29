@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // A test-only copy of denext's src/build/pe-resources.ts (Brainwires/denext
 // 2c0aa80da), reformatted to this repository's style and otherwise
 // unchanged, so the e2e can write a Windows app's tree manifest as denext's

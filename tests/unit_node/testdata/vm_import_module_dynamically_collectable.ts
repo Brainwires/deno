@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Every Script compiled with an `importModuleDynamically` callback is
 // collected with the code: the callback (whose closure holds the Script) does
 // not keep it alive. Run by vm_test.ts with --expose-gc.

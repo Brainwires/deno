@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // P6: a nested --kernel-sandbox=enforce stacks its own layer (Linux).
 const out = new Deno.Command(Deno.execPath(), {

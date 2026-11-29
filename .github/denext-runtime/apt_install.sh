@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 # Installs Debian packages for a CI job without depending on one good apt run.
 #
 #   apt_install.sh [--with-recommends] <package>...

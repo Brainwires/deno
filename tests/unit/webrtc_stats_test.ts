@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // getStats() as webrtc-stats defines the report: which objects exist at
 // each step of a negotiation, their references, and the members derived

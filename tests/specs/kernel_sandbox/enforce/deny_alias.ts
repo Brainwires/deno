@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // A read deny spelled through another path than its allow holds against
 // native code, and so does an allow that lies inside a deny.
 import { openRead } from "./native.ts";

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """Check that shipped Linux ELF files declare only the libraries we expect.
 
 Reads each file's DT_NEEDED entries (`readelf -d`) and fails on a library the

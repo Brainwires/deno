@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // P6: a child killed by a signal a refusal can end it with (SIGSYS: a
 // seccomp kill; SIGABRT: macOS's dyld) gets the hint; SIGTERM doesn't.

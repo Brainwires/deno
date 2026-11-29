@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // brainpoolP512r1, brainpool KeyObjects (generateKeyPair, PKCS#8 / SEC1 /
 // SPKI, ECDSA, diffieHellman) and ML-DSA / ML-KEM KeyObjects, against values
 // real Node.js produced (pqc_brainpool_vectors.json, written by

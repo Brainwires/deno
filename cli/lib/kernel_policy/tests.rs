@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Table-driven tests of the policy model: one row per mapping of plans/
 //! kernel-enforcement.md §1.1–§1.5 (as amended by the review), flags →

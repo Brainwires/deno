@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 import { assert, assertArrayEquals, assertThrows, test } from "checkin:testing";
 
 // deno-lint-ignore no-explicit-any

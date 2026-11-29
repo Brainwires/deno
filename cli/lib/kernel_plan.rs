@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext: the kernel policy's translation into the enforcers' plan
 //! (DENEXT.md item 425), shared by the CLI (`--kernel-sandbox=enforce`) and

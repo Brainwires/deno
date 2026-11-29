@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // runtime/ops/desktop_update/updater.js's download loop, without a runtime:
 // the script is evaluated against fake ops and a fake fetch.
 //

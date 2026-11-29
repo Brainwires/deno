@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // denext (DENEXT.md item 451): compares one suite's failures under the forced
 // kernel sandbox (DENO_INTERNAL_KERNEL_SANDBOX_FORCE) with the reviewed list

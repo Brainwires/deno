@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext: `Deno.openRoot()`, a directory handle whose operations can't
 //! leave the directory (Go 1.24's `os.Root`).

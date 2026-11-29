@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Spawns child processes for `commandConcurrentSpawnsDoNotLeakPipes` in
 // tests/unit/command_test.ts (Windows only).

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The kernel-sandbox broker (denext, `--kernel-sandbox=broker`): the
 //! unconfined supervisor process that performs, for the confined process it

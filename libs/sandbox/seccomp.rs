@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! A classic-BPF seccomp program built from a [`SeccompSpec`]: a producer
 //! (the lifecycle-script jail today) lists per-syscall rules and says which

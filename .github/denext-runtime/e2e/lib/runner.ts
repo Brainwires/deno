@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // The runner half of the denext runtime e2e harness: package a test app
 // with the stock `deno desktop` CLI (the fork's for FORK_CLI_AREAS) against
 // the runtime under test, launch it the ways the OS would, collect the JSON

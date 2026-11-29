@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! One `RTCPeerConnection`: webrtc-rs's sans-I/O `rtci` engine plus the I/O
 //! that engine leaves to its host, owned here.

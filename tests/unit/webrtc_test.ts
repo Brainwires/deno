@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // WebRTC data channels (DENEXT.md item 370): `RTCPeerConnection`,
 // `RTCDataChannel` and friends as globals. Two peers in one isolate connect

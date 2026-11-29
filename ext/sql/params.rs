@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Query parameters: JavaScript values converted once on the way in, then
 //! encoded for the engine. Postgres parameters go over the wire in the text

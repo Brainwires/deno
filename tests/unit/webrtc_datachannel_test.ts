@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // RTCDataChannel transfer (W3C WebRTC 6.2), priority (webrtc-priority),
 // send() size checks, max-message-size renegotiation, `open` ordering and

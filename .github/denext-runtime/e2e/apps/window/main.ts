@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // e2e: the window API (BrowserWindow state, events, size limits, bounds,
 // placement, chrome, cancelable close, quit, the tray rule, the initial
 // window from app.json). A feature the backend reports unsupported in

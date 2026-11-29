@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! JSX in `.js` files. Jest's default transform (babel-jest) and the other
 //! JSX-capable ones (`@swc/jest`, esbuild-jest, ...) compile JSX in `.js`

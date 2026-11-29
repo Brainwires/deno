@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """The release matrix of denext_runtime.yml (its setup job's `plan` step).
 
 Prints the JSON list of targets on stdout. Each entry has:

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Run by fd_test.js with --allow-ffi scoped to the addon: loading it works,
 // reaching the descriptor it opens through node:fs does not.

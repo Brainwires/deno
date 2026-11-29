@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // Confined, with a grant to `cc` only: Node's compile cache authenticates its
 // entries with the per-user key in DENO_DIR, which the confined image can't

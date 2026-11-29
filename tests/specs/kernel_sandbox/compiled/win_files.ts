@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Windows, the small tier: with --allow-write=inside the process runs at
 // Low integrity, so native writes outside the grant are refused. Reads are
 // not confined on Windows (the guarantee matrix says so).

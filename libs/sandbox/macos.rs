@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The OS confinement of a jailed lifecycle script on macOS: the script's
 //! process tree runs under `sandbox-exec` (Seatbelt) with the deny-by-default

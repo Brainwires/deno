@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Kernel enforcement of a process's own grant on Linux (Mode A,
 //! `--kernel-sandbox=enforce`): exec, then restrict.

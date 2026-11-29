@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! JSON Web Key (RFC 7518 §6.2) support for EC keys.
 //!

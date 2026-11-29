@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // The escape corpus as data: every probe names the guarantee-matrix cell it
 // tests, and every cell says what the kernel layer is meant to hold per
 // platform column once enforcement exists. Today (no enforcement) every probe

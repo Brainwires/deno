@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Vitest's snapshot environment (where `.snap` files live and how they are
 // read and written), ported from @vitest/snapshot's NodeSnapshotEnvironment

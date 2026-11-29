@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 # A stand-in org.freedesktop.Notifications server for the Linux e2e run, on
 # the run's private session bus (a hosted runner has no notification daemon).
 # It accepts Notify / CloseNotification / GetCapabilities /

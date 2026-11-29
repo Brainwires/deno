@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! denext: this crate's sockets under a kernel sandbox with a broker
 //! (`deno_net_route`). A process confined to a host-scoped network grant

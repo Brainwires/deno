@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """Fetch and verify the prebuilt V8 the `v8` crate links (DENEXT.md item 162).
 
 The `v8` crate comes from Brainwires/rusty_v8 (Cargo.toml's

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // The bridge between Vitest's own runner (vendored from vitest, see
 // ./vendor) and `deno test`.

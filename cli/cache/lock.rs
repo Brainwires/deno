@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The CLI side of `deno_cache_dir::cache_lock`: which package cache lock a
 //! subcommand holds, the download lock taken around network fetches, and

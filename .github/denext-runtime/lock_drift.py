@@ -1,4 +1,4 @@
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """Fail when a Cargo.lock changed beyond the `laufey` package.
 
 The runtime build patches the `laufey` crate to a laufey checkout, which

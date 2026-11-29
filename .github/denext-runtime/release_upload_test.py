@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """Tests for release_upload.sh against a stand-in `gh` that keeps the
 repository's releases in a JSON file: a new release is a draft until every
 asset is on it, a failed upload (one GitHub stored anyway, or a half-stored

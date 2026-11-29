@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! ECN on the connection's UDP sockets (RFC 3168, L4S per RFC 9331).
 //!

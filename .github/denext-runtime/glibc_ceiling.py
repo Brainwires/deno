@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """Check that Linux ELF files require no glibc newer than a ceiling.
 
 Reads each file's version references (`objdump -p`, the `.gnu.version_r`

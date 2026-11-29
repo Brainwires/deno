@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Web MIDI (denext, ext/midi). The harness sets DENO_MIDI_VIRTUAL_LOOPBACK
 // for this file (tests/unit/mod.rs), so where the OS has virtual ports

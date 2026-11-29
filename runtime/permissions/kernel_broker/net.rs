@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The broker's network operations (denext): the reserved kinds
 //! [`super::protocol::NET_KINDS`] of the kernel-sandbox broker protocol.

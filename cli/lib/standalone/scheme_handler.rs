@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Who handles a deep-link URL scheme, and when a `deno desktop` app may
 //! make itself the handler.

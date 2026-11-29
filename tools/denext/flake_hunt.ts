@@ -1,5 +1,5 @@
 #!/usr/bin/env -S deno run --allow-all
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 
 // denext: the flake hunt. Runs the fork's test suites the way

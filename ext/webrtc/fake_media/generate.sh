@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 #
 # Regenerates the clips the fake capture devices send (`fake_media.rs`): one
 # second of a moving test card (FFmpeg's testsrc2, 640x480 at 30 fps, one

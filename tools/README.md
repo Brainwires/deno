@@ -57,6 +57,20 @@ deno run --allow-read --allow-run  ./tools/copyright_checker.js
 Then it will check all code files in the repository and report any files that
 are not properly licensed.
 
+denext: a file accepts either header (see DENEXT.md's "Copyright headers"):
+
+- a file that came from upstream denoland/deno keeps Deno's exact line, changed
+  by us or not;
+- a file upstream Deno never had takes the Denext line,
+  `Copyright <year>[-<year>] the Denext authors. MIT license.`, with years from
+  2026 to the checker's current year. A new fork-written file starts with
+  `// Copyright 2026 the Denext authors. MIT license.` (`#` in TOML, shell and
+  Python);
+- vendored third-party code keeps its own header.
+
+The rule itself is `copyright_header.js`, tested by
+`denext/copyright_header_test.ts`.
+
 ## denext/flake_hunt.ts
 
 The flake hunt (denext): runs the fork's test suites the way the `denext tests`

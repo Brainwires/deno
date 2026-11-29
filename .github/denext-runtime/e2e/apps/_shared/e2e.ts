@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // The in-app half of the denext runtime e2e harness (../../run.ts is the
 // other half). Every test app imports this.
 //

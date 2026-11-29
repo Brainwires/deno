@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """Tests for assert_guard.py, the lint check that every assertion in the
 release and test scripts names what it checked: bare `test` / `[` / `[[` /
 `grep -q` statements in shell files and workflow `run:` blocks are refused;

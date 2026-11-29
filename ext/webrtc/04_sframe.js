@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // SFrame (RFC 9605) for WebRTC Encoded Transform: `SFrameEncryptorStream` /
 // `SFrameDecryptorStream` (transform streams over BufferSources or encoded

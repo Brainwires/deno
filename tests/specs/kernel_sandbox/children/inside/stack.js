@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // A nested deno with --kernel-sandbox=enforce of its own: its layer stacks
 // on the parent's, so native code is held to the narrower of the two.

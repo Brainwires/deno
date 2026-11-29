@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The enforcement plan: what a process applies to itself under
 //! `--kernel-sandbox=enforce`, in the terms each mechanism takes. The CLI

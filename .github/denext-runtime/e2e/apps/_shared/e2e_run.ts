@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // The results directory of the e2e run that packaged this app. The runner
 // (../../lib/runner.ts, packageApp) overwrites this file in each copy it
 // packages, so every launch of the app, the ones the OS starts included,

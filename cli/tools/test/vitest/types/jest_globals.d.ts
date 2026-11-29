@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Types for `@jest/globals` under `deno test` and `deno check`, used when the
 // package itself is not installed (its own types take precedence). They

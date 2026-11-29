@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // Writes the RSA-PSS keys crypto_key_test.ts compares node:crypto's PKCS#8
 // and SPKI exports with. Run it with Node from the repository root:

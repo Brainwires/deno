@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Menus and notifications: one launch where the app makes the checks
 // (apps/menus/main.ts); on Windows also the cold-start click: a click on a
 // toast while the app isn't running makes COM start the app, and the click

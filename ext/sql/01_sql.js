@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // `Deno.SQL` / `Deno.sql`: Bun's `Bun.sql` surface over Postgres and SQLite.
 // The tagged-template builder, the helpers, the pool and transactions live

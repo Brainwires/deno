@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // A Windows app's tree manifest (runtime/ops/desktop_update/treecheck.rs,
 // DENEXT.md items 202 and 212): `{ "v": 1, "appId", "version", "files" }`
 // over every regular file of the app but its executable, written into that

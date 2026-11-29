@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Deep links, opened files, second-instance forwarding and scheme
 // registration, through the OS wherever a runner can drive it:
 //

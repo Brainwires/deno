@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The kernel-sandbox broker protocol (denext): what a process confined
 //! under `--kernel-sandbox=broker` says to the supervising broker, the

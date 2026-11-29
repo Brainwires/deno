@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! OS confinement shared by the policy producers that use it (denext): the
 //! lifecycle-script jail (`cli/supply_chain/jail.rs`) today, and the kernel

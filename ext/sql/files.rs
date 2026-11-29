@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Files the client reads itself: `sql.file(path)` queries and the
 //! `sslcert` / `sslkey` / `sslrootcert` files of a connection string, each

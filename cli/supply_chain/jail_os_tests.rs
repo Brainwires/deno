@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! The jail's OS confinement as the shared enforcers in `deno_sandbox`
 //! produce it from the jail's policy: the seccomp program and the Seatbelt

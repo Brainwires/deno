@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // WebRTC ICE (wpt100:ice): the standalone `new RTCIceTransport()` of W3C
 // webrtc-ice, the end-of-candidates candidate, and a local description that

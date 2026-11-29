@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // e2e: full-app self-update (Deno.desktop.updater). The same code ships as
 // 1.0.0, 2.0.0 and 3.0.0 (only deno.json "version" differs). Each launch
 // reads <dir>/update/probe.json for what to do, records its status, and

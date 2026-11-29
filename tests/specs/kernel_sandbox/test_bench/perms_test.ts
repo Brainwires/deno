@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // `Deno.test({ permissions })` narrows Deno's checks as before (API-level;
 // the kernel holds the top-level grant).
 Deno.test({ name: "narrowed", permissions: { read: false } }, () => {

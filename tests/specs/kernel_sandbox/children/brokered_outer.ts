@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // The unconfined half: a folder with a write deny inside the write allow,
 // an echo server, then the parent under --kernel-sandbox=broker with a

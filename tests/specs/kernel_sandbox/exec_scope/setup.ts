@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Builds the two programs of this test: `bin/helper` (on the run list: it
 // makes one exec call in the form its first argument names) and `bin/other`
 // (not on it).

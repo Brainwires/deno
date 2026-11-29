@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // lib/tree-manifest.ts: what the update area writes into a Windows app before
 // it publishes it (the runtime's reader is treecheck.rs).
 

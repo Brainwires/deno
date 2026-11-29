@@ -1,4 +1,4 @@
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """Cuts generate.sh's encoder output into frames and writes each clip as
 `<u32 little-endian length><frame>` records, the format fake_media.rs reads."""
 import os

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 use deno_resolver::npm::package_name_for_node_modules_path_parts;
 

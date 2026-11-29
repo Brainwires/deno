@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Builds the library twice, under different names (dyld would hand back an
 // image already loaded under the same name): inside the read scope (lib/)
 // and outside it (other/). Their absolute paths go in lib/paths.json, which

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Broker frames over a connected `AF_UNIX` `SOCK_STREAM` socket: a header,
 //! then the payload its length names; a descriptor travels as `SCM_RIGHTS`

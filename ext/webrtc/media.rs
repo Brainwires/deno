@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Media: transceivers, senders and receivers over the engine's RTP stack
 //! (SRTP, RTCP reports, NACK, TWCC), and the codec capabilities.

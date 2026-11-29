@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-console
 // With --allow-run=sh,./bin/helper: each form of an exec call, made by the
 // shell and by the helper, for a program on the list and for one that is

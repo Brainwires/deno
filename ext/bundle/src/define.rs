@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! Validation for bundle-time `define` substitutions (`deno bundle --define`,
 //! `Deno.bundle({ define })`), following esbuild's rules so that a bad define

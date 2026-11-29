@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // e2e: the OS's quits reach `beforequit` (laufey API 52). The runner sends this
 // process quit Apple Events: a plain one is refused and the app stays up; a
 // logout is held, and refused with cancelQuit(); a last one is let through.

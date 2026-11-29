@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // What --expect=enforce allows per check, derived from probes.ts: a cell
 // whose column says "kernel" must be held (an "open" there is an escape);
 // "coarser" / "deno-only" / "by-design" cells may come back either way,

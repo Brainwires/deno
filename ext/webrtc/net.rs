@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 //! `Deno.webrtc.Network`: the server-side network settings the standard
 //! doesn't have, shared by the connections that name it in
