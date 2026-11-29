@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 
 // WebRTC front end A: the built-in one. 01_webrtc.js to 06_identity.js are
 // factories over a `transport` (the WebRTC ops) and an `env` (everything

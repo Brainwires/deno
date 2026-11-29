@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2018-2026 the Deno authors. MIT license.
+# Copyright 2026 the Denext authors. MIT license.
 """Tests for lib.sh's codesign_retrying (sign_macos.sh's signing step) against
 stand-in codesign and sleep commands: a try that fails because Apple's
 timestamp service is unavailable is repeated after 10, 20, 40 and 60 s, at
