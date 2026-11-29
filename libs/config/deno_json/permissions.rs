@@ -217,7 +217,7 @@ impl PermissionsObject {
 
 /// denext: the reserved `kernelSandbox` key of deno.json `permissions` (not
 /// a permission set): the project's kernel-sandbox mode for every run, below
-/// `--kernel-sandbox` (DENEXT.md item 420).
+/// `--kernel-sandbox` (DENEXT.md item 422).
 pub const KERNEL_SANDBOX_KEY: &str = "kernelSandbox";
 
 /// The values `permissions.kernelSandbox` accepts.

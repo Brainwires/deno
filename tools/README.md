@@ -233,7 +233,7 @@ unless the marker of the exact commit the ref points at exists
 
 ## denext/targeted_test.ts
 
-A targeted `denext tests` run (DENEXT.md item 496): only the named tests,
+A targeted `denext tests` run (DENEXT.md item 492): only the named tests,
 filtered, on the named OS legs, after each leg's debug build. It is for checking
 one fix in minutes instead of the full ~3 h matrix, and never for a release: the
 tag gate and the verified-SHA guard leave a targeted run out, so it vouches for

@@ -81,7 +81,7 @@ for f in "$@"; do
     args+=(--options runtime)
     [ -z "$entitlements" ] || args+=(--entitlements "$entitlements")
   fi
-  codesign "${args[@]}" "$f"
+  codesign_retrying codesign "${args[@]}" "$f"
   codesign --verify --strict --verbose=2 -R="$requirement" "$f" ||
     { echo "::error::$f does not verify as signed by Team ID $APPLE_TEAM_ID after signing"; exit 1; }
   codesign -dv "$f" 2>&1 | grep -E '^(Authority|TeamIdentifier|Timestamp|flags)' | sed "s|^|$(basename "$f"): |"

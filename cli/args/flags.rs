@@ -320,7 +320,7 @@ impl FlagsExt for Flags {
     let mut args = vec![];
 
     // denext: an installed tool, `deno x` and a forked child keep the kernel
-    // sandbox mode asked for (DENEXT.md item 420)
+    // sandbox mode asked for (DENEXT.md item 422)
     if let Some(mode) = &self.permissions.kernel_sandbox {
       args.push(format!("--kernel-sandbox={mode}"));
     }
@@ -1363,7 +1363,7 @@ mod tests {
     );
   }
 
-  /// denext (DENEXT.md item 420): the kernel sandbox mode is written back
+  /// denext (DENEXT.md item 422): the kernel sandbox mode is written back
   /// out, with `-A` too; the report switch is a one-run diagnostic and isn't.
   #[test]
   fn to_permission_args_keeps_the_kernel_sandbox_mode() {

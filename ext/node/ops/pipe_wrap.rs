@@ -567,7 +567,7 @@ impl PipeWrap {
     {
       // A named pipe has a DACL, not mode bits: the "other" bits say
       // whether Everyone may read and / or write it (libuv's
-      // uv_pipe_chmod; DENEXT.md item 484).
+      // uv_pipe_chmod; DENEXT.md item 499).
       let pipe = self.pipe_ptr();
       if pipe.is_null() {
         return uv_compat::UV_EBADF;

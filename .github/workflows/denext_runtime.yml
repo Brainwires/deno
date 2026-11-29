@@ -955,9 +955,10 @@ jobs:
           Write-Output '::error::libclang.dll not found'; exit 1
 
       # ld64.lld: the aarch64-apple-darwin rustflags in .cargo/config.toml link
-      # with -fuse-ld=lld, as deno's release does. The Deno that fetches it is
-      # pinned and the linker is checked against a pinned SHA-256: this job
-      # attests what it builds.
+      # with -fuse-ld=lld, as deno's release does. install_ld64.sh takes it
+      # from LLVM's release archive and checks the archive and the linker
+      # against pinned SHA-256s: this job attests what it builds. The pinned
+      # Deno (BUILD_INFO.json's toolchain record) no longer fetches it.
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         if: matrix.target == 'aarch64-apple-darwin'
         with:
@@ -1299,9 +1300,10 @@ jobs:
           Write-Output '::error::libclang.dll not found'; exit 1
 
       # ld64.lld: the aarch64-apple-darwin rustflags in .cargo/config.toml link
-      # with -fuse-ld=lld, as deno's release does. The Deno that fetches it is
-      # pinned and the linker is checked against a pinned SHA-256: this job
-      # attests what it builds.
+      # with -fuse-ld=lld, as deno's release does. install_ld64.sh takes it
+      # from LLVM's release archive and checks the archive and the linker
+      # against pinned SHA-256s: this job attests what it builds. The pinned
+      # Deno (BUILD_INFO.json's toolchain record) no longer fetches it.
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         if: matrix.target == 'aarch64-apple-darwin'
         with:
@@ -1626,9 +1628,10 @@ jobs:
           Write-Output '::error::libclang.dll not found'; exit 1
 
       # ld64.lld: the aarch64-apple-darwin rustflags in .cargo/config.toml link
-      # with -fuse-ld=lld, as deno's release does. The Deno that fetches it is
-      # pinned and the linker is checked against a pinned SHA-256: this job
-      # attests what it builds.
+      # with -fuse-ld=lld, as deno's release does. install_ld64.sh takes it
+      # from LLVM's release archive and checks the archive and the linker
+      # against pinned SHA-256s: this job attests what it builds. The pinned
+      # Deno (BUILD_INFO.json's toolchain record) no longer fetches it.
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         if: matrix.target == 'aarch64-apple-darwin'
         with:

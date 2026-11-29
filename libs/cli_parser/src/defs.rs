@@ -21,7 +21,7 @@ const SUPPORTED_OS: &[&str] = &[
   "aarch64-apple-darwin",
 ];
 
-/// Values of `--kernel-sandbox` (denext, DENEXT.md item 420).
+/// Values of `--kernel-sandbox` (denext, DENEXT.md item 422).
 const KERNEL_SANDBOX_MODES: &[&str] =
   &["off", "warn", "auto", "enforce", "broker"];
 
@@ -150,7 +150,7 @@ pub static PERMISSION_ARGS: &[ArgDef] = &[
     .require_equals()
     .value_delimiter(',')
 .hidden(),
-  // denext: the kernel sandbox mode (DENEXT.md item 420).
+  // denext: the kernel sandbox mode (DENEXT.md item 422).
   ArgDef::new("kernel-sandbox")
     .long("kernel-sandbox")
     .action(ArgAction::Set)

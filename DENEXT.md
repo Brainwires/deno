@@ -21444,7 +21444,7 @@ where the changes are discussed.
        declares GPUI's own Linux libraries: Vulkan, xkbcommon, xcb,
        wayland-client, fontconfig and FreeType. These are to be checked against
        the first `laufey_gpui` build.
-     - The kernel sandbox (item 489) knows the engine: `Engine::Gpui`
+     - The kernel sandbox (item 504) knows the engine: `Engine::Gpui`
        (`desktop.backend: "gpui"` when packaged, or the host's
        `laufey_runtime_prestart(3)`; no laufey host passes 3 for anything else).
        It is confined on macOS and Linux (on Linux when the host calls the
@@ -22175,7 +22175,7 @@ where the changes are discussed.
      `DENO_INTERNAL_LIFECYCLE_JAIL` and `DENO_PERMISSION_BROKER_PATH`. The
      kernel sandbox's policy and its `auto` mode are built from them as they are
      from the command line, so they count only as the environment the run was
-     started with had them, like `DENO_KERNEL_SANDBOX` (item 420). Each is
+     started with had them, like `DENO_KERNEL_SANDBOX` (item 422). Each is
      ignored with the existing warning, in `--env-file` and in a watched reload.
      - User-facing note: a certificate named only in an env file
        (`DENO_CERT=ca.pem` in `.env`) is no longer used; set the variable in the
@@ -22475,7 +22475,7 @@ where the changes are discussed.
      `libs/core/uv_compat/{pipe.rs,pipe_security.rs}`,
      `ext/node/ops/pipe_wrap.rs`, `runtime/js/90_deno_ns.js`,
      `cli/tsc/dts/lib.deno.ns.d.ts`). A `node:net` server of this runtime owns
-     its Windows named pipe (item 484: the first instance, a descriptor that
+     its Windows named pipe (item 499: the first instance, a descriptor that
      names the account it runs as), but a client had no way to ask who serves
      the pipe it connected to. `Deno.pipeServerIdentity(socket)` answers for a
      `node:net` socket connected to a named pipe:
@@ -23347,6 +23347,112 @@ where the changes are discussed.
      - Tests: `na_baseline_test.ts` (a plain entry on either runner, a
        hosted-only entry's n/a and its run on each runner, `RUNNER_ENVIRONMENT`
        values, malformed entries refused, the committed file parsed).
+     - Node tests enabled: none.
+
+575. **`ci(denext-runtime)`: macOS signing retries a timestamp-service outage**
+     (CI; `.github/denext-runtime/lib.sh`, `sign_macos.sh`,
+     `codesign_retry_test.py`, `.github/workflows/denext_tests.yml`).
+     `codesign --timestamp` asks Apple's timestamp service for a secure
+     timestamp, and when that service is briefly unavailable it fails with "The
+     timestamp service is not available." (errSecTimestampServiceNotAvailable,
+     -67733), which failed the release's signing step and with it the whole
+     macOS leg.
+     - `lib.sh` `codesign_retrying` runs the codesign command and, when its
+       output names that error, runs it again after 10, 20, 40 and 60 s: at most
+       5 tries over 130 s of waiting. Any other failure (no identity, a bad
+       entitlements file, a damaged binary) returns at once with codesign's
+       output, and the last try's outage fails with an `::error::` naming it.
+       `SIGN_TIMESTAMP_DELAYS` (space separated seconds) overrides the waits for
+       tests.
+     - `sign_macos.sh` signs each file through it; the verification and
+       notarization that follow are unchanged.
+     - Tests: `codesign_retry_test.py` (stand-in `codesign` and `sleep`: a
+       first-try success, an outage retried with the backoff, the error code's
+       name matched, giving up after 5 tries, another error not retried, the
+       delay override), run by the denext tests lint job.
+     - Node tests enabled: none.
+
+576. **`ci(denext-runtime)`: ld64.lld is LLD 23.1.3, which reads the macOS 27
+     SDK** (CI; `.github/denext-runtime/install_ld64.sh`,
+     `.github/workflows/denext_runtime.yml`, `.cargo/config.toml`,
+     `tools/denext/flake_hunt.ts`). The aarch64-apple-darwin builds link with
+     `-fuse-ld=lld`, and the ld64.lld they used was LLD 20.1.8, upstream's
+     `deno_third_party` prebuilt at the commit `tools/util.js` pins. The macOS
+     27 SDK's `.tbd` stubs (`libSystem.tbd` and the rest) are still
+     `tbd-version: 4` but list a new `arm64e.x1` target beside `arm64e`, which
+     LLD's TextAPI did not know until llvm/llvm-project#222721 ("Minimal
+     arm64e.x1 support"), on `main` 2026-09-11 and on `release/23.x` from LLVM
+     23.1.3 (23.1.0-23.1.2 lack it; no LLD 20-22 release has it). So the flake
+     hunt pinned `SDKROOT` to the 26.5 SDK, and a runner whose default SDK is 27
+     could not link.
+     - `deno_third_party` has no newer ld64.lld (its LLD 20 bump is still an
+       open pull request upstream), so `install_ld64.sh` now takes `bin/lld`
+       from LLVM's own `LLVM-23.1.3-macOS-ARM64.tar.xz` release archive (the xz
+       one: macOS's tar has no zstd), checks the archive against its pinned
+       SHA-256 (the release asset's digest) and the extracted binary against
+       another, and installs it as `third_party/prebuilt/mac/ld64.lld` as before
+       (lld picks its Mach-O driver from that name). The binary links only
+       system libraries (`libSystem`, `libc++`, `libz`, `libxml2`) and needs
+       macOS 14. Deno and the std submodule are no longer needed for it.
+     - The archive is 1.5 GB, so a verified binary is kept in `LD64_CACHE_DIR`
+       (by default `$RUNNER_TOOL_CACHE/denext-ld64`) and reused by the next job
+       on a persistent runner only while it still has the pinned SHA-256.
+     - The flake hunt no longer pins `SDKROOT`. The release jobs keep their
+       pinned stock Deno step (BUILD_INFO.json's toolchain record); only the
+       comments change.
+     - Checked: the script's download, cache and already-installed paths on a
+       Mac (both hashes verified); Homebrew's LLD 23.1.5 links a `-fixup_chains`
+       arm64 program against the macOS 27 SDK.
+     - Node tests enabled: none.
+
+577. **`fix(build)`: a cross-built deno.exe has its icon and version resource**
+     (CLI; `cli/build.rs`, `cli/Cargo.toml`). The build script compiled the
+     Windows resource (the icon and `[package.metadata.winres]`'s version
+     strings) under `#[cfg(target_os = "windows")]`, which in a build script is
+     the host's OS: a deno.exe cross-built from macOS or Linux (with
+     `DENO_SKIP_CROSS_BUILD_CHECK=1`) had neither, and a Windows host building
+     for another OS would have tried to compile one.
+     - The resource is compiled when `CARGO_CFG_TARGET_OS` is `windows`, and
+       `winres` is a build dependency on every host.
+     - On a Windows host nothing else changes (winres runs the SDK's `rc.exe`,
+       or `windres` for a GNU target). winres runs only a Windows SDK's
+       `rc.exe`, so a cross build has it write its resource script
+       (`deno_resource.rc` in `OUT_DIR`, the icon by absolute path) and compiles
+       that with LLVM's resource compiler, `llvm-rc /no-preprocess /C 65001`
+       (the script has no macros; `RC_<target>`, with dashes or underscores, or
+       `RC` names another), then passes the `.res` to the linker as
+       `cargo:rustc-link-arg-bins` (link.exe and lld-link take a `.res` as an
+       input). A missing or failing resource compiler fails the build with what
+       to install, instead of a deno.exe without its resource.
+     - The release builds are native (Windows runners), so their output is
+       unchanged. Checked: the cross path's code in a scratch crate on macOS
+       with Homebrew's llvm-rc for x86_64-pc-windows-msvc (the script has the
+       version strings and the icon; the `.res` compiles). Not checked: a full
+       cross build and link.
+     - Node tests enabled: none.
+
+578. **`docs(denext)`: code comments name the DENEXT items they mean** (comments
+     only; 43 files across `cli/`, `ext/`, `libs/`, `runtime/`, `tests/`,
+     `tools/`, `.github/` and `Cargo.toml`, plus three cross-references in this
+     file). The item list itself was in order (1-577, no gaps or duplicates),
+     but references written while an item had a placeholder number, or before a
+     train renumbered its items, still named the old number:
+     - `item 901` (a placeholder) is item 473; `item 5NN` (a placeholder) is
+       item 553.
+     - The kernel sandbox preview is item 422, not 420 (420 is the
+       `deno_sandbox` refactor, which item 419's reference keeps).
+     - The kernel sandbox for packaged desktop apps is item 504, not 489; the
+       desktop path tokens in `unix:` grants and the detached sidecars' marker
+       are item 501, not 486; a Windows named-pipe server's pipe is item 499,
+       not 484; ECN / L4S is item 497, not 482 (482 stays where it means the
+       node:fs watch races); the WPT-100 work is items 493 to 496, not 477 to
+       481; V8 15.6.75.63 is item 447, not 444 (444 stays where it means the
+       lint plugins under the kernel sandbox); the targeted `denext tests` run
+       is item 492, not 496.
+     - The jail's seccomp goldens (`jail_os_tests.rs`) cite items 440 and 442
+       (the seccomp and process / file-metadata hardening), not 425 and 427.
+     - Found by matching each `DENEXT.md item N` reference against the item's
+       text; references whose words matched were not all read one by one.
      - Node tests enabled: none.
 
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,

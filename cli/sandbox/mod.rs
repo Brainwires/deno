@@ -1,6 +1,6 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
-//! denext: the kernel sandbox (DENEXT.md item 420), an opt-in preview.
+//! denext: the kernel sandbox (DENEXT.md item 422), an opt-in preview.
 //!
 //! - [`policy`] (`deno_lib::kernel_policy`): the policy model (what each OS
 //!   mechanism would apply, and the gaps), pure data.
@@ -308,7 +308,7 @@ impl CompileKind<'_> {
 /// a warning (the program would refuse to start there; what the machine it
 /// runs on lacks is only known at startup).
 ///
-/// A desktop app (DENEXT.md item 489) takes `enforce` and `auto` on every
+/// A desktop app (DENEXT.md item 504) takes `enforce` and `auto` on every
 /// target. Under `enforce` (a strict package) its startup confines the
 /// app's own process where its web engine can run inside the sandbox and
 /// reports the app headless-only (or `none`) where it can't, so no desktop

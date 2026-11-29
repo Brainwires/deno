@@ -18,7 +18,7 @@ rather than being forced again.
 
 Both this variable and the stage one below are a harness's switches: they change
 what a release binary does with no flag in sight, so the runtime takes them only
-together with the harness's marker (DENEXT.md item 5NN):
+together with the harness's marker (DENEXT.md item 553):
 `DENO_INTERNAL_KERNEL_SANDBOX_HARNESS` names an existing file called
 `deno-kernel-sandbox-harness-<anything>`, by absolute path. A switch set without
 one (a variable that stayed behind in a CI image) is ignored with one notice.

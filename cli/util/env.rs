@@ -37,7 +37,7 @@ const ENV_FILE_DENYLIST: &[&str] =
 /// mode are built from them, as they are from the command line, so they count
 /// only as the environment the user started the run with had them
 /// (`DENO_KERNEL_SANDBOX` is read before env files for the same reason,
-/// DENEXT.md item 420).
+/// DENEXT.md item 422).
 const ENV_FILE_DENYLIST_DENEXT: &[&str] = &[
   "DENO_AUDIT_PERMISSIONS",
   "DENO_COVERAGE_DIR",

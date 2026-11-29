@@ -1,7 +1,7 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
 //! The security descriptor of a listening Windows named pipe (DENEXT.md
-//! item 484).
+//! item 499).
 //!
 //! A pipe created with no security attributes takes the default descriptor,
 //! which lets every local account open it for reading. A `node:net` pipe

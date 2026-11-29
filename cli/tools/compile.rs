@@ -669,7 +669,7 @@ pub async fn compile_binary(
   };
   let cli_options = factory.cli_options()?;
   // denext: a kernel-sandbox mode the binary couldn't start with is refused
-  // before anything is built (DENEXT.md items 420 and 901)
+  // before anything is built (DENEXT.md items 422 and 473)
   crate::sandbox::compile_mode(
     cli_options,
     crate::sandbox::CompileKind {

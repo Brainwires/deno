@@ -2583,7 +2583,7 @@ pub fn wait_for_processes_in(dir: &Path, timeout: Duration) -> bool {
 /// still counts.
 ///
 /// A detached sidecar the app let go running across the update is left out
-/// too (DENEXT.md item 486, see [`DETACHED_SIDECAR_MARKER`]): it outlives
+/// too (DENEXT.md item 501, see [`DETACHED_SIDECAR_MARKER`]): it outlives
 /// the app by design, so waiting for it only held the swap for the whole
 /// timeout.
 #[cfg(target_os = "linux")]
@@ -2714,7 +2714,7 @@ fn linux_processes_in_at(
   out
 }
 
-/// denext (DENEXT.md item 486): the variable denext's detached sidecar
+/// denext (DENEXT.md item 501): the variable denext's detached sidecar
 /// launcher (`spawnDetachedProcess` in denext's
 /// `src/desktop/sidecar-launch.ts`, `SIDECAR_DETACHED_ENV` in
 /// `src/desktop/sidecar.ts`) starts a detached sidecar with, as one
@@ -2994,7 +2994,7 @@ static OUTSIDE_SPAWNER: std::sync::OnceLock<OutsideSpawner> =
   std::sync::OnceLock::new();
 
 /// Makes [`spawn_helper`] start the helper through `spawn` (the app's
-/// outside helper, DENEXT.md item 489). The first call wins.
+/// outside helper, DENEXT.md item 504). The first call wins.
 pub fn set_outside_spawner(spawn: OutsideSpawner) {
   let _ = OUTSIDE_SPAWNER.set(spawn);
 }
@@ -3201,7 +3201,7 @@ mod tests {
     child.wait().unwrap();
   }
 
-  /// DENEXT.md item 486: the marker is one whole `NAME=value` entry of the
+  /// DENEXT.md item 501: the marker is one whole `NAME=value` entry of the
   /// NUL-separated block, with exactly the value `1`.
   #[test]
   fn the_detached_sidecar_marker_is_a_whole_environ_entry() {
@@ -3235,7 +3235,7 @@ mod tests {
     }
   }
 
-  /// DENEXT.md item 486: the Linux scan over a stand-in `/proc`: a process
+  /// DENEXT.md item 501: the Linux scan over a stand-in `/proc`: a process
   /// running from the install with the marker in its environment is left
   /// out; one without it (or with another value), or whose environment
   /// can't be read, still counts; one running from elsewhere never does,
@@ -3285,7 +3285,7 @@ mod tests {
     assert!(!linux_is_detached_sidecar(&proc_root.join("103")));
   }
 
-  /// DENEXT.md item 486, on the real `/proc`: a process started from the
+  /// DENEXT.md item 501, on the real `/proc`: a process started from the
   /// install with `DENEXT_SIDECAR_DETACHED=1` (as denext's detached launcher
   /// starts one) does not hold the helper's wait; the same program started
   /// without it does.

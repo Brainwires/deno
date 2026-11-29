@@ -518,7 +518,7 @@ Deno.test("[node/net] a path socket's end() reaches a quiet peer as EOF", async 
   }
 });
 
-// A Windows named pipe has one owner (DENEXT.md item 484): the first
+// A Windows named pipe has one owner (DENEXT.md item 499): the first
 // instance is created with FILE_FLAG_FIRST_PIPE_INSTANCE, so a second server
 // on a name that is already served fails with EADDRINUSE instead of becoming
 // one more instance of that pipe, and the first server keeps its clients.
@@ -676,7 +676,7 @@ Deno.test("[node/net] Deno.pipeServerIdentity is null for what is not a Windows 
 });
 
 // `readableAll` / `writableAll` change who may open the path (a mode on a
-// Unix socket, an ACE for Everyone on a Windows named pipe; item 484). The
+// Unix socket, an ACE for Everyone on a Windows named pipe; item 499). The
 // server listens and serves its own account either way; what the pipe's
 // DACL then holds is checked in libs/core/uv_compat/pipe_security.rs.
 Deno.test("[node/net] a path server listens with readableAll and writableAll", async () => {

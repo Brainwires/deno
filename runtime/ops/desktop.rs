@@ -3618,7 +3618,7 @@ pub trait DesktopApi: Send + Sync + 'static {
     SecretOutcome::Unsupported
   }
 
-  /// What holds this app's process (DENEXT.md item 489): `"kernel"` (the
+  /// What holds this app's process (DENEXT.md item 504): `"kernel"` (the
   /// kernel sandbox holds it, its native code and its children to the baked
   /// grant), `"headless-only"` (its web engine can't run inside the sandbox
   /// here, so the app's own process isn't confined) or `"none"`, with the
@@ -7465,7 +7465,7 @@ async fn op_desktop_platform_features(
   if !env_allowed {
     redact_desktop_hint(&mut features);
   }
-  // denext (DENEXT.md item 489): what holds the app's own process. The
+  // denext (DENEXT.md item 504): what holds the app's own process. The
   // backend's `sandbox` is another thing (the Chromium sandbox web content
   // runs in), so this has its own keys.
   if let Some(obj) = features.as_object_mut() {
@@ -7513,7 +7513,7 @@ pub const EXTERNAL_OPENER: &str = if cfg!(target_os = "macos") {
   "xdg-open"
 };
 
-/// `Deno.desktop.openExternal(url)` (DENEXT.md item 489): opens a link in
+/// `Deno.desktop.openExternal(url)` (DENEXT.md item 504): opens a link in
 /// the user's browser (or a `mailto:` in their mail program). `false`
 /// outside a desktop app and when the system's opener could not be started.
 /// It runs that opener, so it needs the run permission for it (`open`,

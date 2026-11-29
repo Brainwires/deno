@@ -17,7 +17,8 @@
 #          glibc_ceiling_test.py, self_binding_test.py, denort_pins_test.py,
 #          linux_needed_test.py, toolchain_info_test.py, plan_matrix_test.py,
 #          apt_install_test.py, guard_verified_test.py, setup_cache_test.py,
-#          targeted_tests_test.py, release_upload_test.py)
+#          targeted_tests_test.py, release_upload_test.py,
+#          codesign_retry_test.py)
 #          and the bare-assertion guard over the release scripts
 #          (assert_guard.py and its test).
 # - cargo-audit: RustSec advisories against Cargo.lock; .cargo/audit.toml
@@ -72,7 +73,7 @@
 # Linux-only run never vouches for a release, and refuses a commit that has
 # any failed run at all.
 #
-# Targeted runs (DENEXT.md item 496): a dispatch with `only` runs ONLY the
+# Targeted runs (DENEXT.md item 492): a dispatch with `only` runs ONLY the
 # selected tests, filtered, on the legs `os` names (each leg's debug build,
 # then one job per selected test item and one `test libs` job for the lib
 # items), and skips every other job: lint, cargo audit, the other suites and
@@ -89,7 +90,7 @@
 # windows-arm. tools/denext/targeted_test.ts pushes a throwaway pretest/*
 # branch at a commit and dispatches it, so the candidate's own run list stays
 # the release's. With `only` empty every job condition below reduces to its
-# form before item 496: a push or a full / OS-picked dispatch runs exactly as
+# form before item 492: a push or a full / OS-picked dispatch runs exactly as
 # it did.
 #
 # The test harness asks Deno's "hashy" service whether a test input hash
@@ -359,6 +360,11 @@ jobs:
       - name: apt_install_test.py
         if: runner.os == 'Linux'
         run: python3 -I .github/denext-runtime/apt_install_test.py
+      # The macOS signing step's retry over timestamp-service outages
+      # (lib.sh's codesign_retrying, sign_macos.sh).
+      - name: codesign_retry_test.py
+        if: runner.os == 'Linux'
+        run: python3 -I .github/denext-runtime/codesign_retry_test.py
       # The test jobs' Rust cache saves only from GitHub's images and bounds
       # its restore (.github/denext-tests/setup/action.yml).
       - name: setup_cache_test.py

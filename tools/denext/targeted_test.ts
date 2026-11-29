@@ -2,7 +2,7 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 // deno-lint-ignore-file no-console
 
-// denext: dispatch a targeted `denext tests` run (DENEXT.md item 496): only
+// denext: dispatch a targeted `denext tests` run (DENEXT.md item 492): only
 // the named tests, filtered, on the named OS legs, on a throwaway pretest/*
 // branch at the commit. The release gate never counts a targeted run, but
 // keeping it off the candidate's own branch keeps that branch's run list the

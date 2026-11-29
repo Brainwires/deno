@@ -1769,7 +1769,7 @@ pub async fn run_with_options(
   // `DESKTOP_LOOPBACK_HOSTS` for why it is not port-scoped). Granting them up
   // front avoids forcing every `deno desktop` user to remember `-A`.
   let has_desktop = op_state_init.is_some();
-  // denext (DENEXT.md items 420 and 901): the baked kernel-sandbox mode. A
+  // denext (DENEXT.md items 422 and 473): the baked kernel-sandbox mode. A
   // mode that fails closed runs only when the sandbox was applied at startup
   // (`kernel::startup`, in `main`); a path that got here without it refuses
   let kernel_resolution = deno_lib::kernel_sandbox::check_compiled(
@@ -2637,7 +2637,7 @@ fn has_desktop_path_token(entry: &str) -> bool {
 /// deny) value naming a Unix socket starts with.
 const UNIX_SOCKET_NET_PREFIX: &str = "unix:";
 
-/// denext (DENEXT.md item 486): `entry` of a net grant or denial with a
+/// denext (DENEXT.md item 501): `entry` of a net grant or denial with a
 /// desktop path token after `unix:` expanded as [`expand_desktop_path_entry`]
 /// does (`unix:$DENO_DESKTOP_DATA/ipc.sock` names the socket in the app's
 /// data folder): `Some(entry)` unchanged when it is not a `unix:` value with
@@ -2795,7 +2795,7 @@ fn register_desktop_embedded_programs(
   deno_runtime::deno_process::set_embedded_programs(programs);
 }
 
-/// denext (DENEXT.md items 190, 191, 486): expands the desktop path tokens
+/// denext (DENEXT.md items 190, 191, 501): expands the desktop path tokens
 /// ([`DESKTOP_CACHE_TOKEN`], [`DESKTOP_DATA_TOKEN`]) in the read, write and
 /// run grants and denials of a desktop app, and after `unix:` in its net,
 /// net-connect and net-listen grants and denials (a Unix socket in the app's
@@ -3381,7 +3381,7 @@ mod tests {
     }
   }
 
-  // --- unix: sockets in the app's folders (DENEXT.md item 486) ---
+  // --- unix: sockets in the app's folders (DENEXT.md item 501) ---
 
   #[test]
   fn desktop_path_tokens_expand_in_unix_socket_net_grants() {

@@ -114,7 +114,7 @@ const env: Record<string, string> = {
 };
 // DENO_INTERNAL_KERNEL_SANDBOX_FORCE: the forced kernel sandbox bed
 // (denext item 451) reaches each case's deno, with the bed's marker file,
-// without which the runtime ignores it (item 5NN)
+// without which the runtime ignores it (item 553)
 for (
   const name of [
     "DENO_DIR",
