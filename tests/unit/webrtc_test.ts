@@ -471,6 +471,61 @@ Deno.test(
   },
 );
 
+Deno.test(
+  "webrtcRefusedCandidateOpdoneInOrder",
+  { permissions: { net: ["127.0.0.1"] } },
+  async () => {
+    // addIceCandidate is a two-phase engine operation: the op hands back an
+    // operation id and its outcome arrives as the connection's `opdone`
+    // event. A refused address rejects with NotCapable from there, the
+    // operations settle in the order they were made, and a refusal leaves
+    // the connection usable.
+    const a = new RTCPeerConnection();
+    const b = new RTCPeerConnection();
+    a.createDataChannel("x");
+    await a.setLocalDescription();
+    await b.setRemoteDescription(a.localDescription!);
+    const order: string[] = [];
+    const refused = b.addIceCandidate({
+      candidate: "candidate:1 1 udp 2130706431 192.0.2.1 9999 typ host",
+      sdpMid: "0",
+    }).then(
+      () => order.push("refused resolved"),
+      (error) => {
+        order.push("refused rejected");
+        throw error;
+      },
+    );
+    const allowed = b.addIceCandidate({
+      candidate: "candidate:2 1 udp 2130706431 127.0.0.1 9999 typ host",
+      sdpMid: "0",
+    }).then(() => order.push("allowed resolved"));
+    const error = await assertRejects(() => refused, Deno.errors.NotCapable);
+    assert(error.message.includes("192.0.2.1"), error.message);
+    await allowed;
+    assertEquals(order, ["refused rejected", "allowed resolved"]);
+    // Only the allowed candidate was added.
+    const sdp = b.remoteDescription!.sdp;
+    assert(!sdp.includes("192.0.2.1"), sdp);
+    // A refused candidate in a remote description rejects it, and the
+    // description isn't applied.
+    const c = new RTCPeerConnection();
+    const offer = a.localDescription!.sdp.replace(
+      /\r\n$/,
+      "\r\na=candidate:3 1 udp 2130706431 192.0.2.1 9999 typ host\r\n",
+    );
+    await assertRejects(
+      () => c.setRemoteDescription({ type: "offer", sdp: offer }),
+      Deno.errors.NotCapable,
+    );
+    assertEquals(c.signalingState, "stable");
+    assertEquals(c.remoteDescription, null);
+    a.close();
+    b.close();
+    c.close();
+  },
+);
+
 // --- Standard surface beyond data channels (certificates, media, transports)
 
 async function negotiate(a: RTCPeerConnection, b: RTCPeerConnection) {
