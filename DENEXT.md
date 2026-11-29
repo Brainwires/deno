@@ -23348,39 +23348,6 @@ where the changes are discussed.
        hosted-only entry's n/a and its run on each runner, `RUNNER_ENVIRONMENT`
        values, malformed entries refused, the committed file parsed).
      - Node tests enabled: none.
-575. **`refactor(ext/webrtc)`: the W3C JavaScript is factories over a transport
-     and an env** (runtime; `ext/webrtc/00_frontend.js`, `01_webrtc.js` to
-     `06_identity.js`, `lib.rs`, `README.md`, `runtime/js/90_deno_ns.js`,
-     `98_global_scope_shared.js`, `98_global_scope_window.js`). Step F3 of the
-     two-front-end WebRTC plan, so the same W3C code can later run over a
-     foreign-function library (front end B, the rtci-ffi cdylib's shim) as well
-     as over the built-in ops (front end A). No behaviour change.
-     - Each file is a factory, `createWebRtc(transport, env)`,
-       `createMediaDevices`, `createEncodedTransform`, `createSFrame`,
-       `createTransfer` and `createIdentity`, with the same body (indented one
-       level) and the same return value as before; none reads `__bootstrap` or
-       loads a module itself.
-     - `transport` is the 62 `op_webrtc_*` ops the files call, with the ops'
-       signatures. `env` carries the rest: primordials, the subset of `core`
-       they use (`encode`, `decode`, `isAnyArrayBuffer`, `isDataView`,
-       `hostObjectBrand`, `createSystemTimer`, `refOpPromise`, `unrefOpPromise`,
-       `getTransferableResource`), the three runtime ops that aren't WebRTC's,
-       webidl, the event, timer, stream, message-port, crypto, URL and location
-       members, `loadFetch()` / `loadWorkers()`, and `module(name)` for a
-       sibling factory's instance. `01_webrtc.js`'s header documents both, as
-       the contract a front end implements.
-     - `00_frontend.js` (front end A) passes `core.ops` and the internal
-       modules, through getters so each module still loads only when a factory
-       reads it, and makes each instance once; the runtime's lazy loaders ask it
-       for `module("webrtc")` and so on in place of loading `01_webrtc.js` to
-       `05_transfer.js`. All of it stays lazily loaded: nothing new runs in the
-       snapshot.
-     - Unchanged: ref/unref of the event pumps, the event pump, transferable
-       data channels (`05_transfer.js`), the exported names.
-     - Tests: none new (no behaviour change); the unit `webrtc_*` tests and the
-       WPT webrtc expectations cover it.
-     - Node tests enabled: none.
-
 575. **`ci(denext-runtime)`: macOS signing retries a timestamp-service outage**
      (CI; `.github/denext-runtime/lib.sh`, `sign_macos.sh`,
      `codesign_retry_test.py`, `.github/workflows/denext_tests.yml`).
@@ -23487,6 +23454,39 @@ where the changes are discussed.
        text; references whose words matched were not all read one by one.
      - Node tests enabled: none.
 
+579. **`refactor(ext/webrtc)`: the W3C JavaScript is factories over a transport
+     and an env** (runtime; `ext/webrtc/00_frontend.js`, `01_webrtc.js` to
+     `06_identity.js`, `lib.rs`, `README.md`, `runtime/js/90_deno_ns.js`,
+     `98_global_scope_shared.js`, `98_global_scope_window.js`). Step F3 of the
+     two-front-end WebRTC plan, so the same W3C code can later run over a
+     foreign-function library (front end B, the rtci-ffi cdylib's shim) as well
+     as over the built-in ops (front end A). No behaviour change.
+     - Each file is a factory, `createWebRtc(transport, env)`,
+       `createMediaDevices`, `createEncodedTransform`, `createSFrame`,
+       `createTransfer` and `createIdentity`, with the same body (indented one
+       level) and the same return value as before; none reads `__bootstrap` or
+       loads a module itself.
+     - `transport` is the 62 `op_webrtc_*` ops the files call, with the ops'
+       signatures. `env` carries the rest: primordials, the subset of `core`
+       they use (`encode`, `decode`, `isAnyArrayBuffer`, `isDataView`,
+       `hostObjectBrand`, `createSystemTimer`, `refOpPromise`, `unrefOpPromise`,
+       `getTransferableResource`), the three runtime ops that aren't WebRTC's,
+       webidl, the event, timer, stream, message-port, crypto, URL and location
+       members, `loadFetch()` / `loadWorkers()`, and `module(name)` for a
+       sibling factory's instance. `01_webrtc.js`'s header documents both, as
+       the contract a front end implements.
+     - `00_frontend.js` (front end A) passes `core.ops` and the internal
+       modules, through getters so each module still loads only when a factory
+       reads it, and makes each instance once; the runtime's lazy loaders ask it
+       for `module("webrtc")` and so on in place of loading `01_webrtc.js` to
+       `05_transfer.js`. All of it stays lazily loaded: nothing new runs in the
+       snapshot.
+     - Unchanged: ref/unref of the event pumps, the event pump, transferable
+       data channels (`05_transfer.js`), the exported names.
+     - Tests: none new (no behaviour change); the unit `webrtc_*` tests and the
+       WPT webrtc expectations cover it.
+     - Node tests enabled: none.
+
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
 118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,
@@ -23498,7 +23498,7 @@ The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 390, 392, 393, 394, 397, 398, 401, 403, 404, 407, 408, 409, 410, 411, 412, 415,
 416, 418, 422, 426, 429, 430, 431, 432, 433-436, 438, 439, 441, 446, 447, 448,
 449, 450, 452, 455, 457, 460-468, 470, 472-486, 488-491, 493, 494, 499, 501-504,
-506-510, 511, 512, 513, 515, 517, 518-538, 554-556, 560, 561, 563-573, 575 and
+506-510, 511, 512, 513, 515, 517, 518-538, 554-556, 560, 561, 563-573, 579 and
 the runtime parts of 540-551) are what the prebuilt `libdenort` carries. The
 CLI-side parts (for example writing `LAUFEY_CUSTOM_SCHEMES` / `LAUFEY_APP_ID`
 into a packaged app's launchers) are in the branch too, but a stock CLI does not
