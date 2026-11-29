@@ -32,7 +32,12 @@
 #      LAUFEY_SHA CEF_VERSION RUN_URL
 # (VERSION: the fork's own version, e.g. 3.0.0-denext.1; DENO_VERSION: the
 # upstream Deno release it is built from, DENEXT.md "Versioning")
-set -euo pipefail
+set -Eeuo pipefail
+# A command that fails without printing anything is named here (line and
+# command; also in functions, -E). A re-run with GitHub's debug logging
+# (RUNNER_DEBUG=1) traces every command.
+trap 'echo "assemble.sh: line $LINENO: \"$BASH_COMMAND\" exited $?" >&2' ERR
+if [ "${RUNNER_DEBUG:-}" = 1 ]; then set -x; fi
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/lib.sh"
 
