@@ -23534,18 +23534,18 @@ one a file should carry; that is the rule above.
        first line), run by `denext_tests.yml`'s release tooling step.
      - Node tests enabled: none.
 
-581. **laufey v0.9.1 (CEF 158.0.6 / Chromium 158) and a live
-     `cli/laufey_sums.lock`** (`ab06b219..f34870c4`; laufey API 60; runtime
+581. **laufey v0.9.2 (CEF 158.0.6 / Chromium 158) and a live
+     `cli/laufey_sums.lock`** (`ab06b219..514fc2ea`; laufey API 60; runtime
      3.0.0-denext.34; `cli/rt_desktop/Cargo.toml`, `Cargo.lock`,
      `.github/workflows/denext_runtime.yml`,
      `.github/denext-runtime/fetch_dictionaries.py`, `cli/build.rs`,
      `cli/tools/desktop.rs`, `cli/laufey_sums.lock`,
      `tools/denext/update_laufey_sums.ts`, `tools/README.md`). The laufey pin
-     moves to the Brainwires/laufey v0.9.1 tag's commit (crate 0.9.1), and
+     moves to the Brainwires/laufey v0.9.2 tag's commit (crate 0.9.2), and
      `LAUFEY_SHA` with it, so the runtime archives' hosts are built from the
      same commit (the laufey job checks out `LAUFEY_SHA`; the tag gate requires
      it to equal the crate's `rev`).
-     - laufey `ab06b219..f34870c4` (`development-denext`, tag v0.9.1): CEF
+     - laufey `ab06b219..514fc2ea` (`development-denext`, tag v0.9.2): CEF
        158.0.6+g23f1736 (Chromium 158.0.8127.89, CEF branch 8127, API 15800,
        additive for the host; CEF published no 157), the staleness waiver
        dropped (Chrome stable is 159); CEF 158's `AperitifHelpers` default
@@ -23556,8 +23556,15 @@ one a file should carry; that is the rule above.
        158 a non-default user data directory (every laufey profile) seals
        cookies with a `v11` key and no longer opens `v10` ones, which lost a
        Chromium 156 profile's cookies and stopped the app keychain migration (it
-       re-keys only `v10`); url 2.5.9 (RUSTSEC-2026-0592). The C API
-       (`LAUFEY_API_VERSION` 60) is unchanged.
+       re-keys only `v10`); `MacActivateWidgetOnFocusRequest` disabled, since
+       Chromium 158 makes a widget key when one of its views is focused while it
+       is inactive, so the laufey window took key back from an embedded web
+       view's overlay window: a click there became an unaccepted first click (no
+       mousedown / mouseup reached the page) and typed keys went to the host
+       window (the four packaged e2e `launch:` web view input checks on macOS
+       CEF; laufey's native e2e now covers a click and a key into a web view);
+       url 2.5.9 (RUSTSEC-2026-0592). The C API (`LAUFEY_API_VERSION` 60) is
+       unchanged.
      - Linux spellcheck: `fetch_dictionaries.py` takes Chromium 158's
        `hunspell_dictionaries` commit (`eb106bd5`): `de-DE`, `fr-FR` and `pt-BR`
        are `-3-1` (`spellcheck_common.cc`), English stays `-10-2`, `es-ES` and
@@ -23653,10 +23660,10 @@ runtime 3.0.0-denext.26, laufey v0.8.2, item 453; and, for runtime
 3.0.0-denext.28, API 59, web view downloads and permission requests the app
 decides and menu read-back, item 461, and API 60, the window order and the
 pointer, item 463, released as laufey v0.9.0 with CEF 156.0.31, item 475; and,
-for runtime 3.0.0-denext.34, laufey v0.9.1 with CEF 158.0.6, item 581), at the
+for runtime 3.0.0-denext.34, laufey v0.9.2 with CEF 158.0.6, item 581), at the
 commit pinned by `LAUFEY_SHA` in the workflow (or the `laufey_ref` input). The
 same commit is the `laufey` git dependency of `cli/rt_desktop/Cargo.toml` (crate
-0.9.1, API 60, CEF 158.0.6), a release tag's commit (`cli/laufey_sums.lock`,
+0.9.2, API 60, CEF 158.0.6), a release tag's commit (`cli/laufey_sums.lock`,
 item 581).
 
 laufey's `init_api` rejects any C ABI version mismatch between the runtime and

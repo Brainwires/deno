@@ -95,20 +95,21 @@ denort = { path = "../rt", default-features = false }
 # stacking order of the app's windows and the pointer; laufey v0.9.0, CEF
 # 156.0.31; ab06b219: Windows jump lists (laufey PR #4), plus
 # dock_menu()/jump_list() capability accessors and dock_item_from_args;
-# runtime 3.0.0-denext.34: laufey 0.9.1, CEF 158.0.6 / Chromium 158, with
-# CEF 158's AperitifHelpers default re-disabled after a deep-link strip and
+# runtime 3.0.0-denext.34: laufey 0.9.2, CEF 158.0.6 / Chromium 158, with
+# CEF 158's AperitifHelpers default re-disabled after a deep-link strip,
 # KeychainKeyProviderUserDataDirProtection disabled so macOS cookie keys stay
-# v10), pinned to a commit of the Brainwires/laufey fork's development-denext
+# v10, and MacActivateWidgetOnFocusRequest disabled so clicks and keys reach
+# an embedded web view's overlay window on macOS), pinned to a commit of the Brainwires/laufey fork's development-denext
 # or a release branch cut from it (release/0.8.1 for v0.8.1,
 # train/laufey-0.8.2 for v0.8.2, train/laufey-0.9.0 for v0.9.0).
-# f34870c4 is the v0.9.1 release tag's commit. Pin release tag commits only:
+# 514fc2ea is the v0.9.2 release tag's commit. Pin release tag commits only:
 # cli/build.rs requires the rev to be the `v<crate version>` tag's commit
 # (cli/laufey_sums.lock records it) and cli/laufey_sums.lock to pin that
 # release's archives.
 # The host built from the same commit must be used with it (the API version
 # check is exact); .github/workflows/denext_runtime.yml's LAUFEY_SHA moves with
 # this rev (tag_gate.py checks both).
-laufey = { git = "https://github.com/Brainwires/laufey", rev = "f34870c42bb8b08e5de4bc57fe2d07b88a59f367" }
+laufey = { git = "https://github.com/Brainwires/laufey", rev = "514fc2ea130e60d98235100468ae555683ed5e0a" }
 libsui.workspace = true
 
 bytes.workspace = true
