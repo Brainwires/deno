@@ -62,8 +62,6 @@ flate2 = { workspace = true, features = ["default"] }
 deno_error.workspace = true
 sha2.workspace = true
 v8.workspace = true
-
-[target.'cfg(windows)'.build-dependencies]
 winres.workspace = true
 
 [dependencies]
@@ -103,6 +101,7 @@ libsui.workspace = true
 node_resolver = { workspace = true, features = ["graph", "sync"] }
 node_shim.workspace = true
 v8.workspace = true
+winres.workspace = true
 
 anstream.workspace = true
 ar_archive_writer.workspace = true

@@ -23405,6 +23405,32 @@ where the changes are discussed.
        arm64 program against the macOS 27 SDK.
      - Node tests enabled: none.
 
+577. **`fix(build)`: a cross-built deno.exe has its icon and version resource**
+     (CLI; `cli/build.rs`, `cli/Cargo.toml`). The build script compiled the
+     Windows resource (the icon and `[package.metadata.winres]`'s version
+     strings) under `#[cfg(target_os = "windows")]`, which in a build script is
+     the host's OS: a deno.exe cross-built from macOS or Linux (with
+     `DENO_SKIP_CROSS_BUILD_CHECK=1`) had neither, and a Windows host building
+     for another OS would have tried to compile one.
+     - The resource is compiled when `CARGO_CFG_TARGET_OS` is `windows`, and
+       `winres` is a build dependency on every host.
+     - On a Windows host nothing else changes (winres runs the SDK's `rc.exe`,
+       or `windres` for a GNU target). winres runs only a Windows SDK's
+       `rc.exe`, so a cross build has it write its resource script
+       (`deno_resource.rc` in `OUT_DIR`, the icon by absolute path) and compiles
+       that with LLVM's resource compiler, `llvm-rc /no-preprocess /C 65001`
+       (the script has no macros; `RC_<target>`, with dashes or underscores, or
+       `RC` names another), then passes the `.res` to the linker as
+       `cargo:rustc-link-arg-bins` (link.exe and lld-link take a `.res` as an
+       input). A missing or failing resource compiler fails the build with what
+       to install, instead of a deno.exe without its resource.
+     - The release builds are native (Windows runners), so their output is
+       unchanged. Checked: the cross path's code in a scratch crate on macOS
+       with Homebrew's llvm-rc for x86_64-pc-windows-msvc (the script has the
+       version strings and the icon; the `.res` compiles). Not checked: a full
+       cross build and link.
+     - Node tests enabled: none.
+
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
 118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,

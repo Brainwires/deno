@@ -631,12 +631,76 @@ fn main() {
 
   emit_laufey_version();
 
-  #[cfg(target_os = "windows")]
-  {
-    let mut res = winres::WindowsResource::new();
-    res.set_icon("deno.ico");
-    // 0x0409 == MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US)
-    res.set_language(0x0409);
-    res.compile().unwrap();
+  // The TARGET's OS, not the host's: `#[cfg(target_os)]` in a build script is
+  // the host, so a deno.exe cross-built from macOS or Linux had no icon or
+  // version resource (DENEXT.md item 577).
+  if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+    compile_windows_resource(&out_dir);
   }
+}
+
+/// The deno.exe icon and version resource (`[package.metadata.winres]`).
+fn compile_windows_resource(out_dir: &Path) {
+  let mut res = winres::WindowsResource::new();
+  // 0x0409 == MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US)
+  res.set_language(0x0409);
+  if cfg!(windows) {
+    // A Windows host: winres finds the SDK's rc.exe (MSVC) or windres (GNU).
+    res.set_icon("deno.ico");
+    res.compile().unwrap();
+    return;
+  }
+  // A cross build: winres only runs rc.exe from a Windows SDK, so write its
+  // resource script and compile it with LLVM's resource compiler (`RC_<target>`
+  // or `RC` names another one), then hand the .res to the linker (link.exe and
+  // lld-link both take one as an input).
+  let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+  let icon = manifest_dir.join("deno.ico");
+  println!("cargo:rerun-if-changed={}", icon.display());
+  res.set_icon(icon.to_str().unwrap());
+  let rc_file = out_dir.join("deno_resource.rc");
+  let res_file = out_dir.join("deno_resource.res");
+  res.write_resource_file(&rc_file).unwrap();
+  let target = env::var("TARGET").unwrap();
+  let rc_env = [
+    format!("RC_{target}"),
+    format!("RC_{}", target.replace('-', "_")),
+    "RC".to_string(),
+  ];
+  for var in &rc_env {
+    println!("cargo:rerun-if-env-changed={var}");
+  }
+  let rc = rc_env
+    .iter()
+    .find_map(env::var_os)
+    .unwrap_or_else(|| "llvm-rc".into());
+  // The script has no macros or includes, so no C preprocessor is needed; its
+  // strings are UTF-8 (winres writes `#pragma code_page(65001)` too).
+  let output = std::process::Command::new(&rc)
+    .arg("/no-preprocess")
+    .args(["/C", "65001", "/L", "0x409"])
+    .arg("/I")
+    .arg(&manifest_dir)
+    .arg("/FO")
+    .arg(&res_file)
+    .arg(&rc_file)
+    .output()
+    .unwrap_or_else(|err| {
+      panic!(
+        "cross-building deno.exe needs a resource compiler for its icon and \
+         version resource: could not run {} ({err}); install llvm-rc or set \
+         RC_{target} or RC",
+        Path::new(&rc).display()
+      )
+    });
+  if !output.status.success() {
+    panic!(
+      "{} failed to compile {}:\n{}{}",
+      Path::new(&rc).display(),
+      rc_file.display(),
+      String::from_utf8_lossy(&output.stdout),
+      String::from_utf8_lossy(&output.stderr)
+    );
+  }
+  println!("cargo:rustc-link-arg-bins={}", res_file.display());
 }
