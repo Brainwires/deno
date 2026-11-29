@@ -23372,6 +23372,39 @@ where the changes are discussed.
        delay override), run by the denext tests lint job.
      - Node tests enabled: none.
 
+576. **`ci(denext-runtime)`: ld64.lld is LLD 23.1.3, which reads the macOS 27
+     SDK** (CI; `.github/denext-runtime/install_ld64.sh`,
+     `.github/workflows/denext_runtime.yml`, `.cargo/config.toml`,
+     `tools/denext/flake_hunt.ts`). The aarch64-apple-darwin builds link with
+     `-fuse-ld=lld`, and the ld64.lld they used was LLD 20.1.8, upstream's
+     `deno_third_party` prebuilt at the commit `tools/util.js` pins. The macOS
+     27 SDK's `.tbd` stubs (`libSystem.tbd` and the rest) are still
+     `tbd-version: 4` but list a new `arm64e.x1` target beside `arm64e`, which
+     LLD's TextAPI did not know until llvm/llvm-project#222721 ("Minimal
+     arm64e.x1 support"), on `main` 2026-09-11 and on `release/23.x` from LLVM
+     23.1.3 (23.1.0-23.1.2 lack it; no LLD 20-22 release has it). So the flake
+     hunt pinned `SDKROOT` to the 26.5 SDK, and a runner whose default SDK is 27
+     could not link.
+     - `deno_third_party` has no newer ld64.lld (its LLD 20 bump is still an
+       open pull request upstream), so `install_ld64.sh` now takes `bin/lld`
+       from LLVM's own `LLVM-23.1.3-macOS-ARM64.tar.xz` release archive (the xz
+       one: macOS's tar has no zstd), checks the archive against its pinned
+       SHA-256 (the release asset's digest) and the extracted binary against
+       another, and installs it as `third_party/prebuilt/mac/ld64.lld` as before
+       (lld picks its Mach-O driver from that name). The binary links only
+       system libraries (`libSystem`, `libc++`, `libz`, `libxml2`) and needs
+       macOS 14. Deno and the std submodule are no longer needed for it.
+     - The archive is 1.5 GB, so a verified binary is kept in `LD64_CACHE_DIR`
+       (by default `$RUNNER_TOOL_CACHE/denext-ld64`) and reused by the next job
+       on a persistent runner only while it still has the pinned SHA-256.
+     - The flake hunt no longer pins `SDKROOT`. The release jobs keep their
+       pinned stock Deno step (BUILD_INFO.json's toolchain record); only the
+       comments change.
+     - Checked: the script's download, cache and already-installed paths on a
+       Mac (both hashes verified); Homebrew's LLD 23.1.5 links a `-fixup_chains`
+       arm64 program against the macOS 27 SDK.
+     - Node tests enabled: none.
+
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
 118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,

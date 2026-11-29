@@ -1440,8 +1440,8 @@ function buildScript(
     // fit the debug link in the pool's memory)
     `if [ "$host" = aarch64-unknown-linux-gnu ] && command -v ld.lld >/dev/null; then export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=lld"; fi`,
     // native macOS: the pinned ld64.lld the rustflags link with (the setup
-    // action's install_ld64.sh), and an SDK that LLD 20 can read
-    `if [ "$(uname)" = Darwin ]; then GITHUB_PATH=/dev/null GITHUB_WORKSPACE="$PWD" bash .github/denext-runtime/install_ld64.sh >/dev/null; export PATH="$PWD/third_party/prebuilt/mac:$PATH"; sdk=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk; if [ -d "$sdk" ]; then export SDKROOT="$sdk"; fi; fi`,
+    // action's install_ld64.sh; LLD 23.1.3 reads the default macOS 27 SDK)
+    `if [ "$(uname)" = Darwin ]; then GITHUB_PATH=/dev/null GITHUB_WORKSPACE="$PWD" bash .github/denext-runtime/install_ld64.sh >/dev/null; export PATH="$PWD/third_party/prebuilt/mac:$PATH"; fi`,
     // the prebuilt V8, verified (fetch_rusty_v8.py) once per rusty_v8.sha256
     // and reused: a re-fetched archive or a re-seeded library is newer than
     // the v8 crate's build, and everything above it would rebuild
