@@ -4,8 +4,12 @@
 // deno-lint-ignore-file no-console
 
 import { getSources, ROOT_PATH } from "./util.js";
-
-const copyrightYear = 2026;
+import {
+  COPYRIGHT_YEAR,
+  copyrightProblem,
+  DENEXT_COPYRIGHT_LINE,
+  DENO_COPYRIGHT_LINE,
+} from "./copyright_header.js";
 
 const buffer = new Uint8Array(1024);
 const textDecoder = new TextDecoder();
@@ -63,55 +67,18 @@ export async function checkCopyright() {
   ]);
 
   const errors = [];
-  const sourceFilesSet = new Set(sourceFiles);
-  const ERROR_MSG = "Copyright header is missing: ";
 
-  // Acceptable content before the copyright line
-  const ACCEPTABLE_LINES =
-    /^(\/\/ deno-lint-.*|\/\/ Copyright.*|\/\/ Ported.*|\s*|#!\/.*)\n/;
-  const COPYRIGHT_LINE =
-    `Copyright 2018-${copyrightYear} the Deno authors. MIT license.`;
-  const TOML_COPYRIGHT_LINE = "# " + COPYRIGHT_LINE;
-  const C_STYLE_COPYRIGHT_LINE = "// " + COPYRIGHT_LINE;
-
-  for (const file of sourceFilesSet) {
-    const fileText = await readFirstPartOfFile(file);
-    if (file.endsWith("Cargo.toml")) {
-      if (
-        !fileText.startsWith(TOML_COPYRIGHT_LINE)
-      ) {
-        errors.push(ERROR_MSG + file);
-      }
-      continue;
-    }
-
-    if (
-      !fileText.startsWith(C_STYLE_COPYRIGHT_LINE)
-    ) {
-      let trimmedText = fileText;
-      // Attempt to trim acceptable lines
-      while (
-        ACCEPTABLE_LINES.test(trimmedText) &&
-        !trimmedText.startsWith(C_STYLE_COPYRIGHT_LINE)
-      ) {
-        trimmedText = trimmedText.split("\n").slice(1).join("\n");
-      }
-      if (
-        !trimmedText.startsWith(C_STYLE_COPYRIGHT_LINE)
-      ) {
-        errors.push(
-          `${ERROR_MSG}${file} (incorrect line is '${
-            trimmedText.split("\n", 1)
-          }')`,
-        );
-      }
-    }
+  // denext: a file carries Deno's header, or the Denext one when upstream
+  // Deno never had it (tools/copyright_header.js).
+  for (const file of new Set(sourceFiles)) {
+    const problem = copyrightProblem(file, await readFirstPartOfFile(file));
+    if (problem !== null) errors.push(problem);
   }
 
   // check the main license file
   const licenseText = Deno.readTextFileSync(ROOT_PATH + "/LICENSE.md");
   if (
-    !licenseText.includes(`Copyright 2018-${copyrightYear} the Deno authors`)
+    !licenseText.includes(`Copyright 2018-${COPYRIGHT_YEAR} the Deno authors`)
   ) {
     errors.push(`LICENSE.md has old copyright year`);
   }
@@ -120,7 +87,9 @@ export async function checkCopyright() {
     // show all the errors at the same time to prevent overlap with
     // other running scripts that may be outputting
     console.error(errors.join("\n"));
-    console.error(`Expected copyright:\n\`\`\`\n${COPYRIGHT_LINE}\n\`\`\``);
+    console.error(
+      `Expected copyright (Deno's on a file from upstream, Denext's on a file upstream never had):\n\`\`\`\n${DENO_COPYRIGHT_LINE}\n${DENEXT_COPYRIGHT_LINE}\n\`\`\``,
+    );
     throw new Error(`Copyright checker had ${errors.length} errors.`);
   }
 }
