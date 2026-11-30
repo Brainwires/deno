@@ -1203,9 +1203,26 @@ Deno.test(async function chainedOneMillisecondTimersTakeAboutOneMillisecond() {
   assert(sorted[0] >= 0.999, `a 1 ms timer fired after ${sorted[0]} ms`);
   if (Deno.build.os !== "windows") {
     const median = sorted[sorted.length >> 1];
+    // What a 1 ms wait costs on this host at all: a virtualised or busy host
+    // (GitHub's macOS VMs) wakes a 1 ms OS timer after ~2 ms, so the bound is
+    // the OS's own 1 ms wait (a blocking `Atomics.wait`, the same kernel timer
+    // path) plus 0.5 ms, and never tighter than 1.75 ms. The regression this
+    // guards against (the deadline rounded up to the next millisecond) adds a
+    // whole millisecond on top of the host's wait, so it still fails.
+    const cell = new Int32Array(new SharedArrayBuffer(4));
+    const native: number[] = [];
+    for (let i = 0; i < 50; i++) {
+      const t0 = performance.now();
+      Atomics.wait(cell, 0, 0, 1);
+      native.push(performance.now() - t0);
+    }
+    const hostMedian = native.toSorted((a, b) => a - b)[native.length >> 1];
+    const bound = Math.max(1.75, hostMedian + 0.5);
     assert(
-      median < 1.75,
-      `the median hop took ${median.toFixed(3)} ms; hops: ${
+      median < bound,
+      `the median hop took ${median.toFixed(3)} ms (bound ${
+        bound.toFixed(3)
+      } ms; this host's 1 ms wait takes ${hostMedian.toFixed(3)} ms); hops: ${
         hops.map((h) => h.toFixed(2)).join(" ")
       }`,
     );

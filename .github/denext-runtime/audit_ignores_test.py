@@ -125,6 +125,30 @@ class Vendored(unittest.TestCase):
         self.assertEqual(ai.check_vendored(AUDIT_WITHOUT, URL_REGISTRY, files()), [])
 
 
+AUDIT_DALEK = 'ignore = [\n  "RUSTSEC-2026-0620",\n]\n'
+
+
+def dalek_lock(version):
+    return f'[[package]]\nname = "curve25519-dalek"\nversion = "{version}"\n'
+
+
+class Dalek(unittest.TestCase):
+    def test_dalek_4_passes_and_5_fails(self):
+        self.assertEqual(ai.check(AUDIT_DALEK, dalek_lock("4.1.3")), [])
+        errors = ai.check(AUDIT_DALEK, dalek_lock("5.0.0"))
+        self.assertEqual(len(errors), 1)
+        self.assertIn("RUSTSEC-2026-0620", errors[0])
+
+    def test_nightly_toolchain_fails_stable_passes(self):
+        def toolchain(channel):
+            return lambda path: f'[toolchain]\nchannel = "{channel}"\n' if path == "rust-toolchain.toml" else None
+        self.assertEqual(ai.check_toolchain(AUDIT_DALEK, toolchain("1.99.1")), [])
+        errors = ai.check_toolchain(AUDIT_DALEK, toolchain("nightly-2026-11-01"))
+        self.assertEqual(len(errors), 1)
+        self.assertIn("nightly", errors[0])
+        self.assertEqual(ai.check_toolchain('ignore = []\n', toolchain("nightly")), [])
+
+
 class Script(unittest.TestCase):
     def run_script(self, audit, lock_text):
         with tempfile.TemporaryDirectory() as d:

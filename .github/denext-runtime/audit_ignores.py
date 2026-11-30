@@ -34,6 +34,12 @@ CONDITIONS = {
         "cc 1.6.0 and later put the build environment on the compiler "
         "command libz-sys's build script prints",
     ),
+    "RUSTSEC-2026-0620": (
+        "curve25519-dalek",
+        (5, 0, 0),
+        "curve25519-dalek 5.0.0 can select its AVX-512 backend on stable Rust "
+        "(target features), so the advisory applies again",
+    ),
 }
 
 # advisory -> (crate, vendored file that must carry the fix, marker in it, why)
@@ -134,6 +140,31 @@ def check_vendored(audit_toml, lock_text, read_file):
     return errors
 
 
+# advisory -> why it needs a stable toolchain (rust-toolchain.toml's channel)
+STABLE_ONLY = {
+    "RUSTSEC-2026-0620": "curve25519-dalek 4.x compiles its AVX-512 backend only on nightly",
+}
+
+
+def check_toolchain(audit_toml, read_file):
+    """The `::error::` lines for every ignored advisory that holds only on a
+    stable toolchain while rust-toolchain.toml names a nightly one."""
+    errors = []
+    ignored = ignored_advisories(audit_toml)
+    text = read_file("rust-toolchain.toml") or ""
+    m = re.search(r'^channel\s*=\s*"([^"]+)"', text, re.M)
+    channel = m.group(1) if m else ""
+    if "nightly" not in channel:
+        return errors
+    for advisory, why in sorted(STABLE_ONLY.items()):
+        if advisory in ignored:
+            errors.append(
+                f"::error::.cargo/audit.toml ignores {advisory}, but rust-toolchain.toml's "
+                f"channel is {channel}: {why}. Fix the advisory and drop the ignore."
+            )
+    return errors
+
+
 def main(argv):
     p = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     p.add_argument("--audit-toml", default=".cargo/audit.toml")
@@ -151,11 +182,15 @@ def main(argv):
         except FileNotFoundError:
             return None
 
-    errors = check(audit_toml, lock_text) + check_vendored(audit_toml, lock_text, read_file)
+    errors = (
+        check(audit_toml, lock_text)
+        + check_vendored(audit_toml, lock_text, read_file)
+        + check_toolchain(audit_toml, read_file)
+    )
     for line in errors:
         print(line)
     if not errors:
-        held = sorted(ignored_advisories(audit_toml) & (set(CONDITIONS) | set(VENDORED)))
+        held = sorted(ignored_advisories(audit_toml) & (set(CONDITIONS) | set(VENDORED) | set(STABLE_ONLY)))
         print(f"conditional audit ignores still unreachable: {', '.join(held) or 'none'}")
     return 1 if errors else 0
 

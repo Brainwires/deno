@@ -23663,6 +23663,29 @@ one a file should carry; that is the rule above.
        `tests/unit/webrtc_test.ts`. The engine's tests run in `rtci-host`.
      - Node tests enabled: none.
 
+583. **`ci(denext)`: cargo audit's curve25519-dalek ignore, and the 1 ms timer
+     test bounded by the host's own timer** (CI; `.cargo/audit.toml`,
+     `.github/denext-runtime/audit_ignores.py`, `audit_ignores_test.py`,
+     `tests/unit/timers_test.ts`).
+     - RUSTSEC-2026-0620 (curve25519-dalek, 2026-11-29: wrong scalar
+       multiplication on attacker-chosen points in the AVX-512 backend) is
+       ignored: in 4.0.0-4.1.3 that backend is compiled only on a nightly
+       toolchain, and this tree builds on stable, so the bug is not compiled in
+       (x25519 is unaffected in any case). The patched 5.1.0 is a new major that
+       ed25519-dalek 2 and deno_crypto cannot take yet. `audit_ignores.py` fails
+       the cargo-audit job once curve25519-dalek reaches 5.0.0 (AVX-512 on
+       stable) or `rust-toolchain.toml` names a nightly channel.
+     - `chainedOneMillisecondTimersTakeAboutOneMillisecond` (item 538) required
+       a median hop under 1.75 ms, which a virtualised host fails on its own: on
+       GitHub's macOS VM a 1 ms OS timer wakes after ~2 ms, so the same binary
+       failed there and passed on the self-hosted pool. The bound is now the
+       host's own 1 ms wait (a blocking `Atomics.wait`, the same kernel timer
+       path) plus 0.5 ms, never below 1.75 ms; the regression it guards against
+       (a deadline rounded up a millisecond) still fails on any host.
+     - Tests: `audit_ignores_test.py` (the curve25519-dalek version and the
+       nightly-toolchain conditions); the timer test itself.
+     - Node tests enabled: none.
+
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
 118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,
