@@ -230,11 +230,14 @@ pub(crate) struct InnerIsolateState {
   source_count: usize,
   addl_refs_count: usize,
   main_realm: ManuallyDrop<JsRealm>,
-  /// The main realm's op contexts, handed back by `JsRealmInner::destroy`.
-  /// Function templates with fast-call overloads hold raw pointers into
-  /// them, which concurrent TurboFan jobs may read until the isolate is
-  /// disposed, so they are dropped only after `v8_isolate`.
-  retired_op_ctxs: Option<Rc<OpCtxs>>,
+  /// The main realm's op contexts, owned here from the runtime's creation
+  /// (the realm's `ContextState` holds a clone). Function templates with
+  /// fast-call overloads hold raw pointers into them, which concurrent
+  /// TurboFan jobs may read until the isolate is disposed, so this reference
+  /// is released only after `v8_isolate` (see `Drop`). Owning it here, rather
+  /// than taking it back from the realm at teardown, means no caller can free
+  /// them early: safe code cannot cause the use-after-free.
+  op_ctxs: Rc<OpCtxs>,
   pub(crate) state: ManuallyDropRc<JsRuntimeState>,
   v8_isolate: ManuallyDrop<v8::OwnedIsolate>,
 }
@@ -278,11 +281,11 @@ impl InnerIsolateState {
     // op_state first, the Box<UvLoop> is freed and destroy() would
     // dereference a dangling pointer (use-after-free).
     //
-    // The op contexts it returns are kept until the isolate has been disposed
-    // (see `retired_op_ctxs`).
+    // The op contexts stay alive until the isolate has been disposed (see
+    // `op_ctxs`).
     // SAFETY: `main_realm` is taken exactly once, here, and never used again.
     let main_realm = unsafe { ManuallyDrop::take(&mut self.main_realm) };
-    self.retired_op_ctxs = Some(main_realm.0.destroy());
+    main_realm.0.destroy();
 
     // Now safe to clear op_state (drops Box<UvLoop> etc.) since
     // destroy() has already released the Global from loop.data.
@@ -303,7 +306,8 @@ impl InnerIsolateState {
     // Templates built for a snapshot have no fast-call overloads (see
     // `op_ctx_template`), so nothing in the isolate points into the op
     // contexts. Drop them here rather than leaking them with `self`.
-    drop(self.retired_op_ctxs.take());
+    // SAFETY: `op_ctxs` is read out exactly once; `self` is forgotten below.
+    drop(unsafe { std::ptr::read(&self.op_ctxs) });
 
     // SAFETY: We're copying out of self and then immediately forgetting self
     unsafe {
@@ -340,8 +344,8 @@ impl Drop for InnerIsolateState {
     }
     // Only now that the isolate is disposed (and with it every concurrent
     // compilation job that could read a fast-call `CFunction`) is it safe to
-    // free the op contexts.
-    drop(self.retired_op_ctxs.take());
+    // free the op contexts: `op_ctxs` is an ordinary field, dropped with
+    // `self` once this function returns, after the isolate disposed above.
   }
 }
 
@@ -1044,6 +1048,7 @@ impl JsRuntime {
     // ...isolate is fully set up, we can forward its pointer to the ops to finish
     // their' setup...
     op_ctxs.set_isolate(isolate_ptr);
+    let op_ctxs = Rc::new(op_ctxs);
 
     op_state.borrow_mut().put(isolate_ptr);
 
@@ -1051,7 +1056,7 @@ impl JsRuntime {
     let context_state = Rc::new(ContextState::new(
       op_driver.clone(),
       isolate_ptr,
-      op_ctxs,
+      op_ctxs.clone(),
       op_method_decls,
       methods_ctx_offset,
       op_state.borrow().external_ops_tracker.clone(),
@@ -1279,7 +1284,7 @@ impl JsRuntime {
         source_count,
         addl_refs_count,
         main_realm: ManuallyDrop::new(main_realm),
-        retired_op_ctxs: None,
+        op_ctxs,
         state: ManuallyDropRc(ManuallyDrop::new(state_rc)),
         v8_isolate: ManuallyDrop::new(isolate),
       },

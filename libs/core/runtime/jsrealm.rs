@@ -265,7 +265,7 @@ impl ContextState {
   pub(crate) fn new(
     op_driver: Rc<OpDriverImpl>,
     isolate_ptr: v8::UnsafeRawIsolatePtr,
-    op_ctxs: OpCtxs,
+    op_ctxs: Rc<OpCtxs>,
     op_method_decls: Vec<OpMethodDecl>,
     methods_ctx_offset: usize,
     external_ops_tracker: ExternalOpsTracker,
@@ -285,7 +285,7 @@ impl ContextState {
       wasm_instance_fn: Default::default(),
       wasm_instances_map: Default::default(),
       activity_traces: Default::default(),
-      op_ctxs: Rc::new(op_ctxs),
+      op_ctxs,
       op_method_decls,
       methods_ctx_offset,
       fast_ops_upgraded: Cell::new(false),
@@ -393,9 +393,8 @@ impl JsRealmInner {
   /// concurrent compilation jobs until `Isolate::Dispose` cancels and joins
   /// them.
   #[must_use = "the op contexts must outlive the isolate"]
-  pub fn destroy(self) -> Rc<OpCtxs> {
+  pub fn destroy(self) {
     let state = self.state();
-    let op_ctxs = state.op_ctxs.clone();
     let raw_ptr = self.state().isolate.unwrap();
     // SAFETY: We know the isolate outlives the realm
     let mut isolate = unsafe { v8::Isolate::from_raw_isolate_ptr(raw_ptr) };
@@ -469,8 +468,6 @@ impl JsRealmInner {
     // Expect that this context is dead (we only check this in debug mode)
     // TODO(mmastrac): This check fails for some tests, will need to fix this
     // debug_assert_eq!(Rc::strong_count(&self.context), 1, "Realm was still alive when we wanted to destroy it. Not dropped?");
-
-    op_ctxs
   }
 }
 

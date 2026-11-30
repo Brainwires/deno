@@ -23696,6 +23696,24 @@ one a file should carry; that is the rule above.
      - Tests: the existing WebRTC unit tests and WPT run on it.
      - Node tests enabled: none.
 
+585. **`fix(core)`: the runtime owns the op contexts from its creation**
+     (runtime and CLI; `libs/core/runtime/{jsruntime,jsrealm}.rs`; from
+     [are-we-dodo-yet/dodo#50](https://github.com/are-we-dodo-yet/dodo/pull/50)
+     by CertainLach, MIT).
+     - Item 33 kept the op contexts alive until the isolate was disposed by
+       having `JsRealmInner::destroy()` hand them back for `InnerIsolateState`
+       to hold. Their lifetime then rested on every caller of `destroy()`:
+       dropping the returned reference early freed memory that fast-call
+       templates still point into, a use-after-free reachable from safe code.
+     - `InnerIsolateState` now owns an `Rc<OpCtxs>` from the runtime's creation
+       (the realm's `ContextState` holds a clone) and releases it only after
+       disposing of the isolate; `destroy()` returns nothing. The snapshot path
+       still drops them before handing the isolate out (snapshot templates have
+       no fast calls).
+     - Tests: `op_ctxs_outlive_isolate` (item 33) and the rest of `deno_core`'s
+       tests.
+     - Node tests enabled: none.
+
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
 118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,
