@@ -23686,6 +23686,16 @@ one a file should carry; that is the rule above.
        nightly-toolchain conditions); the timer test itself.
      - Node tests enabled: none.
 
+584. **`fix(webrtc)`: rtci 0.4.1, the forged DTLS 1.2 ChangeCipherSpec fix**
+     (security; `Cargo.lock`).
+     - rtci 0.4.1 (2026-11-29) fixes a forged DTLS 1.2 ChangeCipherSpec that
+       could end an established association without keys; rtci 0.4.0 and earlier
+       are affected, DTLS 1.3 is not. `RTCPeerConnection` in earlier runtimes
+       carries the affected engine. No API or default change: the lock moves the
+       18 rtci crates from 0.4.0 to 0.4.1 under rtci-host 0.2's semver range.
+     - Tests: the existing WebRTC unit tests and WPT run on it.
+     - Node tests enabled: none.
+
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
 118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,
