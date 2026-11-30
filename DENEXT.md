@@ -23714,6 +23714,28 @@ one a file should carry; that is the rule above.
        tests.
      - Node tests enabled: none.
 
+586. **`fix(webrtc)`: rtci-host 0.3 / rtci 0.5, with rtci 0.5's security fixes**
+     (security; `Cargo.toml`, `Cargo.lock`).
+     - rtci 0.5.0 (2026-11-30) carries security fixes 0.4.1 does not: SCTP
+       FORWARD TSN hardening; an ICE restart into the "relay" policy no longer
+       keeps using a host or server-reflexive pair; an alternate TURN server's
+       certificate is checked; a DTLS 1.3 0-RTT to DTLS 1.2 downgrade is
+       refused. rtci-host 0.2 pins `rtci` ^0.4, so the runtime takes rtci-host
+       0.3 (published 2026-11-30), the same API on rtci 0.5. No ext/webrtc code
+       changed.
+     - rtci 0.5's changed defaults reach `RTCPeerConnection` unchanged, among
+       them engine gathering starting at the first local description (as
+       browsers do), TURN allocating per interface, rollback releasing
+       allocations, DTLS 1.2 preferring AEAD and refusing MD5 / SHA-1 chains,
+       and data channels sharing the media congestion estimate.
+     - rtci 0.5's crypto can use `rtci-ring` (ring 0.17.14 with RSA private
+       values erased), but not on the aws-lc-rs provider rtci-host selects: the
+       lock holds one `ring` and no `rtci-ring`.
+     - Tests: the WebRTC unit tests (webrtc, datachannel, media, transform, ice,
+       codecs, hdrext, identity, stats) on a build with this rtci-host, and the
+       WPT webrtc run of the train.
+     - Node tests enabled: none.
+
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
 118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,
