@@ -392,7 +392,6 @@ impl JsRealmInner {
   /// overloads point into them, and V8 may still read those pointers from
   /// concurrent compilation jobs until `Isolate::Dispose` cancels and joins
   /// them.
-  #[must_use = "the op contexts must outlive the isolate"]
   pub fn destroy(self) {
     let state = self.state();
     let raw_ptr = self.state().isolate.unwrap();

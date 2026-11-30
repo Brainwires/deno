@@ -23736,6 +23736,48 @@ one a file should carry; that is the rule above.
        WPT webrtc run of the train.
      - Node tests enabled: none.
 
+587. **`fix(fs)`: `Deno.openRoot` closes the gaps a review found** (security;
+     `runtime/permissions/{checked_open.rs,lib.rs}`,
+     `ext/fs/{root.rs,root_windows.rs,scoped.rs}`, `tests/unit/root_test.ts`;
+     item 511's root, found by Copilot's review of the port to Dodo,
+     are-we-dodo-yet/dodo#36).
+     - **A recursive remove honours denies beneath it.** It takes the strict
+       write check, as `Deno.remove` does, and the descriptor walk refuses
+       before removing anything when a deny lies at or under the target's
+       current location, then checks every entry's location again before
+       removing or entering it (a deny renamed in meanwhile). The refusal
+       returns before the kernel sandbox's broker fallback.
+     - **The special-file rules apply** (`/proc/<pid>/environ` needs env access,
+       `/proc/<pid>/mem` every permission): new
+       `PermissionsContainer::check_special_file_at`, run on the path a root
+       resolves (at the directory's recorded and current location) and, after an
+       open, on the opened object's own location.
+     - **No unchecked fast path or side effect under denies.** The Linux
+       `openat2` fast paths run only with no deny (a moved root could sit under
+       one, and their results were not checked again); with denies the last open
+       truncates only after the deny check and creates exclusively, taking back
+       a file it created when the check refuses.
+     - **macOS / BSD `stat` and `lstat` are descriptor-relative** (`fstatat` on
+       the held folder, never a path lookup), and `stat`'s fallback never
+       follows an unchecked final link.
+     - **A held root refuses name operations on itself** (`mkdir('.')`,
+       `remove('.')`, also through a link back to it): its parent is never
+       reopened by the old path; its own metadata comes from its descriptor. A
+       new `held` root state marks `with_open_root` scopes, apart from the
+       `pinned` state other roots can take.
+     - **`writeFile` applies `mode` to an existing file**, through the
+       descriptor, as `Deno.writeFile` does.
+     - **Windows keeps the read access taken by `openRoot`**, as Unix does; at
+       the directory's current location it checks only the read denies
+       (`open_denies`, now on every platform), the special-file rules and write
+       access.
+     - Tests: `rootRecursiveRemoveKeepsDeniedSubtree`,
+       `rootSpecialFilesKeepTheirChecks`,
+       `rootWriteFileModeAppliesToAnExistingFile`,
+       `rootNameOpsOnTheRootItselfAfterAMove` (each run in a child under exactly
+       its flags), and `checked_open`'s `a_refused_open_has_no_side_effect`.
+     - Node tests enabled: none.
+
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
 118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,

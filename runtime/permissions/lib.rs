@@ -1116,7 +1116,6 @@ impl<
   /// denext: the allow roots (`None`: everywhere) and the denies of this
   /// permission as paths, each scope in its spelling and, where that
   /// differs, its resolved location.
-  #[cfg(unix)]
   fn scope_paths(&self) -> (Option<Vec<PathBuf>>, Vec<PathBuf>)
   where
     TAllowDesc: AsRef<PathDescriptor>,
@@ -6611,6 +6610,34 @@ impl PermissionsContainer {
     Ok(())
   }
 
+  /// Only the special-file part of [`Self::check_open`] (`/proc/<pid>/environ`
+  /// needs env access, `/proc/<pid>/mem` and the like need every
+  /// permission), for a path reached some other way than through
+  /// `check_open`: a `Deno.Root` reaches paths beneath its held directory
+  /// without a per-path allow check, and checks each path it opens or stats
+  /// here, both the path as resolved within the root and, after an open, the
+  /// opened object's own location. With every permission granted it passes.
+  pub fn check_special_file_at(
+    &self,
+    path: &Path,
+    access_kind: OpenAccessKind,
+    api_name: Option<&str>,
+  ) -> Result<(), PermissionCheckError> {
+    if self.inner.lock().all_granted() {
+      return Ok(());
+    }
+    let path = self
+      .descriptor_parser
+      .parse_path_query(Cow::Borrowed(path))?;
+    let special_path = if access_kind.is_no_follow() {
+      SpecialFilePathQueryDescriptor::from_path_query_no_canonicalize(path)
+    } else {
+      self.descriptor_parser.parse_special_file_descriptor(path)?
+    };
+    self.check_special_file(special_path, access_kind, api_name)?;
+    Ok(())
+  }
+
   /// As `check_open()`, but permission error messages will anonymize the path
   /// by replacing it with the given `display`.
   #[must_use = "the resolved return value to mitigate time-of-check to time-of-use issues"]
@@ -6771,7 +6798,6 @@ impl PermissionsContainer {
   /// the write permission or both, as they are now. For an operation held to
   /// a directory it opened itself (`Deno.openRoot`), whose allow is that
   /// directory.
-  #[cfg(unix)]
   pub fn open_denies(&self, access_kind: OpenAccessKind) -> Vec<PathBuf> {
     let inner = self.inner.lock();
     let mut denies = Vec::new();

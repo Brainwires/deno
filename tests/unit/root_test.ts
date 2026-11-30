@@ -673,3 +673,111 @@ Deno.test(
     );
   },
 );
+
+/**
+ * Runs `code` as a module in a child Deno under exactly `flags` (`deno run`:
+ * `deno eval` would grant every permission); resolves to its stdout.
+ */
+async function child(flags: string[], code: string): Promise<string> {
+  const file = Deno.makeTempFileSync({ suffix: ".js" });
+  try {
+    Deno.writeTextFileSync(file, code);
+    const out = await new Deno.Command(Deno.execPath(), {
+      args: ["run", "--no-prompt", ...flags, file],
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    return new TextDecoder().decode(out.stdout).trim();
+  } finally {
+    Deno.removeSync(file);
+  }
+}
+
+Deno.test(
+  { permissions: { read: true, write: true, run: true } },
+  async function rootRecursiveRemoveKeepsDeniedSubtree() {
+    using b = bed();
+    const kept = join(b.root, "tree", "protected", "keep.txt");
+    Deno.mkdirSync(join(b.root, "tree", "protected"), { recursive: true });
+    Deno.writeTextFileSync(kept, "x");
+    const result = await child(
+      [
+        `--allow-read=${b.tmp}`,
+        `--allow-write=${b.tmp}`,
+        `--deny-write=${join(b.root, "tree", "protected")}`,
+      ],
+      `
+      const root = Deno.openRootSync(${JSON.stringify(b.root)});
+      const out = [];
+      for (const go of [
+        () => root.removeSync("tree", { recursive: true }),
+        () => root.remove("tree", { recursive: true }),
+      ]) {
+        try { await go(); out.push("removed"); }
+        catch (e) { out.push(e.name); }
+      }
+      console.log(out.join(","));
+      `,
+    );
+    assertEquals(result, "NotCapable,NotCapable");
+    assertEquals(Deno.readTextFileSync(kept), "x");
+  },
+);
+
+Deno.test(
+  {
+    ignore: Deno.build.os !== "linux",
+    // write: the child's script is a temporary file
+    permissions: { read: true, write: true, run: true },
+  },
+  async function rootSpecialFilesKeepTheirChecks() {
+    // a root at "/" with read access only: /proc/<pid>/environ needs env
+    // access, as for `Deno.readTextFile`
+    const result = await child(
+      ["--allow-read=/"],
+      `
+      const root = Deno.openRootSync("/");
+      try {
+        root.readTextFileSync("proc/" + Deno.pid + "/environ");
+        console.log("read");
+      } catch (e) { console.log(e.name); }
+      `,
+    );
+    assertEquals(result, "NotCapable");
+  },
+);
+
+Deno.test(
+  { ignore: windows, permissions: { read: true, write: true } },
+  function rootWriteFileModeAppliesToAnExistingFile() {
+    using b = bed();
+    const file = join(b.root, "f.txt");
+    Deno.writeTextFileSync(file, "old");
+    Deno.chmodSync(file, 0o644);
+    using root = Deno.openRootSync(b.root);
+    root.writeTextFileSync("f.txt", "new", { mode: 0o600 });
+    assertEquals(Deno.statSync(file).mode! & 0o777, 0o600);
+  },
+);
+
+Deno.test(
+  { ignore: windows, permissions: { read: true, write: true } },
+  function rootNameOpsOnTheRootItselfAfterAMove() {
+    using b = bed();
+    using root = Deno.openRootSync(b.root);
+    // the directory moves; its old path is free again
+    Deno.renameSync(b.root, join(b.tmp, "moved"));
+    // a name operation on the root itself is refused: its parent is never
+    // reopened by its old path
+    for (const op of [() => root.mkdirSync("."), () => root.removeSync(".")]) {
+      assertThrows(op);
+    }
+    // a recursive mkdir of the root names no level beneath it: nothing to do
+    root.mkdirSync(".", { recursive: true });
+    // nothing was made at the old location
+    assertThrows(() => Deno.statSync(b.root), Deno.errors.NotFound);
+    // the root still reads from where the directory is now
+    Deno.writeTextFileSync(join(b.tmp, "moved", "x.txt"), "here");
+    assertEquals(root.readTextFileSync("x.txt"), "here");
+  },
+);
