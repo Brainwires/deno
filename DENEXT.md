@@ -23778,6 +23778,22 @@ one a file should carry; that is the rule above.
        its flags), and `checked_open`'s `a_refused_open_has_no_side_effect`.
      - Node tests enabled: none.
 
+588. **`fix(desktop)`: laufey 0.9.3, the macOS tray tooltip only with the
+     pointer on the icon** (`cli/rt_desktop/Cargo.toml`, `Cargo.lock`,
+     `cli/laufey_sums.lock`, `.github/workflows/denext_runtime.yml`).
+     - With the app in the background, the macOS tray icon's tooltip popped up
+       above other apps' windows wherever the pointer crossed the patch of
+       screen one of the app's own windows sat on, covered or hidden (seen in
+       Fleet). The tooltip was a plain `toolTip` on the status bar button, and
+       AppKit matched pointer positions from the app's other windows against its
+       rectangle. laufey 0.9.3 (Brainwires/laufey#11) gives the button one
+       tooltip rectangle whose owner hands AppKit the text only when the window
+       on top at the pointer is the button's own and the pointer is inside the
+       button.
+     - Tested: a 48-hour trial of Fleet on the 3.0.0-denext.34 runtime with this
+       laufey host, from 2026-11-30, on the user's Mac.
+     - Node tests enabled: none.
+
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
 118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,
