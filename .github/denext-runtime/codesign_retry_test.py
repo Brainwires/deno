@@ -2,7 +2,8 @@
 # Copyright 2026 the Denext authors. MIT license.
 """Tests for lib.sh's codesign_retrying (sign_macos.sh's signing step) against
 stand-in codesign and sleep commands: a try that fails because Apple's
-timestamp service is unavailable is repeated after 10, 20, 40 and 60 s, at
+timestamp service failed (any of the four server-side timestamp errors) is
+repeated after 10, 20, 40 and 60 s, at
 most 5 tries in all, and any other failure stops at once.
 
 Usage: python3 -I .github/denext-runtime/codesign_retry_test.py
@@ -95,6 +96,34 @@ class CodesignRetrying(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls.count("sleep 10"), 1)
 
+    def test_every_server_side_timestamp_failure_is_retried(self):
+        # The messages and SecBase.h codes codesign reports when Apple's
+        # timestamp service fails; the first is the one a 3.0.0-denext.35
+        # release build hit (item 575's retry missed it).
+        for msg in [
+            "x: A timestamp was expected but was not found.",
+            "x: errSecTimestampMissing",
+            "x: signing failed (-67882)",
+            "x: signing failed (-67885)",
+            "x: The time source for the Timestamp Authority is not available.",
+            "x: The timestamp request cannot be handled due to system failure.",
+        ]:
+            with self.subTest(msg=msg):
+                result, calls = self.run_lib(1, fail_msg=msg)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls.count("sleep 10"), 1)
+
+    def test_other_timestamp_errors_stop_at_once(self):
+        # A timestamp that is invalid or not trusted is not an outage.
+        for msg in [
+            "x: The timestamp was not valid.",
+            "x: The timestamp was not trusted.",
+        ]:
+            with self.subTest(msg=msg):
+                result, calls = self.run_lib(1, fail_msg=msg)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(len(calls), 1)
+
     def test_gives_up_after_five_tries(self):
         result, calls = self.run_lib(10)
         self.assertNotEqual(result.returncode, 0)
@@ -103,7 +132,7 @@ class CodesignRetrying(unittest.TestCase):
             [c for c in calls if c.startswith("sleep")],
             ["sleep 10", "sleep 20", "sleep 40", "sleep 60"],
         )
-        self.assertIn("stayed unavailable for every try", result.stderr)
+        self.assertIn("kept failing for every try", result.stderr)
 
     def test_other_failure_stops_at_once(self):
         result, calls = self.run_lib(

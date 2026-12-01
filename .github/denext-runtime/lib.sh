@@ -102,8 +102,13 @@ wait_for_file() { # <file> <pid>
 }
 
 # Run a `codesign --timestamp ...` command, again while Apple's timestamp
-# service is briefly unavailable: codesign then fails with "The timestamp
-# service is not available." (errSecTimestampServiceNotAvailable, -67733).
+# service briefly fails. codesign reports that in several ways (SecBase.h):
+# "The timestamp service is not available." (errSecTimestampServiceNotAvailable,
+# -67885); "A timestamp was expected but was not found." (errSecTimestampMissing,
+# -67882: the service answered without a timestamp, or the connection dropped);
+# "The time source for the Timestamp Authority is not available."
+# (errSecTimestampTimeNotAvailable, -67889); "The timestamp request cannot be
+# handled due to system failure." (errSecTimestampSystemFailure, -67893).
 # Up to 5 tries, waiting 10, 20, 40 and 60 s between them
 # (SIGN_TIMESTAMP_DELAYS, space separated seconds, overrides the waits and so
 # the number of tries). Any other failure, and the last try's, returns its
@@ -120,14 +125,14 @@ codesign_retrying() {
     [ -z "$out" ] || printf '%s\n' "$out" >&2
     if [ "$status" -eq 0 ]; then return 0; fi
     if ! printf '%s' "$out" |
-      grep -Eqi 'timestamp service is not available|errSecTimestampServiceNotAvailable|-67733'; then
+      grep -Eqi 'timestamp service is not available|errSecTimestampServiceNotAvailable|-67885|timestamp was expected but was not found|errSecTimestampMissing|-67882|time source for the Timestamp Authority is not available|errSecTimestampTimeNotAvailable|-67889|timestamp request cannot be handled due to system failure|errSecTimestampSystemFailure|-67893'; then
       return "$status"
     fi
     if [ -z "$delay" ]; then
-      echo "::error::Apple's timestamp service stayed unavailable for every try: $*" >&2
+      echo "::error::Apple's timestamp service kept failing for every try: $*" >&2
       return "$status"
     fi
-    echo "::warning::Apple's timestamp service is not available; trying again in ${delay}s" >&2
+    echo "::warning::Apple's timestamp service failed; trying again in ${delay}s" >&2
     sleep "$delay"
   done
 }

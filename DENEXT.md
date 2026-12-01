@@ -23390,6 +23390,16 @@ one a file should carry; that is the rule above.
        first-try success, an outage retried with the backoff, the error code's
        name matched, giving up after 5 tries, another error not retried, the
        delay override), run by the denext tests lint job.
+     - Fix (3.0.0-denext.36): the 3.0.0-denext.35 release build failed to sign
+       `denort` with "A timestamp was expected but was not found."
+       (errSecTimestampMissing), the same outage in another form (the service
+       answered without a timestamp), which the retry did not match. The retry
+       now matches every server-side timestamp failure in `SecBase.h`: missing
+       (-67882), service not available (-67885), time source not available
+       (-67889) and system failure (-67893), by message, name and code. The code
+       it listed, -67733, was wrong; that error is -67885. A timestamp that is
+       invalid or not trusted still stops at once. Tests: every server-side
+       failure retried, invalid / untrusted timestamps not retried.
      - Node tests enabled: none.
 
 576. **`ci(denext-runtime)`: ld64.lld is LLD 23.1.3, which reads the macOS 27
