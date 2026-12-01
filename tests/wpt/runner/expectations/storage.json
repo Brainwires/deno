@@ -37,8 +37,8 @@
   },
   "storagemanager-estimate.https.any.html": true,
   "storagemanager-estimate.https.any.worker.html": true,
-  "storagemanager-persist-persisted-match.https.window.html": true,
-  "storagemanager-persist.https.window.html": true,
+  "storagemanager-persist-persisted-match.https.window.html": false,
+  "storagemanager-persist.https.window.html": false,
   "storagemanager-persist.https.worker.html": true,
   "storagemanager-persisted.https.any.html": true,
   "storagemanager-persisted.https.any.worker.html": true

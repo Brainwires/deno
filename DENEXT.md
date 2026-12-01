@@ -23927,8 +23927,16 @@ one a file should carry; that is the rule above.
        (the default) holds a shared lock, an "exclusive" one an exclusive lock,
        and removing or moving an entry takes an exclusive lock on every file in
        it; a conflict is `NoModificationAllowedError`, at once. The sync access
-       handle (phase 2) takes the exclusive lock. A realm's lock-taking calls
-       run in call order.
+       handle (phase 2) takes the exclusive lock. Within a realm, a call that
+       takes locks (`createWritable()`, `remove()`, `removeEntry()`, `move()`)
+       enters them in an in-process table synchronously, when it is made: a
+       conflicting call made while it is in flight (a `createWritable()` during
+       an ongoing move or remove) fails at once, and two calls made in a row are
+       decided in that order. A lock on a path covers what is beneath it (an
+       exclusive one conflicts with any lock on the path, an ancestor or a
+       descendant). A lock is checked before whether a directory is empty, so
+       removing a non-empty directory holding a file with an open writable is
+       `NoModificationAllowedError`.
      - `estimate()`: `usage` is the bytes under the origin folder, `quota` the
        free bytes on its volume plus `usage` (capped by the factory's
        `quotaCap`, unbounded in the built-in front end). `persist()` and
@@ -23944,12 +23952,14 @@ one a file should carry; that is the rule above.
        `postMessage` / `structuredClone` (phase 2), `FileSystemObserver` (phase
        3).
      - WPT: `fs/` and `storage/` run, with `expectations/fs.json` and
-       `expectations/storage.json`. Expected failures and why:
+       `expectations/storage.json`, in denext_tests_os.yml's `wpt-webrtc` job (a
+       second step, report `wptreport-fs-<os>`). Expected failures and why:
        - phase 2 (no `createSyncAccessHandle()`, handles not serializable):
          `FileSystemSyncAccessHandle-*`,
          `FileSystemFileHandle-create-sync-
          access-handle`,
-         `-cross-primitive-locking`, `-sync-access-handle-lock-modes`, every
+         `-cross-primitive-locking`'s 66 subtests with an access handle (its 20
+         writable-only ones pass), `-sync-access-handle-lock-modes`, every
          `FileSystemBaseHandle-postMessage-*`, the three `isSameEntry` cases
          with a handle cloned through `postMessage`, the `IndexedDB` ones (no
          IndexedDB either), and in the worker idlharness
@@ -23972,7 +23982,13 @@ one a file should carry; that is the rule above.
          (`estimate-usage-details-*`), `navigator.permissions`
          (`permission-query`), frames, sandboxed and opaque origins, shared and
          service workers (`opaque-origin`, `opfs-shared-worker-coep`), the
-         back/forward cache (`*-back-forward-cache`);
+         back/forward cache (`*-back-forward-cache`), `window.open`
+         (`FileSystemBaseHandle-postMessage-insecure-context` crashes on it);
+       - the harness has no DOM for these window tests: `storage/`'s
+         `opaque-origin`, `storagemanager-persist` and
+         `storagemanager-persist-persisted-match` (`.window.html`) crash with
+         "Unhandled rejection: document is not defined" in testdriver before any
+         subtest; the worker `storagemanager-persist` and the `.any` ones pass;
        - the interface objects are lazily loaded accessors on the global, not
          data properties ("existence and properties of interface object" in both
          idlharness files), and the `storage` getter's name isn't `get storage`
@@ -23982,14 +23998,16 @@ one a file should carry; that is the rule above.
        the name encoding and its round trip through a folder, iteration
        snapshots, `resolve` / `isSameEntry`, recursive remove, move, the
        swap-file commit and abort, the chunk types, lock conflicts between two
-       handles and between two processes, no storage key, two `--location`
-       values isolated and a new process finding what an earlier one wrote,
-       `estimate()`, use without permissions while `Deno.readTextFile()` of the
-       folder is refused, symlinks ignored, and the factory over the public
-       `Deno.*` file APIs); `ext/opfs/lib.rs`'s unit tests (`encoded_names`,
-       `checked_join_stays_beneath_the_base`, `symlinks_are_absent`);
-       `opfs_dir_is_under_origin_data` (`cli/lib/worker.rs`) and the OPFS cases
-       of `runtime_writes_and_tls_files_are_implicit`
+       handles and between two processes, a lock checked before a directory's
+       emptiness, an ongoing move or remove holding its lock, no storage key,
+       two `--location` values isolated and a new process finding what an
+       earlier one wrote, `estimate()`, use without permissions while
+       `Deno.readTextFile()` of the folder is refused, symlinks ignored, and the
+       factory over the public `Deno.*` file APIs); `ext/opfs/lib.rs`'s unit
+       tests (`encoded_names`, `checked_join_stays_beneath_the_base`,
+       `symlinks_are_absent`); `opfs_dir_is_under_origin_data`
+       (`cli/lib/worker.rs`) and the OPFS cases of
+       `runtime_writes_and_tls_files_are_implicit`
        (`cli/lib/kernel_policy/tests.rs`).
      - Node tests enabled: none.
 
