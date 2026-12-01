@@ -616,7 +616,8 @@ fn apply_requested(
     // SAFETY: fstat into a zeroed stat on a descriptor we own
     let regular = unsafe {
       let mut st: libc::stat = std::mem::zeroed();
-      libc::fstat(raw, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFREG
+      libc::fstat(raw, &mut st) == 0
+        && st.st_mode & libc::S_IFMT == libc::S_IFREG
     };
     // SAFETY: ftruncate on a descriptor we own, open for writing (validated)
     if regular && unsafe { libc::ftruncate(raw, 0) } != 0 {
@@ -1159,7 +1160,10 @@ mod tests {
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
         .unwrap();
-      (format!(r#"{{"id":{id},"result":"allow","fd":true}}"#), vec![f])
+      (
+        format!(r#"{{"id":{id},"result":"allow","fd":true}}"#),
+        vec![f],
+      )
     });
     let options = BrokerOpenOptions {
       write: true,
@@ -1167,7 +1171,8 @@ mod tests {
       custom_flags: Some(libc::O_NONBLOCK),
       ..Default::default()
     };
-    let BrokerOpenOutcome::File(f) = broker.open(&file, &options).unwrap().unwrap()
+    let BrokerOpenOutcome::File(f) =
+      broker.open(&file, &options).unwrap().unwrap()
     else {
       panic!("no descriptor");
     };
@@ -1182,7 +1187,8 @@ mod tests {
       write: true,
       ..Default::default()
     };
-    let BrokerOpenOutcome::File(f) = broker.open(&file, &options).unwrap().unwrap()
+    let BrokerOpenOutcome::File(f) =
+      broker.open(&file, &options).unwrap().unwrap()
     else {
       panic!("no descriptor");
     };

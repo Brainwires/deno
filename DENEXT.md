@@ -23812,6 +23812,11 @@ one a file should carry; that is the rule above.
        broker, whose descriptor `validate_fd` checks.
      - `recv_line` uses rustix's `recvmsg` / `RecvAncillaryBuffer` instead of
        hand-written `msghdr` / `CMSG_*` code (same limits and close-on-exec).
+     - Another process's `/proc/<pid>/cwd`, `root` and `fd/N` go to the broker
+       too (that process can repoint them between the check and the open); only
+       this process's own stay local. A received descriptor gets `O_NONBLOCK`
+       when the custom flags ask for it, and a truncating write empties a
+       regular file, so neither is left to the broker.
      - Ported from are-we-dodo-yet/dodo#37 (6537145548, 3b0df8fbc9, b80f23ea32),
        a review by CertainLach.
      - Tests: `v2_sends_paths_through_a_directory_link_to_the_broker`, the
