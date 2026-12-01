@@ -3180,10 +3180,12 @@ mod tests {
       .arg("30")
       .spawn()
       .unwrap();
+    wait_until_running(&elsewhere, &which_sleep());
     assert!(wait_for_processes_in(&dir, Duration::from_millis(300)));
     elsewhere.kill().unwrap();
     elsewhere.wait().unwrap();
     let mut child = spawn_retrying(std::process::Command::new(&sleep).arg("2"));
+    wait_until_running(&child, &sleep);
     assert!(!wait_for_processes_in(&dir, Duration::from_millis(300)));
     assert!(!wait_for_processes_in(&link, Duration::from_millis(300)));
     let started = Instant::now();
@@ -3194,7 +3196,7 @@ mod tests {
     // A process whose executable was deleted ("<path> (deleted)") still
     // counts.
     let mut child = spawn_retrying(std::process::Command::new(&sleep).arg("2"));
-    std::thread::sleep(Duration::from_millis(100));
+    wait_until_running(&child, &sleep);
     std::fs::remove_file(&sleep).unwrap();
     assert!(!wait_for_processes_in(&dir, Duration::from_millis(300)));
     assert!(wait_for_processes_in(&dir, Duration::from_secs(30)));
@@ -3288,7 +3290,9 @@ mod tests {
   /// DENEXT.md item 501, on the real `/proc`: a process started from the
   /// install with `DENEXT_SIDECAR_DETACHED=1` (as denext's detached launcher
   /// starts one) does not hold the helper's wait; the same program started
-  /// without it does.
+  /// without it does. Each is looked for once it runs the copy
+  /// ([`wait_until_running`]): before that, the plain one was missed and the
+  /// sidecar's check passed whatever its environment.
   #[cfg(target_os = "linux")]
   #[test]
   fn a_detached_sidecar_does_not_hold_the_wait_linux() {
@@ -3302,11 +3306,13 @@ mod tests {
         .arg("30")
         .env("DENEXT_SIDECAR_DETACHED", "1"),
     );
+    wait_until_running(&sidecar, &sleep);
     let started = Instant::now();
     assert!(wait_for_processes_in(&dir, Duration::from_secs(10)));
     assert!(started.elapsed() < Duration::from_secs(5));
     let mut plain =
       spawn_retrying(std::process::Command::new(&sleep).arg("30"));
+    wait_until_running(&plain, &sleep);
     assert!(!wait_for_processes_in(&dir, Duration::from_millis(300)));
     plain.kill().unwrap();
     plain.wait().unwrap();
@@ -3433,6 +3439,28 @@ mod tests {
         }
         other => return other.unwrap(),
       }
+    }
+  }
+
+  /// Waits until `child` runs `exe`. `Command::spawn` returns as soon as the
+  /// child's exec is under way, not done: glibc's `posix_spawn` is a
+  /// `CLONE_VFORK` clone, and the kernel wakes the parent (`exec_mmap`'s
+  /// `exec_mm_release`) before it switches the child to its new memory. Until
+  /// the switch, `/proc/<pid>/exe` and `/proc/<pid>/environ` are still the
+  /// spawning test binary's, so a scan made at once doesn't see the process
+  /// as running from the install at all.
+  #[cfg(target_os = "linux")]
+  fn wait_until_running(child: &std::process::Child, exe: &Path) {
+    let exe = std::fs::canonicalize(exe).unwrap();
+    let link = format!("/proc/{}/exe", child.id());
+    let started = Instant::now();
+    while std::fs::read_link(&link).ok().as_deref() != Some(exe.as_path()) {
+      assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{} never ran",
+        exe.display()
+      );
+      std::thread::sleep(Duration::from_millis(5));
     }
   }
 

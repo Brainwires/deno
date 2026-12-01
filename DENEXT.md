@@ -23861,6 +23861,26 @@ one a file should carry; that is the rule above.
        at the 4096-byte boundary in `malformed_frames_are_protocol_errors`.
      - Node tests enabled: none.
 
+<!-- 591 is on another branch; drop this line when it is merged. -->
+
+592. **`fix(test)`: two flaky fork tests root-caused and fixed**
+     (`runtime/ops/desktop_update/swap.rs`).
+     - `a_detached_sidecar_does_not_hold_the_wait_linux` (and
+       `waits_for_processes_running_from_the_install_linux`, the same race): the
+       plain `sleep` started from the install wasn't seen, and the wait returned
+       `true` at once (swap.rs:3310, ubuntu-22.04 test libs). Root cause:
+       `Command::spawn` returns while the child's exec is still under way.
+       glibc's `posix_spawn` is a `CLONE_VFORK` clone, and the kernel wakes the
+       parent in `exec_mmap` (`exec_mm_release`) before it switches the child to
+       its new memory; until then `/proc/<pid>/exe` and `/proc/<pid>/environ`
+       are the test binary's, so a scan made at once found nothing running from
+       the install. The sidecar half passed whatever the marker said for the
+       same reason. The tests now wait until each child runs the copy
+       (`wait_until_running`) before they look; the update helper's own wait is
+       unchanged (it polls until its timeout).
+     - Tests: the two tests above; the code under test is unchanged.
+     - Node tests enabled: none.
+
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
 118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,
