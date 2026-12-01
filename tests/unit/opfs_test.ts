@@ -523,6 +523,71 @@ Deno.test(async function opfsLocksBetweenHandles() {
   });
 });
 
+// A lock is checked before whether a directory is empty (the spec's order):
+// removing a directory that holds a file with an open writable, without
+// `recursive`, is NoModificationAllowedError (WPT removeEntry).
+Deno.test(async function opfsRemoveEntryChecksLocksBeforeEmptiness() {
+  await withDir(async (dir) => {
+    const sub = await dir.getDirectoryHandle("sub", { create: true });
+    const file = await sub.getFileHandle("f", { create: true });
+    const writable = await file.createWritable();
+    await assertRejectsDom(
+      () => dir.removeEntry("sub"),
+      "NoModificationAllowedError",
+    );
+    await writable.close();
+    await assertRejectsDom(
+      () => dir.removeEntry("sub"),
+      "InvalidModificationError",
+    );
+  });
+});
+
+// An ongoing move or remove holds its entry's lock from the moment it is
+// called: a createWritable() made while it is in flight fails at once, and
+// one made after it finished works (WPT cross-primitive-locking). Two calls
+// made in a row are decided in that order.
+Deno.test(async function opfsOngoingMoveAndRemoveHoldTheirLocks() {
+  await withDir(async (dir) => {
+    for (const mode of ["siloed", "exclusive"]) {
+      const moved = await dir.getFileHandle("m", { create: true });
+      const moving = moved.move("moved");
+      await assertRejectsDom(
+        () => moved.createWritable({ mode } as any),
+        "NoModificationAllowedError",
+      );
+      await moving;
+      await (await moved.createWritable({ mode } as any)).close();
+
+      const removed = await dir.getFileHandle("r", { create: true });
+      const removing = removed.remove();
+      await assertRejectsDom(
+        () => removed.createWritable({ mode } as any),
+        "NoModificationAllowedError",
+      );
+      await removing;
+      const again = await dir.getFileHandle("r", { create: true });
+      await (await again.createWritable({ mode } as any)).close();
+
+      await dir.removeEntry("moved");
+      await dir.removeEntry("r");
+    }
+    const file = await dir.getFileHandle("o", { create: true });
+    const first = file.createWritable({ mode: "exclusive" } as any);
+    await assertRejectsDom(
+      () => file.createWritable(),
+      "NoModificationAllowedError",
+    );
+    await (await first).close();
+    const shared = file.createWritable();
+    await assertRejectsDom(
+      () => dir.removeEntry("o"),
+      "NoModificationAllowedError",
+    );
+    await (await shared).close();
+  });
+});
+
 // Locks between two processes of the origin: the OS's.
 Deno.test(async function opfsLocksBetweenProcesses() {
   await withDir(async (dir) => {
