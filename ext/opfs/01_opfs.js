@@ -415,14 +415,16 @@ function createOpfs(fs, env) {
 
   // Whether `file` is still the lock file at `lockPath`: one is removed with
   // its entry (`drop()`), so one opened just before may be gone once locked.
-  async function isCurrent(file, lockPath) {
-    let opened;
+  // Only its absence means "not current"; any other error is thrown as it
+  // is, never reported as a lock conflict.
+  async function isCurrent(file, lockPath, what) {
+    const opened = await guard(what, () => file.stat());
     let named;
     try {
-      opened = await file.stat();
       named = await fs.lstat(lockPath);
-    } catch {
-      return false;
+    } catch (err) {
+      if (isAbsent(err)) return false;
+      throw fsError(err, what);
     }
     if (
       opened.ino === null || opened.ino === undefined || named.ino === null ||
@@ -452,7 +454,14 @@ function createOpfs(fs, env) {
         closeQuietly(file);
         throw lockConflict(what);
       }
-      if (await isCurrent(file, lockPath)) {
+      let current;
+      try {
+        current = await isCurrent(file, lockPath, what);
+      } catch (err) {
+        await releaseFile(file);
+        throw err;
+      }
+      if (current) {
         let released = false;
         return {
           __proto__: null,
@@ -476,7 +485,11 @@ function createOpfs(fs, env) {
       }
       await releaseFile(file);
     }
-    throw lockConflict(what);
+    // the lock file was replaced under us every time
+    throw new DOMException(
+      `${what}: the lock file of the entry keeps being replaced`,
+      "InvalidStateError",
+    );
   }
 
   // The operations that take locks (createWritable(), remove(),

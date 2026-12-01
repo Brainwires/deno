@@ -37,11 +37,12 @@ use deno_core::unsync::spawn_blocking;
 use deno_fs::FileSystem;
 use deno_fs::OpenOptions;
 use deno_fs::RealFs;
+use deno_fs::open_options_for_checked_path;
+use deno_io::StdFileResourceInner;
 use deno_io::fs::FileResource;
 use deno_io::fs::FsError;
 use deno_io::fs::FsStat;
 use deno_permissions::CheckedPath;
-use deno_permissions::CheckedPathBuf;
 
 deno_core::extension!(
   deno_opfs,
@@ -387,6 +388,13 @@ async fn op_opfs_rename(
 /// one `Deno.FsFile` wraps. Never through a symlink: an existing entry is
 /// checked first, and Unix opens with `O_NOFOLLOW` (with `create_new`, the
 /// open itself refuses an existing entry, a symlink too).
+///
+/// The resource carries no path. `Deno.FsFile`'s `stat()` (and its
+/// `chmod` / `chown` / `utime`) check the permissions of the path a file
+/// resource was opened at, so a file `RealFs` opens (which records its path)
+/// needs `--allow-read` of the origin folder for `stat()`, and a program with
+/// no grants failed there. These files need no grant, as the ops that open
+/// them don't.
 #[op2(async(deferred), fast)]
 #[smi]
 async fn op_opfs_open(
@@ -400,20 +408,6 @@ async fn op_opfs_open(
 ) -> Result<ResourceId, OpfsError> {
   let base = origin_dir(&state)?;
   let path = checked_join(&base, &path)?;
-  let path = blocking(move || {
-    check_parents(&base, &path, false)?;
-    if !create_new {
-      match lstat(&path) {
-        Ok(stat) if stat.is_symlink => return Err(not_found()),
-        Ok(stat) if stat.is_directory => return Err(is_a_directory()),
-        Ok(_) => {}
-        Err(err) if create && err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err),
-      }
-    }
-    Ok(path)
-  })
-  .await?;
   #[allow(unused_mut, reason = "only Unix sets a custom flag (O_NOFOLLOW)")]
   let mut options = OpenOptions {
     read,
@@ -429,9 +423,25 @@ async fn op_opfs_open(
   {
     options.custom_flags = Some(libc::O_NOFOLLOW);
   }
-  let file = RealFs
-    .open_async(CheckedPathBuf::unsafe_new(path), options)
-    .await?;
+  // on the blocking pool, as `RealFs::open_async` opens
+  let std_file = blocking(move || {
+    check_parents(&base, &path, false)?;
+    if !create_new {
+      match lstat(&path) {
+        Ok(stat) if stat.is_symlink => return Err(not_found()),
+        Ok(stat) if stat.is_directory => return Err(is_a_directory()),
+        Ok(_) => {}
+        Err(err) if create && err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+      }
+    }
+    open_options_for_checked_path(options, &checked(&path))
+      .open(&path)
+      .map_err(FsError::Io)
+  })
+  .await?;
+  let file: Rc<dyn deno_io::fs::File> =
+    Rc::new(StdFileResourceInner::file(std_file, None));
   let rid = state
     .borrow_mut()
     .resource_table
