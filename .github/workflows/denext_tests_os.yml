@@ -321,6 +321,11 @@ jobs:
   # encoded-transform detach) on the debug binary with four files at once.
   # It still runs and uploads its report on every gate; a failure no longer
   # fails the run. It gates again once the suite is stable.
+  # The job also runs the origin private file system's suites, `fs` and
+  # `storage` (expectations/fs.json, storage.json; DENEXT.md item 591), as a
+  # second step with its own report, after the WebRTC step whatever it
+  # returned. The job's name and plan key stay `wpt-webrtc` / `wpt_webrtc`
+  # (test-runner's picker and targeted_tests.py know them).
   wpt-webrtc:
     name: test wpt (webrtc)
     continue-on-error: true
@@ -378,6 +383,20 @@ jobs:
         with:
           name: wptreport-webrtc-${{ inputs.os }}
           path: wptreport-webrtc.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: WPT fs and storage suites
+        if: ${{ !cancelled() }}
+        run: >-
+          ./tests/wpt/wpt.ts run --no-hosts --quiet --binary=target/debug/deno
+          --wptreport=wptreport-fs.json
+          -- fs storage
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        with:
+          name: wptreport-fs-${{ inputs.os }}
+          path: wptreport-fs.json
           if-no-files-found: ignore
           retention-days: 7
 
