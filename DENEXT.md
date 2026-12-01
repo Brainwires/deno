@@ -23825,6 +23825,32 @@ one a file should carry; that is the rule above.
        64-descriptor `MSG_CTRUNC` case.
      - Node tests enabled: none.
 
+590. **`fix(permissions)`: a v2 broker's descriptor must match the requested
+     append mode and be the same file, and stray bytes on the pipe are a
+     protocol error** (`runtime/permissions/broker.rs`,
+     `runtime/permissions/ipc_pipe.rs`, `runtime/permissions/Cargo.toml`).
+     - Security (item 589's checks): `validate_fd` refused a descriptor missing
+       `O_APPEND` but accepted one opened for append when the request was not,
+       so a broker could hand back a descriptor whose writes all land at the end
+       of the file. The append flag must now match both ways.
+     - A path the broker reports under another spelling was accepted when the
+       names compared equal case-insensitively on macOS, where a case-sensitive
+       volume can hold `data` and `DATA` as different files. Another spelling is
+       now accepted only when it is the same file (device and inode of the
+       requested path, never through a symlink).
+     - Bytes queued before a request, or after the end of a response line, were
+       caught only within the same read. `IpcPipe::has_pending_input()` (Unix: a
+       peeking non-blocking `recv`; Windows: `PeekNamedPipe`) now makes either a
+       protocol error, also across the 4096-byte read boundary.
+     - The module docs say a broker must not block in an open (a FIFO is
+       answered without a descriptor).
+     - Ported from are-we-dodo-yet/dodo#37 (071f7818d3), from a Copilot review.
+     - Tests: `v2_refuses_the_wrong_append_mode`,
+       `v2_accepts_another_spelling_only_for_the_same_file`,
+       `v2_a_fifo_is_answered_without_a_descriptor`, and a queued-response case
+       at the 4096-byte boundary in `malformed_frames_are_protocol_errors`.
+     - Node tests enabled: none.
+
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
 118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,
