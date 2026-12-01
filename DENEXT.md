@@ -23794,6 +23794,32 @@ one a file should carry; that is the rule above.
        laufey host, from 2026-11-30, on the user's Mac.
      - Node tests enabled: none.
 
+589. **`fix(permissions)`: the v2 permission broker sends every path that could
+     be repointed, and passes descriptors with rustix**
+     (`runtime/permissions/
+     broker.rs`, `runtime/permissions/ipc_pipe.rs`,
+     `Cargo.toml`, `runtime/permissions/Cargo.toml`, `Cargo.lock`).
+     - Security (item 431's v2 protocol): Deno opened a path itself, after the
+       broker's decision, when the path resolved into `/dev` or `/proc` at check
+       time. A path through a directory link (`<allowed>/link/id_rsa`,
+       `link -> /proc`) was opened locally, and repointing `link` before the
+       open read any file (`~/.ssh/id_rsa`); on macOS the same through
+       `/dev/fd`. Paths through procfs's magic links (`/proc/<pid>/cwd/...`,
+       `root/...`, `fd/N/...`, the same under `task/<tid>/`, `map_files/*`,
+       `/dev/fd/N/...`) had the same race. Now only the fixed names as written
+       open locally (`/dev/tty`, `/dev/std{in,out,err}`, `/dev/fd/N`, and
+       `/proc/**` short of a magic link on Linux); everything else goes to the
+       broker, whose descriptor `validate_fd` checks.
+     - `recv_line` uses rustix's `recvmsg` / `RecvAncillaryBuffer` instead of
+       hand-written `msghdr` / `CMSG_*` code (same limits and close-on-exec).
+     - Ported from are-we-dodo-yet/dodo#37 (6537145548, 3b0df8fbc9, b80f23ea32),
+       a review by CertainLach.
+     - Tests: `v2_sends_paths_through_a_directory_link_to_the_broker`, the
+       magic-link forms in
+       `v2_never_sends_paths_that_name_the_openers_own_objects`, and a
+       64-descriptor `MSG_CTRUNC` case.
+     - Node tests enabled: none.
+
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
 118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,
