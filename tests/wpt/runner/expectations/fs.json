@@ -1,0 +1,121 @@
+{
+  "FileSystemBaseHandle-IndexedDB-deferred-deserialization.https.any.html": false,
+  "FileSystemBaseHandle-IndexedDB-deferred-deserialization.https.any.worker.html": false,
+  "FileSystemBaseHandle-IndexedDB.https.any.html": false,
+  "FileSystemBaseHandle-IndexedDB.https.any.worker.html": false,
+  "FileSystemBaseHandle-buckets.https.any.html": false,
+  "FileSystemBaseHandle-buckets.https.any.worker.html": false,
+  "FileSystemBaseHandle-getUniqueId.https.any.html": false,
+  "FileSystemBaseHandle-getUniqueId.https.any.worker.html": false,
+  "FileSystemBaseHandle-isSameEntry.https.any.html": {
+    "expectedFailures": [
+      "isSameEntry with a file handle that was just cloned via postMessage",
+      "isSameEntry with a directory handle that was just cloned via postMessage",
+      "isSameEntry with a root directory handle that was just cloned via postMessage"
+    ]
+  },
+  "FileSystemBaseHandle-isSameEntry.https.any.worker.html": {
+    "expectedFailures": [
+      "isSameEntry with a file handle that was just cloned via postMessage",
+      "isSameEntry with a directory handle that was just cloned via postMessage",
+      "isSameEntry with a root directory handle that was just cloned via postMessage"
+    ]
+  },
+  "FileSystemBaseHandle-postMessage-BroadcastChannel.https.window.html": false,
+  "FileSystemBaseHandle-postMessage-Error.https.window.html": false,
+  "FileSystemBaseHandle-postMessage-MessagePort-frames.https.window.html": false,
+  "FileSystemBaseHandle-postMessage-MessagePort-windows.https.window.html": false,
+  "FileSystemBaseHandle-postMessage-MessagePort-workers.https.window.html": false,
+  "FileSystemBaseHandle-postMessage-frames.https.window.html": false,
+  "FileSystemBaseHandle-postMessage-insecure-context.https.window.html": false,
+  "FileSystemBaseHandle-postMessage-windows.https.window.html": false,
+  "FileSystemBaseHandle-postMessage-workers.https.window.html": false,
+  "FileSystemBaseHandle-remove.https.any.html": true,
+  "FileSystemBaseHandle-remove.https.any.worker.html": true,
+  "FileSystemDirectoryHandle-getDirectoryHandle.https.any.html": true,
+  "FileSystemDirectoryHandle-getDirectoryHandle.https.any.worker.html": true,
+  "FileSystemDirectoryHandle-getFileHandle.https.any.html": true,
+  "FileSystemDirectoryHandle-getFileHandle.https.any.worker.html": true,
+  "FileSystemDirectoryHandle-iteration.https.any.html": true,
+  "FileSystemDirectoryHandle-iteration.https.any.worker.html": true,
+  "FileSystemDirectoryHandle-removeEntry.https.any.html": true,
+  "FileSystemDirectoryHandle-removeEntry.https.any.worker.html": true,
+  "FileSystemDirectoryHandle-resolve.https.any.html": true,
+  "FileSystemDirectoryHandle-resolve.https.any.worker.html": true,
+  "FileSystemFileHandle-create-sync-access-handle.https.window.html": false,
+  "FileSystemFileHandle-cross-primitive-locking.https.tentative.worker.html": false,
+  "FileSystemFileHandle-getFile.https.any.html": true,
+  "FileSystemFileHandle-getFile.https.any.worker.html": true,
+  "FileSystemFileHandle-move.https.any.html": true,
+  "FileSystemFileHandle-move.https.any.worker.html": true,
+  "FileSystemFileHandle-sync-access-handle-back-forward-cache.https.tentative.window.html": false,
+  "FileSystemFileHandle-sync-access-handle-lock-modes.https.tentative.worker.html": false,
+  "FileSystemFileHandle-writable-file-stream-back-forward-cache.https.tentative.window.html": false,
+  "FileSystemFileHandle-writable-file-stream-lock-modes.https.tentative.worker.html": true,
+  "FileSystemObserver-sync-access-handle.https.tentative.worker.html": false,
+  "FileSystemObserver-writable-file-stream.https.tentative.any.html": false,
+  "FileSystemObserver-writable-file-stream.https.tentative.any.worker.html": false,
+  "FileSystemObserver.https.tentative.any.html": false,
+  "FileSystemObserver.https.tentative.any.worker.html": false,
+  "FileSystemSyncAccessHandle-buckets.https.worker.html": false,
+  "FileSystemSyncAccessHandle-close.https.worker.html": false,
+  "FileSystemSyncAccessHandle-flush.https.worker.html": false,
+  "FileSystemSyncAccessHandle-getSize.https.worker.html": false,
+  "FileSystemSyncAccessHandle-read-write.https.worker.html": false,
+  "FileSystemSyncAccessHandle-truncate.https.worker.html": false,
+  "FileSystemWritableFileStream-piped.https.any.html": true,
+  "FileSystemWritableFileStream-piped.https.any.worker.html": true,
+  "FileSystemWritableFileStream-write.https.any.html": {
+    "expectedFailures": [
+      "write() with an invalid blob to an empty file should reject"
+    ]
+  },
+  "FileSystemWritableFileStream-write.https.any.worker.html": {
+    "expectedFailures": [
+      "write() with an invalid blob to an empty file should reject"
+    ]
+  },
+  "FileSystemWritableFileStream.https.any.html": {
+    "expectedFailures": [
+      "createWritable() can be called on two handles representing the same file"
+    ]
+  },
+  "FileSystemWritableFileStream.https.any.worker.html": {
+    "expectedFailures": [
+      "createWritable() can be called on two handles representing the same file"
+    ]
+  },
+  "idlharness.https.any.html": {
+    "expectedFailures": [
+      "FileSystemHandle interface: existence and properties of interface object",
+      "FileSystemFileHandle interface: existence and properties of interface object",
+      "FileSystemDirectoryHandle interface: existence and properties of interface object",
+      "FileSystemWritableFileStream interface: existence and properties of interface object"
+    ]
+  },
+  "idlharness.https.any.worker.html": {
+    "expectedFailures": [
+      "FileSystemHandle interface: existence and properties of interface object",
+      "FileSystemFileHandle interface: existence and properties of interface object",
+      "FileSystemDirectoryHandle interface: existence and properties of interface object",
+      "FileSystemWritableFileStream interface: existence and properties of interface object",
+      "FileSystemFileHandle interface: operation createSyncAccessHandle()",
+      "FileSystemSyncAccessHandle interface: existence and properties of interface object",
+      "FileSystemSyncAccessHandle interface object length",
+      "FileSystemSyncAccessHandle interface object name",
+      "FileSystemSyncAccessHandle interface: existence and properties of interface prototype object",
+      "FileSystemSyncAccessHandle interface: existence and properties of interface prototype object's \"constructor\" property",
+      "FileSystemSyncAccessHandle interface: existence and properties of interface prototype object's @@unscopables property",
+      "FileSystemSyncAccessHandle interface: operation read(AllowSharedBufferSource, optional FileSystemReadWriteOptions)",
+      "FileSystemSyncAccessHandle interface: operation write(AllowSharedBufferSource, optional FileSystemReadWriteOptions)",
+      "FileSystemSyncAccessHandle interface: operation truncate(unsigned long long)",
+      "FileSystemSyncAccessHandle interface: operation getSize()",
+      "FileSystemSyncAccessHandle interface: operation flush()",
+      "FileSystemSyncAccessHandle interface: operation close()"
+    ]
+  },
+  "opaque-origin.https.window.html": false,
+  "opfs-shared-worker-coep.https.window.html": false,
+  "root-name.https.any.html": true,
+  "root-name.https.any.worker.html": true
+}

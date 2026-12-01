@@ -1,0 +1,45 @@
+{
+  "estimate-indexeddb.https.any.html": false,
+  "estimate-indexeddb.https.any.worker.html": false,
+  "estimate-parallel.https.any.html": true,
+  "estimate-parallel.https.any.worker.html": true,
+  "estimate-usage-details-caches.https.tentative.any.html": false,
+  "estimate-usage-details-caches.https.tentative.any.worker.html": false,
+  "estimate-usage-details-indexeddb.https.tentative.any.html": false,
+  "estimate-usage-details-indexeddb.https.tentative.any.worker.html": false,
+  "estimate-usage-details-service-workers.https.tentative.window.html": false,
+  "estimate-usage-details.https.tentative.any.html": false,
+  "estimate-usage-details.https.tentative.any.worker.html": false,
+  "idlharness.https.any.html": {
+    "expectedFailures": [
+      "StorageManager interface: existence and properties of interface object",
+      "Navigator interface: attribute storage"
+    ]
+  },
+  "idlharness.https.any.worker.html": {
+    "expectedFailures": [
+      "StorageManager interface: existence and properties of interface object",
+      "WorkerNavigator interface: attribute storage"
+    ]
+  },
+  "opaque-origin.https.window.html": false,
+  "permission-query.https.any.html": false,
+  "permission-query.https.any.worker.html": false,
+  "persisted.https.any.html": {
+    "expectedFailures": [
+      "persisted() returns a promise and resolves as boolean with false"
+    ]
+  },
+  "persisted.https.any.worker.html": {
+    "expectedFailures": [
+      "persisted() returns a promise and resolves as boolean with false"
+    ]
+  },
+  "storagemanager-estimate.https.any.html": true,
+  "storagemanager-estimate.https.any.worker.html": true,
+  "storagemanager-persist-persisted-match.https.window.html": true,
+  "storagemanager-persist.https.window.html": true,
+  "storagemanager-persist.https.worker.html": true,
+  "storagemanager-persisted.https.any.html": true,
+  "storagemanager-persisted.https.any.worker.html": true
+}
