@@ -2340,7 +2340,9 @@ fn runtime_writes_and_tls_files_are_implicit() {
       tls_files: vec![PathBuf::from("/etc/my-ca.pem")],
       origin_data: vec![
         deno_dir.join("location_data").join("abc"),
+        deno_dir.join("location_data").join("opfs").join("abc"),
         PathBuf::from("/elsewhere/location_data/abc"),
+        PathBuf::from("/elsewhere/location_data/opfs/abc"),
       ],
       ..ctx(caps, Enforce)
     };
@@ -2366,6 +2368,16 @@ fn runtime_writes_and_tls_files_are_implicit() {
       Some((ImplicitNeed::OriginData, ImplicitAccess::ReadWrite))
     );
     assert!(entry(&none, Path::new("/elsewhere/location_data/abc")).is_none());
+    // the origin private file system's folder (DENEXT.md item 591), the
+    // same way
+    let opfs = deno_dir.join("location_data").join("opfs").join("abc");
+    assert_eq!(
+      entry(&none, &opfs).map(|e| (e.need, e.access)),
+      Some((ImplicitNeed::OriginData, ImplicitAccess::ReadWrite))
+    );
+    assert!(
+      entry(&none, Path::new("/elsewhere/location_data/opfs/abc")).is_none()
+    );
     let net = ImplicitSet::build(
       &PermissionsOptions {
         allow_net: s(&["127.0.0.1:443"]),
@@ -2385,6 +2397,11 @@ fn runtime_writes_and_tls_files_are_implicit() {
     assert!(!write.covers(&deno_dir.join("v8_code_cache_v2_denext")));
     assert!(!write.covers(&deno_dir.join("gen")));
     assert!(write.covers(&origin.join("local_storage")));
+    assert!(write.covers(&opfs.join("root").join("a.txt")));
+    assert!(write.covers(&opfs.join("swap").join("x")));
+    assert!(
+      !write.covers(&deno_dir.join("location_data").join("opfs").join("other"))
+    );
     assert!(!write.covers(&deno_dir.join("location_data").join("other")));
     assert!(
       !write.covers(&deno_dir.join("sandboxed").join("fedcba9876543210"))

@@ -824,8 +824,9 @@ fn bare_path_unmapped(cli_options: &CliOptions, script: &str) -> bool {
   true
 }
 
-/// This program's own origin data folders (`localStorage`, the Cache API):
-/// `location_data/<key>` and `location_data/web_cache/<key>`, keyed as the
+/// This program's own origin data folders (`localStorage`, the Cache API,
+/// the origin private file system): `location_data/<key>`,
+/// `location_data/web_cache/<key>` and `location_data/opfs/<key>`, keyed as the
 /// worker keys them (`--location`, deno.json, else the main module), never
 /// another program's. The main module is resolved here without
 /// `CliOptions::resolve_main_module`, which keeps its first answer (a bare or
@@ -888,7 +889,11 @@ fn origin_data_dirs(
   };
   let hash = deno_lib::util::checksum::r#gen(&[key.as_bytes()]);
   let origin = deno_dir.join("location_data");
-  vec![origin.join(&hash), origin.join("web_cache").join(&hash)]
+  vec![
+    origin.join(&hash),
+    origin.join("web_cache").join(&hash),
+    origin.join("opfs").join(&hash),
+  ]
 }
 
 /// The policy-keyed cache overlay for a policy compiled without one:

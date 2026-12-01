@@ -603,8 +603,9 @@ pub enum ImplicitNeed {
   /// Certificate files the environment names (`DENO_CERT`, `SSL_CERT_FILE`,
   /// `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`), only with network.
   TlsFiles,
-  /// This program's own `localStorage` and Cache API folders
-  /// (`location_data/<key>`, `location_data/web_cache/<key>`).
+  /// This program's own `localStorage`, Cache API and origin private file
+  /// system folders (`location_data/<key>`, `location_data/web_cache/<key>`,
+  /// `location_data/opfs/<key>`).
   OriginData,
   /// `--cpu-prof` / `--heap-prof` folders: written for the user.
   Profiles,
@@ -1006,7 +1007,8 @@ impl ImplicitSet {
           ImplicitAccess::ReadWrite,
         );
       }
-      // this program's localStorage / Cache API folders, never another's
+      // this program's localStorage / Cache API / OPFS folders, never
+      // another's
       for dir in &ctx.origin_data {
         if dir.starts_with(deno_dir.join("location_data")) {
           add(dir, ImplicitNeed::OriginData, ImplicitAccess::ReadWrite);
@@ -1171,7 +1173,8 @@ pub struct Context {
   pub coverage_dir: Option<PathBuf>,
   /// Certificate files and folders the environment names.
   pub tls_files: Vec<PathBuf>,
-  /// This program's own origin data folders (`localStorage`, the Cache API).
+  /// This program's own origin data folders (`localStorage`, the Cache API,
+  /// the origin private file system).
   pub origin_data: Vec<PathBuf>,
   /// The `--cpu-prof` / `--heap-prof` folders the run writes.
   pub profile_dirs: Vec<PathBuf>,
