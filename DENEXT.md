@@ -23937,6 +23937,9 @@ one a file should carry; that is the rule above.
        descendant). A lock is checked before whether a directory is empty, so
        removing a non-empty directory holding a file with an open writable is
        `NoModificationAllowedError`.
+     - A refused Deno permission (`NotCapable`, met only by a front end over the
+       public `Deno.*` APIs) is `NotAllowedError`, the spec's permission
+       refusal, so it is never mistaken for a lock conflict.
      - `estimate()`: `usage` is the bytes under the origin folder, `quota` the
        free bytes on its volume plus `usage` (capped by the factory's
        `quotaCap`, unbounded in the built-in front end). `persist()` and

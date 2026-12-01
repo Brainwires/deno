@@ -311,8 +311,12 @@ function createOpfs(fs, env) {
           `${what}: ${detail}`,
           "InvalidModificationError",
         );
-      case "PermissionDenied":
+      // a refused Deno permission (only a front end over the public Deno.*
+      // APIs can meet one) is the spec's permission refusal, never a lock
+      // conflict
       case "NotCapable":
+        return new DOMException(`${what}: ${detail}`, "NotAllowedError");
+      case "PermissionDenied":
       case "Busy":
         return new DOMException(
           `${what}: ${detail}`,
