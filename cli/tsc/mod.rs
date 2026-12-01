@@ -105,6 +105,7 @@ pub fn get_types_declaration_file_text() -> String {
     "deno.webgpu",
     "deno.websocket",
     "deno.webrtc",
+    "deno.opfs",
     "deno.webstorage",
     "deno.canvas",
     "deno.crypto",
@@ -260,6 +261,7 @@ pub static LAZILY_LOADED_STATIC_ASSETS: Lazy<
     maybe_compressed_lib!("lib.deno.fetch.d.ts", "lib.deno_fetch.d.ts"),
     maybe_compressed_lib!("lib.deno.websocket.d.ts", "lib.deno_websocket.d.ts"),
     maybe_compressed_lib!("lib.deno.webrtc.d.ts", "lib.deno_webrtc.d.ts"),
+    maybe_compressed_lib!("lib.deno.opfs.d.ts", "lib.deno_opfs.d.ts"),
     maybe_compressed_lib!(
       "lib.deno.webstorage.d.ts",
       "lib.deno_webstorage.d.ts"
