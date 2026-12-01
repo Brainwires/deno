@@ -553,15 +553,23 @@ Deno.test(async function opfsLocksBetweenProcesses() {
       ],
       stdin: "piped",
       stdout: "piped",
-      stderr: "inherit",
+      stderr: "piped",
     }).spawn();
+    // read as it comes, so a failure can say what the child printed
+    const stderr = new Response(child.stderr).text();
     try {
       const reader = child.stdout.pipeThrough(new TextDecoderStream())
         .getReader();
       let out = "";
       while (!out.includes("locked")) {
         const { value, done } = await reader.read();
-        if (done) throw new Error(`the child ended: ${out}`);
+        if (done) {
+          throw new Error(
+            `the child ended (${
+              (await child.status).code
+            }): stdout: ${out}\nstderr: ${await stderr}`,
+          );
+        }
         out += value;
       }
       await assertRejectsDom(
@@ -577,7 +585,8 @@ Deno.test(async function opfsLocksBetweenProcesses() {
       await writer.close();
       reader.releaseLock();
       await child.stdout.cancel();
-      assert((await child.status).success);
+      const status = await child.status;
+      assert(status.success, `the child failed: ${await stderr}`);
       assertEquals(await readText(file), "from the child");
       const writable = await file.createWritable({ mode: "exclusive" } as any);
       await writable.close();
@@ -587,6 +596,7 @@ Deno.test(async function opfsLocksBetweenProcesses() {
       } catch {
         // ended
       }
+      await stderr;
       await Deno.remove(script);
     }
   });
