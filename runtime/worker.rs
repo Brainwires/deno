@@ -310,6 +310,10 @@ pub struct WorkerOptions {
 
   pub cache_storage_dir: Option<std::path::PathBuf>,
   pub origin_storage_dir: Option<std::path::PathBuf>,
+  /// denext: the origin private file system's folder
+  /// (`navigator.storage.getDirectory()`, ext/opfs); `None` without a
+  /// storage key.
+  pub opfs_dir: Option<std::path::PathBuf>,
   pub stdio: Stdio,
   pub enable_raw_imports: bool,
   pub enable_stack_trace_arg_in_ops: bool,
@@ -331,6 +335,7 @@ impl Default for WorkerOptions {
       trace_ops: Default::default(),
       format_js_error_fn: Default::default(),
       origin_storage_dir: Default::default(),
+      opfs_dir: Default::default(),
       cache_storage_dir: Default::default(),
       extensions: Default::default(),
       startup_snapshot: Default::default(),
@@ -677,6 +682,7 @@ impl MainWorker {
         deno_fs::deno_fs::args(services.fs.clone()),
         deno_os::deno_os::args(Some(exit_code.clone())),
         deno_process::deno_process::args(services.npm_process_state_provider),
+        deno_opfs::deno_opfs::args(options.opfs_dir.clone()),
         deno_node::deno_node::args::<
           TInNpmPackageChecker,
           TNpmPackageFolderResolver,
@@ -1310,6 +1316,7 @@ fn common_extensions<
     deno_pty::deno_pty::init(),
     deno_midi::deno_midi::init(),
     deno_webrtc::deno_webrtc::init(),
+    deno_opfs::deno_opfs::lazy_init(),
     deno_node::deno_node::lazy_init::<
       TInNpmPackageChecker,
       TNpmPackageFolderResolver,

@@ -8,6 +8,7 @@ import {
 } from "ext:core/ops";
 import {
   loadEncodedTransform,
+  loadOpfs,
   selfDescriptor,
 } from "ext:runtime/98_global_scope_shared.js";
 const {
@@ -187,6 +188,16 @@ ObjectDefineProperties(WorkerNavigator.prototype, {
     get() {
       webidl.assertBranded(this, WorkerNavigatorPrototype);
       return navigatorUAData;
+    },
+  },
+  // The origin's StorageManager (ext/opfs, DENEXT.md item 591).
+  storage: {
+    __proto__: null,
+    configurable: true,
+    enumerable: true,
+    get() {
+      webidl.assertBranded(this, WorkerNavigatorPrototype);
+      return loadOpfs().storage;
     },
   },
 });

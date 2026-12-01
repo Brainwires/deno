@@ -167,6 +167,11 @@ core.registerTransferableResource(
   (channel) => loadWebRtcTransfer().transferSteps(channel),
   (rid) => loadWebRtcTransfer().transferReceivingSteps(rid),
 );
+// The Origin Private File System (ext/opfs, DENEXT.md item 591): loaded on
+// first access. ext/opfs's 00_frontend.js makes the realm's instance of the
+// 01_opfs.js factory over the ops, once.
+const loadOpfs = () =>
+  core.loadExtScript("ext:deno_opfs/00_frontend.js").opfs();
 let _htmlRewriterMod;
 const loadHTMLRewriter = () =>
   _htmlRewriterMod ??
@@ -249,6 +254,26 @@ const windowOrWorkerGlobalScope = {
   FileReader: core.propNonEnumerableLazyLoaded(
     (m) => m.FileReader,
     loadFileReader,
+  ),
+  FileSystemDirectoryHandle: core.propNonEnumerableLazyLoaded(
+    (m) => m.FileSystemDirectoryHandle,
+    loadOpfs,
+  ),
+  FileSystemFileHandle: core.propNonEnumerableLazyLoaded(
+    (m) => m.FileSystemFileHandle,
+    loadOpfs,
+  ),
+  FileSystemHandle: core.propNonEnumerableLazyLoaded(
+    (m) => m.FileSystemHandle,
+    loadOpfs,
+  ),
+  FileSystemWritableFileStream: core.propNonEnumerableLazyLoaded(
+    (m) => m.FileSystemWritableFileStream,
+    loadOpfs,
+  ),
+  StorageManager: core.propNonEnumerableLazyLoaded(
+    (m) => m.StorageManager,
+    loadOpfs,
   ),
   FormData: core.propNonEnumerableLazyLoaded((m) => m.FormData, loadFormData),
   Headers: core.propNonEnumerableLazyLoaded((m) => m.Headers, loadHeaders),
@@ -786,6 +811,7 @@ function webrtcGlobalNames(properties) {
 
 export {
   loadEncodedTransform,
+  loadOpfs,
   loadSFrame,
   selfDescriptor,
   unstableForWindowOrWorkerGlobalScope,

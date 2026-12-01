@@ -54,6 +54,7 @@ pub fn get_extensions_in_snapshot() -> Vec<Extension> {
     deno_pty::deno_pty::init(),
     deno_midi::deno_midi::init(),
     deno_webrtc::deno_webrtc::init(),
+    deno_opfs::deno_opfs::init(None),
     deno_node::deno_node::init::<
       DenoInNpmPackageChecker,
       NpmResolver<sys_traits::impls::RealSys>,
