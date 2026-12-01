@@ -583,8 +583,9 @@ Deno.test(async function opfsLocksBetweenProcesses() {
       const writer = child.stdin.getWriter();
       await writer.write(new Uint8Array([10]));
       await writer.close();
-      reader.releaseLock();
-      await child.stdout.cancel();
+      // child.stdout stays locked by pipeThrough; cancelling the reader
+      // cancels the pipe and with it child.stdout
+      await reader.cancel();
       const status = await child.status;
       assert(status.success, `the child failed: ${await stderr}`);
       assertEquals(await readText(file), "from the child");
