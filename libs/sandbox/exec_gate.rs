@@ -904,38 +904,58 @@ mod tests {
     assert_eq!(available(), available());
   }
 
+  /// The variable is read in a child test process (this test again, alone,
+  /// with the variable set), not in a forked copy of this one: `take_channel`
+  /// takes std's environment lock (and `remove_var` its write side), and a
+  /// fork copies that lock as it is. Forked while another test thread held it
+  /// (`std::env::temp_dir()`, `var_os`, a spawn), the copy's `remove_var`
+  /// waited for a reader that doesn't exist in it, forever, and so did this
+  /// test's `waitpid`. A re-executed process starts with the lock free, and
+  /// nothing else in it touches the environment.
   #[test]
+  #[allow(clippy::print_stdout, reason = "test code: the child's answer")]
   fn a_variable_that_names_no_socket_is_never_ignored() {
-    // (the variable is read in a forked child: the test process's own
-    // environment stays as it is)
-    let check = |value: &CStr| -> i32 {
-      // SAFETY: fork; the child sets one variable and reads it back
-      let pid = unsafe { libc::fork() };
-      assert!(pid >= 0);
-      if pid == 0 {
-        // SAFETY: the child's own environment, one thread
-        unsafe {
-          libc::setenv(
-            c"DENO_INTERNAL_KERNEL_EXEC_GATE_FD".as_ptr(),
-            value.as_ptr(),
-            1,
-          );
-          let code = match take_channel() {
-            Ok(Some(_)) => 0,
-            Ok(None) => 1,
-            Err(_) => 2,
-          };
-          libc::_exit(code);
-        }
-      }
-      let mut status = 0;
-      // SAFETY: our own child
-      unsafe { libc::waitpid(pid, &mut status, 0) };
-      libc::WEXITSTATUS(status)
+    const CHILD: &str = "DENEXT_EXEC_GATE_TAKE_CHANNEL_CHILD";
+    const NAME: &str = "a_variable_that_names_no_socket_is_never_ignored";
+    const MARK: &str = "take_channel answered ";
+    if std::env::var_os(CHILD).is_some() {
+      let code = match take_channel() {
+        Ok(Some(_)) => 0,
+        Ok(None) => 1,
+        Err(_) => 2,
+      };
+      // (libtest's own "test <name> ... " may begin the same line)
+      println!("{MARK}{code}");
+      return;
+    }
+    let module = module_path!().split_once("::").unwrap().1;
+    let check = |value: &str| -> i32 {
+      let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+          &format!("{module}::{NAME}"),
+          "--exact",
+          "--nocapture",
+          "--test-threads=1",
+        ])
+        .env(CHILD, "1")
+        .env(EXEC_GATE_FD_ENV_VAR, value)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+      let stdout = String::from_utf8_lossy(&out.stdout);
+      assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "the child for {value:?}:\n{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+      );
+      stdout
+        .lines()
+        .find_map(|line| line.split_once(MARK)?.1.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no answer for {value:?}:\n{stdout}"))
     };
-    assert_eq!(check(c"not-a-number"), 2);
-    assert_eq!(check(c"1"), 2);
+    assert_eq!(check("not-a-number"), 2);
+    assert_eq!(check("1"), 2);
     // stdin's number plus a large offset: not open
-    assert_eq!(check(c"987654"), 2);
+    assert_eq!(check("987654"), 2);
   }
 }
