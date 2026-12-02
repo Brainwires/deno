@@ -23696,6 +23696,36 @@ one a file should carry; that is the rule above.
      - Tests: the existing WebRTC unit tests and WPT run on it.
      - Node tests enabled: none.
 
+585. **`feat(desktop)`: `Dock.setProgress`, a progress bar on the app's icon**
+     (runtime; laufey API 61; `runtime/ops/desktop.rs`, `cli/rt_desktop/lib.rs`,
+     `cli/tsc/dts/lib.deno.desktop.d.ts`). `Dock.setProgress(value, mode?)` puts
+     a progress bar on the app's icon, as a browser shows a download: `value`
+     0..1 (clamped; `NaN` and an unknown `mode` are a `TypeError`), `null` /
+     `undefined` removes it, and `mode` is `"normal"` (the default),
+     `"indeterminate"`, `"error"` or `"paused"`. App-scoped like
+     `Dock.setBadge`: it needs no window, so a tray app with none open shows it
+     too. `DesktopApi::set_dock_progress(Option<f64>,
+     DockProgressMode)`
+     reaches laufey's `set_dock_progress`.
+     - laufey API 61 (`set_dock_progress`, `LAUFEY_DOCK_PROGRESS_*`): on macOS
+       the Dock tile's content view draws the app icon with the bar along its
+       bottom (red for `"error"`, yellow for `"paused"`, a moving segment for
+       `"indeterminate"`), under the badge; on Windows `ITaskbarList3`'s
+       progress on every top-level window's taskbar button, applied again when
+       the shell creates a button (a window opened later, an Explorer restart);
+       on Linux the launcher's `progress` / `progress-visible` over
+       `com.canonical.Unity.LauncherEntry` where a dock reads it, as for the
+       badge (no colours; `"indeterminate"` shows no bar). `NULL` on Winit.
+       `Deno.desktop.platformFeatures()` gains `progress` (`"dock"`,
+       `"taskbar"`, `"launcher-entry"` or `null`) and `progressReason`.
+     - `cli/rt_desktop/lib.rs`'s `LAUFEY_API_VERSION` guard moves to 61; the
+       laufey `rev` (and `LAUFEY_SHA`, `cli/laufey_sums.lock`) moves with the
+       laufey commit that has API 61.
+     - Tests: `dock_progress_null_clears_and_values_clamp` (runtime) and
+       `dock_progress_modes_map_to_laufey` (rt_desktop), beside the badge's;
+       laufey's own (the clamping, the LauncherEntry Update on a private bus).
+     - Node tests enabled: none; no Node API changes.
+
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
 118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,
@@ -23708,8 +23738,8 @@ The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 416, 418, 422, 426, 429, 430, 431, 432, 433-436, 438, 439, 441, 446, 447, 448,
 449, 450, 452, 455, 457, 460-468, 470, 472-486, 488-491, 493, 494, 499, 501-504,
 506-510, 511, 512, 513, 515, 517, 518-538, 554-556, 560, 561, 563-573, 579, 581,
-582 and the runtime parts of 540-551) are what the prebuilt `libdenort` carries.
-The CLI-side parts (for example writing `LAUFEY_CUSTOM_SCHEMES` /
+582, 585 and the runtime parts of 540-551) are what the prebuilt `libdenort`
+carries. The CLI-side parts (for example writing `LAUFEY_CUSTOM_SCHEMES` /
 `LAUFEY_APP_ID` into a packaged app's launchers) are in the branch too, but a
 stock CLI does not run them; denext's own launcher provides that environment.
 
