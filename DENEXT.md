@@ -23861,6 +23861,29 @@ one a file should carry; that is the rule above.
        at the 4096-byte boundary in `malformed_frames_are_protocol_errors`.
      - Node tests enabled: none.
 
+591. **`fix(webrtc)`: rtci-host 0.4 / rtci 0.6, with rtci 0.6's security fixes**
+     (security; `Cargo.toml`, `Cargo.lock`).
+     - rtci 0.6.0 (2026-12-01) carries security fixes 0.5 does not: SCTP paths
+       whose cost a peer could make grow with the association's state
+       (out-of-order fragments, TSNs above a gap, stream reset requests, FORWARD
+       TSN, SACK processing and nine more) now cost what the input costs; junk
+       or repeated DTLS handshake fragments no longer lock the genuine handshake
+       message out; a replayed ICE success response no longer keeps a path
+       alive. rtci-host 0.3 requires `rtci` ^0.5, so the runtime takes rtci-host
+       0.4 (published 2026-12-01), the same API on rtci 0.6. No ext/webrtc code
+       changed; rtci 0.6's API breaks are all in `rtci-stream-driver`, which
+       rtci-host doesn't use.
+     - rtci 0.6's changed defaults reach `RTCPeerConnection` unchanged, each
+       what libwebrtc does: a data channel this side creates opens once its
+       DATA_CHANNEL_OPEN is sent, a round trip before the peer's ACK (DCEP
+       messages no longer count in `bufferedAmount`); VP8 frames are packed
+       without regard to partitions; SCTP asks for an immediate SACK before a
+       stream reset. On AArch64, SRTP and DTLS use the CPU's AES instructions.
+     - Tests: the WebRTC unit tests (webrtc, datachannel, media, transform, ice,
+       codecs, hdrext, identity, stats) on a build with this rtci-host, and the
+       WPT webrtc run of the train.
+     - Node tests enabled: none.
+
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
 118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,
