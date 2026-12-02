@@ -23966,6 +23966,22 @@ names for `laufey` (crates.io, or a git rev of Brainwires/laufey) with a path to
 that revision's `capi/`, records the `LAUFEY_API_VERSION` it compiled, and the
 package job fails if it differs from the hosts' `capi/include/laufey.h`.
 
+592. **`fix(ext/node)`: `fs.rm` / `fs.rmSync` retry like Node and remove
+     read-only files on Windows** (`ext/node/polyfills/fs.ts`,
+     `tests/unit_node/_fs/_fs_rm_test.ts`). Both ignored `maxRetries` /
+     `retryDelay` and failed on a read-only file wherever Windows can't delete
+     with POSIX semantics. Node retries EBUSY, EMFILE, ENFILE, ENOTEMPTY and EPERM
+     `maxRetries` times, waiting `retryDelay` ms times the try number, and clears
+     the read-only attribute after an EPERM on Windows. Now so do these (one
+     attribute pass over the tree, symlinks left alone). Found when 11 Node
+     compat tests failed on a GitHub `windows-2022` worker whose checkout drive
+     had no POSIX deletes: their tmpdir cleanup
+     (`rmSync(dir, { maxRetries: 3, recursive: true, force: true })`) hit EPERM
+     on read-only files and ENOTEMPTY on files still closing. On a FAT32 volume
+     (no POSIX deletes) 0 of the 11 passed before and 7 after. The other four
+     hold their files open until exit (Node can't remove those there either)
+     or need symlinks.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
