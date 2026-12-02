@@ -170,3 +170,46 @@ Deno.test({
     assert(lstatSync(dir, { throwIfNoEntry: false }));
   },
 });
+
+// Node removes read-only files (Windows refuses to delete one unless the
+// filesystem takes POSIX deletes; rm clears the attribute and tries again).
+Deno.test("SYNC: removing a folder that holds a read-only file", () => {
+  const dir = Deno.makeTempDirSync();
+  const file = join(dir, "read_only_file");
+  Deno.writeTextFileSync(file, "x");
+  Deno.chmodSync(file, 0o444);
+  rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  assertEquals(existsSync(dir), false);
+});
+
+Deno.test("ASYNC: removing a folder that holds a read-only file", async () => {
+  const dir = Deno.makeTempDirSync();
+  const file = join(dir, "read_only_file");
+  Deno.writeTextFileSync(file, "x");
+  Deno.chmodSync(file, 0o444);
+  await rmPromise(dir, { recursive: true, force: true, maxRetries: 3 });
+  assertEquals(existsSync(dir), false);
+});
+
+// Only the errors Node retries wait out `retryDelay`; ENOENT fails at once.
+Deno.test("SYNC: maxRetries doesn't delay an error that isn't retried", () => {
+  const missing = join(Deno.makeTempDirSync(), "missing");
+  const start = performance.now();
+  assertThrows(
+    () => rmSync(missing, { maxRetries: 3, retryDelay: 1000 }),
+    Error,
+    "ENOENT",
+  );
+  assert(performance.now() - start < 900);
+});
+
+Deno.test("ASYNC: maxRetries doesn't delay an error that isn't retried", async () => {
+  const missing = join(Deno.makeTempDirSync(), "missing");
+  const start = performance.now();
+  await assertRejects(
+    () => rmPromise(missing, { maxRetries: 3, retryDelay: 1000 }),
+    Error,
+    "ENOENT",
+  );
+  assert(performance.now() - start < 900);
+});

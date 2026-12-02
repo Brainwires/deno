@@ -329,6 +329,7 @@ const {
   customPromisifyArgs,
   kEmptyObject,
   normalizeEncoding,
+  sleep,
 } = core.loadExtScript("ext:deno_node/internal/util.mjs");
 const lazyPath = core.createLazyLoader("node:path");
 const pathModule = lazyPath();
@@ -2373,6 +2374,34 @@ type rmOptions = {
 
 type rmCallback = (err: Error | null) => void;
 
+// The errors Node's rm / rmSync retry, `maxRetries` times with a linear
+// backoff of `retryDelay` ms: on Windows a file that is still open or being
+// scanned can't go yet (EBUSY, ENOTEMPTY, EPERM).
+function isRmRetryable(code: string | undefined): boolean {
+  return code === "EBUSY" || code === "EMFILE" || code === "ENFILE" ||
+    code === "ENOTEMPTY" || code === "EPERM";
+}
+
+// Windows refuses to delete a read-only file, which Node's rm deletes anyway.
+// Clear the attribute on everything under `path` before the next try; symlinks
+// are left alone, so nothing outside the tree changes.
+function makeTreeWritableSync(path: string) {
+  try {
+    const info = lstatSync(path);
+    if (info.isSymbolicLink()) return;
+    if (info.isDirectory()) {
+      const entries = readdirSync(path) as string[];
+      for (let i = 0; i < entries.length; i++) {
+        makeTreeWritableSync(resolve(path, entries[i]));
+      }
+    } else {
+      chmodSync(path, 0o666);
+    }
+  } catch {
+    // Best effort: the retry reports whatever still blocks the removal.
+  }
+}
+
 function rm(path: string | URL, callback: rmCallback): void;
 function rm(
   path: string | URL,
@@ -2405,20 +2434,34 @@ function rm(
         return callback(err);
       }
 
-      PromisePrototypeThen(
-        Deno.remove(path, { recursive: options?.recursive }),
-        () => callback(null),
-        (err) => {
-          if (
-            options?.force &&
-            ObjectPrototypeIsPrototypeOf(Deno.errors.NotFound.prototype, err)
-          ) {
-            return callback(null);
-          }
-
-          callback(denoErrorToNodeError(err, { syscall: "rm" }));
-        },
-      );
+      let tries = 0;
+      let madeWritable = false;
+      const attempt = () =>
+        PromisePrototypeThen(
+          Deno.remove(path, { recursive: options?.recursive }),
+          () => callback(null),
+          (err) => {
+            if (
+              options?.force &&
+              ObjectPrototypeIsPrototypeOf(Deno.errors.NotFound.prototype, err)
+            ) {
+              return callback(null);
+            }
+            const nodeErr = denoErrorToNodeError(err, { syscall: "rm" });
+            const code = (nodeErr as NodeJS.ErrnoException).code;
+            if (isWindows && code === "EPERM" && !madeWritable) {
+              madeWritable = true;
+              makeTreeWritableSync(getValidatedPathToString(path));
+              return attempt();
+            }
+            if (!isRmRetryable(code) || tries >= (options?.maxRetries ?? 0)) {
+              return callback(nodeErr);
+            }
+            tries++;
+            setTimeout(attempt, tries * (options?.retryDelay ?? 100));
+          },
+        );
+      attempt();
     },
   );
 }
@@ -2427,16 +2470,31 @@ function rmSync(path: string | URL, options?: rmOptions) {
   const h = vfsState.handlers;
   if (h !== null && h.rmSync(path, options) !== undefined) return;
   options = validateRmOptionsSync(path, options, false);
-  try {
-    Deno.removeSync(path, { recursive: options?.recursive });
-  } catch (err: unknown) {
-    if (
-      options?.force &&
-      ObjectPrototypeIsPrototypeOf(Deno.errors.NotFound.prototype, err)
-    ) {
+  let madeWritable = false;
+  for (let tries = 0;;) {
+    try {
+      Deno.removeSync(path, { recursive: options?.recursive });
       return;
+    } catch (err: unknown) {
+      if (
+        options?.force &&
+        ObjectPrototypeIsPrototypeOf(Deno.errors.NotFound.prototype, err)
+      ) {
+        return;
+      }
+      const nodeErr = denoErrorToNodeError(err, { syscall: "rm" });
+      const code = (nodeErr as NodeJS.ErrnoException).code;
+      if (isWindows && code === "EPERM" && !madeWritable) {
+        madeWritable = true;
+        makeTreeWritableSync(getValidatedPathToString(path));
+        continue;
+      }
+      if (!isRmRetryable(code) || tries >= (options?.maxRetries ?? 0)) {
+        throw nodeErr;
+      }
+      tries++;
+      sleep(tries * (options?.retryDelay ?? 100));
     }
-    throw denoErrorToNodeError(err, { syscall: "rm" });
   }
 }
 
