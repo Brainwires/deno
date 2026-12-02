@@ -101,7 +101,10 @@ class AptInstall(unittest.TestCase):
         self.assertEqual(len(install), 1)
         self.assertTrue(install[0].endswith("install -y --no-install-recommends ninja-build"))
         self.assertIn("-o Acquire::Retries=5", install[0])
+        self.assertIn("-o Acquire::Languages=none", install[0])
         self.assertIn("-o Acquire::http::Timeout=30", install[0])
+        update = [c for c in calls if c.endswith("update -q")]
+        self.assertTrue(update and all("-o Acquire::Languages=none" in c for c in update))
         self.assertIn("timeout 600", calls)
         self.assertIn("timeout 1200", calls)
         self.assertIn("azure.archive.ubuntu.com", sources)
