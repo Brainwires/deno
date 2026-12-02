@@ -49,8 +49,10 @@ Prints the reasons, then one `reuse_<kind>=<run id or empty>` line per kind
 
 import json
 import os
+import re
 import subprocess
 import sys
+import time
 
 WORKFLOW = "denext_runtime.yml"
 WORKFLOW_PATH = ".github/workflows/denext_runtime.yml"
@@ -191,11 +193,40 @@ def select(runs, details, want):
     return picks, reasons
 
 
-def gh_lines(args):
-    out = subprocess.run(
-        ["gh", "api", *args], check=True, capture_output=True, text=True
-    ).stdout
-    return [line for line in out.splitlines() if line.strip()]
+GH_ATTEMPTS = 4
+
+
+def gh_transient(stderr):
+    # A 5xx, a 429 or a dropped connection is GitHub's own trouble and passes;
+    # a 4xx (missing run, bad token) is real and is not retried.
+    text = stderr or ""
+    if re.search(r"HTTP (5\d\d|429)\b", text):
+        return True
+    return any(
+        s in text
+        for s in ("connection reset", "unexpected EOF", "i/o timeout", "TLS handshake timeout")
+    )
+
+
+def gh_lines(args, run=subprocess.run, sleep=time.sleep, attempts=GH_ATTEMPTS):
+    for attempt in range(1, attempts + 1):
+        try:
+            out = run(
+                ["gh", "api", *args], check=True, capture_output=True, text=True
+            ).stdout
+            return [line for line in out.splitlines() if line.strip()]
+        except subprocess.CalledProcessError as err:
+            if attempt == attempts or not gh_transient(err.stderr):
+                if err.stderr:
+                    print(err.stderr.strip(), file=sys.stderr)
+                raise
+            print(
+                f"gh api {args[-1] if args else ''}: {err.stderr.strip()}; retrying "
+                f"({attempt}/{attempts})",
+                file=sys.stderr,
+                flush=True,
+            )
+            sleep(5 * attempt)
 
 
 def gh_runs(repo, sha):

@@ -250,6 +250,49 @@ class Evaluate(unittest.TestCase):
             f"'{gate.TARGETED_TITLE}{{0}} on {{1}})'", line, line
         )
 
+    def test_gh_lines_retries_a_server_error(self):
+        calls, waits = [], []
+
+        def run(cmd, **_):
+            calls.append(cmd)
+            if len(calls) < 3:
+                raise subprocess.CalledProcessError(
+                    1, cmd, stderr="gh: Server Error (HTTP 502)"
+                )
+            return subprocess.CompletedProcess(cmd, 0, stdout="a\n\nb\n")
+
+        self.assertEqual(
+            gate.gh_lines(["x"], run=run, sleep=waits.append), ["a", "b"]
+        )
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(waits, [5, 10])
+
+    def test_gh_lines_does_not_retry_a_client_error(self):
+        calls = []
+
+        def run(cmd, **_):
+            calls.append(cmd)
+            raise subprocess.CalledProcessError(
+                1, cmd, stderr="gh: Not Found (HTTP 404)"
+            )
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            gate.gh_lines(["x"], run=run, sleep=lambda _: None)
+        self.assertEqual(len(calls), 1)
+
+    def test_gh_lines_gives_up_after_its_attempts(self):
+        calls = []
+
+        def run(cmd, **_):
+            calls.append(cmd)
+            raise subprocess.CalledProcessError(
+                1, cmd, stderr="gh: Server Error (HTTP 503)"
+            )
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            gate.gh_lines(["x"], run=run, sleep=lambda _: None)
+        self.assertEqual(len(calls), gate.GH_ATTEMPTS)
+
     def test_is_stuck(self):
         now = datetime(2026, 11, 5, 18, 0, tzinfo=timezone.utc)
         old, fresh = "2026-11-04T17:02:01Z", "2026-11-05T17:30:00Z"
