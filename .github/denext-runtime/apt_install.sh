@@ -48,6 +48,10 @@ if [ "$(id -u)" != 0 ]; then sudo=sudo; fi
 export DEBIAN_FRONTEND=noninteractive
 
 apt_opts=(
+  # No translation indexes: nothing here reads them, and a mirror mid-sync has
+  # failed `apt-get update` on one (jammy-security Translation-en.xz "File has
+  # unexpected size", 3.0.0-denext.36's cli / aarch64-unknown-linux-gnu).
+  -o Acquire::Languages=none
   -o Acquire::Retries=5
   -o Acquire::http::Timeout=30
   -o Acquire::https::Timeout=30

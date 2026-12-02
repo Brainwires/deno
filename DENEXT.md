@@ -23861,6 +23861,32 @@ one a file should carry; that is the rule above.
        at the 4096-byte boundary in `malformed_frames_are_protocol_errors`.
      - Node tests enabled: none.
 
+591. **`ci(denext-runtime)`: a release build survives a failed notarization
+     upload and a mirror mid-sync** (CI; `.github/denext-runtime/lib.sh`,
+     `sign_macos.sh`, `notary_retry_test.py`, `apt_install.sh`,
+     `apt_install_test.py`, `.github/workflows/denext_tests.yml`). Two external
+     hiccups failed 3.0.0-denext.36's release build after hours of building:
+     - The notarization upload of `libdenort.dylib` (about 100 MB) aborted
+       mid-way (notarytool `abortedUpload` from its S3 multipart upload), so the
+       submission never got an id and `sign_macos.sh` failed on its first try.
+       3.0.0-denext.35's Intel macOS build failed in the same step. `lib.sh`
+       `notary_submit_retrying` submits again after 30 and 60 s while the answer
+       has no submission id (at most 3 tries). A submission that got an id was
+       reviewed by Apple, and its verdict stands: a rejection still fails at
+       once, with the notary log. `NOTARY_SUBMIT_DELAYS` overrides the waits for
+       tests.
+     - `apt-get update` on the Linux arm64 image failed on
+       `jammy-security/universe/i18n/Translation-en.xz` ("File has unexpected
+       size … Mirror sync in progress?") on every try, the fallback mirror
+       included. Nothing reads translation indexes, so `apt_install.sh` passes
+       `-o Acquire::Languages=none` and no longer fetches them.
+     - Tests: `notary_retry_test.py` (stand-in `notarytool` and `sleep`: a
+       first-try acceptance, a failed upload submitted again with the backoff, a
+       reviewed rejection never resubmitted, giving up after 3 tries) and
+       `apt_install_test.py` (the option on every update and install), run by
+       the denext tests lint job.
+     - Node tests enabled: none.
+
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
 64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
 118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,

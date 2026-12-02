@@ -93,9 +93,9 @@ if [ -z "${APPLE_API_KEY:-}" ] || [ -z "${APPLE_API_KEY_ID:-}" ] || [ -z "${APPL
 fi
 printf '%s' "$APPLE_API_KEY" | base64 --decode >"$tmp/key.p8"
 zip -q -j "$tmp/notarize.zip" "$@"
-xcrun notarytool submit "$tmp/notarize.zip" \
+notary_submit_retrying "$tmp/notary.json" xcrun notarytool submit "$tmp/notarize.zip" \
   --key "$tmp/key.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" \
-  --wait --timeout 45m --output-format json >"$tmp/notary.json" || true
+  --wait --timeout 45m --output-format json
 status=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status", ""))' "$tmp/notary.json" 2>/dev/null || true)
 id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("id", ""))' "$tmp/notary.json" 2>/dev/null || true)
 echo "notarization ${id:-<no id>}: ${status:-<no status>}"

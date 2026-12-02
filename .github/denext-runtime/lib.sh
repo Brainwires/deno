@@ -136,3 +136,27 @@ codesign_retrying() {
     sleep "$delay"
   done
 }
+
+# notary_submit_retrying <json out> notarytool-command...: runs the command (an
+# `xcrun notarytool submit ... --output-format json`), its stdout into <json
+# out>, and runs it again (after NOTARY_SUBMIT_DELAYS, default 30 then 60 s)
+# while the answer has no submission id: the upload never reached Apple
+# (notarytool's S3 multipart upload aborted mid-way on the ~100 MB libdenort of
+# 3.0.0-denext.35 and .36). A submission with an id was reviewed; its verdict
+# stands, so it is never submitted again. Returns 0; the caller reads the JSON.
+notary_submit_retrying() {
+  local out=$1 delay id
+  shift
+  # shellcheck disable=SC2086
+  for delay in ${NOTARY_SUBMIT_DELAYS-30 60} ""; do
+    "$@" >"$out" || true
+    id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("id", ""))' "$out" 2>/dev/null || true)
+    if [ -n "$id" ]; then return 0; fi
+    if [ -z "$delay" ]; then
+      echo "::error::notarytool got no submission id on any try (every upload failed)" >&2
+      return 0
+    fi
+    echo "::warning::notarytool got no submission id (the upload failed); submitting again in ${delay}s" >&2
+    sleep "$delay"
+  done
+}
