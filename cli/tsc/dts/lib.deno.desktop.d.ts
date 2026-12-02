@@ -1427,6 +1427,23 @@ declare namespace Deno {
      * says which). Pass `null` or an empty string to clear the badge. */
     setBadge(text: string | null): void;
 
+    /** Show a progress bar on the app's icon, as a browser shows a
+     * download: drawn on the Dock tile (macOS, under the badge), the
+     * taskbar button's progress (Windows), or the launcher's where a dock
+     * reads `com.canonical.Unity.LauncherEntry` (Linux;
+     * `Deno.desktop.platformFeatures().progress` says which). App-scoped:
+     * it needs no window and stays while every window is closed.
+     *
+     * `value` runs from 0 to 1 (clamped); `null` removes the bar, and `NaN`
+     * throws a `TypeError`. `mode` is `"normal"` (the default),
+     * `"indeterminate"` (activity without a value; no bar on Linux),
+     * `"error"` (red) or `"paused"` (yellow); the Linux launcher has no
+     * colours. */
+    setProgress(
+      value: number | null,
+      mode?: "normal" | "indeterminate" | "error" | "paused",
+    ): void;
+
     /** Bounce the dock icon (macOS), flash the focused window's taskbar
      * button (Windows), or set the urgency hint on the focused window
      * (Linux).
@@ -2622,6 +2639,14 @@ declare namespace Deno {
       badge: "dock" | "launcher-entry" | "title" | null;
       /** Linux, when `badge` is `"title"`: why no launcher shows it. */
       badgeReason: string | null;
+      /** How {@linkcode Deno.Dock.setProgress}'s bar shows: `"dock"`
+       * (macOS: drawn on the Dock tile), `"taskbar"` (Windows: the taskbar
+       * button's progress) or `"launcher-entry"` (Linux: the launcher's,
+       * where a dock reads `com.canonical.Unity.LauncherEntry`). `null` on
+       * Linux without such a dock, and where the backend can't say. */
+      progress: "dock" | "taskbar" | "launcher-entry" | null;
+      /** Linux, when `progress` is `null`: why no launcher shows it. */
+      progressReason: string | null;
       /** Linux: the chooser a file dialog uses: `"portal"`
        * (xdg-desktop-portal's FileChooser, the desktop's own dialog) or
        * `"gtk"` (GTK's chooser: the portal has no FileChooser, or

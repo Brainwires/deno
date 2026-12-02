@@ -58,7 +58,7 @@ use denort::run::RunOptions;
 /// makes the failure mode obvious instead of "the desktop app silently won't
 /// launch".
 const _: () = assert!(
-  laufey::LAUFEY_API_VERSION == 60,
+  laufey::LAUFEY_API_VERSION == 61,
   "LAUFEY_API_VERSION mismatch: update this assert and the prebuilt backend release pin in cli/tools/desktop.rs when laufey bumps its API version",
 );
 
@@ -96,6 +96,19 @@ impl deno_runtime::ops::desktop::DesktopPasskeys for LaufeyPasskeys {
 /// `undefined` or "") clears it (laufey passes NULL to the backend).
 fn laufey_dock_badge(text: &str) -> Option<&str> {
   if text.is_empty() { None } else { Some(text) }
+}
+
+/// laufey's mode for `Dock.setProgress`'s (laufey API 61).
+fn laufey_dock_progress_mode(
+  mode: deno_runtime::ops::desktop::DockProgressMode,
+) -> laufey::DockProgressMode {
+  use deno_runtime::ops::desktop::DockProgressMode as Mode;
+  match mode {
+    Mode::Normal => laufey::DockProgressMode::Normal,
+    Mode::Indeterminate => laufey::DockProgressMode::Indeterminate,
+    Mode::Error => laufey::DockProgressMode::Error,
+    Mode::Paused => laufey::DockProgressMode::Paused,
+  }
 }
 
 /// `Deno.desktop.authSession` over laufey's auth sessions (API 42):
@@ -2345,6 +2358,14 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
 
   fn set_dock_badge(&self, text: &str) {
     laufey::set_dock_badge(laufey_dock_badge(text));
+  }
+
+  fn set_dock_progress(
+    &self,
+    value: Option<f64>,
+    mode: deno_runtime::ops::desktop::DockProgressMode,
+  ) {
+    laufey::set_dock_progress(value, laufey_dock_progress_mode(mode));
   }
 
   fn bounce_dock(&self, critical: bool) {
@@ -5158,6 +5179,7 @@ mod tests {
   use super::desktop_value_to_laufey_value;
   use super::extract_fork_script_path;
   use super::laufey_dock_badge;
+  use super::laufey_dock_progress_mode;
   use super::laufey_value_to_desktop_value;
   use super::login_item_state_str;
   use super::map_permission_status;
@@ -5340,6 +5362,29 @@ mod tests {
     // not show a badge.
     assert_eq!(laufey_dock_badge(""), None);
     assert_eq!(laufey_dock_badge("7"), Some("7"));
+  }
+
+  #[test]
+  fn dock_progress_modes_map_to_laufey() {
+    // Dock.setProgress's mode reaches laufey unchanged (null, which removes
+    // the bar, is the value's `None`, passed through as is).
+    use deno_runtime::ops::desktop::DockProgressMode as Mode;
+    assert_eq!(
+      laufey_dock_progress_mode(Mode::Normal),
+      laufey::DockProgressMode::Normal
+    );
+    assert_eq!(
+      laufey_dock_progress_mode(Mode::Indeterminate),
+      laufey::DockProgressMode::Indeterminate
+    );
+    assert_eq!(
+      laufey_dock_progress_mode(Mode::Error),
+      laufey::DockProgressMode::Error
+    );
+    assert_eq!(
+      laufey_dock_progress_mode(Mode::Paused),
+      laufey::DockProgressMode::Paused
+    );
   }
 
   #[test]

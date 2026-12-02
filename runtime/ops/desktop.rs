@@ -3786,6 +3786,11 @@ pub trait DesktopApi: Send + Sync + 'static {
   /// Set a short text badge on the app's dock / taskbar icon. An empty
   /// string clears the badge.
   fn set_dock_badge(&self, text: &str);
+  /// Show a progress bar on the app's dock / taskbar icon (laufey API 61):
+  /// `value` is 0..=1 (already clamped), ignored for
+  /// [`DockProgressMode::Indeterminate`]; `None` removes the bar. App-scoped
+  /// like the badge: it needs no window.
+  fn set_dock_progress(&self, value: Option<f64>, mode: DockProgressMode);
   /// Bounce the dock icon (macOS) or the closest native analog. `critical`
   /// maps to a continuous bounce; otherwise a single bounce.
   fn bounce_dock(&self, critical: bool);
@@ -8289,6 +8294,19 @@ impl Dock {
     Ok(())
   }
 
+  /// `setProgress(value, mode?)`: `value` 0..1 (clamped; NaN refused),
+  /// `null` / `undefined` removes the bar; `mode` is `"normal"` (the
+  /// default), `"indeterminate"`, `"error"` or `"paused"`.
+  fn set_progress(
+    &self,
+    #[serde] value: Option<f64>,
+    #[string] mode: Option<String>,
+  ) -> Result<(), JsErrorBox> {
+    let (value, mode) = dock_progress_args(value, mode.as_deref())?;
+    self.api.set_dock_progress(value, mode);
+    Ok(())
+  }
+
   #[fast]
   fn bounce(&self, critical: bool) {
     self.api.bounce_dock(critical);
@@ -8372,6 +8390,46 @@ fn window_level_code(name: Option<&str>) -> Option<i32> {
 /// or "" (which clears) for `null` / `undefined`.
 fn dock_badge_text(text: Option<&str>) -> &str {
   text.unwrap_or("")
+}
+
+/// How `Dock.setProgress` draws its bar (laufey's `DockProgressMode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DockProgressMode {
+  Normal,
+  Indeterminate,
+  /// Red (macOS, Windows).
+  Error,
+  /// Yellow (macOS, Windows).
+  Paused,
+}
+
+/// What `Dock.setProgress(value, mode)` hands
+/// `DesktopApi::set_dock_progress`: the value clamped to 0..=1 (`None` for
+/// `null` / `undefined`, which removes the bar), the mode ("normal" when
+/// left out). NaN and an unknown mode are a `TypeError`.
+fn dock_progress_args(
+  value: Option<f64>,
+  mode: Option<&str>,
+) -> Result<(Option<f64>, DockProgressMode), JsErrorBox> {
+  let mode = match mode.unwrap_or("normal") {
+    "normal" => DockProgressMode::Normal,
+    "indeterminate" => DockProgressMode::Indeterminate,
+    "error" => DockProgressMode::Error,
+    "paused" => DockProgressMode::Paused,
+    other => {
+      return Err(JsErrorBox::type_error(format!(
+        "unknown progress mode {other:?}: \"normal\", \"indeterminate\", \
+         \"error\" or \"paused\""
+      )));
+    }
+  };
+  match value {
+    Some(v) if v.is_nan() => Err(JsErrorBox::type_error(
+      "the progress value is NaN: pass a number from 0 to 1, or null",
+    )),
+    Some(v) => Ok((Some(v.clamp(0.0, 1.0)), mode)),
+    None => Ok((None, mode)),
+  }
 }
 
 struct Tray {
@@ -11915,6 +11973,45 @@ mod tests {
       missing.is_empty(),
       "add a case to tests/specs/run/desktop_ops_inert/main.js for: {missing:?}"
     );
+  }
+
+  #[test]
+  fn dock_progress_null_clears_and_values_clamp() {
+    use super::DockProgressMode;
+    use super::dock_progress_args;
+    // Dock.setProgress(null) / setProgress() remove the bar.
+    assert_eq!(
+      dock_progress_args(None, None).unwrap(),
+      (None, DockProgressMode::Normal)
+    );
+    assert_eq!(
+      dock_progress_args(Some(0.25), None).unwrap(),
+      (Some(0.25), DockProgressMode::Normal)
+    );
+    assert_eq!(dock_progress_args(Some(1.5), None).unwrap().0, Some(1.0));
+    assert_eq!(dock_progress_args(Some(-2.0), None).unwrap().0, Some(0.0));
+    assert_eq!(
+      dock_progress_args(Some(f64::INFINITY), None).unwrap().0,
+      Some(1.0)
+    );
+    for (name, mode) in [
+      ("normal", DockProgressMode::Normal),
+      ("indeterminate", DockProgressMode::Indeterminate),
+      ("error", DockProgressMode::Error),
+      ("paused", DockProgressMode::Paused),
+    ] {
+      assert_eq!(dock_progress_args(Some(0.5), Some(name)).unwrap().1, mode);
+    }
+    // NaN and an unknown mode are refused, never drawn as 0.
+    assert!(dock_progress_args(Some(f64::NAN), None).is_err());
+    for bad in ["", "Normal", "warning"] {
+      assert!(dock_progress_args(Some(0.5), Some(bad)).is_err(), "{bad}");
+    }
+    let method = super::Dock::DECL
+      .methods
+      .iter()
+      .find(|m| m.name == "setProgress" || m.name == "set_progress");
+    assert!(method.is_some(), "Dock.setProgress");
   }
 
   #[test]
