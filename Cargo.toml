@@ -28,6 +28,7 @@ members = [
   "ext/node",
   "ext/node_crypto",
   "ext/node_sqlite",
+  "ext/opfs",
   "ext/pty",
   "ext/rt_helper",
   "ext/signals",
@@ -147,6 +148,7 @@ deno_net = { version = "0.252.0", path = "./ext/net" }
 deno_node = { version = "0.198.0", path = "./ext/node" }
 deno_node_crypto = { version = "0.30.0", path = "./ext/node_crypto" }
 deno_node_sqlite = { version = "0.30.0", path = "./ext/node_sqlite" }
+deno_opfs = { version = "0.1.0", path = "./ext/opfs" }
 deno_os = { version = "0.77.0", path = "./ext/os" }
 deno_process = { version = "0.75.0", path = "./ext/process" }
 deno_pty = { version = "0.1.0", path = "./ext/pty" }

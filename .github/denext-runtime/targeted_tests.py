@@ -64,7 +64,7 @@ LIB_CRATES = (
     " deno_fetch deno_ffi deno_fs deno_http deno_image deno_io deno_kv"
     " deno_napi napi_sym deno_net deno_node deno_node_crypto deno_node_sqlite"
     " deno_sql deno_pty denort_helper deno_signals deno_telemetry deno_url"
-    " deno_web deno_webgpu deno_webidl deno_webrtc deno_websocket"
+    " deno_web deno_webgpu deno_webidl deno_webrtc deno_opfs deno_websocket"
     " deno_webstorage deno_cache_dir deno_cli_parser deno_config"
     " deno_crypto_provider deno_v8 deno_dotenv eszip deno_http_h1"
     " deno_inspector_server deno_lockfile deno_maybe_sync napi_sys"

@@ -448,6 +448,9 @@ pub struct WebWorkerOptions {
   pub format_js_error_fn: Option<Arc<FormatJsErrorFn>>,
   pub worker_type: WorkerThreadType,
   pub cache_storage_dir: Option<std::path::PathBuf>,
+  /// denext: the origin private file system's folder (ext/opfs): the one
+  /// of the program that made the worker, as a worker shares its origin.
+  pub opfs_dir: Option<std::path::PathBuf>,
   pub stdio: Stdio,
   pub trace_ops: Option<Vec<String>>,
   pub close_on_idle: bool,
@@ -649,6 +652,7 @@ impl WebWorker {
       deno_pty::deno_pty::init(),
       deno_midi::deno_midi::init(),
       deno_webrtc::deno_webrtc::init(),
+      deno_opfs::deno_opfs::init(options.opfs_dir.clone()),
       deno_node::deno_node::init::<
         TInNpmPackageChecker,
         TNpmPackageFolderResolver,

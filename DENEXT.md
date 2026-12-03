@@ -23885,6 +23885,157 @@ one a file should carry; that is the rule above.
        reviewed rejection never resubmitted, giving up after 3 tries) and
        `apt_install_test.py` (the option on every update and install), run by
        the denext tests lint job.
+591. **`feat(opfs)`: the Origin Private File System, phase 1 (core):
+     `navigator.storage` and the File System handles** (`ext/opfs/`,
+     `runtime/worker.rs`, `runtime/web_worker.rs`, `runtime/snapshot.rs`,
+     `runtime/snapshot_info.rs`, `runtime/js/98_global_scope_shared.js`,
+     `runtime/js/98_global_scope_window.js`,
+     `runtime/js/98_global_scope_worker.js`, `cli/lib/worker.rs`,
+     `cli/sandbox/mod.rs`, `cli/lib/kernel_policy.rs`,
+     `cli/tsc/dts/lib.deno_opfs.d.ts`, `cli/tsc/mod.rs`, `cli/build.rs`,
+     `tests/unit/opfs_test.ts`, `tests/wpt/runner/expectations/fs.json`,
+     `tests/wpt/runner/expectations/storage.json`).
+     - Why: denext's OPFS hooks, its mobile file-system fallback, `openSqlite`'s
+       web path and `estimate()` callers took their "unavailable" branch under
+       Deno (server, tests, the Deno Desktop backend), and Dodo wants the same
+       (are-we-dodo-yet/dodo#24, denoland/deno#1612). Everything OPFS does is
+       file operations, so one JavaScript implementation serves both runtimes.
+     - `ext/opfs/01_opfs.js` is a factory, `createOpfs(fs, env)`, under
+       `ext/webrtc/01_webrtc.js`'s contract (one IIFE, no module state, no
+       imports; Dodo vendors it with the `export default` edit): `fs` is a
+       subset of `Deno.*`'s file API over the origin folder, `env` the runtime
+       classes. `00_frontend.js` (front end A) passes the ops of `lib.rs` and
+       the internal modules, once per realm. Globals of windows and workers:
+       `StorageManager` (`getDirectory`, `estimate`, `persisted`, and `persist`
+       in windows only), `FileSystemHandle` (`kind`, `name`, `isSameEntry`,
+       Chrome's `remove()` and `move()`), `FileSystemFileHandle` (`getFile`,
+       `createWritable`), `FileSystemDirectoryHandle` (`getFileHandle`,
+       `getDirectoryHandle`, `removeEntry`, `resolve`, `entries` / `keys` /
+       `values` and async iteration over a snapshot taken when the iterator is
+       made) and `FileSystemWritableFileStream` (a `WritableStream`: `write`
+       with the write / seek / truncate commands, `seek`, `truncate`; the
+       tentative `mode` option and attribute).
+     - Storage: `<DENO_DIR>/location_data/opfs/<hash of the storage key>`
+       (`<app data folder>/<app name>/opfs/<hash>` in a compiled program), keyed
+       like `localStorage` (`--location`, else the `deno.json`, else the main
+       module); every worker of a program shares its main module's folder.
+       Without a storage key `getDirectory()` rejects with `SecurityError`. The
+       folder holds `root/` (the tree), `swap/` (a writable's scratch file:
+       `close()` renames it over the file, `abort()` or a failed write removes
+       it, and an unheld one is swept on the first `getDirectory()`) and
+       `locks/`.
+     - Names on disk are an injective, portable encoding: lowercase ASCII
+       letters, digits, `-`, `_` and a `.` that isn't first or last pass
+       through; every other UTF-8 byte is `%XX`; a Windows device name (`con`,
+       `nul`, `com1`, ...) gets its first letter escaped. The same tree means
+       the same files on case- and normalization-insensitive volumes and on
+       Windows. An encoding over 255 bytes is a `TypeError` (the limit is in
+       bytes on disk: a non-ASCII or uppercase character takes 3). A name on
+       disk that isn't a canonical encoding, and a symlink, are absent: not
+       listed, not opened, never followed.
+     - The ops (`op_opfs_*`: available, mkdir, read_dir, lstat, remove, rename,
+       open, estimate) take paths relative to the origin folder through a
+       checked join (`is_encoded_name` for every component: no `..`, no absolute
+       path, no separator, drive prefix or device name; the parents are checked
+       with `lstat` for symlinks, and Unix opens with `O_NOFOLLOW`) and need no
+       permission grant, as `localStorage` doesn't: `Deno.readFile()` of the
+       same folder is still refused without `--allow-read`. `open` returns a
+       `Deno.FsFile`. The path checks are adapted from thalora-web-browser
+       671a0f6eeb (`opfs_backend.rs`), the writable, error table and iterator
+       from its `writable_stream.rs`, `errors.rs` and `iterators.rs`
+       (Brainwires, MIT).
+     - Locks are OS locks (`FsFile.tryLock`: flock, `LockFileEx`) on a lock file
+       per path in `locks/` (the SHA-256 of the encoded path), so they hold
+       across workers and processes with no shared state, outlive a commit's
+       rename, and don't block a file's readers on Windows. A "siloed" writable
+       (the default) holds a shared lock, an "exclusive" one an exclusive lock,
+       and removing or moving an entry takes an exclusive lock on every file in
+       it; a conflict is `NoModificationAllowedError`, at once. The sync access
+       handle (phase 2) takes the exclusive lock. Within a realm, a call that
+       takes locks (`createWritable()`, `remove()`, `removeEntry()`, `move()`)
+       enters them in an in-process table synchronously, when it is made: a
+       conflicting call made while it is in flight (a `createWritable()` during
+       an ongoing move or remove) fails at once, and two calls made in a row are
+       decided in that order. A lock on a path covers what is beneath it (an
+       exclusive one conflicts with any lock on the path, an ancestor or a
+       descendant). A lock is checked before whether a directory is empty, so
+       removing a non-empty directory holding a file with an open writable is
+       `NoModificationAllowedError`.
+     - A refused Deno permission (`NotCapable`, met only by a front end over the
+       public `Deno.*` APIs) is `NotAllowedError`, the spec's permission
+       refusal, so it is never mistaken for a lock conflict.
+     - `estimate()`: `usage` is the bytes under the origin folder, `quota` the
+       free bytes on its volume plus `usage` (capped by the factory's
+       `quotaCap`, unbounded in the built-in front end). `persist()` and
+       `persisted()` resolve `true`: this storage is never evicted.
+     - `getFile()` is a snapshot read into memory (a file-backed `Blob` is a
+       possible follow-up for large files).
+     - Kernel sandbox: `location_data/opfs/<key>` is one of the run's
+       `OriginData` folders (read-write, created before confinement under
+       `enforce`), so OPFS keeps working under `--kernel-sandbox=enforce`.
+     - Types: `lib.deno_opfs.d.ts` (`deno.opfs`, referenced from the shared
+       globals), `Navigator.storage` and `WorkerNavigator.storage`.
+     - Not in phase 1: `createSyncAccessHandle()` and handles through
+       `postMessage` / `structuredClone` (phase 2), `FileSystemObserver` (phase
+       3).
+     - WPT: `fs/` and `storage/` run, with `expectations/fs.json` and
+       `expectations/storage.json`, in denext_tests_os.yml's `wpt-webrtc` job (a
+       second step, report `wptreport-fs-<os>`). Expected failures and why:
+       - phase 2 (no `createSyncAccessHandle()`, handles not serializable):
+         `FileSystemSyncAccessHandle-*`,
+         `FileSystemFileHandle-create-sync-
+         access-handle`,
+         `-cross-primitive-locking`'s 66 subtests with an access handle (its 20
+         writable-only ones pass), `-sync-access-handle-lock-modes`, every
+         `FileSystemBaseHandle-postMessage-*`, the three `isSameEntry` cases
+         with a handle cloned through `postMessage`, the `IndexedDB` ones (no
+         IndexedDB either), and in the worker idlharness
+         `FileSystemSyncAccessHandle`'s interface and
+         `createSyncAccessHandle()`;
+       - phase 3: every `FileSystemObserver*`;
+       - by design: `persisted.https.any` expects `false` before `persist()`,
+         and this storage is always persisted;
+         `FileSystemWritableFileStream-
+         write`'s "write() with an
+         invalid blob" expects a `getFile()` blob to fail once its file is
+         removed, and ours is an in-memory snapshot;
+       - the test itself: `FileSystemWritableFileStream`'s "createWritable() can
+         be called on two handles representing the same file" calls
+         `createDirectory(t, name, parent)`, a signature the helpers no longer
+         have;
+       - not in Deno: Storage Buckets (`FileSystemBaseHandle-buckets`; the
+         `storage/buckets/` folder isn't run), `getUniqueId()`, IndexedDB
+         (`estimate-indexeddb`), `estimate()`'s `usageDetails`
+         (`estimate-usage-details-*`), `navigator.permissions`
+         (`permission-query`), frames, sandboxed and opaque origins, shared and
+         service workers (`opaque-origin`, `opfs-shared-worker-coep`), the
+         back/forward cache (`*-back-forward-cache`), `window.open`
+         (`FileSystemBaseHandle-postMessage-insecure-context` crashes on it);
+       - the harness has no DOM for these window tests: `storage/`'s
+         `opaque-origin`, `storagemanager-persist` and
+         `storagemanager-persist-persisted-match` (`.window.html`) crash with
+         "Unhandled rejection: document is not defined" in testdriver before any
+         subtest; the worker `storagemanager-persist` and the `.any` ones pass;
+       - the interface objects are lazily loaded accessors on the global, not
+         data properties ("existence and properties of interface object" in both
+         idlharness files), and the `storage` getter's name isn't `get storage`
+         ("Navigator / WorkerNavigator interface: attribute storage"), as for
+         `navigator.locks` in `web-locks.json`.
+     - Tests: `tests/unit/opfs_test.ts` (the round trip, the spec's error names,
+       the name encoding and its round trip through a folder, iteration
+       snapshots, `resolve` / `isSameEntry`, recursive remove, move, the
+       swap-file commit and abort, the chunk types, lock conflicts between two
+       handles and between two processes, a lock checked before a directory's
+       emptiness, an ongoing move or remove holding its lock, no storage key,
+       two `--location` values isolated and a new process finding what an
+       earlier one wrote, `estimate()`, use without permissions while
+       `Deno.readTextFile()` of the folder is refused, symlinks ignored, and the
+       factory over the public `Deno.*` file APIs); `ext/opfs/lib.rs`'s unit
+       tests (`encoded_names`, `checked_join_stays_beneath_the_base`,
+       `symlinks_are_absent`); `opfs_dir_is_under_origin_data`
+       (`cli/lib/worker.rs`) and the OPFS cases of
+       `runtime_writes_and_tls_files_are_implicit`
+       (`cli/lib/kernel_policy/tests.rs`).
      - Node tests enabled: none.
 
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
