@@ -8299,7 +8299,7 @@ impl Dock {
   /// default), `"indeterminate"`, `"error"` or `"paused"`.
   fn set_progress(
     &self,
-    #[serde] value: Option<f64>,
+    value: Option<f64>,
     #[string] mode: Option<String>,
   ) -> Result<(), JsErrorBox> {
     let (value, mode) = dock_progress_args(value, mode.as_deref())?;
