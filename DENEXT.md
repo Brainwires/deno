@@ -24036,6 +24036,36 @@ one a file should carry; that is the rule above.
        (`cli/lib/worker.rs`) and the OPFS cases of
        `runtime_writes_and_tls_files_are_implicit`
        (`cli/lib/kernel_policy/tests.rs`).
+<!-- 591 is on another branch; drop this line when it is merged. -->
+
+592. **`fix(test)`: two flaky fork tests root-caused and fixed**
+     (`runtime/ops/desktop_update/swap.rs`, `libs/sandbox/exec_gate.rs`).
+     - `a_detached_sidecar_does_not_hold_the_wait_linux` (and
+       `waits_for_processes_running_from_the_install_linux`, the same race): the
+       plain `sleep` started from the install wasn't seen, and the wait returned
+       `true` at once (swap.rs:3310, ubuntu-22.04 test libs). Root cause:
+       `Command::spawn` returns while the child's exec is still under way.
+       glibc's `posix_spawn` is a `CLONE_VFORK` clone, and the kernel wakes the
+       parent in `exec_mmap` (`exec_mm_release`) before it switches the child to
+       its new memory; until then `/proc/<pid>/exe` and `/proc/<pid>/environ`
+       are the test binary's, so a scan made at once found nothing running from
+       the install. The sidecar half passed whatever the marker said for the
+       same reason. The tests now wait until each child runs the copy
+       (`wait_until_running`) before they look; the update helper's own wait is
+       unchanged (it polls until its timeout).
+     - `exec_gate::a_variable_that_names_no_socket_is_never_ignored` hung the
+       ubuntu-22.04 (x64 and arm) test libs job for its whole 4 h timeout ("has
+       been running for over 60 seconds", the last line). Root cause: it forked
+       the multi-threaded test process and called `take_channel` in the child,
+       which takes std's environment lock (`remove_var` its write side). A fork
+       copies that lock as it is; forked while another test thread held it for
+       reading (`std::env::temp_dir()`, `var_os`, a spawn), the child waited for
+       a reader that doesn't exist in it, forever, and the test waited in
+       `waitpid`. The child is now this test re-executed alone with the variable
+       set (a fresh process, the lock free), as `swap.rs`'s `run_alone` does.
+       `take_channel` itself is unchanged: it runs while the process has one
+       thread.
+     - Tests: the three tests above; the code under test is unchanged.
      - Node tests enabled: none.
 
 The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,

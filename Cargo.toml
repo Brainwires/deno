@@ -378,7 +378,12 @@ tempfile = "3.4.0"
 termcolor = "1.1.3"
 testing_macros = "1.0.0"
 thiserror = "2.0.12"
-tokio = { version = "1.53.3", features = ["full"] }
+# =1.53.3: rustls-tokio-stream 0.8.1's acceptor (Deno.listenTls with an SNI
+# resolver) fails the handshake on a WouldBlock after readable(), which tokio
+# documents as possible. tokio 1.54 (tokio-rs/tokio#8435) starts accepted sockets
+# readable, so the handshake then hangs (are-we-dodo-yet/dodo#56). Lift the pin
+# once a rustls-tokio-stream release treats that WouldBlock as spurious.
+tokio = { version = "=1.53.3", features = ["full"] }
 tokio-eld = "0.3"
 tokio-metrics = { version = "0.3.0", features = ["rt"] }
 tokio-postgres = { version = "=0.7.18", default-features = false }
