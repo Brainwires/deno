@@ -21,13 +21,13 @@ quickjs = ["deno_core/quickjs", "denort/quickjs", "v8/quickjs"]
 v8 = ["deno_core/v8", "denort/v8", "v8/v8"]
 # denext: crash reports carry `deno_panic`'s stack trace (release builds).
 panic-trace = ["deno_runtime/panic-trace", "denort/panic-trace"]
-# denext: the native tree (laufey API 61, the `gpui` backend):
+# denext: the native tree (laufey API 62, the `gpui` backend):
 # `BrowserWindow.nativeTree.commit()` and its events reach laufey's
 # `NativeTree`. Off until the laufey pin below moves to a Brainwires/laufey
 # rev that has it (branch `feat/native-tree-gpui`); without it every backend
 # reports no native tree.
 # TODO(gpui/b1): bump the laufey rev to feat/native-tree-gpui once it is
-# pushed (API 61: also move lib.rs's `LAUFEY_API_VERSION == 60` guard to 61),
+# pushed (API 62: also move lib.rs's `LAUFEY_API_VERSION == 61` guard to 62),
 # then make this unconditional (drop the feature and its cfgs).
 native-tree = []
 
@@ -102,14 +102,14 @@ denort = { path = "../rt", default-features = false }
 # an embedded web view's overlay window on macOS), pinned to a commit of the Brainwires/laufey fork's development-denext
 # or a release branch cut from it (release/0.8.1 for v0.8.1,
 # train/laufey-0.8.2 for v0.8.2, train/laufey-0.9.0 for v0.9.0).
-# 514fc2ea is the v0.9.2 release tag's commit. Pin release tag commits only:
+# 4cc60150 is the v0.10.0 release tag's commit. Pin release tag commits only:
 # cli/build.rs requires the rev to be the `v<crate version>` tag's commit
 # (cli/laufey_sums.lock records it) and cli/laufey_sums.lock to pin that
 # release's archives.
 # The host built from the same commit must be used with it (the API version
 # check is exact); .github/workflows/denext_runtime.yml's LAUFEY_SHA moves with
 # this rev (tag_gate.py checks both).
-laufey = { git = "https://github.com/Brainwires/laufey", rev = "9591afd9289ae816f5e2f91805cd89d33368b8e6" }
+laufey = { git = "https://github.com/Brainwires/laufey", rev = "4cc60150ede5e887ae9d2b3d7782ed4f1b488a23" }
 libsui.workspace = true
 
 bytes.workspace = true
