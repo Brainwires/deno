@@ -1,7 +1,7 @@
 // Copyright 2026 the Denext authors. MIT license.
 
 //! denext: the Origin Private File System (`navigator.storage.getDirectory()`,
-//! DENEXT.md item 591).
+//! DENEXT.md item 593).
 //!
 //! The web surface is `01_opfs.js`, a factory over a small file API (its
 //! `fs`), so the same code runs here and over the public `Deno.*` file APIs.

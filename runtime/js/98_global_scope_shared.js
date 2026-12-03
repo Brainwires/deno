@@ -167,7 +167,7 @@ core.registerTransferableResource(
   (channel) => loadWebRtcTransfer().transferSteps(channel),
   (rid) => loadWebRtcTransfer().transferReceivingSteps(rid),
 );
-// The Origin Private File System (ext/opfs, DENEXT.md item 591): loaded on
+// The Origin Private File System (ext/opfs, DENEXT.md item 593): loaded on
 // first access. ext/opfs's 00_frontend.js makes the realm's instance of the
 // 01_opfs.js factory over the ops, once.
 const loadOpfs = () =>

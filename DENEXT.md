@@ -23885,7 +23885,104 @@ one a file should carry; that is the rule above.
        reviewed rejection never resubmitted, giving up after 3 tries) and
        `apt_install_test.py` (the option on every update and install), run by
        the denext tests lint job.
-591. **`feat(opfs)`: the Origin Private File System, phase 1 (core):
+     - Node tests enabled: none.
+
+The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
+64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
+118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,
+169-174, 176, 178, 180, 182-184, 186, 187, 189-191, 193-196, 198-203, 206, 207,
+209-215, 217, 218, 221, 222, 224, 225, 227, 228, 231, 232, 235, 237, 240,
+243-245, 247-249, 253, 254, 256-260, 262-264, 267-284, 286, 287, 289-304,
+306-310, 312, 314, 315, 320-322, 326-328, 332-334, 336, 337, 339, 340, 342, 348,
+350, 351, 353, 355-361, 363-366, 368-371, 373, 374, 376-381, 386, 387, 388, 389,
+390, 392, 393, 394, 397, 398, 401, 403, 404, 407, 408, 409, 410, 411, 412, 415,
+416, 418, 422, 426, 429, 430, 431, 432, 433-436, 438, 439, 441, 446, 447, 448,
+449, 450, 452, 455, 457, 460-468, 470, 472-486, 488-491, 493, 494, 499, 501-504,
+506-510, 511, 512, 513, 515, 517, 518-538, 554-556, 560, 561, 563-573, 579, 581,
+582, 585 and the runtime parts of 540-551) are what the prebuilt `libdenort`
+carries. The CLI-side parts (for example writing `LAUFEY_CUSTOM_SCHEMES` /
+`LAUFEY_APP_ID` into a packaged app's launchers) are in the branch too, but a
+stock CLI does not run them; denext's own launcher provides that environment.
+
+The laufey backend hosts are built from
+[Brainwires/laufey](https://github.com/Brainwires/laufey) branch
+`development-denext` (formerly `denext/integration`; registered schemes, app
+data dir, WebKitGTK scheme request bodies, launch config, open-url / single
+instance, passkeys, the window API with littledivy/laufey#80 and #81, drag and
+drop / file dialogs / rich clipboard, global shortcuts / launch at login /
+DevTools control, menu accelerators / notifications, UI-thread tasks / auth
+sessions / non-blocking WebKitGTK scheme bodies, Windows bindgen fix, and API
+43: auth session cancel, Local Network Access for the registered custom-scheme
+origins on CEF, Windows menu and file-dialog fixes, CEF file drops; then the
+3.1.0 audits: scheme request cancellation (`on_cancel` on every backend), no
+aborts on a NUL in a string, the Linux window-destroy use-after-free, sync UI
+hops that can't hang exit; and API 44, the 3.1.1 audit: each JS call's document
+origin, the launch file's `bridgeOrigins`, scheme response write backpressure, a
+packaged app loading only its own runtime and pinned launch keys, WebKitGTK
+sub-frames kept off the bridge, a strict bridge JSON parser; and every host runs
+the runtime's own helper and worker launches (`run …`, `NODE_CHANNEL_FD`,
+`NEXT_PRIVATE_WORKER`) headless before its single-instance check; and API 48,
+the navigation guard; then, for runtime 3.0.0-rc.1, the CEF custom-scheme
+localStorage commit gate, KWin's blur, the XCB clipboard and Linux passkeys
+through libwebauthn (item 88); and, for runtime 3.0.0-denext.2, legacy Linux
+secure-store items read over an encrypted Secret Service session (laufey
+879ee0e) and tokio 1.53.3 with laufey's own `.cargo/audit.toml`; and, for
+runtime 3.0.0-denext.6, API 50: overlay windows, tray events, the launch
+activation policy and speech, item 183; and, for runtime 3.0.0-denext.7, CEF
+156, item 184, and the Linux Wayland overlay fixes, item 186; and, for runtime
+3.0.0-denext.8, API 51, hidden pages throttled instead of frozen on macOS and
+`backgroundThrottling`, item 198; and the Windows focus, tray role and window
+icon fixes, item 207; and API 52, the OS's quits and layer-surface edge
+anchoring, items 221 and 222; and, for runtime 3.0.0-denext.10, a Linux window
+first shown at its size and the CEF shutdown, storage and print fixes, item 234,
+and API 53, microphone and camera requests and the `mediaCapture` launch key,
+item 239; and, for runtime 3.0.0-denext.11, screen capture refused on WebView2
+and WebRTC on WebKitGTK for media-capture apps, item 252; and, for runtime
+3.0.0-denext.14, API 54, native message dialogs, item 277; and API 55,
+application-menu clicks with every window closed, item 282; and, for runtime
+3.0.0-denext.20, API 56, frame-marked scheme requests, will-navigate and the
+app's own menu, Windows' microphone and camera privacy switches and the macOS
+hit region noticing cursor warps, items 327 and 333; and, for runtime
+3.0.0-denext.21, CEF and WebView2 never holding a non-GET navigation for
+will-navigate and a re-issue token bound to the backend's own load, item 342,
+and CEF 156.0.28, item 356; and, for runtime 3.0.0-denext.22, API 57, title
+visibility and toolbar style and an accessory app's focused window brought to
+the front on macOS, item 361; and API 58, child web views, their keys and focus,
+item 368; and, for runtime 3.0.0-denext.25, laufey v0.8.1, item 445; and, for
+runtime 3.0.0-denext.26, laufey v0.8.2, item 453; and, for runtime
+3.0.0-denext.28, API 59, web view downloads and permission requests the app
+decides and menu read-back, item 461, and API 60, the window order and the
+pointer, item 463, released as laufey v0.9.0 with CEF 156.0.31, item 475; and,
+for runtime 3.0.0-denext.34, laufey v0.9.2 with CEF 158.0.6, item 581), at the
+commit pinned by `LAUFEY_SHA` in the workflow (or the `laufey_ref` input). The
+same commit is the `laufey` git dependency of `cli/rt_desktop/Cargo.toml` (crate
+0.9.2, API 60, CEF 158.0.6), a release tag's commit (`cli/laufey_sums.lock`,
+item 581).
+
+laufey's `init_api` rejects any C ABI version mismatch between the runtime and
+the host, so the `laufey` crate libdenort links and the hosts are built from the
+**same** laufey revision: the workflow patches whatever source `Cargo.lock`
+names for `laufey` (crates.io, or a git rev of Brainwires/laufey) with a path to
+that revision's `capi/`, records the `LAUFEY_API_VERSION` it compiled, and the
+package job fails if it differs from the hosts' `capi/include/laufey.h`.
+
+592. **`fix(ext/node)`: `fs.rm` / `fs.rmSync` retry like Node and remove
+     read-only files on Windows** (`ext/node/polyfills/fs.ts`,
+     `tests/unit_node/_fs/_fs_rm_test.ts`). Both ignored `maxRetries` /
+     `retryDelay` and failed on a read-only file wherever Windows can't delete
+     with POSIX semantics. Node retries EBUSY, EMFILE, ENFILE, ENOTEMPTY and
+     EPERM `maxRetries` times, waiting `retryDelay` ms times the try number, and
+     clears the read-only attribute after an EPERM on Windows. Now so do these
+     (one attribute pass over the tree, symlinks left alone). Found when 11 Node
+     compat tests failed on a GitHub `windows-2022` worker whose checkout drive
+     had no POSIX deletes: their tmpdir cleanup
+     (`rmSync(dir, { maxRetries: 3, recursive: true, force: true })`) hit EPERM
+     on read-only files and ENOTEMPTY on files still closing. On a FAT32 volume
+     (no POSIX deletes) 0 of the 11 passed before and 7 after. The other four
+     hold their files open until exit (Node can't remove those there either) or
+     need symlinks.
+
+593. **`feat(opfs)`: the Origin Private File System, phase 1 (core):
      `navigator.storage` and the File System handles** (`ext/opfs/`,
      `runtime/worker.rs`, `runtime/web_worker.rs`, `runtime/snapshot.rs`,
      `runtime/snapshot_info.rs`, `runtime/js/98_global_scope_shared.js`,
@@ -24036,9 +24133,9 @@ one a file should carry; that is the rule above.
        (`cli/lib/worker.rs`) and the OPFS cases of
        `runtime_writes_and_tls_files_are_implicit`
        (`cli/lib/kernel_policy/tests.rs`).
-<!-- 591 is on another branch; drop this line when it is merged. -->
+     - Node tests enabled: none.
 
-592. **`fix(test)`: two flaky fork tests root-caused and fixed**
+594. **`fix(test)`: two flaky fork tests root-caused and fixed**
      (`runtime/ops/desktop_update/swap.rs`, `libs/sandbox/exec_gate.rs`).
      - `a_detached_sidecar_does_not_hold_the_wait_linux` (and
        `waits_for_processes_running_from_the_install_linux`, the same race): the
@@ -24066,7 +24163,9 @@ one a file should carry; that is the rule above.
        `take_channel` itself is unchanged: it runs while the process has one
        thread.
      - Tests: the three tests above; the code under test is unchanged.
-591. **`fix(webrtc)`: rtci-host 0.4 / rtci 0.6, with rtci 0.6's security fixes**
+     - Node tests enabled: none.
+
+595. **`fix(webrtc)`: rtci-host 0.4 / rtci 0.6, with rtci 0.6's security fixes**
      (security; `Cargo.toml`, `Cargo.lock`).
      - rtci 0.6.0 (2026-12-01) carries security fixes 0.5 does not: SCTP paths
        whose cost a peer could make grow with the association's state
@@ -24089,112 +24188,7 @@ one a file should carry; that is the rule above.
        WPT webrtc run of the train.
      - Node tests enabled: none.
 
-The runtime-side parts (1-3, 5-22, 24, 25, 27, 32-37, 41-45, 50, 52, 60-62,
-64-73, 75-77, 80, 82, 87-89, 91, 93, 95, 97, 99-102, 104, 105, 109, 110, 113,
-118, 119, 126, 127, 129, 136, 137, 144-148, 150, 153, 158-160, 162, 164-167,
-169-174, 176, 178, 180, 182-184, 186, 187, 189-191, 193-196, 198-203, 206, 207,
-209-215, 217, 218, 221, 222, 224, 225, 227, 228, 231, 232, 235, 237, 240,
-243-245, 247-249, 253, 254, 256-260, 262-264, 267-284, 286, 287, 289-304,
-306-310, 312, 314, 315, 320-322, 326-328, 332-334, 336, 337, 339, 340, 342, 348,
-350, 351, 353, 355-361, 363-366, 368-371, 373, 374, 376-381, 386, 387, 388, 389,
-390, 392, 393, 394, 397, 398, 401, 403, 404, 407, 408, 409, 410, 411, 412, 415,
-416, 418, 422, 426, 429, 430, 431, 432, 433-436, 438, 439, 441, 446, 447, 448,
-449, 450, 452, 455, 457, 460-468, 470, 472-486, 488-491, 493, 494, 499, 501-504,
-506-510, 511, 512, 513, 515, 517, 518-538, 554-556, 560, 561, 563-573, 579, 581,
-582, 585 and the runtime parts of 540-551) are what the prebuilt `libdenort`
-carries. The CLI-side parts (for example writing `LAUFEY_CUSTOM_SCHEMES` /
-`LAUFEY_APP_ID` into a packaged app's launchers) are in the branch too, but a
-stock CLI does not run them; denext's own launcher provides that environment.
-
-The laufey backend hosts are built from
-[Brainwires/laufey](https://github.com/Brainwires/laufey) branch
-`development-denext` (formerly `denext/integration`; registered schemes, app
-data dir, WebKitGTK scheme request bodies, launch config, open-url / single
-instance, passkeys, the window API with littledivy/laufey#80 and #81, drag and
-drop / file dialogs / rich clipboard, global shortcuts / launch at login /
-DevTools control, menu accelerators / notifications, UI-thread tasks / auth
-sessions / non-blocking WebKitGTK scheme bodies, Windows bindgen fix, and API
-43: auth session cancel, Local Network Access for the registered custom-scheme
-origins on CEF, Windows menu and file-dialog fixes, CEF file drops; then the
-3.1.0 audits: scheme request cancellation (`on_cancel` on every backend), no
-aborts on a NUL in a string, the Linux window-destroy use-after-free, sync UI
-hops that can't hang exit; and API 44, the 3.1.1 audit: each JS call's document
-origin, the launch file's `bridgeOrigins`, scheme response write backpressure, a
-packaged app loading only its own runtime and pinned launch keys, WebKitGTK
-sub-frames kept off the bridge, a strict bridge JSON parser; and every host runs
-the runtime's own helper and worker launches (`run …`, `NODE_CHANNEL_FD`,
-`NEXT_PRIVATE_WORKER`) headless before its single-instance check; and API 48,
-the navigation guard; then, for runtime 3.0.0-rc.1, the CEF custom-scheme
-localStorage commit gate, KWin's blur, the XCB clipboard and Linux passkeys
-through libwebauthn (item 88); and, for runtime 3.0.0-denext.2, legacy Linux
-secure-store items read over an encrypted Secret Service session (laufey
-879ee0e) and tokio 1.53.3 with laufey's own `.cargo/audit.toml`; and, for
-runtime 3.0.0-denext.6, API 50: overlay windows, tray events, the launch
-activation policy and speech, item 183; and, for runtime 3.0.0-denext.7, CEF
-156, item 184, and the Linux Wayland overlay fixes, item 186; and, for runtime
-3.0.0-denext.8, API 51, hidden pages throttled instead of frozen on macOS and
-`backgroundThrottling`, item 198; and the Windows focus, tray role and window
-icon fixes, item 207; and API 52, the OS's quits and layer-surface edge
-anchoring, items 221 and 222; and, for runtime 3.0.0-denext.10, a Linux window
-first shown at its size and the CEF shutdown, storage and print fixes, item 234,
-and API 53, microphone and camera requests and the `mediaCapture` launch key,
-item 239; and, for runtime 3.0.0-denext.11, screen capture refused on WebView2
-and WebRTC on WebKitGTK for media-capture apps, item 252; and, for runtime
-3.0.0-denext.14, API 54, native message dialogs, item 277; and API 55,
-application-menu clicks with every window closed, item 282; and, for runtime
-3.0.0-denext.20, API 56, frame-marked scheme requests, will-navigate and the
-app's own menu, Windows' microphone and camera privacy switches and the macOS
-hit region noticing cursor warps, items 327 and 333; and, for runtime
-3.0.0-denext.21, CEF and WebView2 never holding a non-GET navigation for
-will-navigate and a re-issue token bound to the backend's own load, item 342,
-and CEF 156.0.28, item 356; and, for runtime 3.0.0-denext.22, API 57, title
-visibility and toolbar style and an accessory app's focused window brought to
-the front on macOS, item 361; and API 58, child web views, their keys and focus,
-item 368; and, for runtime 3.0.0-denext.25, laufey v0.8.1, item 445; and, for
-runtime 3.0.0-denext.26, laufey v0.8.2, item 453; and, for runtime
-3.0.0-denext.28, API 59, web view downloads and permission requests the app
-decides and menu read-back, item 461, and API 60, the window order and the
-pointer, item 463, released as laufey v0.9.0 with CEF 156.0.31, item 475; and,
-for runtime 3.0.0-denext.34, laufey v0.9.2 with CEF 158.0.6, item 581), at the
-commit pinned by `LAUFEY_SHA` in the workflow (or the `laufey_ref` input). The
-same commit is the `laufey` git dependency of `cli/rt_desktop/Cargo.toml` (crate
-0.9.2, API 60, CEF 158.0.6), a release tag's commit (`cli/laufey_sums.lock`,
-item 581).
-
-laufey's `init_api` rejects any C ABI version mismatch between the runtime and
-the host, so the `laufey` crate libdenort links and the hosts are built from the
-**same** laufey revision: the workflow patches whatever source `Cargo.lock`
-names for `laufey` (crates.io, or a git rev of Brainwires/laufey) with a path to
-that revision's `capi/`, records the `LAUFEY_API_VERSION` it compiled, and the
-package job fails if it differs from the hosts' `capi/include/laufey.h`.
-
-592. **`fix(ext/node)`: `fs.rm` / `fs.rmSync` retry like Node and remove
-     read-only files on Windows** (`ext/node/polyfills/fs.ts`,
-     `tests/unit_node/_fs/_fs_rm_test.ts`). Both ignored `maxRetries` /
-     `retryDelay` and failed on a read-only file wherever Windows can't delete
-     with POSIX semantics. Node retries EBUSY, EMFILE, ENFILE, ENOTEMPTY and
-     EPERM `maxRetries` times, waiting `retryDelay` ms times the try number, and
-     clears the read-only attribute after an EPERM on Windows. Now so do these
-     (one attribute pass over the tree, symlinks left alone). Found when 11 Node
-595. **`fix(ext/node)`: `fs.rm` / `fs.rmSync` retry like Node and remove
-     read-only files on Windows** (`ext/node/polyfills/fs.ts`,
-     `tests/unit_node/_fs/_fs_rm_test.ts`). Both ignored `maxRetries` /
-     `retryDelay` and failed on a read-only file wherever Windows can't delete
-     with POSIX semantics. Node retries EBUSY, EMFILE, ENFILE, ENOTEMPTY and EPERM
-     `maxRetries` times, waiting `retryDelay` ms times the try number, and clears
-     the read-only attribute after an EPERM on Windows. Now so do these (one
-     attribute pass over the tree, symlinks left alone). Found when 11 Node
-     compat tests failed on a GitHub `windows-2022` worker whose checkout drive
-     had no POSIX deletes: their tmpdir cleanup
-     (`rmSync(dir, { maxRetries: 3, recursive: true, force: true })`) hit EPERM
-     on read-only files and ENOTEMPTY on files still closing. On a FAT32 volume
-     (no POSIX deletes) 0 of the 11 passed before and 7 after. The other four
-     hold their files open until exit (Node can't remove those there either) or
-     need symlinks.
-     hold their files open until exit (Node can't remove those there either)
-     or need symlinks.
-
-593. **`feat(desktop)`: `Dock.setProgress`, a progress bar on the app's icon**
+596. **`feat(desktop)`: `Dock.setProgress`, a progress bar on the app's icon**
      (runtime; laufey API 61; `runtime/ops/desktop.rs`, `cli/rt_desktop/lib.rs`,
      `cli/tsc/dts/lib.deno.desktop.d.ts`). `Dock.setProgress(value, mode?)` puts
      a progress bar on the app's icon, as a browser shows a download: `value`

@@ -190,7 +190,7 @@ ObjectDefineProperties(WorkerNavigator.prototype, {
       return navigatorUAData;
     },
   },
-  // The origin's StorageManager (ext/opfs, DENEXT.md item 591).
+  // The origin's StorageManager (ext/opfs, DENEXT.md item 593).
   storage: {
     __proto__: null,
     configurable: true,

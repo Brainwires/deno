@@ -322,7 +322,7 @@ jobs:
   # It still runs and uploads its report on every gate; a failure no longer
   # fails the run. It gates again once the suite is stable.
   # The job also runs the origin private file system's suites, `fs` and
-  # `storage` (expectations/fs.json, storage.json; DENEXT.md item 591), as a
+  # `storage` (expectations/fs.json, storage.json; DENEXT.md item 593), as a
   # second step with its own report, after the WebRTC step whatever it
   # returned. The job's name and plan key stay `wpt-webrtc` / `wpt_webrtc`
   # (test-runner's picker and targeted_tests.py know them).

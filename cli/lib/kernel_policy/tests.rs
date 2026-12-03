@@ -2368,7 +2368,7 @@ fn runtime_writes_and_tls_files_are_implicit() {
       Some((ImplicitNeed::OriginData, ImplicitAccess::ReadWrite))
     );
     assert!(entry(&none, Path::new("/elsewhere/location_data/abc")).is_none());
-    // the origin private file system's folder (DENEXT.md item 591), the
+    // the origin private file system's folder (DENEXT.md item 593), the
     // same way
     let opfs = deno_dir.join("location_data").join("opfs").join("abc");
     assert_eq!(

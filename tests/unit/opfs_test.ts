@@ -1,7 +1,7 @@
 // Copyright 2026 the Denext authors. MIT license.
 // deno-lint-ignore-file no-explicit-any
 
-// The Origin Private File System (ext/opfs, DENEXT.md item 591):
+// The Origin Private File System (ext/opfs, DENEXT.md item 593):
 // `navigator.storage` and the File System handles. The unit tests run with
 // `--location=http://127.0.0.1:4545/` (tests/unit/mod.rs), so this file's
 // tests share that origin's folder; each works in a folder of its own. The

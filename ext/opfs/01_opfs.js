@@ -1,6 +1,6 @@
 // Copyright 2026 the Denext authors. MIT license.
 
-// The Origin Private File System (DENEXT.md item 591): `navigator.storage`'s
+// The Origin Private File System (DENEXT.md item 593): `navigator.storage`'s
 // `StorageManager` (`getDirectory`, `estimate`, `persist`, `persisted`),
 // `FileSystemHandle`, `FileSystemDirectoryHandle`, `FileSystemFileHandle`
 // and `FileSystemWritableFileStream` (WHATWG File System, Storage).
