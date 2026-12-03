@@ -339,13 +339,13 @@ rstest = "0"
 # permission gate over PermissionsContainer, the kernel sandbox's routed
 # sockets); `rtci-ffi`, a dynamic library over the same crate, is front end
 # B for runtimes that load WebRTC through FFI. A semver requirement, so later
-# 0.3.x releases come in with `cargo update -p rtci-host`. Pre-1.0 and not
+# 0.4.x releases come in with `cargo update -p rtci-host`. Pre-1.0 and not
 # externally audited. The engine underneath is the sans-I/O `rtci` crates
 # (ICE, DTLS, SCTP, data channels, SRTP, RTP / RTCP, JSEP; DENEXT.md item
 # 370), published on crates.io from Brainwires/rtci (our fork of webrtc-rs's
-# `rtc`); rtci-host pins `rtci` 0.5 on the aws-lc-rs crypto provider, the one
+# `rtc`); rtci-host pins `rtci` 0.6 on the aws-lc-rs crypto provider, the one
 # Deno's rustls already uses, so this workspace names no `rtci` itself.
-rtci-host = "0.3"
+rtci-host = "0.4"
 rusqlite = { version = "0.41.1", features = ["unlock_notify", "bundled", "session", "modern_sqlite", "limits", "backup", "fallible_uint"] } # "modern_sqlite": need sqlite >= 3.49.0 for some db configs; "fallible_uint": ToSql for u64/usize (needed when crates like deno_cache are published/built standalone, not just feature-unified via denokv_sqlite)
 rustix = "1.1.5"
 rustls = { version = "0.23.46", default-features = false, features = ["logging", "std", "tls12", "aws_lc_rs"] }
