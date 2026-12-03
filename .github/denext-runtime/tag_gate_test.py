@@ -508,10 +508,18 @@ class Laufey(unittest.TestCase):
         pin = re.search(r"^  LAUFEY_SHA: ([0-9a-f]{40})$", workflow, re.MULTILINE)
         self.assertIsNotNone(pin, "no LAUFEY_SHA in denext_runtime.yml")
         self.assertEqual(gate.check_pin(pin.group(1), manifest), [])
-        # The laufey checkout step's name is what the gate reads.
-        self.assertIn(
-            f"- name: {gate.LAUFEY_STEP} ${{{{ needs.setup.outputs.laufey_sha }}}}",
+        # The laufey checkout step's name is what the gate reads (the step
+        # may open with `- id:`, so match the `name:` line itself).
+        self.assertRegex(
             workflow,
+            re.compile(
+                r"^ +(?:- )?name: "
+                + re.escape(
+                    f"{gate.LAUFEY_STEP} ${{{{ needs.setup.outputs.laufey_sha }}}}"
+                )
+                + "$",
+                re.MULTILINE,
+            ),
         )
 
 
