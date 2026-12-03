@@ -176,8 +176,20 @@ jobs:
     outputs:
       verified: ${{ steps.check.outputs.verified || 'false' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout_1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
         if: github.event_name == 'push' && github.ref == 'refs/heads/development-denext'
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/denext-runtime/guard_verified.py
+            .github/denext-runtime/tag_gate.py
+          sparse-checkout-cone-mode: false
+      # Once more when it failed: a sparse or partial clone fetches its blobs lazily, outside
+      # actions/checkout's own fetch retries (a GitHub HTTP/2 stream reset killed .36's e2e checkout).
+      - if: (github.event_name == 'push' && github.ref == 'refs/heads/development-denext') && steps.checkout_1.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -243,7 +255,25 @@ jobs:
       reuse_denort_bin: ${{ steps.plan.outputs.reuse_denort_bin }}
       reuse_cli: ${{ steps.plan.outputs.reuse_cli }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout_2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          sparse-checkout: |
+            cli/Cargo.toml
+            cli/lib/version.txt
+            cli/lib/upstream_version.txt
+            cli/rt_desktop/Cargo.toml
+            Cargo.lock
+            .github/denext-runtime/tag_gate.py
+            .github/denext-runtime/engine_staleness.py
+            .github/denext-runtime/plan_matrix.py
+            .github/denext-runtime/tag_reuse.py
+          sparse-checkout-cone-mode: false
+      # Once more when it failed: a sparse or partial clone fetches its blobs lazily, outside
+      # actions/checkout's own fetch retries (a GitHub HTTP/2 stream reset killed .36's e2e checkout).
+      - if: steps.checkout_2.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
             cli/Cargo.toml
@@ -521,7 +551,19 @@ jobs:
     # Our linux-x64 pool while it has a free slot, else ubuntu-24.04 (runners).
     runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').harness || 'ubuntu-24.04' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout_3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          # updater.js: lib/updater_test.ts evaluates it against fake ops
+          sparse-checkout: |
+            .github/denext-runtime
+            runtime/ops/desktop_update/updater.js
+          sparse-checkout-cone-mode: false
+      # Once more when it failed: a sparse or partial clone fetches its blobs lazily, outside
+      # actions/checkout's own fetch retries (a GitHub HTTP/2 stream reset killed .36's e2e checkout).
+      - if: steps.checkout_3.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # updater.js: lib/updater_test.ts evaluates it against fake ops
           sparse-checkout: |
@@ -567,7 +609,18 @@ jobs:
       # The step's name carries the commit: tag_gate.py reads it from the
       # job's steps to know which laufey a green `laufey / <target>` job
       # built (keep the "Check out laufey <sha>" form, LAUFEY_STEP).
-      - name: Check out laufey ${{ needs.setup.outputs.laufey_sha }}
+      - id: checkout_4
+        name: Check out laufey ${{ needs.setup.outputs.laufey_sha }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          repository: ${{ env.LAUFEY_REPOSITORY }}
+          ref: ${{ needs.setup.outputs.laufey_sha }}
+          path: laufey
+      # Once more when it failed: a sparse or partial clone fetches its blobs lazily, outside
+      # actions/checkout's own fetch retries (a GitHub HTTP/2 stream reset killed .36's e2e checkout).
+      - if: steps.checkout_4.outcome == 'failure'
+        name: Retry - Check out laufey ${{ needs.setup.outputs.laufey_sha }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.LAUFEY_REPOSITORY }}
@@ -576,7 +629,19 @@ jobs:
 
       # This repository's release scripts (toolchain_info.py) and its Rust
       # pin, beside the laufey checkout.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout_5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          path: denext-ci
+          sparse-checkout: |
+            .github/denext-runtime
+            rust-toolchain.toml
+          sparse-checkout-cone-mode: false
+      # Once more when it failed: a sparse or partial clone fetches its blobs lazily, outside
+      # actions/checkout's own fetch retries (a GitHub HTTP/2 stream reset killed .36's e2e checkout).
+      - if: steps.checkout_5.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: denext-ci
           sparse-checkout: |
@@ -910,7 +975,16 @@ jobs:
           git config --global core.symlinks true
           git config --global core.longpaths true
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout_6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          fetch-depth: 1
+          submodules: false
+      # Once more when it failed: a sparse or partial clone fetches its blobs lazily, outside
+      # actions/checkout's own fetch retries (a GitHub HTTP/2 stream reset killed .36's e2e checkout).
+      - if: steps.checkout_6.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           submodules: false
@@ -1243,7 +1317,16 @@ jobs:
           git config --global core.symlinks true
           git config --global core.longpaths true
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout_7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          fetch-depth: 1
+          submodules: false
+      # Once more when it failed: a sparse or partial clone fetches its blobs lazily, outside
+      # actions/checkout's own fetch retries (a GitHub HTTP/2 stream reset killed .36's e2e checkout).
+      - if: steps.checkout_7.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           submodules: false
@@ -1566,7 +1649,16 @@ jobs:
           git config --global core.symlinks true
           git config --global core.longpaths true
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout_8
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          fetch-depth: 1
+          submodules: false
+      # Once more when it failed: a sparse or partial clone fetches its blobs lazily, outside
+      # actions/checkout's own fetch retries (a GitHub HTTP/2 stream reset killed .36's e2e checkout).
+      - if: steps.checkout_8.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           submodules: false
@@ -2044,7 +2136,18 @@ jobs:
       TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.setup.outputs.version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout_9
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          sparse-checkout: |
+            .github/denext-runtime
+            LICENSE.md
+          sparse-checkout-cone-mode: false
+      # Once more when it failed: a sparse or partial clone fetches its blobs lazily, outside
+      # actions/checkout's own fetch retries (a GitHub HTTP/2 stream reset killed .36's e2e checkout).
+      - if: steps.checkout_9.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
             .github/denext-runtime
@@ -2401,7 +2504,16 @@ jobs:
       TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.setup.outputs.version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout_10
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          sparse-checkout: .github/denext-runtime
+          sparse-checkout-cone-mode: false
+      # Once more when it failed: a sparse or partial clone fetches its blobs lazily, outside
+      # actions/checkout's own fetch retries (a GitHub HTTP/2 stream reset killed .36's e2e checkout).
+      - if: steps.checkout_10.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/denext-runtime
           sparse-checkout-cone-mode: false
@@ -2499,7 +2611,16 @@ jobs:
       VERSION: ${{ needs.setup.outputs.version }}
       SMOKE_NAPI: '0'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout_11
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          sparse-checkout: .github/denext-runtime
+          sparse-checkout-cone-mode: false
+      # Once more when it failed: a sparse or partial clone fetches its blobs lazily, outside
+      # actions/checkout's own fetch retries (a GitHub HTTP/2 stream reset killed .36's e2e checkout).
+      - if: steps.checkout_11.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/denext-runtime
           sparse-checkout-cone-mode: false
@@ -2540,7 +2661,16 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout_12
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          sparse-checkout: .github/denext-runtime
+          sparse-checkout-cone-mode: false
+      # Once more when it failed: a sparse or partial clone fetches its blobs lazily, outside
+      # actions/checkout's own fetch retries (a GitHub HTTP/2 stream reset killed .36's e2e checkout).
+      - if: steps.checkout_12.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/denext-runtime
           sparse-checkout-cone-mode: false
