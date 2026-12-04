@@ -24342,6 +24342,36 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `local`).
      - Node tests enabled: none.
 
+606. **`chore(deps)`: url 2.5.9 from crates.io with deno_semver 0.10.2; the
+     vendored url is gone** (port of denoland/deno#37250; `Cargo.toml`,
+     `Cargo.lock`, `libs/vendor/url` removed, `.cargo/audit.toml`,
+     `.github/denext-runtime/audit_ignores.py`,
+     `cli/tools/publish/unfurl.rs`, `tests/unit/url_test.ts`,
+     `tests/wpt/runner/expectations/url.json`).
+     - Item 491 vendored url 2.5.7 with 2.5.9's RUSTSEC-2026-0592 fix (nested
+       `blob:` origins) backported, because 2.5.9 percent-encodes `^` in
+       hierarchical paths and `npm:/pkg@^1/` / `jsr:/@scope/pkg@^1/` then
+       failed to parse. deno_semver 0.10.2 (denoland/deno_semver#56) decodes
+       the `name@version` part of a package reference, so url 2.5.9 can be
+       taken as released: it carries the advisory's fix itself (the change
+       the vendored `origin.rs` held), so the vendored copy, its
+       `[patch.crates-io]` entry and workspace exclusion, the RUSTSEC-2026-0592
+       ignore in `.cargo/audit.toml` and `audit_ignores.py`'s vendored-copy
+       check (`VENDORED`, `check_vendored` and its `Vendored` tests) are
+       removed. Lockfile: only url (2.5.9, from the registry, now with
+       `serde_derive`), deno_semver (0.10.2, with `percent-encoding`) and
+       form_urlencoded (1.2.3, which url 2.5.9 needs) change.
+     - From upstream: `deno publish` unfurling writes an `npm:/` / `jsr:/`
+       package reference back out unencoded, so published source keeps `^`;
+       `new URL("file://foo/C:")` keeps its host (`url_test.ts`); the WPT
+       expectations drop the cases 2.5.9 now passes (`^` and `` ` `` in paths,
+       a host before a drive letter).
+     - Tests: `tests/unit/url_test.ts` (`urlDriveLetter`), the WPT url run,
+       `audit_ignores_test.py`, and the `npm:` / `jsr:` import map, `deno add`
+       and `deno outdated` specs; `object_url_origin_of_a_nested_blob_location`
+       (`ext/web/blob.rs`, item 491) now covers crates.io url 2.5.9.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
