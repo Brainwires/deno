@@ -24444,6 +24444,30 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        JSON and advanced serialization).
      - Node tests enabled: none.
 
+
+606. **`fix(ext/node)`: `node:sqlite` reads TEXT to its length, not to a NUL**
+     (port of denoland/deno#36935, for denoland/deno#36923;
+     `ext/node_sqlite/statement.rs`).
+     - `column_value` read a TEXT column with `CStr::from_ptr`, which stops at
+       the first zero byte, so `"a\0b"` came back as `"a"` (the stored bytes
+       were whole). Every read path goes through it: `get`, `all`, `iterate`,
+       `setReturnArrays`, the SQL tag store. It now takes the length from
+       `sqlite3_column_bytes`; a NULL pointer (SQLite out of memory) reads as an
+       empty string instead of being dereferenced.
+     - Checked, no change: bound parameters (`sqlite3_bind_text`) and
+       user-defined function results (`sqlite3_result_text`) pass the length,
+       function arguments are read with `sqlite3_value_bytes`, a named parameter
+       key with a NUL is refused (`CString::new`), not truncated. Column, table,
+       database and declared-type names and the statement's SQL are C strings in
+       SQLite itself (a statement's text ends at its first NUL), as in Node.
+       `Deno.SQL` (`ext/sql`), KV, `localStorage` and the caches read TEXT
+       through rusqlite's `ValueRef::Text`, which carries the length.
+     - Tests: unit_node `sqlite_test.ts` (upstream's test, and every read path
+       with values that differ only after a NUL: a UNIQUE column takes both, a
+       lookup finds only its own, a user-defined function sees the whole
+       string).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

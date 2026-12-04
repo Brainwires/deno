@@ -279,6 +279,59 @@ Deno.test("[node/sqlite] StatementSync blob are Uint8Array", () => {
   assert(row["cast('test' as blob)"] instanceof Uint8Array);
 });
 
+// https://github.com/denoland/deno/issues/36923 (port of denoland/deno#36935)
+Deno.test("[node/sqlite] StatementSync TEXT keeps embedded NUL", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE t (value TEXT) STRICT");
+  db.prepare("INSERT INTO t VALUES (?), (?)").run("a\0b", "");
+
+  const rows = db.prepare("SELECT value, hex(value) AS hex FROM t").all();
+  assertStrictEquals(rows.length, 2);
+  assertStrictEquals(rows[0].value, "a\0b");
+  assertStrictEquals(rows[0].hex, "610062");
+  assertStrictEquals(rows[1].value, "");
+  db.close();
+});
+
+// denext: every way a row is read, and values that differ only after a NUL
+// stay apart (a UNIQUE column takes both, a lookup finds only its own).
+Deno.test("[node/sqlite] TEXT with an embedded NUL on every read path", () => {
+  using db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, value TEXT UNIQUE)");
+  const insert = db.prepare("INSERT INTO t (value) VALUES (?)");
+  insert.run("a");
+  insert.run("a\0b");
+  insert.run("\0lead\0trail\0");
+  insert.run("é\0ü");
+
+  const byValue = db.prepare("SELECT id, value FROM t WHERE value = ?");
+  assertEquals(byValue.get("a"), { id: 1, value: "a" });
+  assertEquals(byValue.get("a\0b"), { id: 2, value: "a\0b" });
+  assertEquals(byValue.all("a\0"), []);
+
+  const expected = ["a", "a\0b", "\0lead\0trail\0", "é\0ü"];
+  const select = db.prepare("SELECT value FROM t ORDER BY id");
+  assertEquals(select.all().map((r) => r.value), expected);
+  assertEquals([...select.iterate()].map((r) => r.value), expected);
+  (select as unknown as { setReturnArrays(on: boolean): void })
+    .setReturnArrays(true);
+  assertEquals(
+    select.all().map((r) => (r as unknown as string[])[0]),
+    expected,
+  );
+
+  // @ts-expect-error createTagStore is a valid method
+  const sql = db.createTagStore(4);
+  assertEquals(sql.get`SELECT value FROM t WHERE id = ${2}`.value, "a\0b");
+
+  // a user-defined function sees and returns the whole string
+  db.function("echo_len", (v) => `${(v as string).length}:${v}`);
+  assertEquals(
+    db.prepare("SELECT echo_len(value) AS r FROM t WHERE id = 3").get(),
+    { r: "12:\0lead\0trail\0" },
+  );
+});
+
 Deno.test({
   name: "[node/sqlite] sqlite permissions",
   permissions: { read: false, write: false },
