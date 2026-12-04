@@ -6,9 +6,14 @@ warns, and fails a release tag; one on Extended Stable only warns, saying it
 is still patched; a Chrome stable lookup that fails warns and passes. A pin
 whose patch level trails its branch's patches by more than 14 days (V8's
 `Version` commits on its branch-heads, CEF's builds on its milestone) is
-stale the same way; a patch level it cannot learn warns and passes. The
-script cases run against canned answers (file://) and a closed port, never
-the network.
+stale the same way; a patch level it cannot learn warns and passes.
+
+V8 is held to Chrome Stable (DENEXT.md item 608): its major.minor must be
+Chrome Stable's (no lag, no Extended Stable exemption), a newer tag on its
+branch-heads may exist for at most 14 days, every stale V8 line says what to
+bump and to which tag, and at a release tag in `tag` mode a Chrome Stable or
+patch level it could not reach is an error, not a pass. The script cases run
+against canned answers (file://) and a closed port, never the network.
 
 Usage: python3 -I .github/denext-runtime/engine_staleness_test.py
 """
@@ -85,6 +90,14 @@ LOG_15_6 = log_answer(
     ("[M156] [modules] Do not cache star exports after linking", "Mon Nov 02 09:18:17 2026"),
     ("Version 15.6.75.33", "Sat Oct 31 13:36:25 2026"),
     ("Version 15.6.75.32", "Fri Oct 30 10:17:33 2026"),
+)
+
+
+# V8's branch-heads/15.8, for the hint's "to which tag".
+LOG_15_8 = log_answer(
+    ("Version 15.8.62.91", "Thu Dec 03 09:00:00 2026"),
+    ("[M158] [osr] Recheck the deoptimization mark in the OSR builtin", "Thu Dec 03 08:50:00 2026"),
+    ("Version 15.8.62.84", "Mon Nov 23 10:00:00 2026"),
 )
 
 
@@ -296,6 +309,107 @@ class Patch(unittest.TestCase):
         self.assertEqual(lines, ["::error::V8 1.0.0.1 is more than 14 days behind"])
 
 
+class V8Policy(unittest.TestCase):
+    """V8 against Chrome Stable (DENEXT.md item 608), with fixed data."""
+
+    def hint(self, stable):
+        return gate.v8_major_hint(stable, "15.8.62.91")
+
+    def policy(self):
+        return dict(gate.V8_POLICY, hint=self.hint)
+
+    def test_branch_of_milestone(self):
+        self.assertEqual(gate.v8_branch_of_milestone(158), "15.8")
+        self.assertEqual(gate.v8_branch_of_milestone(160), "16.0")
+
+    def test_stables_major_minor_is_current(self):
+        state, line = gate.verdict("V8 15.8", 158, 158, policy=self.policy())
+        self.assertEqual(state, "current", line)
+        # A beta-channel V8 is fine too.
+        self.assertEqual(gate.verdict("V8 15.9", 159, 158, policy=self.policy())[0], "current")
+
+    def test_one_minor_behind_stable_is_stale(self):
+        state, line = gate.verdict("V8 15.6", 156, 158, policy=self.policy())
+        self.assertEqual(state, "stale")
+        self.assertIn("V8 15.6 is older than Chrome Stable's V8 15.8 (Chrome 158", line)
+        self.assertIn("bump V8 to 15.8 (15.8.62.91), Chrome Stable 158's V8", line)
+        self.assertIn("v8-15.8-denext line at 15.8.62.91", line)
+        self.assertIn("rusty_v8.sha256", line)
+        self.assertNotIn("patch", line)  # milestone_lines() relies on it
+
+    def test_extended_stable_does_not_excuse_v8(self):
+        state, _ = gate.verdict("V8 15.6", 156, 158, extended=156, policy=self.policy())
+        self.assertEqual(state, "stale")
+        # CEF (the default policy) on Extended Stable still only warns.
+        self.assertEqual(gate.verdict("CEF", 156, 158, extended=156)[0], "extended")
+
+    def test_major_hint_without_a_known_tag(self):
+        self.assertIn("bump V8 to 16.0 (the newest tag of branch-heads/16.0)", gate.v8_major_hint(160, None))
+
+    def test_a_stale_v8_fails_a_tag(self):
+        code, lines = gate.evaluate(
+            [("V8 15.6", 156, "tag", None, self.policy())], 158, tag=True, enforce="tag", extended=156
+        )
+        self.assertEqual(code, 1)
+        self.assertTrue(lines[0].startswith("::error::V8 15.6 is older than Chrome Stable's V8 15.8"))
+
+    def test_a_newer_tag_within_14_days_passes_however_old_the_pin(self):
+        # The pin is 40 days older than the branch's newest tag, but that tag
+        # (the first past the pin) has existed for 10 days only.
+        versions = [("15.8.62.91", utc(2026, 11, 24)), ("15.8.62.50", utc(2026, 10, 15))]
+        lag = gate.patch_lag("15.8.62.50", utc(2026, 10, 15), versions, utc(2026, 12, 4))
+        self.assertEqual(int(lag["behind_days"]), 40)
+        state, line = gate.patch_verdict("V8 15.8.62.50", "15.8.62.50", lag, rule="unpatched_days")
+        self.assertEqual(state, "current", line)
+        # The strict CEF reading would call it stale.
+        self.assertEqual(gate.patch_verdict("CEF", "x", lag)[0], "stale")
+
+    def test_a_newer_tag_older_than_14_days_is_stale_and_names_the_tag(self):
+        versions = [
+            ("15.8.62.91", utc(2026, 12, 3)),
+            ("15.8.62.85", utc(2026, 11, 18)),
+            ("15.8.62.84", utc(2026, 11, 10)),
+        ]
+        lag = gate.patch_lag("15.8.62.84", utc(2026, 11, 10), versions, utc(2026, 12, 4))
+        state, line = gate.patch_verdict(
+            "V8 15.8.62.84", "15.8.62.84", lag, rule="unpatched_days",
+            hint=lambda newest: gate.v8_patch_hint("15.8", newest),
+        )
+        self.assertEqual(state, "stale", line)
+        self.assertIn("first patch it lacks has been out 16 days", line)
+        self.assertIn(
+            "bump V8 to 15.8.62.91: dispatch v8-patch-bump.yml on Brainwires/rusty_v8's "
+            "v8-15.8-denext (v8_tag 15.8.62.91)", line
+        )
+        # Exactly 14 days is allowed.
+        lag = gate.patch_lag("15.8.62.84", utc(2026, 11, 10), versions, utc(2026, 12, 2))
+        self.assertEqual(gate.patch_verdict("V8", "15.8.62.84", lag, rule="unpatched_days")[0], "current")
+
+    def test_unreachable_stable_fails_a_tag_in_tag_mode(self):
+        engines = [("V8 15.8", 158, "tag", ("current", "V8 15.8.62.91 is on its branch's newest patch"), self.policy())]
+        code, lines = gate.evaluate(engines, None, tag=True, enforce="tag", stable_reason="URLError: timed out")
+        self.assertEqual(code, 1)
+        self.assertTrue(lines[0].startswith("::error::could not reach Chrome's version history (URLError: timed out)"))
+        self.assertIn("a release tag does not pass without it", lines[0])
+        # On a branch it adds nothing (main() warns once), and warn mode waives it.
+        self.assertEqual(gate.evaluate(engines, None, tag=False, enforce="tag")[0], 0)
+        warn = [("V8 15.8", 158, "warn", None, self.policy())]
+        code, lines = gate.evaluate(warn, None, tag=True, enforce="tag", stable_reason="x")
+        self.assertEqual(code, 0)
+        self.assertTrue(lines[0].startswith("::warning::could not reach"))
+
+    def test_an_unknown_v8_patch_level_fails_a_tag_in_tag_mode(self):
+        patch = ("unknown", "could not learn the patch level of V8 (URLError); patch staleness not checked")
+        code, lines = gate.evaluate([("V8", 158, "tag", patch, self.policy())], 158, tag=True, enforce="tag")
+        self.assertEqual(code, 1)
+        self.assertTrue(lines[1].startswith("::error::could not learn the patch level of V8"))
+        self.assertIn("a release tag does not pass without it", lines[1])
+        code, lines = gate.evaluate([("V8", 158, "tag", patch, self.policy())], 158, tag=False, enforce="tag")
+        self.assertEqual(code, 0)
+        self.assertTrue(lines[1].startswith("::warning::could not learn the patch level"))
+        self.assertNotIn("release tag", lines[1])
+
+
 class Script(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -354,8 +468,11 @@ class Script(unittest.TestCase):
             text=True,
         )
 
-    def test_current_pins_pass_a_tag(self):
-        r = self.gate("--tag", "--cef", "152.0.1+gabc+chromium-152.0.1.2", url=self.answer("153.0.1.2"))
+    def test_current_pins_pass_the_milestone_check(self):
+        r = self.gate("--cef", "152.0.1+gabc+chromium-152.0.1.2", url=self.answer("153.0.1.2"))
+        # V8 152 against stable 153 is stale now (Chrome Stable's V8 only).
+        self.assertIn("::warning::V8 15.2 (v8 crate 152.2.0) is older than Chrome Stable's V8 15.3", r.stdout)
+        r = self.gate("--cef", "152.0.1+gabc+chromium-152.0.1.2", url=self.answer("152.0.1.2"))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("V8 15.2 (v8 crate 152.2.0) is current enough", r.stdout)
         self.assertEqual([line for line in milestone_lines(r.stdout) if "::" in line], [])
@@ -365,7 +482,8 @@ class Script(unittest.TestCase):
     def test_stale_pins_fail_a_tag(self):
         r = self.gate("--tag", "--cef", CEF, url=self.answer("156.0.8078.73"))
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("::error::V8 15.2 (v8 crate 152.2.0) is 4 Chrome stable majors behind", r.stdout)
+        self.assertIn("::error::V8 15.2 (v8 crate 152.2.0) is older than Chrome Stable's V8 15.6", r.stdout)
+        self.assertIn("bump V8 to 15.6 (the newest tag of branch-heads/15.6)", r.stdout)
         self.assertIn(f"::error::CEF {CEF} is 6 Chrome stable majors behind", r.stdout)
 
     def test_stale_pins_only_warn_on_a_branch(self):
@@ -387,10 +505,13 @@ class Script(unittest.TestCase):
         self.assertIn(f"::warning::CEF {CEF}", r.stdout)
 
     def test_a_current_v8_and_a_stale_cef_at_warn_pass_a_tag(self):
-        pathlib.Path(self.lock).write_text(LOCK.replace('"152.2.0"', '"156.0.0+denext.1"'))
-        r = self.gate("--tag", "--cef", CEF, url=self.answer("156.0.8078.73"), enforce="tag", cef="warn")
+        self.answers()
+        r = self.gate(
+            "--tag", "--cef", CEF, "--now", "2026-11-03T00:00:00Z",
+            url=self.answer("156.0.8078.73"), enforce="tag", cef="warn",
+        )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("V8 15.6 (v8 crate 156.0.0+denext.1) is current enough", r.stdout)
+        self.assertIn("V8 15.6 (v8 crate 156.0.0+denext.3) is current enough", r.stdout)
         self.assertIn(f"::warning::CEF {CEF}", r.stdout)
 
     def test_an_unknown_engine_mode_fails(self):
@@ -398,50 +519,68 @@ class Script(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("::error::ENGINE_STALENESS_ENFORCE_V8 is 'sometimes'", r.stdout)
 
-    def test_a_pin_on_extended_stable_passes_a_tag(self):
-        r = self.gate(
-            "--tag",
-            url=self.answer("154.0.1.2"),
-            extended_url=self.answer("152.0.7.8", name="extended.json"),
-        )
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("::warning::V8 15.2 (v8 crate 152.2.0) is 2 Chrome stable majors behind", r.stdout)
+    def test_extended_stable_excuses_cef_but_not_v8(self):
+        cef152 = "152.0.1+gabc+chromium-152.0.1.2"
+        extended = self.answer("152.0.7.8", name="extended.json")
+        r = self.gate("--tag", "--cef", cef152, url=self.answer("154.0.1.2"), extended_url=extended)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("::error::V8 15.2 (v8 crate 152.2.0) is older than Chrome Stable's V8 15.4", r.stdout)
+        self.assertIn(f"::warning::CEF {cef152} is 2 Chrome stable majors behind", r.stdout)
         self.assertIn("on Chrome's Extended Stable milestone 152", r.stdout)
+        r = self.gate("--tag", "--cef", cef152, url=self.answer("154.0.1.2"), extended_url=extended, v8="warn")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_extended_flag_skips_its_lookup(self):
-        r = self.gate("--tag", "--stable", "154", "--extended", "152")
+        r = self.gate("--tag", "--cef", "152.0.1+gabc+chromium-152.0.1.2", "--stable", "154", "--extended", "152", v8="warn")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("could not learn the Chrome Extended Stable", r.stdout)
         self.assertIn("Extended Stable milestone 152", r.stdout)
 
     def test_extended_lookup_failure_is_a_notice(self):
-        r = self.gate("--tag", "--stable", "154")
+        r = self.gate("--tag", "--cef", "152.0.1+gabc+chromium-152.0.1.2", "--stable", "154")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("::notice::could not learn the Chrome Extended Stable milestone", r.stdout)
-        self.assertIn("::error::V8 15.2 (v8 crate 152.2.0) is 2 Chrome stable majors behind", r.stdout)
+        self.assertIn("::error::V8 15.2 (v8 crate 152.2.0) is older than Chrome Stable's V8 15.4", r.stdout)
+
+    def test_v8_alone_needs_no_extended_lookup(self):
+        r = self.gate("--stable", "154")
+        self.assertNotIn("Extended Stable", r.stdout)
 
     def test_an_unknown_mode_fails(self):
         r = self.gate("--stable", "152", enforce="always")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("::error::ENGINE_STALENESS_ENFORCE", r.stdout)
 
-    def test_offline_warns_and_passes_a_tag(self):
+    def test_offline_fails_a_tag_and_warns_on_a_branch(self):
         # Port 9 (discard) is closed: the lookup fails to connect.
-        r = self.gate("--tag", "--cef", CEF, url="http://127.0.0.1:9/versions")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.answers()
+        r = self.gate("--tag", "--cef", CEF156, "--now", "2026-11-03T00:00:00Z", url="http://127.0.0.1:9/versions")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("::warning::could not learn the Chrome stable milestone", r.stdout)
+        self.assertIn("::error::could not reach Chrome's version history (URLError", r.stdout)
+        r = self.gate("--cef", CEF156, "--now", "2026-11-03T00:00:00Z", url="http://127.0.0.1:9/versions")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("::error::", r.stdout)
+        # ENGINE_STALENESS_ENFORCE_V8=warn waives it deliberately.
+        r = self.gate("--tag", "--cef", CEF156, "--now", "2026-11-03T00:00:00Z", url="http://127.0.0.1:9/versions", v8="warn")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("::warning::could not reach Chrome's version history", r.stdout)
 
-    def test_an_unreadable_answer_warns_and_passes(self):
+    def test_an_unreadable_answer_warns_on_a_branch_and_fails_a_tag(self):
         path = os.path.join(self.dir.name, "garbage.json")
         pathlib.Path(path).write_text("<html>rate limited</html>")
-        r = self.gate("--tag", url=pathlib.Path(path).as_uri())
+        r = self.gate(url=pathlib.Path(path).as_uri())
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("::warning::could not learn", r.stdout)
+        r = self.gate("--tag", url=pathlib.Path(path).as_uri())
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("::error::could not reach Chrome's version history (JSONDecodeError", r.stdout)
 
     def test_stable_flag_skips_the_lookup(self):
-        r = self.gate("--tag", "--stable", "153", url="http://127.0.0.1:9/versions")
+        r = self.gate("--stable", "152", url="http://127.0.0.1:9/versions")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("is current enough", r.stdout)
+        self.assertNotIn("could not learn the Chrome stable milestone", r.stdout)
 
     def test_an_unreadable_cef_pin_fails(self):
         r = self.gate("--cef", "garbage", "--stable", "152")
@@ -486,9 +625,15 @@ class Script(unittest.TestCase):
     def test_a_pin_older_than_the_log_is_dated_by_its_tag(self):
         self.answers(log=log_answer(("Version 15.6.75.40", "Mon Nov 30 09:00:00 2026")))
         self.file("tag-15.6.75.33.json", gitiles(json.dumps({"committer": {"time": "Sat Oct 31 13:36:25 2026"}})))
+        # 29 days behind the newest tag, which has existed for one day only:
+        # V8 gets 14 days to take a tag, however long the branch sat still.
         r = self.gate("--tag", "--stable", "156", "--now", "2026-12-01T00:00:00Z")
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("newest patch 15.6.75.40 is 29 days newer", r.stdout)
+        r = self.gate("--tag", "--stable", "156", "--now", "2026-12-14T10:00:00Z")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("::error::V8 15.6.75.33 is more than 14 days behind its branch's patches", r.stdout)
+        self.assertIn("bump V8 to 15.6.75.40: dispatch v8-patch-bump.yml on Brainwires/rusty_v8's v8-15.6-denext", r.stdout)
 
     def test_v8_version_flag_skips_the_header(self):
         self.answers()
@@ -502,12 +647,30 @@ class Script(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("::error::--v8-version is '15.6'", r.stdout)
 
-    def test_unknown_patch_levels_warn_and_pass_a_tag(self):
+    def test_unknown_patch_levels_warn_on_a_branch(self):
         pathlib.Path(self.lock).write_text(GIT_LOCK)
-        r = self.gate("--tag", "--cef", CEF156, "--stable", "156")
+        r = self.gate("--cef", CEF156, "--stable", "156")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("::warning::could not learn the patch level of V8 15.6 (v8 crate 156.0.0+denext.3)", r.stdout)
         self.assertIn(f"::warning::could not learn the patch level of CEF {CEF156}", r.stdout)
+
+    def test_an_unknown_v8_patch_level_fails_a_tag_and_cef_only_warns(self):
+        pathlib.Path(self.lock).write_text(GIT_LOCK)
+        r = self.gate("--tag", "--cef", CEF156, "--stable", "156")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("::error::could not learn the patch level of V8 15.6 (v8 crate 156.0.0+denext.3)", r.stdout)
+        self.assertIn("a release tag does not pass without it", r.stdout)
+        self.assertIn(f"::warning::could not learn the patch level of CEF {CEF156}", r.stdout)
+
+    def test_a_v8_behind_stable_names_stables_newest_tag(self):
+        self.answers()
+        self.file("log-15.8.json", LOG_15_8)
+        r = self.gate("--tag", "--stable", "158", "--now", "2026-11-03T00:00:00Z")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(
+            "::error::V8 15.6 (v8 crate 156.0.0+denext.3) is older than Chrome Stable's V8 15.8 (Chrome 158", r.stdout
+        )
+        self.assertIn("bump V8 to 15.8 (15.8.62.91), Chrome Stable 158's V8", r.stdout)
 
     def test_a_cef_pin_missing_from_the_index_is_unknown(self):
         self.answers()
@@ -517,9 +680,12 @@ class Script(unittest.TestCase):
 
     def test_offline_stable_still_checks_the_patch_level(self):
         self.answers()
+        r = self.gate("--now", "2026-12-01T00:00:00Z", url=CLOSED)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("::warning::could not learn the Chrome stable milestone", r.stdout)
+        self.assertIn("::warning::V8 15.6.75.33 is more than 14 days behind", r.stdout)
         r = self.gate("--tag", "--now", "2026-12-01T00:00:00Z", url=CLOSED)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("::warning::could not learn the Chrome stable milestone", r.stdout)
         self.assertIn("::error::V8 15.6.75.33 is more than 14 days behind", r.stdout)
 
     def test_a_lock_without_v8_fails(self):

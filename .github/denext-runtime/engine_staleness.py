@@ -15,8 +15,8 @@ Chrome's Extended Stable milestone (an even milestone, kept for eight weeks
 after the next one reaches stable) only. An engine more than one Chrome
 stable major behind and not on the Extended Stable milestone receives no
 fixes for public JIT and type-confusion bugs, which untrusted JavaScript can
-reach. So a pin is STALE when its milestone is below `stable - 1` and below
-Extended Stable.
+reach. So a CEF pin is STALE when its milestone is below `stable - 1` and
+below Extended Stable (V8's stricter rule follows).
 
 A stale pin is a `::warning::` on every run, and an `::error::` that fails
 the run at a release tag (`--tag`) when its engine's mode is `tag` (the
@@ -29,6 +29,13 @@ on the Extended Stable milestone is not stale: it is a `::warning::` that
 says it still gets fixes, on Extended Stable's schedule, and never fails a
 tag. When Extended Stable cannot be learned, a pin is judged against stable
 alone.
+
+V8 is held to Chrome STABLE, not Extended Stable (the fork's policy since
+2026-12-03, DENEXT.md item 608): the fork's V8 must be on the V8 major.minor
+Chrome Stable ships, and take each patch on that branch promptly. So the V8
+pin is STALE when its major.minor is older than Chrome Stable's (V8 x.y ships
+in Chrome 10x+y, the same mapping as the crate's major): no lag, and no
+Extended Stable exemption. CEF keeps the rule above.
 
 A supported milestone is not enough: Google merges security fixes onto
 the milestone's branch as patch releases, and a pin that does not take them
@@ -45,20 +52,29 @@ own branch by more than PATCH_LAG_DAYS (14) days:
   Chromium milestone in CEF's build index (cef-builds.spotifycdn.com), each
   dated by its upload.
 
-The plan's "no more than 14 days behind that branch head's newest Version
-commit" is read strictly: a pin is patch-stale when EITHER the branch's
-newest patch is more than 14 days newer than the pin, OR the oldest patch
-the pin lacks has been out for more than 14 days (now - its date). The
-first alone would pass a pin that skipped one early fix forever; the second
-alone would pass a pin far behind a branch that only just moved. A
-patch-stale pin is treated like a milestone-stale one: a `::warning::` on a
-branch, an `::error::` at a tag in `tag` mode.
+For CEF, the plan's "no more than 14 days behind that branch head's newest
+Version commit" is read strictly: a pin is patch-stale when EITHER the
+branch's newest patch is more than 14 days newer than the pin, OR the oldest
+patch the pin lacks has been out for more than 14 days (now - its date). For
+V8 the rule is the second alone (DENEXT.md item 608): the pin is
+patch-stale once a newer tag on its `branch-heads` has existed for more than
+14 days, so every patch gets 14 days to be taken, however long the branch
+sat still before it. A patch-stale pin is treated like a milestone-stale
+one: a `::warning::` on a branch, an `::error::` at a tag in `tag` mode.
 
-Offline-safe: when Chrome stable cannot be learned (no network, an HTTP
-error, an answer it cannot read) the gate warns and passes the milestone
-check, whatever the mode; when a pin's patch level or its branch cannot be
-learned, it warns and passes the patch check. A pin it cannot read from the
-repository is a repository bug, and fails.
+Every stale V8 line says what to bump and to which tag: a patch bump through
+Brainwires/rusty_v8's v8-patch-bump.yml to the branch's newest tag, or a
+major move (by hand) to Chrome Stable's V8 branch and its newest tag, then
+the fork's `v8` pin (Cargo.toml's v8 git rev, Cargo.lock) and
+rusty_v8.sha256.
+
+Offline: when Chrome stable cannot be learned (no network, an HTTP error, an
+answer it cannot read) the gate warns and passes the milestone check; when a
+pin's patch level or its branch cannot be learned, it warns and passes the
+patch check. Except for V8 at a release tag in `tag` mode: there "could not
+reach" is an `::error::` that names the source, never a silent pass (re-run
+once it answers; ENGINE_STALENESS_ENFORCE_V8=warn waives it deliberately). A
+pin it cannot read from the repository is a repository bug, and fails.
 
 Usage: engine_staleness.py [--tag] [--cef <CEF_FULL_VERSION>]
                            [--lock <Cargo.lock>] [--stable <milestone>]
@@ -98,6 +114,23 @@ CHROME_EXTENDED_URL = (
 ALLOWED_LAG = 1
 # How many days a pin's patch level may trail its branch (see above).
 PATCH_LAG_DAYS = 14
+# Where a V8 bump is made (Brainwires/rusty_v8, DENEXT.md there).
+RUSTY_V8_REPO = "Brainwires/rusty_v8"
+# The fork's files a V8 bump moves.
+# (No "patch" in it: the tests tell milestone lines from patch lines by it.)
+FORK_PIN_FILES = (
+    "Cargo.toml's v8 git rev, Cargo.lock and "
+    ".github/denext-runtime/rusty_v8.sha256"
+)
+# The V8 policy (DENEXT.md item 608): Chrome Stable's V8 major.minor, no
+# Extended Stable exemption, each newer tag taken within PATCH_LAG_DAYS, and
+# no silent pass at a tag when a source cannot be reached.
+V8_POLICY = {
+    "allowed_lag": 0,
+    "extended_ok": False,
+    "patch_rule": "unpatched_days",
+    "strict_unknown": True,
+}
 TIMEOUT_SECONDS = 15
 
 # The V8 inside the pinned `v8` crate: the crate source keeps V8's headers.
@@ -137,6 +170,44 @@ def v8_milestone(crate_version):
     milestone = int(m.group(1))
     major, minor = divmod(milestone, 10)
     return milestone, f"{major}.{minor}"
+
+
+def v8_branch_of_milestone(milestone):
+    """V8's `branch-heads/` name for Chrome `milestone`: 158 -> "15.8"."""
+    major, minor = divmod(milestone, 10)
+    return f"{major}.{minor}"
+
+
+def v8_newest_tag(branch):
+    """The newest `Version x.y.z.w` tag on V8's branch-heads/`branch`, or
+    None when it cannot be learned (the hint then says "its newest tag")."""
+    try:
+        url = (os.environ.get("V8_BRANCH_LOG_URL") or V8_BRANCH_LOG_URL).format(branch=branch)
+        versions = v8_branch_versions(fetch_text(url))
+        return versions[0][0] if versions else None
+    except Exception:  # noqa: BLE001 - a hint only
+        return None
+
+
+def v8_patch_hint(branch, tag):
+    """What to do for a V8 pin behind its own branch's tag `tag`."""
+    return (
+        f"bump V8 to {tag}: dispatch v8-patch-bump.yml on {RUSTY_V8_REPO}'s "
+        f"v8-{branch}-denext (v8_tag {tag}), merge its pull request, release "
+        f"it with release-denext.yml, then move {FORK_PIN_FILES} to that release"
+    )
+
+
+def v8_major_hint(stable, tag):
+    """What to do for a V8 pin older than Chrome Stable `stable`'s V8."""
+    branch = v8_branch_of_milestone(stable)
+    at = tag if tag else f"the newest tag of branch-heads/{branch}"
+    return (
+        f"bump V8 to {branch} ({at}), Chrome Stable {stable}'s V8: a major move "
+        f"by hand in {RUSTY_V8_REPO} (the v8-{branch}-denext line at {at}; "
+        f"DENEXT.md there), release it with release-denext.yml, then move "
+        f"{FORK_PIN_FILES} to that release"
+    )
 
 
 def cef_milestone(full_version):
@@ -292,22 +363,26 @@ def days(value):
     return f"{n} day" if n == 1 else f"{n} days"
 
 
-def patch_verdict(name, pin, lag):
-    """(state, line) of one engine's patch check: "current" or "stale"."""
+def patch_verdict(name, pin, lag, rule="lag_days", hint=None):
+    """(state, line) of one engine's patch check: "current" or "stale".
+    `rule` is the lag key judged ("lag_days", the strict reading, or
+    "unpatched_days", V8's: how long the first newer patch has been out);
+    `hint(newest)` says what to bump on a stale line."""
     if lag is None:
         return "current", f"{name} is on its branch's newest patch"
     detail = (
         f"its branch's newest patch {lag['newest']} is {days(lag['behind_days'])} "
         f"newer, and the first patch it lacks has been out {days(lag['unpatched_days'])}"
     )
-    if lag["lag_days"] <= PATCH_LAG_DAYS:
+    if lag[rule] <= PATCH_LAG_DAYS:
         return "current", (
             f"{name} trails its branch's patches by at most {PATCH_LAG_DAYS} days ({detail})"
         )
+    todo = f"; {hint(lag['newest'])}" if hint else ""
     return "stale", (
         f"{name} is more than {PATCH_LAG_DAYS} days behind its branch's patches "
         f"({detail}; at most {PATCH_LAG_DAYS} days allowed): it lacks upstream "
-        f"security fixes its branch already has"
+        f"security fixes its branch already has{todo}"
     )
 
 
@@ -342,7 +417,13 @@ def v8_patch_check(name, lock_text, pin_version, now):
             f"could not learn the patch level of {name} ({type(e).__name__}: {e}); "
             f"patch staleness not checked"
         )
-    return patch_verdict(f"V8 {pin_version}", pin_version, patch_lag(pin_version, pin_date, versions, now))
+    return patch_verdict(
+        f"V8 {pin_version}",
+        pin_version,
+        patch_lag(pin_version, pin_date, versions, now),
+        rule=V8_POLICY["patch_rule"],
+        hint=lambda newest: v8_patch_hint(branch, newest),
+    )
 
 
 def cef_patch_check(name, pin, now):
@@ -360,14 +441,25 @@ def cef_patch_check(name, pin, now):
     return patch_verdict(name, pin, patch_lag(pin, pin_date, versions, now))
 
 
-def verdict(name, milestone, stable, extended=None):
+def verdict(name, milestone, stable, extended=None, policy=None):
     """(state, line) for one engine pinned at Chrome `milestone`: state is
     "current", "extended" (behind stable, on the Extended Stable milestone
-    `extended`) or "stale". `extended` None: not known."""
+    `extended`) or "stale". `extended` None: not known. `policy` (V8_POLICY)
+    sets `allowed_lag`, whether Extended Stable excuses a lag
+    (`extended_ok`), and a `hint(stable)` that says what to bump."""
+    policy = policy or {}
+    allowed = policy.get("allowed_lag", ALLOWED_LAG)
     behind = stable - milestone
-    if behind <= ALLOWED_LAG:
+    if behind <= allowed:
         return "current", f"{name} is current enough (milestone {milestone}, stable {stable})"
-    if extended is not None and milestone >= extended:
+    if allowed == 0:
+        hint = policy.get("hint")
+        todo = f": {hint(stable)}" if hint else ""
+        return "stale", (
+            f"{name} is older than Chrome Stable's V8 {v8_branch_of_milestone(stable)} "
+            f"(Chrome {stable}; its V8 major.minor must match Stable's){todo}"
+        )
+    if policy.get("extended_ok", True) and extended is not None and milestone >= extended:
         return "extended", (
             f"{name} is {behind} Chrome stable majors behind (milestone "
             f"{milestone}, stable {stable}) but on Chrome's Extended Stable "
@@ -377,29 +469,44 @@ def verdict(name, milestone, stable, extended=None):
     on_extended = f", Extended Stable {extended}" if extended is not None else ""
     return "stale", (
         f"{name} is {behind} Chrome stable majors behind (milestone "
-        f"{milestone}, stable {stable}{on_extended}; at most {ALLOWED_LAG} "
+        f"{milestone}, stable {stable}{on_extended}; at most {allowed} "
         f"allowed): it no longer receives upstream security fixes"
     )
 
 
-def evaluate(engines, stable, tag, enforce, extended=None):
+def evaluate(engines, stable, tag, enforce, extended=None, stable_reason=None):
     """(exit code, lines) for `engines` [(name, milestone)] against Chrome
     stable `stable` (None: not known, the milestone check is skipped) and
     Extended Stable `extended` (None: not known). An engine given as (name,
     milestone, mode) uses that mode instead of `enforce`; one given as
     (name, milestone, mode, patch) also reports `patch`, its patch check's
-    (state, line) ("current", "stale" or "unknown")."""
+    (state, line) ("current", "stale" or "unknown"); a fifth element is its
+    policy (V8_POLICY, see verdict()). With `strict_unknown` in the policy,
+    an unknown stable (`stable_reason` says why) or patch level is treated
+    as stale: an `::error::` at a tag in `tag` mode, never a silent pass."""
     lines = []
     refused = False
     for engine in engines:
         name, milestone = engine[0], engine[1]
         mode = engine[2] if len(engine) > 2 and engine[2] else enforce
+        policy = engine[4] if len(engine) > 4 and engine[4] else {}
+        strict = policy.get("strict_unknown", False)
         checks = []
         if stable is not None:
-            checks.append(verdict(name, milestone, stable, extended))
+            checks.append(verdict(name, milestone, stable, extended, policy))
+        elif strict and tag:
+            checks.append(("unknown", (
+                f"could not reach Chrome's version history ({stable_reason or 'no answer'}), "
+                f"so {name} cannot be checked against Chrome Stable's V8; a release tag "
+                f"does not pass without it: re-run once it answers"
+            )))
         if len(engine) > 3 and engine[3] is not None:
             checks.append(engine[3])
         for state, line in checks:
+            if state == "unknown" and strict:
+                state = "stale"
+                if tag and "release tag" not in line:
+                    line += "; a release tag does not pass without it: re-run once it answers"
             if state == "current":
                 lines.append(line)
             elif state in ("extended", "unknown"):
@@ -452,12 +559,15 @@ def main(argv):
         print(f"::error::no readable v8 package version in {args.lock} (got {crate!r})")
         return 1
     v8_name = f"V8 {v8[1]} (v8 crate {crate})"
+    v8_policy = dict(V8_POLICY, hint=lambda stable: v8_major_hint(
+        stable, v8_newest_tag(v8_branch_of_milestone(stable))))
     engines = [
         (
             v8_name,
             v8[0],
             modes["ENGINE_STALENESS_ENFORCE_V8"],
             v8_patch_check(v8_name, lock_text, args.v8_version, now),
+            v8_policy,
         )
     ]
     if args.cef is not None:
@@ -471,6 +581,7 @@ def main(argv):
         )
 
     stable = args.stable
+    reason = None
     if stable is None:
         stable, reason = fetch_stable(os.environ.get("CHROME_STABLE_URL") or CHROME_STABLE_URL)
         if stable is None:
@@ -480,9 +591,12 @@ def main(argv):
                 f"milestone staleness not checked: {', '.join(e[0] for e in engines)}"
             )
 
+    stable_reason = reason
     extended = args.extended
-    # Only a pin behind stable needs Extended Stable.
-    if extended is None and stable is not None and any(stable - e[1] > ALLOWED_LAG for e in engines):
+    # Only a pin behind stable that Extended Stable may excuse needs it.
+    if extended is None and stable is not None and any(
+        stable - e[1] > ALLOWED_LAG and (len(e) < 5 or e[4].get("extended_ok", True)) for e in engines
+    ):
         extended, reason = fetch_stable(
             os.environ.get("CHROME_EXTENDED_URL") or CHROME_EXTENDED_URL
         )
@@ -492,7 +606,7 @@ def main(argv):
                 f"({reason}); engines judged against stable alone"
             )
 
-    code, lines = evaluate(engines, stable, args.tag, enforce, extended)
+    code, lines = evaluate(engines, stable, args.tag, enforce, extended, stable_reason)
     for line in lines:
         print(line)
     return code
