@@ -114,19 +114,36 @@ const env = ObjectFreeze({
   quotaCap: NumberMAX_SAFE_INTEGER,
 });
 
+// `structuredClone` / `postMessage` throw a DataCloneError for these, at
+// the top level and nested, as for the other platform objects of the runtime
+// (ext/web's `markNotSerializable`). `StorageManager` isn't [Serializable];
+// the handles are, but their serialization steps come with phase 2 (DENEXT.md
+// item 593): until then a handle must not clone as an empty object, which
+// would read as a handle that lost its entry. `FileSystemWritableFileStream`
+// is already refused as a `WritableStream`. The factory stays free of the
+// runtime's internals (a vendored front end has none), so the marks go here.
+function createMarkedOpfs(otherFs) {
+  const created = load("ext:deno_opfs/01_opfs.js").createOpfs(otherFs, env);
+  const { markNotSerializable } = load("ext:deno_web/13_message_port.js");
+  markNotSerializable(created.StorageManager.prototype);
+  markNotSerializable(created.FileSystemHandle.prototype);
+  markNotSerializable(created.FileSystemFileHandle.prototype);
+  markNotSerializable(created.FileSystemDirectoryHandle.prototype);
+  return created;
+}
+
 let instance;
 
 function opfs() {
   if (instance === undefined) {
-    instance = load("ext:deno_opfs/01_opfs.js").createOpfs(fs, env);
+    instance = createMarkedOpfs(fs);
   }
   return instance;
 }
 
 // For tests: an instance over another `fs` (one with no storage key, or one
 // over the public `Deno.*` file APIs, as a vendored front end has).
-internals.opfsWithFs = (otherFs) =>
-  load("ext:deno_opfs/01_opfs.js").createOpfs(otherFs, env);
+internals.opfsWithFs = (otherFs) => createMarkedOpfs(otherFs);
 
 return { opfs };
 })();
