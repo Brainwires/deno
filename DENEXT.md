@@ -24793,7 +24793,10 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
          `431 Request Header
          Fields Too Large` instead of 400; it also
          sets the HTTP/2 header list limit unless `http2.maxHeaderListSize` is
-         given.
+         given. The connection then closes as after a 413: half-closed, the rest
+         of the head discarded until the client closes or 500 ms pass. A plain
+         close with the head's tail unread made the kernel reset the connection,
+         and on Windows the reset discards the 431 before the client reads it.
        - `maxRequestBodySize` (bytes, default none): a request whose
          `Content-Length` (HTTP/1) or `content-length` (HTTP/2) is longer gets
          `413 Content Too Large` before the handler runs (and before a
