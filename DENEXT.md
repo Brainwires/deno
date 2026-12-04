@@ -24218,6 +24218,28 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        laufey's own (the clamping, the LauncherEntry Update on a private bus).
      - Node tests enabled: none; no Node API changes.
 
+600. **`fix(ext/web)`: the stream resource sink is addressed by resource id, not
+     a raw pointer** (security; port of denoland/deno#37272;
+     `ext/web/stream_resource.rs`, `ext/web/06_streams.js`).
+     - The write side ("sink") of a `ReadableStream` resource (a streamed
+       `Deno.serve` response body, a `fetch` upload) reached JS as a raw pointer
+       to a heap box in a `v8::External`. Closing the sink freed the box while
+       the JS handle stayed valid, and the write ops dereferenced it again
+       behind a check whose only guard was a process-constant marker word: a
+       use-after-free. The sink is now its own resource
+       (`ReadableStreamResourceSink`, a clone of the channel) with its own
+       resource id; `op_readable_stream_resource_get_sink` returns that id (or
+       `null`), and the write / error / close ops look it up in the resource
+       table, so a closed or bogus id is a no-op on a closed channel and no
+       `unsafe` dereference is left on the path. The sink stays separate from
+       the read side, which its consumer may take out of the table
+       (`auto_close`) while the producer still writes.
+     - Applied as upstream's patch; the fork's copy of both files matched
+       2.9.8 on these lines.
+     - Tests: spec `serve::stream_body_sink_lifetime` (a 200-chunk body arrives
+       intact; cancelling mid-stream closes the sink while `pull` still runs).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
