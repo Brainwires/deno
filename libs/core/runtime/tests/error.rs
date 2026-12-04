@@ -400,3 +400,91 @@ async fn native_registered_error_preserves_class() {
     )
     .unwrap();
 }
+
+// Upstream's (denoland/deno#37236): each string fits in a V8 string, the two
+// together do not, so the trace `format_stack_trace` builds is too long for
+// one. Reading `stack` throws instead of aborting the process.
+#[tokio::test]
+async fn stack_trace_longer_than_a_string() {
+  let mut runtime = JsRuntime::new(Default::default());
+  let value = runtime
+    .execute_script(
+      "long_stack.js",
+      r#"
+      const long = "a".repeat(2 ** 28 + 16);
+      const error = new Error(long);
+      error.name = long;
+      let outcome;
+      try {
+        outcome = typeof error.stack;
+      } catch (e) {
+        outcome = `${e.name}: ${e.message}`;
+      }
+      outcome
+      "#,
+    )
+    .unwrap();
+  deno_core::scope!(scope, runtime);
+  let outcome =
+    deno_core::v8::Local::new(scope, value).to_rust_string_lossy(scope);
+  assert_eq!(outcome, "RangeError: Invalid string length");
+}
+
+#[tokio::test]
+async fn uncaught_error_with_stack_trace_longer_than_a_string() {
+  let mut runtime = JsRuntime::new(Default::default());
+  let error = runtime
+    .execute_script(
+      "long_stack.js",
+      r#"
+      const long = "a".repeat(2 ** 28 + 16);
+      const error = new Error(long);
+      error.name = long;
+      throw error;
+      "#,
+    )
+    .unwrap_err();
+  assert!(error.to_string().starts_with("Uncaught aaaa"));
+}
+
+// An op error whose message is longer than a V8 string can be reaches JS cut
+// short, ending in `…`, instead of aborting the process on the `None` that
+// `v8::String::new` returns for it.
+#[tokio::test]
+async fn op_error_message_longer_than_a_string() {
+  #[op2(fast)]
+  fn op_long_err() -> Result<(), JsErrorBox> {
+    Err(JsErrorBox::generic(
+      "a".repeat(deno_core::v8::String::MAX_LENGTH + 16),
+    ))
+  }
+
+  deno_core::extension!(test_ext, ops = [op_long_err]);
+  let mut runtime = JsRuntime::new(RuntimeOptions {
+    extensions: vec![test_ext::init()],
+    ..Default::default()
+  });
+  let value = runtime
+    .execute_script(
+      "long_op_error.js",
+      r#"
+      let outcome;
+      try {
+        Deno.core.ops.op_long_err();
+        outcome = "no error";
+      } catch (e) {
+        outcome = `${e.message.length} ${e.message.endsWith("…")}`;
+      }
+      outcome
+      "#,
+    )
+    .unwrap();
+  deno_core::scope!(scope, runtime);
+  let outcome =
+    deno_core::v8::Local::new(scope, value).to_rust_string_lossy(scope);
+  // `MAX_LENGTH - 3` ASCII bytes, then the one code unit of `…`.
+  assert_eq!(
+    outcome,
+    format!("{} true", deno_core::v8::String::MAX_LENGTH - 2)
+  );
+}

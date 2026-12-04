@@ -294,11 +294,12 @@ impl OffscreenCanvas {
     let promise = resolver.get_promise(scope);
     match self.convert_to_blob_inner(state, scope, options) {
       Ok(blob) => {
-        resolver.resolve(scope, blob.into()).unwrap();
+        // `None` means the isolate is terminating: nothing is left to settle.
+        let _ = resolver.resolve(scope, blob.into());
       }
       Err(err) => {
         let exception = deno_core::error::to_v8_error(scope, &err);
-        resolver.reject(scope, exception).unwrap();
+        let _ = resolver.reject(scope, exception);
       }
     }
     promise

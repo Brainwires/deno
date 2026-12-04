@@ -102,7 +102,8 @@ impl ModuleMap {
         // No pending TLA, safe to resolve immediately
         let resolver = v8::Local::new(scope, &resolver_handle);
         let module_namespace = module.get_module_namespace();
-        resolver.resolve(scope, module_namespace).unwrap();
+        // `None` means the isolate is terminating: nothing is left to settle.
+        let _ = resolver.resolve(scope, module_namespace);
 
         return false;
       }
@@ -119,7 +120,8 @@ impl ModuleMap {
         Ok(module_ns) => {
           let resolver = v8::Local::new(scope, &resolver_handle);
           let module_ns_local = v8::Local::new(scope, module_ns);
-          resolver.resolve(scope, module_ns_local).unwrap();
+          // `None` means the isolate is terminating: nothing is left to settle.
+          let _ = resolver.resolve(scope, module_ns_local);
           return false;
         }
         Err(e) => {
@@ -129,7 +131,8 @@ impl ModuleMap {
             let exception = e.to_v8_error(scope);
             let exception_local = v8::Local::new(scope, exception);
             let resolver = v8::Local::new(scope, &resolver_handle);
-            resolver.reject(scope, exception_local).unwrap();
+            // `None` means the isolate is terminating: nothing is left to settle.
+            let _ = resolver.reject(scope, exception_local);
           }
           return false;
         }
@@ -154,7 +157,8 @@ impl ModuleMap {
         Ok(module_ns) => {
           let resolver = v8::Local::new(scope, &resolver_handle);
           let module_ns_local = v8::Local::new(scope, module_ns);
-          resolver.resolve(scope, module_ns_local).unwrap();
+          // `None` means the isolate is terminating: nothing is left to settle.
+          let _ = resolver.resolve(scope, module_ns_local);
           return false;
         }
         Err(e) => {
@@ -164,7 +168,8 @@ impl ModuleMap {
             let exception = e.to_v8_error(scope);
             let exception_local = v8::Local::new(scope, exception);
             let resolver = v8::Local::new(scope, &resolver_handle);
-            resolver.reject(scope, exception_local).unwrap();
+            // `None` means the isolate is terminating: nothing is left to settle.
+            let _ = resolver.reject(scope, exception_local);
           }
           return false;
         }
@@ -360,7 +365,8 @@ impl ModuleMap {
 
       for resolver_handle in waiters {
         let resolver = v8::Local::new(scope, &resolver_handle);
-        resolver.resolve(scope, module_namespace).unwrap();
+        // `None` means the isolate is terminating: nothing is left to settle.
+        let _ = resolver.resolve(scope, module_namespace);
       }
       if !JsRealm::state_from_scope(scope).has_tick_scheduled() {
         scope.perform_microtask_checkpoint();
@@ -380,7 +386,8 @@ impl ModuleMap {
       let exception = v8::Local::new(scope, exception);
       for resolver_handle in waiters {
         let resolver = v8::Local::new(scope, &resolver_handle);
-        resolver.reject(scope, exception).unwrap();
+        // `None` means the isolate is terminating: nothing is left to settle.
+        let _ = resolver.reject(scope, exception);
       }
       if !JsRealm::state_from_scope(scope).has_tick_scheduled() {
         scope.perform_microtask_checkpoint();
@@ -403,7 +410,8 @@ impl ModuleMap {
     let resolver = v8::Local::new(scope, &resolver_handle);
 
     let exception = v8::Local::new(scope, exception);
-    resolver.reject(scope, exception).unwrap();
+    // `None` means the isolate is terminating: nothing is left to settle.
+    let _ = resolver.reject(scope, exception);
     if !JsRealm::state_from_scope(scope).has_tick_scheduled() {
       scope.perform_microtask_checkpoint();
     }
@@ -437,7 +445,8 @@ impl ModuleMap {
     // in turn call `bindings::host_import_module_dynamically_callback` which
     // will reach into `ModuleMap` from within the isolate.
     let module_namespace = module.get_module_namespace();
-    resolver.resolve(scope, module_namespace).unwrap();
+    // `None` means the isolate is terminating: nothing is left to settle.
+    let _ = resolver.resolve(scope, module_namespace);
     self.dyn_module_evaluate_idle_counter.set(0);
     if !JsRealm::state_from_scope(scope).has_tick_scheduled() {
       scope.perform_microtask_checkpoint();
@@ -652,7 +661,8 @@ impl ModuleMap {
                     .expect("Invalid dynamic import id")
                     .resolver;
                   let resolver = v8::Local::new(tc_scope, &resolver_handle);
-                  resolver.resolve(tc_scope, module_namespace).unwrap();
+                  // `None` means the isolate is terminating: nothing is left to settle.
+                  let _ = resolver.resolve(tc_scope, module_namespace);
                   tc_scope.perform_microtask_checkpoint();
                 }
                 v8::PromiseState::Rejected => {
@@ -700,7 +710,8 @@ impl ModuleMap {
                 v8::Local::new(scope, source).into()
               };
               let resolver = v8::Local::new(scope, &state.resolver);
-              resolver.resolve(scope, source).unwrap();
+              // `None` means the isolate is terminating: nothing is left to settle.
+              let _ = resolver.resolve(scope, source);
             }
           }
         }

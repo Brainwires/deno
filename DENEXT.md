@@ -25181,6 +25181,115 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `httpServerChunkedRequestBodySmallByobReads`.
      - Node tests enabled: none.
 
+622. **`fix(core)`: a promise settled while the isolate terminates no longer
+     aborts the process** (port of denoland/deno#37235, issue #37233;
+     `libs/core/runtime/bindings.rs`, `libs/core/modules/map/dynamic.rs`,
+     `ext/webgpu/shader.rs`, `ext/canvas/canvas.rs`).
+     - `wasm_async_resolve_promise_callback` unwrapped `resolve` / `reject`.
+       Resolving reads `then` from the compiled module, so user code runs
+       there; when the isolate is terminated meanwhile (`worker.terminate()`
+       while `WebAssembly.compile` settles) the settle returns `None` and the
+       unwrap aborted the process, the callback being `extern "C"`. The result
+       is now ignored: with the isolate terminating there is nothing to settle.
+     - Beyond upstream: the same unwrap on a `PromiseResolver` settle in the
+       dynamic-import paths (`dynamic.rs`: the already-evaluated, lazy ESM,
+       synthetic ESM, deferred and source-phase fast paths, the TLA waiters,
+       `dynamic_import_resolve` / `dynamic_import_reject`), in
+       `GPUShaderModule.getCompilationInfo()` and in
+       `OffscreenCanvas.convertToBlob()` is dropped too; each can run after
+       another thread terminated the isolate.
+     - Tests:
+       `runtime::tests::misc::terminate_execution_while_wasm_compile_settles`
+       (`deno_core`, upstream's).
+     - Node tests enabled: none.
+
+623. **`fix(core)`: an over-long stack trace throws instead of aborting; long
+     error strings are cut to fit** (port of denoland/deno#37236, issue
+     #37232; `libs/core/error.rs`, `libs/core/runtime/bindings.rs`).
+     - `format_stack_trace` unwrapped `v8::String::new` on the trace it built,
+       which is `None` when the trace is longer than a V8 string can be (an
+       error's `name` and `message` together can be). Reading `stack` now
+       throws `RangeError: Invalid string length`. As upstream notes, the limit
+       applies to the UTF-8 length, so a trace V8 could hold as UTF-16 can
+       throw too; kept as upstream has it.
+     - Beyond upstream: the other `v8::String::new(..).unwrap()` calls on
+       lengths a script controls go through `v8_string_capped`, which cuts the
+       string to fit and ends it in `…`: an op error's class, message and
+       additional properties (`build_js_error_class_exception`, the custom error
+       builder call, `js_class_and_message_to_exception`, the `code` copy in
+       `CoreErrorKind::to_v8_error`) and a dynamic import's attributes in
+       `host_import_module_with_vm_dynamic_import_callback`.
+       `catch_dynamic_import_promise_error` joins the message and its location
+       in V8 (`String::concat`) and keeps the message alone past the limit,
+       instead of round-tripping it through UTF-8.
+     - Tests: `runtime::tests::error::stack_trace_longer_than_a_string`,
+       `uncaught_error_with_stack_trace_longer_than_a_string` (upstream's,
+       on `tokio::test`) and `op_error_message_longer_than_a_string` (new).
+     - Node tests enabled: none.
+
+624. **`fix(ext/web)`: blob slices no longer nest** (port of
+     denoland/deno#37234, issue #37231; `ext/web/blob.rs`).
+     - A slice of a slice wrapped the previous `SlicedBlobPart`, so the nesting
+       depth equalled the number of `slice()` calls, and reading or dropping a
+       long chain overflowed the native stack. A slice now refers to the part
+       its source was cut from, with the offsets added; `BlobPart` gets a
+       defaulted `slice_source` method that only `SlicedBlobPart` implements,
+       so a custom `BlobStoreTrait`'s parts keep working unchanged.
+     - Tests: `deno_web` `blob::tests::slices_of_slices_do_not_nest` and
+       `tests/unit/blob_test.ts` (`blobSliceChain`), upstream's.
+     - Node tests enabled: none.
+
+625. **`fix(core)`: a Wasm module imported again through a redirect no longer
+     panics "RefCell already borrowed"** (port of denoland/deno#37176, issue
+     #37172; `libs/core/modules/map/wasm.rs`).
+     - `ModuleMap::new_wasm_module_source` looked up an already compiled source
+       in an `if let` whose scrutinee held the `ModuleMapData` borrow through
+       the then-block, where `borrow_mut()` registered the new specifier. A new
+       specifier redirecting to a loaded Wasm module (a computed dynamic import
+       of a redirecting URL after the target was imported) panicked. The lookup
+       is bound first.
+     - Tests:
+       `modules::tests::test_wasm_module_source_redirect_to_loaded_module`
+       (`deno_core`, upstream's, on `tokio::test`).
+     - Node tests enabled: none.
+
+626. **`fix(ext/napi)`: environment cleanup hooks run in a handle scope**
+     (port of denoland/deno#37283, issue #37275; `ext/napi/lib.rs`).
+     - `NapiState`'s drop runs the Node-API environment cleanup hooks after the
+       main realm has been destroyed, with no `HandleScope` open, so a hook
+       that called back into Node-API (`napi_async_destroy`, whose
+       `env.context()` needs one) aborted the process at exit. The hooks now
+       run with a `HandleScope` and the first Env's context entered; the
+       isolate is still alive then.
+     - Review note, not changed: a JS function a hook calls runs while the op
+       state is being cleared (`op_state.borrow_mut().clear()` drops
+       `NapiState`), so a hook whose JS reaches an op would still panic.
+       `napi_async_destroy`'s destroy emit is pure JS, so it is not affected.
+     - Tests: napi `cleanup_hook_test.js` ("napi cleanup hook can destroy an
+       async context", `installAsyncDestroyCleanupHook` in
+       `tests/napi/src/lib.rs`), upstream's, run by
+       `tests/integration/napi_tests.rs` (`napi_tests`).
+     - Node tests enabled: none.
+
+627. **`fix(ext/webgpu)`: empty data no longer panics `writeBuffer` and
+     `setBindGroup`** (port of denoland/deno#37264, issue #37182;
+     `ext/webgpu/queue.rs`, `compute_pass.rs`, `render_pass.rs`,
+     `render_bundle.rs`).
+     - V8 gives a zero-length backing store a null data pointer, and
+       `GPUQueue.writeBuffer()` unwrapped it while building the input slice,
+       so an empty `ArrayBuffer`, typed array or `DataView` panicked inside the
+       op. An empty input is now an empty slice.
+     - Beyond upstream: `setBindGroup`'s `Uint32Array` path on the compute pass,
+       render pass and render bundle encoders unwrapped the same pointer (the
+       denoland/deno#33956 bounds check passes `new Uint32Array(0), 0, 0`
+       through to it); it takes an empty slice too. The render pass case has no
+       test of its own.
+     - Tests: `tests/unit/webgpu_test.ts` (`webgpuEmptyDataDoesNotPanic`:
+       upstream's three `writeBuffer` cases on the fork's `openGpu`, plus
+       empty `setBindGroup` on a compute pass and a render bundle encoder);
+       skipped where the CI host has no GPU, as the other WebGPU tests are.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
