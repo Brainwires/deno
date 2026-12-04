@@ -1940,7 +1940,8 @@ const denoCoreTestJob = job("deno-core-test", {
     {
       name: "Install cargo-binstall",
       // v1.29.0, pinned by commit (gagen keeps a commit ref as written)
-      uses: "cargo-bins/cargo-binstall@4d49f1d1ac88532b821c23d8f99c7ead3753d536",
+      uses:
+        "cargo-bins/cargo-binstall@4d49f1d1ac88532b821c23d8f99c7ead3753d536",
     },
     {
       name: "Install nextest",
