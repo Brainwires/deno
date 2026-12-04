@@ -12,6 +12,28 @@
       "args": "run -A --unstable-worker-options main.ts 32 grow_on_message",
       "output": "oom.out"
     },
+    // denext: the same with a timer still pending in the worker: the stopped
+    // worker's event loop has work left and doesn't end by itself.
+    "oom_on_message_with_timer": {
+      "args": "run -A --unstable-worker-options main.ts 32 grow_on_message_with_timer",
+      "output": "oom.out"
+    },
+    // denext: the first two with coverage collected. The coverage collector's
+    // inspector session kept the event loop of a worker stopped in a message
+    // handler waiting, so the error event never came and main.ts's watchdog
+    // fired; a worker stopped at the top level already reported it.
+    "oom_with_coverage": {
+      "tempDir": true,
+      "args": "run -A --unstable-worker-options main.ts 32 grow",
+      "envs": { "DENO_COVERAGE_DIR": "cov" },
+      "output": "oom.out"
+    },
+    "oom_on_message_with_coverage": {
+      "tempDir": true,
+      "args": "run -A --unstable-worker-options main.ts 32 grow_on_message",
+      "envs": { "DENO_COVERAGE_DIR": "cov" },
+      "output": "oom.out"
+    },
     // A limit well above what the worker needs doesn't get in its way.
     "success": {
       "args": "run -A --unstable-worker-options main.ts 256 fixed",

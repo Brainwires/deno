@@ -24271,6 +24271,33 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Node tests enabled: none known; `parallel/test-fs-stat-bigint.js`
        (already enabled) now compares fractional milliseconds, within its delta.
 
+598. **`fix(workers)`: a worker stopped by its heap limit in a callback reports
+     it while coverage is collected** (`runtime/web_worker.rs`; follows item
+     91). A `deno.memoryMb` (or `resourceLimits`) worker stopped by its limit
+     inside a message handler never sent its parent the `error` event when
+     coverage was collected (`DENO_COVERAGE_DIR`, `--coverage`): the parent
+     waited for its own timeout, and the worker thread never ended. A worker
+     stopped while its module evaluated reported it, because that path never
+     runs the event loop. Root cause: item 91's check reported the termination
+     only when `JsRuntime::poll_event_loop` returned `Ready`, but the coverage
+     collector's inspector session is `Blocking`, and with
+     `wait_for_inspector: true` an event loop with nothing left to run waits for
+     a blocking session (`Pending`) instead of ending; nothing woke it again.
+     Pending work in the worker (a timer, an op) keeps the loop `Pending` the
+     same way without coverage.
+     - `WebWorker::poll_event_loop` now reports the out-of-memory termination on
+       `Pending` too, so `run_web_worker` writes the coverage and posts the
+       `ERR_WORKER_OUT_OF_MEMORY` error at once. A failure to write the coverage
+       after an event loop error is logged rather than returned in place of that
+       error, so the parent always gets its event.
+     - Tests: the `worker::worker_memory_limit` spec's `oom_with_coverage` and
+       `oom_on_message_with_coverage` (`DENO_COVERAGE_DIR` set; the second hung
+       on 3.0.0-denext.36) and `oom_on_message_with_timer`; `main.ts` now fails
+       a run whose worker sends neither a message nor an error event in 30
+       seconds, instead of hanging.
+     - Node tests enabled: none; `node:worker_threads`' `resourceLimits` reaches
+       the same path.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
