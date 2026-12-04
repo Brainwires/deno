@@ -1,0 +1,6 @@
+[WILDCARD]Uncaught error from ./rejection_test.js FAILED
+[WILDCARD]boom from a top-level await
+[WILDCARD]
+FAILED | 0 passed | 1 failed ([WILDLINE])
+
+error: Test failed

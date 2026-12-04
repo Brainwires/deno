@@ -24389,6 +24389,29 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        (`ext/web/blob.rs`, item 491) now covers crates.io url 2.5.9.
      - Node tests enabled: none.
 
+660. **`fix(ext/node)`: a top-level throw after a `node:test` registration fails
+     the run** (denoland/deno#37139, no upstream PR;
+     `ext/node/polyfills/testing.ts`).
+     - A module that registered a test with `node:test` (`test`, `it`,
+       `describe`) and then threw at top level exited 0 under `deno test`: the
+       file looked like a pass. A module's top-level throw reaches the runtime
+       as the rejection of its evaluation promise, an `unhandledrejection`
+       event, and `node:test`'s listener called `preventDefault()` on every
+       rejection (and uncaught `error`) while `activeNodeTests > 0`, a counter
+       that rises at registration, so while the module was still loading.
+     - The listeners now swallow a stray rejection or error outside a test body
+       only once a `Deno.test`-backed node test or suite has started
+       (`nodeTestsStarted`, set when one begins). `deno test` processes pending
+       rejections before it runs any test, so a load-time throw or rejected
+       top-level `await` is reported as the module's uncaught error and the run
+       fails, as Node's runner fails it. Rejections inside a running test body
+       still fail that test through the test sink, unchanged. `deno run` takes
+       the run-mode runner, which never raised the counter; the spec pins its
+       exit code 1 too.
+     - Tests: spec `node::node_test_top_level_throw` (`deno_test`,
+       `deno_test_suite_rejection`, `deno_run`).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

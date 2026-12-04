@@ -1,0 +1,6 @@
+[WILDCARD]Uncaught error from ./a_test.js FAILED
+[WILDCARD]boom after node:test registration
+[WILDCARD]
+FAILED | 0 passed | 1 failed ([WILDLINE])
+
+error: Test failed
