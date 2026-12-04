@@ -1206,6 +1206,42 @@ Deno.test({
   readBuffer.unmap();
 });
 
+// Regression test for https://github.com/denoland/deno/issues/37182.
+// A zero-length ArrayBuffer has no backing store in V8 (a null data
+// pointer), which `writeBuffer` and the Uint32Array path of `setBindGroup`
+// unwrapped while building their slices, panicking inside the op.
+Deno.test({
+  permissions: { read: true, env: true },
+  ignore: isWsl || isCIWithoutGPU,
+}, async function webgpuEmptyDataDoesNotPanic() {
+  using gpu = await openGpu();
+  const { device } = gpu;
+
+  const gpuBuffer = gpu.track(device.createBuffer({
+    size: 16,
+    usage: GPUBufferUsage.COPY_DST,
+  }));
+  device.queue.writeBuffer(gpuBuffer, 0, new ArrayBuffer(0));
+  device.queue.writeBuffer(gpuBuffer, 0, new Uint8Array(0));
+  device.queue.writeBuffer(gpuBuffer, 0, new DataView(new ArrayBuffer(0)));
+  await device.queue.onSubmittedWorkDone();
+
+  const layout = device.createBindGroupLayout({ entries: [] });
+  const bg = device.createBindGroup({ layout, entries: [] });
+  {
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    pass.setBindGroup(0, bg, new Uint32Array(0), 0, 0);
+    pass.end();
+  }
+  {
+    const bundleEncoder = device.createRenderBundleEncoder({
+      colorFormats: ["rgba8unorm"],
+    });
+    bundleEncoder.setBindGroup(0, bg, new Uint32Array(0), 0, 0);
+  }
+});
+
 // Regression test for https://github.com/denoland/deno/issues/33956.
 // Before the fix, the Uint32Array fast path of setBindGroup sliced the
 // backing ArrayBuffer with an unchecked `&data[start..start+len]`. An

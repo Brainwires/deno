@@ -24479,6 +24479,25 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `tests/integration/napi_tests.rs` (`napi_tests`).
      - Node tests enabled: none.
 
+655. **`fix(ext/webgpu)`: empty data no longer panics `writeBuffer` and
+     `setBindGroup`** (port of denoland/deno#37264, issue #37182;
+     `ext/webgpu/queue.rs`, `compute_pass.rs`, `render_pass.rs`,
+     `render_bundle.rs`).
+     - V8 gives a zero-length backing store a null data pointer, and
+       `GPUQueue.writeBuffer()` unwrapped it while building the input slice,
+       so an empty `ArrayBuffer`, typed array or `DataView` panicked inside the
+       op. An empty input is now an empty slice.
+     - Beyond upstream: `setBindGroup`'s `Uint32Array` path on the compute pass,
+       render pass and render bundle encoders unwrapped the same pointer (the
+       denoland/deno#33956 bounds check passes `new Uint32Array(0), 0, 0`
+       through to it); it takes an empty slice too. The render pass case has no
+       test of its own.
+     - Tests: `tests/unit/webgpu_test.ts` (`webgpuEmptyDataDoesNotPanic`:
+       upstream's three `writeBuffer` cases on the fork's `openGpu`, plus
+       empty `setBindGroup` on a compute pass and a render bundle encoder);
+       skipped where the CI host has no GPU, as the other WebGPU tests are.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

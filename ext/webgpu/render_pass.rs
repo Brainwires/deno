@@ -278,18 +278,23 @@ impl GPURenderPassEncoder {
       };
 
       let ab = uint_32.buffer(scope).unwrap();
-      let ptr = ab.data().unwrap();
-
-      // SAFETY: `ptr` is the start of the backing ArrayBuffer's data; the
-      // Uint32Array constructor guarantees `byte_offset + view_len * 4`
-      // fits within `byte_length`, so the resulting slice covers exactly
-      // the view's window. `data` is dropped at the end of this call;
-      // `ab` keeps the backing buffer alive for that duration.
-      let data = unsafe {
-        std::slice::from_raw_parts(
-          (ptr.as_ptr() as *const u8).add(view_byte_offset) as *const u32,
-          view_len,
-        )
+      // A zero-length ArrayBuffer has no backing store: `data()` is `None`
+      // and the view is empty (denoland/deno#37182).
+      let data: &[u32] = match ab.data() {
+        None => &[],
+        Some(ptr) => {
+          // SAFETY: `ptr` is the start of the backing ArrayBuffer's data; the
+          // Uint32Array constructor guarantees `byte_offset + view_len * 4`
+          // fits within `byte_length`, so the resulting slice covers exactly
+          // the view's window. `data` is dropped at the end of this call;
+          // `ab` keeps the backing buffer alive for that duration.
+          unsafe {
+            std::slice::from_raw_parts(
+              (ptr.as_ptr() as *const u8).add(view_byte_offset) as *const u32,
+              view_len,
+            )
+          }
+        }
       };
 
       let offsets = &data[start..end];
