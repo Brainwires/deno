@@ -24288,6 +24288,30 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Tests: spec `permission::internal_ops_not_reexposed`.
      - Node tests enabled: none.
 
+603. **`test(permission)`: upstream's fd re-check tests for `fstat` /
+     `futimes`** (tests only; port of denoland/deno#37243).
+     - Upstream re-checks a descriptor's path in `node:fs` `fstat` / `futimes`
+       (and `Deno.FsFile` `stat` / `utime`) with a new
+       `PermissionsContainer::check_opened_file`: the path as given is checked
+       in full and the resolved path against deny rules only, since its deny
+       rules are matched as written and a descriptor stored only the
+       canonical path. The fork already had these checks (`check_fd_stat`,
+       `deno_fs::check_fd_metadata_write`, items 75, 224, 225) and is not
+       weaker, so no code was ported: a deny scope is resolved when it is
+       parsed (`resolve_deny_scope`), so a deny naming the symlink or its
+       target matches the canonical path the descriptor keeps; the open
+       itself required that resolved path to be granted (item 286), and the
+       re-check runs the full `check_open` on it, the path as given matched
+       first, so swapping a link after the open does not move the check
+       out of a deny scope. `futimes` keeps the partial check, as upstream.
+     - Tests: spec `permission::node_fd_ops_recheck_path` (upstream's), one
+       step adapted: upstream's "an allow rule that only names the symlink
+       keeps working" grants `link/secret.txt` alone, which this fork refuses
+       at the open (a link the user owns doesn't carry an allow scope to its
+       target), so the step grants the link and its target and checks that
+       the re-check then passes.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
