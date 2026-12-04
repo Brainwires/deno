@@ -170,6 +170,9 @@ export function OutgoingMessage(options?: any) {
 
   this.strictContentLength = false;
   this[kBytesWritten] = 0;
+  // Set here, not first in `write_`, so every message keeps one hidden class
+  // (denext, DENEXT.md item 621).
+  this[kBodyWritten] = false;
   this[kChunkedBuffer] = [];
   this[kChunkedLength] = 0;
 

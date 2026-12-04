@@ -25166,6 +25166,12 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        no body byte written (`kBodyWritten`, set in `write_` for a non-empty
        chunk) and no response byte read on that socket (`kResponseStarted`, set
        in `socketOnData`). Anything else fails as in Node (`ECONNRESET`).
+     - Both fields start `false` in their constructors (`OutgoingMessage`,
+       `ClientRequest`), so every request keeps one hidden class, as
+       `parallel/test-http-same-map.js` requires. Added on first use,
+       `kResponseStarted` followed the retry data on a reused socket (recorded
+       in `onSocket`) but preceded it on a fresh one (recorded at the response
+       headers), and the two kinds of request took different maps.
      - Every client body byte goes through `write_` (`write()` and
        `end(chunk)`), so `kBodyWritten` covers every send path. The direct-send
        paths in `end()` (`tryDirectEnd` / `tryDirectEmptyEnd`) serve only a
@@ -25189,7 +25195,8 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        HTTPS, POST and GET, five ways to cancel, a fresh-socket control) and
        `node::http_client_keepalive_no_resend` (the server takes a request on a
        reused socket and closes it: POST / PATCH / PUT or DELETE with a body
-       fail once, bodiless GET / HEAD / DELETE / PUT are resent).
+       fail once, bodiless GET / HEAD / DELETE / PUT are resent);
+       `parallel/test-http-same-map.js` (node_compat, the hidden classes).
      - Node tests enabled: none.
 
 622. **`fix(ext/http)`: a chunked request body's read limit bounds the payload,
