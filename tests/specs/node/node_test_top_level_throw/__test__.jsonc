@@ -1,0 +1,21 @@
+{
+  // denoland/deno#37139: a top-level throw after a node:test registration
+  // must fail the run instead of vanishing with exit code 0.
+  "tests": {
+    "deno_test": {
+      "args": "test a_test.js",
+      "output": "test.out",
+      "exitCode": 1
+    },
+    "deno_test_suite_rejection": {
+      "args": "test rejection_test.js",
+      "output": "test_rejection.out",
+      "exitCode": 1
+    },
+    "deno_run": {
+      "args": "run a_test.js",
+      "output": "run.out",
+      "exitCode": 1
+    }
+  }
+}

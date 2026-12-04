@@ -1,0 +1,18 @@
+{
+  // denoland/rusty_v8#2084: node:sqlite iterators (v8::Weak::with_finalizer
+  // handles) alive while a worker is terminated, closes itself, or the main
+  // isolate exits must not crash the teardown.
+  "tests": {
+    "default": {
+      "args": "run --allow-read main.mjs",
+      "output": "main.out",
+      "exitCode": 0
+    },
+    // Keeps incremental marking in progress at teardown, the issue's trigger.
+    "stress_marking": {
+      "args": "run --allow-read --v8-flags=--stress-compaction,--stress-marking=1 main.mjs",
+      "output": "main.out",
+      "exitCode": 0
+    }
+  }
+}

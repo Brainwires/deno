@@ -25290,6 +25290,210 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        skipped where the CI host has no GPU, as the other WebGPU tests are.
      - Node tests enabled: none.
 
+628. **`fix(ext/node)`: a top-level throw after a `node:test` registration fails
+     the run** (denoland/deno#37139, no upstream PR;
+     `ext/node/polyfills/testing.ts`).
+     - A module that registered a test with `node:test` (`test`, `it`,
+       `describe`) and then threw at top level exited 0 under `deno test`: the
+       file looked like a pass. A module's top-level throw reaches the runtime
+       as the rejection of its evaluation promise, an `unhandledrejection`
+       event, and `node:test`'s listener called `preventDefault()` on every
+       rejection (and uncaught `error`) while `activeNodeTests > 0`, a counter
+       that rises at registration, so while the module was still loading.
+     - The listeners now swallow a stray rejection or error outside a test body
+       only once a `Deno.test`-backed node test or suite has started
+       (`nodeTestsStarted`, set when one begins). `deno test` processes pending
+       rejections before it runs any test, so a load-time throw or rejected
+       top-level `await` is reported as the module's uncaught error and the run
+       fails, as Node's runner fails it. Rejections inside a running test body
+       still fail that test through the test sink, unchanged. `deno run` takes
+       the run-mode runner, which never raised the counter; the spec pins its
+       exit code 1 too.
+     - Tests: spec `node::node_test_top_level_throw` (`deno_test`,
+       `deno_test_suite_rejection`, `deno_run`).
+     - Node tests enabled: none.
+
+629. **`fix(ext/node)`: `buf.write(s, offset, 0)` writes nothing** (port of
+     denoland/deno#37145, fixes denoland/deno#37140;
+     `ext/node/polyfills/internal/buffer.mjs`).
+     - `Buffer.prototype.utf8Write` capped the write at `length || Infinity`, so
+       an explicit length of 0 meant "no limit" and `buf.write("ab", 0, 0)`
+       (UTF-8 is the default encoding) wrote the whole string. It now takes
+       `length ?? Infinity`, as upstream's patch.
+     - Audit of the falsy-zero pattern across `buffer.mjs`: no other site is
+       affected. `offset || 0` (`utf8Write`, `blitBuffer`) and
+       `MathTrunc(Number(x)) || 0` (`hexSlice`) only turn `undefined` / `NaN`
+       into 0, which 0 already is; `buffer.length || buffer.byteLength`
+       (`bidirectionalIndexOf`) falls back to a byte length that is also 0; the
+       other writers (`asciiWrite`, `latin1Write`, `ucs2Write`, `base64Write`,
+       `base64urlWrite`, `hexWrite`) test `length === undefined` or use a
+       default parameter, so 0 is kept.
+     - Tests: `tests/unit_node/buffer_test.ts` (`utf8 write with length 0 writes
+       nothing`, upstream's with `@ts-expect-error` on the untyped `utf8Write`
+       calls, and `write with length 0 writes nothing in every encoding`, every
+       encoding at offsets 0, 1 and the end).
+     - Node tests enabled: none.
+
+630. **`fix(ext/node)`: `buf.fill(v, undefined, end)` no longer loops 2^32
+     times; `fill` follows Node's `_fill`** (port of denoland/deno#37213, fixes
+     denoland/deno#37144; `ext/node/polyfills/internal/buffer.mjs`).
+     - With `offset` left `undefined`, `end` was never validated, and `end >>>
+       0` turned `-1` into 4294967295, so `Buffer.alloc(3).fill("ab", undefined,
+       -1)` (a string, `Buffer` or `Uint8Array` value) ran its byte-by-byte copy
+       loop about 4.29 billion times. As Node's `lib/buffer.js` `_fill`, an
+       `undefined` offset now means the whole buffer and `end` is ignored (a
+       string in its place is the encoding only after a string value's offset);
+       a given offset and end are checked with `validateOffset`
+       (`ERR_INVALID_ARG_TYPE` / `ERR_OUT_OF_RANGE` naming `offset` / `end`, was
+       `start`).
+     - Also from upstream's patch: the encoding is normalized (`null` and `""`
+       are UTF-8; a non-string is `ERR_INVALID_ARG_TYPE`), `""` fills zeros, a
+       numeric value fills through `TypedArray.prototype.fill`, a multi-byte
+       value is copied once and doubled with `copyWithin` instead of per byte (a
+       `DataView` value is accepted and an empty one is
+       `ERR_INVALID_ARG_VALUE`), the byte length is re-read after coercing an
+       object value, and `Buffer.alloc(size, fill, encoding)` passes `0, size`
+       explicitly.
+     - Reviewed against Node's `_fill`: same argument shifting, encoding checks
+       and early `offset >= end` return. Applied as upstream's patch.
+     - Tests: `tests/unit_node/buffer_test.ts` (`fill handles undefined offset
+       and edge cases`, upstream's, with the issue's three repros); node_compat
+       `parallel/test-buffer-fill.js` and `test-buffer-alloc.js` keep running.
+     - Node tests enabled: none.
+
+631. **`fix(ext/node)`: zstd decompression decodes every frame**
+     (denoland/deno#37146, no upstream PR; `ext/node/ops/zlib/mod.rs`).
+     - A zstd stream is one or more frames, and decoders skip skippable frames
+       (RFC 8878 section 3.1). `ZstdDecompress::write` / `write_sync` called
+       `ZSTD_decompressStream` once per write, which returns at the end of a
+       frame, and the JS loops only call again when the output buffer is full,
+       so input after the first frame was dropped:
+       `zstdDecompressSync(concat([a, b]))` returned only `a`, and input
+       starting with a skippable frame decoded to an empty buffer. This covers
+       `zstdDecompressSync`, `zstdDecompress` and `createZstdDecompress` (one
+       native path).
+     - Both writes now go through `ZstdDecompressCtx::decompress`, after Node's
+       `ZstdDecompressContext::DoThreadPoolWork` (`src/node_zlib.cc`): it keeps
+       decoding while a frame completed, input remains and output space remains.
+       After a complete frame it peeks at the next four bytes (followed across
+       writes, so a magic number split between two writes is handled): a zstd
+       frame (`28 b5 2f fd`) or a skippable one (`5? 2a 4d 18`) is decoded or
+       skipped; anything else is trailing input, left unconsumed so the JS side
+       drops it, or refuses it with `ERR_TRAILING_JUNK_AFTER_STREAM_END` under
+       `rejectGarbageAfterEnd`, and every later write is ignored. An empty retry
+       after a complete frame (the JS loops' full-output retry) starts no frame.
+       `reset()` clears the frame state with the decoder session.
+     - Tests: `tests/unit_node/zlib_test.ts` (`zstd decompression decodes every
+       frame`, the issue's repro plus `bytesWritten`; `zstd async decompression
+       decodes every frame`; `... with a small output buffer`, frame ends
+       meeting a full 64-byte output chunk, sync and async; `zstd streaming
+       decompression decodes frames split across writes`, one byte per write;
+       `zstd decompression stops at trailing input that is not a frame`).
+     - Node tests enabled: none.
+
+632. **`test(core)`: `JSON.parse` keeps escaped keys of nested sibling objects**
+     (tests only; denoland/deno#37267, a suspected V8 15.0 bug;
+     `tests/unit/json_test.ts`).
+     - Reported on V8 15.0: in `{"a":{"\r":0,"\\":0},"b":{"\r":0,"\"":0}}` the
+       second object's value was stored under the first object's second key
+       (`"\\"` instead of `"\""`), silently, only once the objects are nested
+       one level deep (the same objects at the top level of an array parse
+       correctly). It points at the JSON parser's key lookup or map-transition
+       reuse for escaped keys, not at Deno.
+     - Tests: unit `json_test` (`jsonParseEscapedKeysInNestedObjects`, the
+       issue's repro; `jsonParseEscapedKeysInNestedArray`;
+       `jsonParseEscapedKeysAtTopLevelArray`, the control;
+       `jsonParseEscapedKeyPairs`, every pair of different one-character escapes
+       as the second keys after the same escaped first key, nested in an object,
+       an array and an array of arrays, with and without a reviver, listing
+       every mismatch). No fix: a failure means the fork's V8 carries the bug
+       and needs V8's parser fix.
+     - Node tests enabled: none.
+
+633. **`test(core)`: `import()` waits for a pending top-level await in two more
+     cases** (tests only; denoland/deno#37259 and denoland/deno#37261, upstream
+     fixes denoland/deno#37260 and denoland/deno#37262 not ported;
+     `libs/core/modules/tests.rs`, `tests/specs/run`).
+     - denoland/deno#37259: a second `import()` of a module still in its
+       top-level await, made from code that another dynamic import's settling
+       resumed, got its namespace early (`Cannot access 'default' before
+       initialization`): `evaluate_dyn_imports` takes the whole
+       `pending_dyn_mod_evaluations` list while it resolves settled imports, so
+       the fast path in `load_dynamic_import` saw no pending evaluation.
+       denoland/deno#37261: the module was a static dependency of another
+       dynamic import, which that list never holds.
+     - Item 393 already covers both: the fast path now runs only for a module
+       whose graph is synchronous (`!module.is_graph_async()`), and both modules
+       have a top-level await, so `import()` takes the regular load path, whose
+       `module.evaluate()` returns the pending evaluation promise (the module's
+       own capability, created when it was evaluated as a dependency) and waits
+       on it. The `pending_dyn_mod_evaluations` check that both upstream patches
+       change is reached only for synchronous graphs, whose evaluation has
+       already settled, so neither patch changes behavior here and neither was
+       ported.
+     - Tests: `deno_core`'s
+       `modules::tests::test_dyn_import_waits_for_pending_tla_after_other_import_settles`
+       (upstream's two tests in one, adapted: the slow module signals that it
+       started before the main module goes on, so the test never races its
+       release), spec `run::dynamic_import_pending_tla_other_import_settles` and
+       `run::dynamic_import_pending_tla_static_dependency` (the issues' repros,
+       released deterministically instead of by timers).
+     - Node tests enabled: none.
+
+634. **`test(ext/node)`: node:sqlite iterators alive at isolate teardown**
+     (tests only; denoland/rusty_v8#2084, suspected;
+     `tests/specs/node/sqlite_iterators_alive_at_teardown`).
+     - rusty_v8#2084: `OwnedIsolate::drop` clears the isolate handle before the
+       remaining finalizers run and before `dispose()`. A `v8::Weak` dropped in
+       that window (or during the teardown GC) cannot reach the isolate, so
+       `Weak::drop` frees its `WeakData` without resetting the global, and the
+       teardown GC (`CppHeap::StartDetachingIsolate`) then runs
+       `first_pass_callback` / `second_pass_callback` on the freed box: an abort
+       (`panic in a function that cannot unwind`) or a segfault. It needs
+       marking in progress at teardown (`--stress-marking`) or an earlier GC
+       that ran a first pass. The fork's `node:sqlite` iterators
+       (`StatementSync#iterate`, the tag store's `iterate`) hold two
+       `Weak::with_finalizer` handles each, and the finalizer of one releases
+       the shared iterator context, dropping the other `Weak`; a teardown GC
+       that collects an iterator does exactly that.
+     - The test fills workers with thousands of iterators (statement and
+       tag-store, partly consumed, some kept alive, most garbage) among other
+       garbage, then ends them three ways: `terminate()` after setup,
+       `terminate()` while the worker still allocates, and `self.close()`; then
+       the main isolate exits with its own iterators alive. It expects a clean
+       exit (no crash, no hang: a 60 s parent timer prints and exits 1). Run
+       plain and with `--v8-flags=--stress-compaction,--stress-marking=1`, the
+       issue's trigger.
+     - Tests: spec `node::sqlite_iterators_alive_at_teardown` (`default`,
+       `stress_marking`). No fix: a failure (a crash) means the pinned rusty_v8
+       needs the issue's fix (reset the global in `Weak::drop` while the isolate
+       is still reachable, or keep the `WeakData` alive until V8's callbacks are
+       gone).
+     - Node tests enabled: none.
+
+635. **`test(runtime)`: `worker.terminate()` stops a TurboFan-optimized loop**
+     (tests only; denoland/rusty_v8#2088, suspected V8 bug;
+     `tests/specs/run/worker_terminate_optimized_loop`).
+     - rusty_v8#2088: on V8 15.0, `terminate_execution()` never interrupted a
+       TurboFan-optimized loop calling `Array.prototype.fill` (`for (;;) x = new
+       Array(64).fill(1)`), even re-requested every 10 ms for 10 s;
+       `--no-turbofan` and `--jitless` avoid it. The optimized loop seems to
+       lose its interrupt check. A worker in such a loop would ignore
+       `terminate()` and keep a core busy until the process exits.
+     - The test runs two loops in a worker (no calls; `push` of objects), each
+       warmed up with bounded runs so
+       TurboFan optimizes it, then unbounded, writing its iteration count to a
+       `SharedArrayBuffer`. The parent checks the counter moves, calls
+       `terminate()`, and requires it to hold still for 500 ms within 5 s;
+       otherwise it prints which loop kept running and exits 1, and a 90 s
+       parent timer ends any hang the same way.
+     - Tests: spec `run::worker_terminate_optimized_loop`. No fix: a failure
+       means the fork's V8 needs the upstream fix (an interrupt check in the
+       optimized loop), or a mitigation such as `--no-turbofan` for workers.
+       Both loops stop since item 613's port of denoland/deno#36955; the fill
+       case lands with the V8 fix for rusty_v8#2088.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

@@ -4116,3 +4116,73 @@ async fn test_dynamic_import_waits_for_statically_evaluating_tla_graph() {
     assert!(read_bool(&mut runtime, "cachedSame && executions === 1"));
   }
 }
+
+/// `import()` of a module still in its top-level await must wait for it when
+/// the module was imported dynamically and the second import runs in code
+/// that another dynamic import's settling resumed (denoland/deno#37259, from
+/// denoland/deno#37260's test), or when the module is a static dependency of
+/// another dynamic import (denoland/deno#37261, from denoland/deno#37262's
+/// test). Both are async graphs, which skip `load_dynamic_import`'s fast path
+/// (item 393). Adapted: `slow.js` signals that it started before `main.js`
+/// goes on, so `releaseSlow` is always defined when called.
+#[tokio::test]
+async fn test_dyn_import_waits_for_pending_tla_after_other_import_settles() {
+  for root in ["./slow.js", "./parent.js"] {
+    let main = crate::ModuleSpecifier::parse("file:///main.js").unwrap();
+    let main_source = format!(
+      r#"
+        const started = new Promise((r) => globalThis.slowStarted = r);
+        const first = import("{root}");
+        await started;
+        await import("./other.js");
+        const second = import("./slow.js").then(
+          (ns) => globalThis.slowEvaluated === true &&
+            typeof ns.default === "function",
+        );
+        globalThis.releaseSlow();
+        globalThis.secondWaited = await second;
+        await first;
+        "#
+    );
+    let loader = crate::StaticModuleLoader::new([
+      (main.clone(), main_source),
+      (
+        crate::ModuleSpecifier::parse("file:///parent.js").unwrap(),
+        r#"import "./slow.js"; export const parent = 1;"#.to_string(),
+      ),
+      (
+        crate::ModuleSpecifier::parse("file:///slow.js").unwrap(),
+        r#"
+        await new Promise((resolve) => {
+          globalThis.releaseSlow = resolve;
+          globalThis.slowStarted();
+        });
+        globalThis.slowEvaluated = true;
+        export default class Slow {}
+        "#
+        .to_string(),
+      ),
+      (
+        crate::ModuleSpecifier::parse("file:///other.js").unwrap(),
+        r#"await Promise.resolve(); export default class Other {}"#.to_string(),
+      ),
+    ]);
+    let mut runtime = crate::JsRuntime::new(crate::RuntimeOptions {
+      module_loader: Some(std::rc::Rc::new(loader)),
+      ..Default::default()
+    });
+    let id = runtime.load_main_es_module(&main).await.unwrap();
+    let evaluation = runtime.mod_evaluate(id);
+    runtime.run_event_loop(Default::default()).await.unwrap();
+    evaluation.await.unwrap();
+    let value = runtime
+      .execute_script("file:///check.js", "globalThis.secondWaited === true")
+      .unwrap();
+    crate::scope!(scope, runtime);
+    assert!(
+      crate::v8::Local::new(scope, value).is_true(),
+      "import() of a module in its top-level await resolved before it \
+       finished evaluating (first import of {root})"
+    );
+  }
+}

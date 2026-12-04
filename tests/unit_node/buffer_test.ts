@@ -866,6 +866,60 @@ Deno.test({
 });
 
 Deno.test({
+  name: "[node/buffer] utf8 write with length 0 writes nothing",
+  fn() {
+    // denoland/deno#37140 (port of denoland/deno#37145).
+    const buf = Buffer.alloc(4);
+    assertEquals(buf.write("ab", 0, 0), 0);
+    assertEquals(buf, Buffer.alloc(4));
+
+    const bufExplicit = Buffer.alloc(4);
+    assertEquals(bufExplicit.write("ab", 0, 0, "utf8"), 0);
+    assertEquals(bufExplicit, Buffer.alloc(4));
+
+    const bufDirect = Buffer.alloc(4);
+    // @ts-expect-error Buffer.prototype.utf8Write is an undocumented API
+    assertEquals(bufDirect.utf8Write("ab", 0, 0), 0);
+    assertEquals(bufDirect, Buffer.alloc(4));
+
+    const bufSanity = Buffer.alloc(4);
+    assertEquals(bufSanity.write("ab", 0, 1), 1);
+    assertEquals(bufSanity[0], 0x61);
+  },
+});
+
+Deno.test({
+  name: "[node/buffer] write with length 0 writes nothing in every encoding",
+  fn() {
+    const inputs = [
+      ["ab", "utf8"],
+      ["ab", "utf-8"],
+      ["ab", "ascii"],
+      ["ab", "latin1"],
+      ["ab", "binary"],
+      ["ab", "ucs2"],
+      ["ab", "utf16le"],
+      ["6162", "hex"],
+      ["YWI=", "base64"],
+      ["YWI", "base64url"],
+    ] as const;
+    for (const [string, encoding] of inputs) {
+      for (const offset of [0, 1, 4]) {
+        const buf = Buffer.alloc(4);
+        assertEquals(buf.write(string, offset, 0, encoding), 0, encoding);
+        assertEquals(buf, Buffer.alloc(4), encoding);
+      }
+    }
+    // A write at the end of the buffer with the length left out.
+    const full = Buffer.alloc(2);
+    assertEquals(full.write("ab", 2), 0);
+    // @ts-expect-error Buffer.prototype.utf8Write is an undocumented API
+    assertEquals(full.utf8Write("ab", 2), 0);
+    assertEquals(full, Buffer.alloc(2));
+  },
+});
+
+Deno.test({
   name: "[node/buffer] base64 operations use the actual buffer length",
   fn() {
     const buf = Buffer.from("abcdef");
@@ -1604,5 +1658,76 @@ Deno.test({
     assertEquals(Buffer.from("abc").indexOf("b", 0.5), 1);
     assertEquals(buf.lastIndexOf("a", 4.9), 3);
     assertEquals(buf.lastIndexOf(0x61, 4.9), 3);
+  },
+});
+
+Deno.test({
+  name: "[node/buffer] fill handles undefined offset and edge cases",
+  fn() {
+    assertEquals(
+      Buffer.alloc(3).fill(Buffer.from([1, 2]), undefined, -1),
+      Buffer.from([1, 2, 1]),
+    );
+    assertEquals(
+      Buffer.alloc(3).fill(new Uint8Array([1, 2]), undefined, -2),
+      Buffer.from([1, 2, 1]),
+    );
+    assertEquals(
+      Buffer.alloc(3).fill("ab", undefined, -1),
+      Buffer.from("aba"),
+    );
+    assertEquals(
+      Buffer.alloc(3).fill(1, undefined, -1),
+      Buffer.from([1, 1, 1]),
+    );
+    assertEquals(
+      // @ts-expect-error testing runtime handling of undefined offset with encoding argument
+      Buffer.alloc(3).fill("6162", undefined, "hex"),
+      Buffer.from("616"),
+    );
+    assertEquals(
+      // @ts-expect-error testing null encoding normalization
+      Buffer.alloc(3).fill("ab", 0, 3, null),
+      Buffer.from("aba"),
+    );
+    assertEquals(
+      // @ts-expect-error testing empty string encoding normalization
+      Buffer.alloc(3).fill("6162", ""),
+      Buffer.from("616"),
+    );
+    assertEquals(
+      Buffer.alloc(3, 1, "utf8"),
+      Buffer.from([1, 1, 1]),
+    );
+    assertEquals(
+      Buffer.alloc(6).fill(
+        // @ts-expect-error testing DataView fill
+        new DataView(new Uint8Array([1, 2, 3, 4]).buffer, 1, 2),
+      ),
+      Buffer.from([2, 3, 2, 3, 2, 3]),
+    );
+    const overlap = Buffer.from([1, 2, 3, 4, 5, 6]);
+    assertEquals(
+      overlap.fill(overlap.subarray(0, 2), 1, 5),
+      Buffer.from([1, 1, 2, 1, 2, 6]),
+    );
+    assertThrows(
+      () => Buffer.alloc(3).fill("ab", 0, -1),
+      RangeError,
+    );
+    assertThrows(
+      () => Buffer.alloc(3).fill(1, "utf8"),
+      TypeError,
+    );
+    assertThrows(
+      // @ts-expect-error testing BigInt fill value
+      () => Buffer.alloc(3).fill(1n, undefined, -1),
+      TypeError,
+    );
+    assertThrows(
+      // @ts-expect-error testing Symbol coercion on empty buffer
+      () => Buffer.alloc(0).fill(Symbol()),
+      TypeError,
+    );
   },
 });

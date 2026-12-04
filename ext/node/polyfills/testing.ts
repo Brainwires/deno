@@ -109,6 +109,15 @@ let errorHandlersInstalled = false;
 
 let activeNodeTests = 0;
 
+// Whether a `Deno.test`-backed node:test test or suite has started running.
+// `activeNodeTests` counts from registration, which happens while the test
+// module is still evaluating; until the first test runs, an unhandled
+// rejection or uncaught error is the module's own (a top-level `throw` after
+// `test()`, which reaches the runtime as the rejection of the module's
+// evaluation promise) and must fail the run, as it does in Node, instead of
+// being swallowed as a stray error of a pending test (denoland/deno#37139).
+let nodeTestsStarted = false;
+
 let pendingCallbackReject = null;
 
 // Stack of failure "sinks" for the tests whose bodies are currently executing.
@@ -202,8 +211,9 @@ function installErrorHandlers() {
       return;
     }
     // Preserve the prior behavior of swallowing rejections while Deno.test
-    // backed node tests are pending but no body is actively running.
-    if (activeNodeTests > 0) {
+    // backed node tests are pending but no body is actively running, once
+    // the tests have started (see `nodeTestsStarted`).
+    if (activeNodeTests > 0 && nodeTestsStarted) {
       event.preventDefault();
     }
   });
@@ -214,8 +224,9 @@ function installErrorHandlers() {
     // not treat every uncaught `error` event (for example warnings surfaced as
     // errors) as a test failure. We keep the original behavior of swallowing
     // the error while node tests are pending and forwarding to a pending
-    // callback-style `done` reject.
-    if (activeNodeTests > 0) {
+    // callback-style `done` reject. An error while the module is still
+    // loading (no test has started) is not swallowed.
+    if (activeNodeTests > 0 && nodeTestsStarted) {
       event.preventDefault();
     }
     if (pendingCallbackReject !== null) {
@@ -4711,6 +4722,7 @@ function prepareOptions(name, options, fn, overrides) {
 
 function wrapTestFn(fn, resolve, name, options) {
   return async function (t) {
+    nodeTestsStarted = true;
     const nodeTestContext = new NodeTestContext(
       t,
       undefined,
@@ -4786,6 +4798,7 @@ function prepareDenoTest(name, options, fn, overrides) {
 
 function wrapSuiteFn(fn, resolve, name, parentNodeContext, parentSuite, tags) {
   return async function (t) {
+    nodeTestsStarted = true;
     const isTopLevel = parentNodeContext === undefined;
     if (isTopLevel) await runRootBeforeOnce();
     const suiteNodeContext = new NodeTestContext(
