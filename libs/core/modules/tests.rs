@@ -547,6 +547,13 @@ async fn test_mods() {
 
 #[test]
 fn test_lazy_loaded_esm_termination() {
+  // A JsRuntime needs a tokio runtime context (V8 posts delayed foreground
+  // tasks on it); see setup.rs.
+  let tokio = tokio::runtime::Builder::new_current_thread()
+    .enable_time()
+    .build()
+    .unwrap();
+  let _guard = tokio.enter();
   #[op2(fast)]
   fn op_stop_lazy_module(scope: &mut v8::PinScope) {
     scope.terminate_execution();
@@ -640,6 +647,13 @@ fn assert_lazy_module_interruption(path: &str, source: &'static str) {
 
 #[test]
 fn test_lazy_module_interruption_microtask() {
+  // A JsRuntime needs a tokio runtime context (V8 posts delayed foreground
+  // tasks on it); see setup.rs.
+  let tokio = tokio::runtime::Builder::new_current_thread()
+    .enable_time()
+    .build()
+    .unwrap();
+  let _guard = tokio.enter();
   assert_lazy_module_interruption(
     "fresh",
     "Promise.resolve().then(() => { Deno.core.ops.op_stop_lazy_module(); while (true) {} });",
@@ -648,6 +662,13 @@ fn test_lazy_module_interruption_microtask() {
 
 #[test]
 fn test_lazy_module_interruption_cached() {
+  // A JsRuntime needs a tokio runtime context (V8 posts delayed foreground
+  // tasks on it); see setup.rs.
+  let tokio = tokio::runtime::Builder::new_current_thread()
+    .enable_time()
+    .build()
+    .unwrap();
+  let _guard = tokio.enter();
   assert_lazy_module_interruption(
     "cached",
     "Deno.core.ops.op_stop_lazy_module(); while (true) {}",
@@ -656,6 +677,13 @@ fn test_lazy_module_interruption_cached() {
 
 #[test]
 fn test_lazy_module_interruption_cached_synthetic() {
+  // A JsRuntime needs a tokio runtime context (V8 posts delayed foreground
+  // tasks on it); see setup.rs.
+  let tokio = tokio::runtime::Builder::new_current_thread()
+    .enable_time()
+    .build()
+    .unwrap();
+  let _guard = tokio.enter();
   assert_lazy_module_interruption(
     "cached_synthetic",
     "Deno.core.ops.op_stop_lazy_module(); while (true) {}",
@@ -664,6 +692,13 @@ fn test_lazy_module_interruption_cached_synthetic() {
 
 #[test]
 fn test_lazy_module_interruption_script() {
+  // A JsRuntime needs a tokio runtime context (V8 posts delayed foreground
+  // tasks on it); see setup.rs.
+  let tokio = tokio::runtime::Builder::new_current_thread()
+    .enable_time()
+    .build()
+    .unwrap();
+  let _guard = tokio.enter();
   assert_lazy_module_interruption(
     "synthetic",
     "(function () { Deno.core.ops.op_stop_lazy_module(); while (true) {} })()",
@@ -672,6 +707,13 @@ fn test_lazy_module_interruption_script() {
 
 #[test]
 fn test_lazy_module_interruption_export_getter() {
+  // A JsRuntime needs a tokio runtime context (V8 posts delayed foreground
+  // tasks on it); see setup.rs.
+  let tokio = tokio::runtime::Builder::new_current_thread()
+    .enable_time()
+    .build()
+    .unwrap();
+  let _guard = tokio.enter();
   assert_lazy_module_interruption(
     "synthetic",
     "(function () { return { get value() { Deno.core.ops.op_stop_lazy_module(); while (true) {} } }; })()",
@@ -680,6 +722,13 @@ fn test_lazy_module_interruption_export_getter() {
 
 #[test]
 fn test_lazy_module_interruption_export_keys() {
+  // A JsRuntime needs a tokio runtime context (V8 posts delayed foreground
+  // tasks on it); see setup.rs.
+  let tokio = tokio::runtime::Builder::new_current_thread()
+    .enable_time()
+    .build()
+    .unwrap();
+  let _guard = tokio.enter();
   assert_lazy_module_interruption(
     "synthetic",
     "(function () { return new Proxy({}, { ownKeys() { Deno.core.ops.op_stop_lazy_module(); while (true) {} } }); })()",
@@ -692,6 +741,13 @@ fn test_lazy_module_interruption_export_keys() {
 // the sticky host request the way `WebWorker` does before terminating.
 #[test]
 fn test_lazy_module_interruption_synthetic_promise_hook() {
+  // A JsRuntime needs a tokio runtime context (V8 posts delayed foreground
+  // tasks on it); see setup.rs.
+  let tokio = tokio::runtime::Builder::new_current_thread()
+    .enable_time()
+    .build()
+    .unwrap();
+  let _guard = tokio.enter();
   #[op2(fast)]
   fn op_host_stop_lazy_module(scope: &mut v8::PinScope) {
     scope.set_slot(crate::ExternalExecutionTermination(Arc::new(
@@ -738,6 +794,13 @@ fn test_lazy_module_interruption_synthetic_promise_hook() {
 // termination with a catchable error: V8's ThrowException clears it.
 #[test]
 fn test_lazy_loader_termination_is_not_catchable() {
+  // A JsRuntime needs a tokio runtime context (V8 posts delayed foreground
+  // tasks on it); see setup.rs.
+  let tokio = tokio::runtime::Builder::new_current_thread()
+    .enable_time()
+    .build()
+    .unwrap();
+  let _guard = tokio.enter();
   static CAUGHT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
   #[op2(fast)]
@@ -784,6 +847,13 @@ fn test_lazy_loader_termination_is_not_catchable() {
 // module as terminated and leave the isolate terminating.
 #[test]
 fn test_mod_evaluate_sync_termination() {
+  // A JsRuntime needs a tokio runtime context (V8 posts delayed foreground
+  // tasks on it); see setup.rs.
+  let tokio = tokio::runtime::Builder::new_current_thread()
+    .enable_time()
+    .build()
+    .unwrap();
+  let _guard = tokio.enter();
   #[op2(fast)]
   fn op_stop_sync_module(scope: &mut v8::PinScope) {
     scope.terminate_execution();
@@ -826,6 +896,13 @@ fn test_mod_evaluate_sync_termination() {
 // V8's extern "C" import callback.
 #[test]
 fn test_lazy_dynamic_import_termination() {
+  // A JsRuntime needs a tokio runtime context (V8 posts delayed foreground
+  // tasks on it); see setup.rs.
+  let tokio = tokio::runtime::Builder::new_current_thread()
+    .enable_time()
+    .build()
+    .unwrap();
+  let _guard = tokio.enter();
   #[op2(fast)]
   fn op_stop_dynamic_import(scope: &mut v8::PinScope) {
     scope.terminate_execution();
@@ -852,6 +929,13 @@ fn test_lazy_dynamic_import_termination() {
 // JavaScript as a catchable error once the loader notices it.
 #[test]
 fn test_lazy_loader_host_stop_is_not_catchable() {
+  // A JsRuntime needs a tokio runtime context (V8 posts delayed foreground
+  // tasks on it); see setup.rs.
+  let tokio = tokio::runtime::Builder::new_current_thread()
+    .enable_time()
+    .build()
+    .unwrap();
+  let _guard = tokio.enter();
   static CAUGHT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
   #[op2(fast)]
@@ -904,6 +988,13 @@ fn test_lazy_loader_host_stop_is_not_catchable() {
 // catch, so check that termination still escapes it.
 #[test]
 fn test_lazy_module_interruption_js_promise_hook() {
+  // A JsRuntime needs a tokio runtime context (V8 posts delayed foreground
+  // tasks on it); see setup.rs.
+  let tokio = tokio::runtime::Builder::new_current_thread()
+    .enable_time()
+    .build()
+    .unwrap();
+  let _guard = tokio.enter();
   assert_lazy_module_interruption(
     "fresh",
     "Deno.core.setPromiseHooks(() => { Deno.core.ops.op_stop_lazy_module(); while (true) {} }); Promise.resolve();",

@@ -345,6 +345,13 @@ mod tests {
   #[cfg(not(miri))]
   #[test]
   fn runtime_drop_releases_queued_blocking_callbacks() {
+    // A JsRuntime needs a tokio runtime context (V8 posts delayed foreground
+    // tasks on it); see setup.rs.
+    let tokio = tokio::runtime::Builder::new_current_thread()
+      .enable_time()
+      .build()
+      .unwrap();
+    let _guard = tokio.enter();
     let runtime = crate::JsRuntime::new(Default::default());
     let spawner = runtime
       .op_state()
