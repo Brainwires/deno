@@ -1121,12 +1121,8 @@ impl WebWorker {
         // isolate while a callback ran (a message handler, a timer), which
         // ends the event loop without an error: report it as one, so
         // `run_web_worker` posts the out-of-memory error to the parent.
-        if self.oom_triggered.load(Ordering::SeqCst) {
-          return Poll::Ready(Err(CoreError::from(
-            deno_error::JsErrorBox::generic(
-              "Worker terminated due to reaching memory limit",
-            ),
-          )));
+        if let Some(err) = self.oom_error() {
+          return Poll::Ready(Err(err));
         }
 
         if self.close_on_idle {
@@ -1147,8 +1143,26 @@ impl WebWorker {
           Poll::Ready(Ok(()))
         }
       }
-      Poll::Pending => Poll::Pending,
+      // denext: the same when the loop doesn't end. A blocking inspector
+      // session (the coverage collector's, under `DENO_COVERAGE_DIR` or
+      // `--coverage`) keeps the event loop of a worker with nothing left to
+      // run waiting for the inspector instead of ending it, and pending work
+      // (a timer, an op) would too: the terminated worker would wait forever
+      // and the parent never get its error event.
+      Poll::Pending => match self.oom_error() {
+        Some(err) => Poll::Ready(Err(err)),
+        None => Poll::Pending,
+      },
     }
+  }
+
+  /// The event loop's error once a heap limit has terminated the isolate.
+  fn oom_error(&self) -> Option<CoreError> {
+    self.oom_triggered.load(Ordering::SeqCst).then(|| {
+      CoreError::from(deno_error::JsErrorBox::generic(
+        "Worker terminated due to reaching memory limit",
+      ))
+    })
   }
 
   pub async fn run_event_loop(
@@ -1305,7 +1319,14 @@ pub async fn run_web_worker(
       })
       .await;
     if let Some(coverage_collector) = maybe_coverage_collector.as_mut() {
-      coverage_collector.stop_collecting()?;
+      // denext: a failure to write the coverage doesn't take the place of
+      // the worker's own error, which the parent must still get.
+      if let Err(err) = coverage_collector.stop_collecting() {
+        if r.is_ok() {
+          return Err(err);
+        }
+        log::error!("Failed to write the worker's coverage: {err}");
+      }
     }
     if let Some(cpu_profiler) = maybe_cpu_profiler.as_mut() {
       let _ = cpu_profiler.stop_profiling();

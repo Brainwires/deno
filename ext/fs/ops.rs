@@ -2348,14 +2348,21 @@ create_struct_writer! {
     is_symlink: bool,
     size: u64,
     // In milliseconds, like JavaScript. Available on both Unix or Windows.
+    // denext: each is followed by the nanoseconds past that millisecond
+    // (`FsStat::mtime_sub_ms_ns`), which `Deno.FileInfo`'s `mtimeNs` etc.
+    // add back.
     mtime_set: bool,
     mtime: i64,
+    mtime_sub_ms_ns: i32,
     atime_set: bool,
     atime: i64,
+    atime_sub_ms_ns: i32,
     birthtime_set: bool,
     birthtime: i64,
+    birthtime_sub_ms_ns: i32,
     ctime_set: bool,
     ctime: i64,
+    ctime_sub_ms_ns: i32,
     // Stats below are platform dependent.
     // On Unix, they are always available.
     // On Windows, the `*_set` fields are used
@@ -2389,12 +2396,16 @@ impl From<FsStat> for SerializableStat {
 
       mtime_set: stat.mtime.is_some(),
       mtime: stat.mtime.unwrap_or(0),
+      mtime_sub_ms_ns: stat.mtime_sub_ms_ns,
       atime_set: stat.atime.is_some(),
       atime: stat.atime.unwrap_or(0),
+      atime_sub_ms_ns: stat.atime_sub_ms_ns,
       birthtime_set: stat.birthtime.is_some(),
       birthtime: stat.birthtime.unwrap_or(0),
+      birthtime_sub_ms_ns: stat.birthtime_sub_ms_ns,
       ctime_set: stat.ctime.is_some(),
       ctime: stat.ctime.unwrap_or(0),
+      ctime_sub_ms_ns: stat.ctime_sub_ms_ns,
 
       dev: stat.dev,
       ino_set: stat.ino.is_some(),

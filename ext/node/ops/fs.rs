@@ -1314,6 +1314,12 @@ pub struct NodeFsStat {
   pub atime_ms: Option<f64>,
   pub birthtime_ms: Option<f64>,
   pub ctime_ms: Option<f64>,
+  // denext: the nanoseconds past each millisecond above
+  // (`FsStat::mtime_sub_ms_ns`); `_fs_fstat.ts` adds them back.
+  pub mtime_sub_ms_ns: i32,
+  pub atime_sub_ms_ns: i32,
+  pub birthtime_sub_ms_ns: i32,
+  pub ctime_sub_ms_ns: i32,
   pub dev: f64,
   pub ino: f64,
   pub mode: u32,
@@ -1340,6 +1346,10 @@ impl From<deno_io::fs::FsStat> for NodeFsStat {
       atime_ms: stat.atime.map(|v| v as f64),
       birthtime_ms: stat.birthtime.map(|v| v as f64),
       ctime_ms: stat.ctime.map(|v| v as f64),
+      mtime_sub_ms_ns: stat.mtime_sub_ms_ns,
+      atime_sub_ms_ns: stat.atime_sub_ms_ns,
+      birthtime_sub_ms_ns: stat.birthtime_sub_ms_ns,
+      ctime_sub_ms_ns: stat.ctime_sub_ms_ns,
       dev: stat.dev as f64,
       ino: stat.ino.unwrap_or(0) as f64,
       mode: stat.mode,
@@ -3159,12 +3169,20 @@ fn set_dest_timestamps_and_mode(
 
   if let (Some(atime), Some(mtime)) = (src_stat.atime, src_stat.mtime) {
     // FsStat stores times as i64 milliseconds since the Unix epoch (negative
-    // for pre-1970). Use Euclidean division so the nanosecond remainder is
-    // always non-negative, matching the POSIX timespec convention.
-    let atime_secs = atime.div_euclid(1000);
-    let atime_nanos = (atime.rem_euclid(1000) * 1_000_000) as u32;
-    let mtime_secs = mtime.div_euclid(1000);
-    let mtime_nanos = (mtime.rem_euclid(1000) * 1_000_000) as u32;
+    // for pre-1970) plus the nanoseconds past them. Use Euclidean division so
+    // the nanosecond part is always non-negative, matching the POSIX timespec
+    // convention.
+    fn to_timespec(ms: i64, sub_ms_ns: i32) -> (i64, u32) {
+      let ns = ms as i128 * 1_000_000 + sub_ms_ns as i128;
+      (
+        ns.div_euclid(1_000_000_000) as i64,
+        ns.rem_euclid(1_000_000_000) as u32,
+      )
+    }
+    let (atime_secs, atime_nanos) =
+      to_timespec(atime, src_stat.atime_sub_ms_ns);
+    let (mtime_secs, mtime_nanos) =
+      to_timespec(mtime, src_stat.mtime_sub_ms_ns);
     fs.utime_sync(dest_path, atime_secs, atime_nanos, mtime_secs, mtime_nanos)
       .map_err(|err| {
         map_fs_error_to_node_fs_error(

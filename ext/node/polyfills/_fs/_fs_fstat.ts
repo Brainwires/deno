@@ -5,6 +5,7 @@ const { core, primordials } = __bootstrap;
 const { op_node_fs_fstat, op_node_fs_fstat_sync } = core.ops;
 
 const {
+  BigInt,
   Date,
   Error,
   Promise,
@@ -48,7 +49,18 @@ function nodeFsStatToFileInfo(stat) {
     isCharDevice: stat.isCharDevice,
     isFifo: stat.isFifo,
     isSocket: stat.isSocket,
+    mtimeNs: timeNs(stat.mtimeMs, stat.mtimeSubMsNs),
+    atimeNs: timeNs(stat.atimeMs, stat.atimeSubMsNs),
+    birthtimeNs: timeNs(stat.birthtimeMs, stat.birthtimeSubMsNs),
+    ctimeNs: timeNs(stat.ctimeMs, stat.ctimeSubMsNs),
   };
+}
+
+// denext: a time as exact nanoseconds since the Unix epoch from its whole
+// milliseconds and the nanoseconds past them, or null when it is unknown.
+function timeNs(ms, subMsNs) {
+  if (ms == null) return null;
+  return BigInt(ms) * 1000000n + BigInt(subMsNs ?? 0);
 }
 
 function fstat(

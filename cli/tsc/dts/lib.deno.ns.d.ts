@@ -3657,6 +3657,30 @@ declare namespace Deno {
      *
      * _Linux/Mac OS only._ */
     isSocket: boolean | null;
+    /** The last modification time of the file in nanoseconds since the Unix
+     * epoch, as precise as the file system stores it (`FileInfo.mtime` is a
+     * `Date`, which holds whole milliseconds). `null` where `FileInfo.mtime`
+     * is `null`. Optional so that objects made by hand still type-check;
+     * `Deno.stat()` and its kin always set it.
+     *
+     * ```ts
+     * Deno.utimeSync("file.txt", 1.2345678, 1.2345678);
+     * Deno.statSync("file.txt").mtimeNs; // 1234567800n on most file systems
+     * ```
+     */
+    mtimeNs?: bigint | null;
+    /** The last access time of the file in nanoseconds since the Unix epoch,
+     * as precise as the file system stores it. `null` where `FileInfo.atime`
+     * is `null`. */
+    atimeNs?: bigint | null;
+    /** The creation time of the file in nanoseconds since the Unix epoch, as
+     * precise as the file system stores it. `null` where
+     * `FileInfo.birthtime` is `null`. */
+    birthtimeNs?: bigint | null;
+    /** The last change time of the file in nanoseconds since the Unix epoch,
+     * as precise as the file system stores it. `null` where `FileInfo.ctime`
+     * is `null`. */
+    ctimeNs?: bigint | null;
   }
 
   /** Resolves to the absolute normalized path, with symbolic links resolved.

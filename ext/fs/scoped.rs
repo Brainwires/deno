@@ -565,19 +565,29 @@ pub fn lstat(scope: &OpenScope, path: &Path) -> FsResult<FsStat> {
   reason = "the stat fields' types differ across macOS and the BSDs"
 )]
 fn stat_from_libc(st: &libc::stat) -> FsStat {
-  fn msec(sec: i64, nsec: i64) -> Option<i64> {
-    Some(sec * 1000 + nsec / 1_000_000)
-  }
+  use deno_io::fs::split_time_timespec;
+  let (mtime, mtime_sub_ms_ns) =
+    split_time_timespec(st.st_mtime as i64, st.st_mtime_nsec as i64);
+  let (atime, atime_sub_ms_ns) =
+    split_time_timespec(st.st_atime as i64, st.st_atime_nsec as i64);
+  let (birthtime, birthtime_sub_ms_ns) =
+    split_time_timespec(st.st_birthtime as i64, st.st_birthtime_nsec as i64);
+  let (ctime, ctime_sub_ms_ns) =
+    split_time_timespec(st.st_ctime as i64, st.st_ctime_nsec as i64);
   let kind = st.st_mode as u32 & libc::S_IFMT as u32;
   FsStat {
     is_file: kind == libc::S_IFREG as u32,
     is_directory: kind == libc::S_IFDIR as u32,
     is_symlink: kind == libc::S_IFLNK as u32,
     size: st.st_size as u64,
-    mtime: msec(st.st_mtime as i64, st.st_mtime_nsec as i64),
-    atime: msec(st.st_atime as i64, st.st_atime_nsec as i64),
-    birthtime: msec(st.st_birthtime as i64, st.st_birthtime_nsec as i64),
-    ctime: msec(st.st_ctime as i64, st.st_ctime_nsec as i64),
+    mtime: Some(mtime),
+    atime: Some(atime),
+    birthtime: Some(birthtime),
+    ctime: Some(ctime),
+    mtime_sub_ms_ns,
+    atime_sub_ms_ns,
+    birthtime_sub_ms_ns,
+    ctime_sub_ms_ns,
     dev: st.st_dev as u64,
     ino: Some(st.st_ino as u64),
     mode: st.st_mode as u32,

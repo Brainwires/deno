@@ -2153,6 +2153,85 @@ fn utime_submillisecond_precision() {
   }
 }
 
+// denext: every stat API reports the times the file system keeps, past the
+// millisecond (the read side of denoland/deno#36983), checked against the
+// file's own metadata so the test holds on any file system.
+#[test]
+fn stat_submillisecond_precision() {
+  use std::time::SystemTime;
+  use std::time::UNIX_EPOCH;
+
+  fn ns(time: SystemTime) -> i128 {
+    match time.duration_since(UNIX_EPOCH) {
+      Ok(d) => d.as_nanos() as i128,
+      Err(e) => -(e.duration().as_nanos() as i128),
+    }
+  }
+  // Node's `Stats.*Ms`: whole milliseconds plus the fraction past them.
+  fn ms(ns: i128) -> f64 {
+    let whole = ns / 1_000_000;
+    whole as f64 + (ns - whole * 1_000_000) as f64 / 1e6
+  }
+
+  let context = TestContextBuilder::new().use_temp_cwd().build();
+  let temp_dir = context.temp_dir();
+  temp_dir.write(
+    "main.ts",
+    include_str!("../testdata/run/stat_submillisecond.ts"),
+  );
+  let output = context
+    .new_command()
+    .args_vec(["run", "--allow-read", "--allow-write", "main.ts"])
+    .split_output()
+    .run();
+  output.assert_exit_code(0);
+
+  let metadata = std::fs::metadata(temp_dir.path().join("file.txt")).unwrap();
+  let mut expected = vec![
+    ("atime", ns(metadata.accessed().unwrap())),
+    ("mtime", ns(metadata.modified().unwrap())),
+  ];
+  if let Ok(created) = metadata.created() {
+    expected.push(("birthtime", ns(created)));
+  }
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::MetadataExt;
+    expected.push((
+      "ctime",
+      metadata.ctime() as i128 * 1_000_000_000 + metadata.ctime_nsec() as i128,
+    ));
+  }
+
+  let mut checked = 0;
+  for line in output.stdout().lines() {
+    let [api, name, unit, value] = line.split(' ').collect::<Vec<_>>()[..]
+    else {
+      panic!("unexpected line: {line}");
+    };
+    let Some((_, want)) = expected.iter().find(|(n, _)| *n == name) else {
+      continue;
+    };
+    match unit {
+      "ns" => {
+        assert_eq!(value.parse::<i128>().unwrap(), *want, "{api} {name}Ns")
+      }
+      "ms" => {
+        assert_eq!(value.parse::<f64>().unwrap(), ms(*want), "{api} {name}Ms")
+      }
+      _ => panic!("unexpected line: {line}"),
+    }
+    checked += 1;
+  }
+  // 10 APIs, atime and mtime at least.
+  assert!(
+    checked >= 20,
+    "stdout:\n{}\nstderr:\n{}",
+    output.stdout(),
+    output.stderr()
+  );
+}
+
 #[test]
 fn running_declaration_files() {
   let context = TestContextBuilder::new().use_temp_cwd().build();

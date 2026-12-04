@@ -15936,9 +15936,8 @@ one a file should carry; that is the rule above.
      `utimes`, `utimesSync` and `fs/promises` `utimes`) lost their
      sub-millisecond fraction before reaching ops that already take nanoseconds.
      The value is now truncated only after the conversion to nanoseconds; a
-     `Date` keeps its millisecond rounding. Not covered (the read side of
-     #36983): `Deno.stat` and `fs.statSync` still report times in whole
-     milliseconds.
+     `Date` keeps its millisecond rounding. The read side of #36983 (`Deno.stat`
+     and `fs.statSync` reporting whole milliseconds) is item 610.
      - User-facing note: `fs.utimesSync(p, 1.2345678, 1.2345678)` sets the
        file's time to the 100-nanosecond precision the file system keeps.
      - Tests: the integration test `run::utime_submillisecond_precision` (every
@@ -24643,6 +24642,87 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        and 65 `[M158]` merges after 15.8.62.23.
      - Node tests enabled: none, because this is the JavaScript engine, not a
        Node API.
+
+610. **`fix(ext/fs)`: `Deno.stat` and `node:fs` stats keep sub-millisecond
+     times** (the read side of denoland/deno#36983, after item 416's write side;
+     `ext/io/fs.rs`, `ext/io/lib.rs`, `ext/fs/ops.rs`, `ext/fs/scoped.rs`,
+     `ext/fs/30_fs.js`, `ext/node/ops/fs.rs`,
+     `ext/node/polyfills/internal/fs/stat_utils.ts`,
+     `ext/node/polyfills/_fs/_fs_fstat.ts`, `cli/rt/file_system.rs`,
+     `cli/tsc/dts/lib.deno.ns.d.ts`). `FsStat` held each time as whole
+     milliseconds, so `Deno.stat` / `Deno.lstat` / `FsFile.stat` / `Deno.Root`'s
+     stats (sync and async) and every `node:fs` stat built on them (`stat`,
+     `lstat`, `fstat`, `fs/promises`, callbacks) dropped what the file system
+     keeps past the millisecond: `Stats.mtimeMs` was a whole number and
+     `BigIntStats.mtimeNs` a multiple of 1e6, where Node reports
+     `sec * 1e3 + nsec / 1e6` and the exact nanoseconds. `ctime` on Unix kept
+     only whole seconds (`st_ctime` without `st_ctime_nsec`).
+     - `FsStat` gains `mtime_sub_ms_ns` (and `atime_`, `birthtime_`, `ctime_`):
+       the nanoseconds past the millisecond, with its sign, so the exact time is
+       `mtime * 1_000_000 + mtime_sub_ms_ns` with no `i64` overflow for any
+       time. Every producer fills them at the platform's precision: `timespec`
+       nanoseconds on Unix (`std::fs::Metadata` and `fstatat`'s `libc::stat`),
+       100 ns FILETIME ticks on Windows (`SystemTime` and `ChangeTime`, which
+       `stat_extra` now converts exactly). The millisecond fields are unchanged
+       (truncated toward zero), so `Deno.FileInfo`'s Dates are too.
+     - `Deno.FileInfo` gains `mtimeNs`, `atimeNs`, `birthtimeNs` and `ctimeNs`:
+       `bigint | null`, the time in nanoseconds since the Unix epoch (`null`
+       exactly where the Date is), optional in the type so objects made by hand
+       still type-check. The sync stat buffer carries the sub-millisecond part
+       after each time (6 `u32` slots per time instead of 4).
+     - `node:fs`: `Stats.*Ms` keep their fraction (split before the float
+       conversion, so no digits are lost at today's times), and the Stats Dates
+       round it as Node's `dateFromMs` does; `BigIntStats.*Ns` are exact and
+       `*Ms` truncate them. A hand-made `FileInfo` without `*Ns` falls back to
+       its Date. `cp` / `cpSync` with `preserveTimestamps` copies the exact
+       times too.
+     - A compiled binary's embedded files keep their whole-millisecond times
+       (the VFS stores milliseconds).
+     - User-facing note: after `fs.utimesSync(p, 1.0078125, 1.0078125)`,
+       `fs.statSync(p).mtimeMs` is `1007.8125` and `Deno.statSync(p).mtimeNs` is
+       `1007812500n`, as on Node.
+     - Tests: unit `stat_test.ts` `statTimesKeepSubMillisecondPrecision` (every
+       Deno stat form and `Deno.Root`),
+       `statTimesBeforeTheEpochKeepSubMillisecondPrecision`,
+       `statTimesNsMatchTheirDates`; unit_node `_fs_stat_test.ts` "[node/fs]
+       stat times keep sub-millisecond precision" (bigint and number stats,
+       sync, callback, promise and fd forms; Node's own values); the shared
+       `assertStats` / `assertStatsBigInt` helpers now check `*Ms` and `*Ns`
+       against `FileInfo.*Ns`; integration `run::stat_submillisecond_precision`
+       (each API against the file's metadata read from Rust, so it holds on any
+       file system). The unit tests assert exact values where a new file's times
+       show the file system keeps sub-millisecond precision (FAT and HFS+
+       don't), else only that the time rounds down by under 2 s. 3.0.0-denext.36
+       has no `*Ns`, and its `mtimeMs` is `…007` for `…007.8125`.
+     - Node tests enabled: none known; `parallel/test-fs-stat-bigint.js`
+       (already enabled) now compares fractional milliseconds, within its delta.
+
+611. **`fix(workers)`: a worker stopped by its heap limit in a callback reports
+     it while coverage is collected** (`runtime/web_worker.rs`; follows item
+     91). A `deno.memoryMb` (or `resourceLimits`) worker stopped by its limit
+     inside a message handler never sent its parent the `error` event when
+     coverage was collected (`DENO_COVERAGE_DIR`, `--coverage`): the parent
+     waited for its own timeout, and the worker thread never ended. A worker
+     stopped while its module evaluated reported it, because that path never
+     runs the event loop. Root cause: item 91's check reported the termination
+     only when `JsRuntime::poll_event_loop` returned `Ready`, but the coverage
+     collector's inspector session is `Blocking`, and with
+     `wait_for_inspector: true` an event loop with nothing left to run waits for
+     a blocking session (`Pending`) instead of ending; nothing woke it again.
+     Pending work in the worker (a timer, an op) keeps the loop `Pending` the
+     same way without coverage.
+     - `WebWorker::poll_event_loop` now reports the out-of-memory termination on
+       `Pending` too, so `run_web_worker` writes the coverage and posts the
+       `ERR_WORKER_OUT_OF_MEMORY` error at once. A failure to write the coverage
+       after an event loop error is logged rather than returned in place of that
+       error, so the parent always gets its event.
+     - Tests: the `worker::worker_memory_limit` spec's `oom_with_coverage` and
+       `oom_on_message_with_coverage` (`DENO_COVERAGE_DIR` set; the second hung
+       on 3.0.0-denext.36) and `oom_on_message_with_timer`; `main.ts` now fails
+       a run whose worker sends neither a message nor an error event in 30
+       seconds, instead of hanging.
+     - Node tests enabled: none; `node:worker_threads`' `resourceLimits` reaches
+       the same path.
 
 ## Permissions: least-privilege guardrails
 

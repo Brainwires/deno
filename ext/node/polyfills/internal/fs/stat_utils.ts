@@ -8,6 +8,7 @@ const {
   BigInt,
   Date,
   DatePrototypeGetTime,
+  Number,
   ObjectDefineProperties,
 } = primordials;
 
@@ -23,12 +24,23 @@ export type statCallbackBigInt = (
 
 export type statCallback = (err: Error | null, stat?: Stats) => void;
 
-export function convertFileInfoToStats(origin: Deno.FileInfo): Stats {
-  const atime = origin.atime ?? new Date(0);
-  const birthtime = origin.birthtime ?? new Date(0);
-  const ctime = origin.ctime ?? new Date(0);
-  const mtime = origin.mtime ?? new Date(0);
+// denext: a stat time in nanoseconds since the Unix epoch. `Deno.FileInfo`'s
+// `*Ns` fields keep the file system's full precision; an object without them
+// (made by hand) falls back to its `Date`'s whole milliseconds.
+function timeNs(date: Date | null, ns: bigint | null | undefined): bigint {
+  if (typeof ns === "bigint") return ns;
+  return BigInt(DatePrototypeGetTime(date ?? new Date(0))) * 1000000n;
+}
 
+// Milliseconds with their fraction, as Node's `Stats` holds them
+// (`sec * 1e3 + nsec / 1e6`): split before converting, so the fraction keeps
+// its digits however large the time is.
+function msFromNs(ns: bigint): number {
+  const ms = ns / 1000000n;
+  return Number(ms) + Number(ns - ms * 1000000n) / 1e6;
+}
+
+export function convertFileInfoToStats(origin: Deno.FileInfo): Stats {
   const stats = new Stats(
     origin.dev,
     origin.mode || 0,
@@ -40,10 +52,10 @@ export function convertFileInfoToStats(origin: Deno.FileInfo): Stats {
     origin.ino || 0,
     origin.size,
     origin.blocks || 0,
-    DatePrototypeGetTime(atime),
-    DatePrototypeGetTime(mtime),
-    DatePrototypeGetTime(ctime),
-    DatePrototypeGetTime(birthtime),
+    msFromNs(timeNs(origin.atime, origin.atimeNs)),
+    msFromNs(timeNs(origin.mtime, origin.mtimeNs)),
+    msFromNs(timeNs(origin.ctime, origin.ctimeNs)),
+    msFromNs(timeNs(origin.birthtime, origin.birthtimeNs)),
   );
 
   return defineStatExtraProps(stats, origin);
@@ -57,11 +69,6 @@ function toBigInt(number?: number | null): bigint {
 export function convertFileInfoToBigIntStats(
   origin: Deno.FileInfo,
 ): BigIntStats {
-  const atime = origin.atime ?? new Date(0);
-  const birthtime = origin.birthtime ?? new Date(0);
-  const ctime = origin.ctime ?? new Date(0);
-  const mtime = origin.mtime ?? new Date(0);
-
   const bigIntStats = new BigIntStats(
     toBigInt(origin.dev),
     toBigInt(origin.mode),
@@ -73,10 +80,10 @@ export function convertFileInfoToBigIntStats(
     toBigInt(origin.ino),
     toBigInt(origin.size),
     toBigInt(origin.blocks),
-    BigInt(DatePrototypeGetTime(atime)) * 1000000n,
-    BigInt(DatePrototypeGetTime(mtime)) * 1000000n,
-    BigInt(DatePrototypeGetTime(ctime)) * 1000000n,
-    BigInt(DatePrototypeGetTime(birthtime)) * 1000000n,
+    timeNs(origin.atime, origin.atimeNs),
+    timeNs(origin.mtime, origin.mtimeNs),
+    timeNs(origin.ctime, origin.ctimeNs),
+    timeNs(origin.birthtime, origin.birthtimeNs),
   );
 
   return defineStatExtraProps(bigIntStats, origin);
