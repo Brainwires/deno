@@ -25447,7 +25447,16 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `zstd streaming
        decompression decodes frames split across writes`,
        one byte per write;
-       `zstd decompression stops at trailing input that is not a frame`).
+       `zstd decompression stops at trailing input that is not a frame`);
+       `tests/unit_node/zlib_test.ts` also runs the cases of Node 26.10's
+       `test-zlib-reject-garbage-after-end.js`: the `rejectGarbageAfterEnd` case
+       of every decoder, its boolean check and the five zstd frame tests.
+     - Node tests ignored: `parallel/test-zlib-reject-garbage-after-end.js`. The
+       vendored copy is Node 26.5's, whose zstd case expects decoding to stop
+       after the first frame; Node 26.10 decodes every frame (nodejs/node#65865)
+       and changed the case to trailing junk. Its cases run in
+       `tests/unit_node/zlib_test.ts` with Node 26.10's expectations until the
+       suite tracks Node 26.10 or later.
      - Node tests enabled: none.
 
 633. **`test(core)`: `JSON.parse` keeps escaped keys of nested sibling objects**

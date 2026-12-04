@@ -34,6 +34,7 @@ import {
   zstdDecompress,
   zstdDecompressSync,
 } from "node:zlib";
+import * as zlib from "node:zlib";
 import { Buffer } from "node:buffer";
 import { createReadStream, createWriteStream } from "node:fs";
 import { Readable } from "node:stream";
@@ -868,4 +869,340 @@ Deno.test("Brotli encoder rejects oversized direct init parameters", () => {
   const params = new Uint32Array(257);
   params.fill(0xffffffff);
   assertEquals(handle.init(params, () => {}), false);
+});
+
+// Ported from Node's test/parallel/test-zlib-reject-garbage-after-end.js as
+// of v26.10.0 (nodejs/node#65865), whose zstd cases expect every concatenated
+// frame to be decoded. The vendored node_compat copy (Node 26.5) expects zstd
+// to stop after the first frame, so it is ignored there and its cases run
+// here (DENEXT.md item 632).
+// Copyright Joyent and Node contributors. All rights reserved. MIT license.
+// https://github.com/nodejs/node/blob/v26.10.0/test/parallel/test-zlib-reject-garbage-after-end.js
+
+// deno-lint-ignore no-explicit-any
+type AnyFn = (...args: any[]) => any;
+
+function assertTrailingJunkError(err: unknown) {
+  const e = err as { code?: string; name?: string };
+  assertEquals(e?.code, "ERR_TRAILING_JUNK_AFTER_STREAM_END", String(err));
+  assertEquals(e?.name, "TypeError", String(err));
+}
+
+function rejectGarbageCallAsync(
+  fn: AnyFn,
+  input: Buffer,
+  options?: object,
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    fn(input, options, (err: Error | null, result: Buffer) => {
+      if (err) reject(err);
+      else resolve(result);
+    });
+  });
+}
+
+async function rejectGarbageCollect(
+  // deno-lint-ignore no-explicit-any
+  stream: any,
+  ...inputs: Buffer[]
+): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  stream.on("data", (chunk: Buffer) => chunks.push(chunk));
+  const done = new Promise<void>((resolve, reject) => {
+    stream.on("end", resolve);
+    stream.on("error", reject);
+  });
+  for (let i = 0; i < inputs.length - 1; i++) {
+    stream.write(inputs[i]);
+  }
+  stream.end(inputs[inputs.length - 1]);
+  await done;
+  return Buffer.concat(chunks);
+}
+
+async function assertRejectsTrailingJunk(promise: Promise<unknown>) {
+  let error: unknown;
+  try {
+    await promise;
+  } catch (e) {
+    error = e;
+  }
+  assert(error !== undefined, "expected a rejection");
+  assertTrailingJunkError(error);
+}
+
+function assertThrowsTrailingJunk(fn: () => unknown) {
+  let error: unknown;
+  try {
+    fn();
+  } catch (e) {
+    error = e;
+  }
+  assert(error !== undefined, "expected a throw");
+  assertTrailingJunkError(error);
+}
+
+const rejectGarbageCases: {
+  label: string;
+  compress: AnyFn;
+  decompress: AnyFn;
+  decompressSync: AnyFn;
+  createDecompress: AnyFn;
+  defaultOutput: string;
+  trailingInput?: Buffer;
+}[] = [
+  {
+    label: "inflate",
+    compress: zlib.deflateSync,
+    decompress: zlib.inflate,
+    decompressSync: zlib.inflateSync,
+    createDecompress: zlib.createInflate,
+    defaultOutput: "a",
+  },
+  {
+    label: "inflateRaw",
+    compress: zlib.deflateRawSync,
+    decompress: zlib.inflateRaw,
+    decompressSync: zlib.inflateRawSync,
+    createDecompress: zlib.createInflateRaw,
+    defaultOutput: "a",
+  },
+  {
+    label: "gunzip",
+    compress: zlib.gzipSync,
+    decompress: zlib.gunzip,
+    decompressSync: zlib.gunzipSync,
+    createDecompress: zlib.createGunzip,
+    defaultOutput: "aa",
+  },
+  {
+    label: "unzip",
+    compress: zlib.gzipSync,
+    decompress: zlib.unzip,
+    decompressSync: zlib.unzipSync,
+    createDecompress: zlib.createUnzip,
+    defaultOutput: "aa",
+  },
+  {
+    label: "brotli",
+    compress: zlib.brotliCompressSync,
+    decompress: zlib.brotliDecompress,
+    decompressSync: zlib.brotliDecompressSync,
+    createDecompress: zlib.createBrotliDecompress,
+    defaultOutput: "a",
+  },
+  {
+    label: "zstd",
+    compress: zlib.zstdCompressSync,
+    decompress: zlib.zstdDecompress,
+    decompressSync: zlib.zstdDecompressSync,
+    createDecompress: zlib.createZstdDecompress,
+    defaultOutput: "a",
+    trailingInput: Buffer.from("trailing junk"),
+  },
+];
+
+for (
+  const {
+    label,
+    compress,
+    decompress,
+    decompressSync,
+    createDecompress,
+    defaultOutput,
+    trailingInput,
+  } of rejectGarbageCases
+) {
+  Deno.test(`rejectGarbageAfterEnd rejects trailing input for ${label}`, async () => {
+    const compressed = compress(Buffer.from("a"));
+    const withTrailingInput = Buffer.concat([
+      compressed,
+      trailingInput ?? compressed,
+    ]);
+
+    assertEquals(decompressSync(withTrailingInput).toString(), defaultOutput);
+    assertEquals(
+      (await rejectGarbageCallAsync(decompress, withTrailingInput)).toString(),
+      defaultOutput,
+    );
+    assertEquals(
+      (await rejectGarbageCollect(createDecompress(), withTrailingInput))
+        .toString(),
+      defaultOutput,
+    );
+
+    assertThrowsTrailingJunk(() =>
+      decompressSync(withTrailingInput, { rejectGarbageAfterEnd: true })
+    );
+    await assertRejectsTrailingJunk(
+      rejectGarbageCallAsync(decompress, withTrailingInput, {
+        rejectGarbageAfterEnd: true,
+      }),
+    );
+    await assertRejectsTrailingJunk(
+      rejectGarbageCollect(
+        createDecompress({ rejectGarbageAfterEnd: true }),
+        withTrailingInput,
+      ),
+    );
+  });
+}
+
+Deno.test("rejectGarbageAfterEnd must be a boolean", () => {
+  const compressed = zlib.deflateSync(Buffer.from("a"));
+
+  for (const value of [1, "true", null]) {
+    for (
+      const fn of [
+        // deno-lint-ignore no-explicit-any
+        () =>
+          zlib.inflateSync(compressed, { rejectGarbageAfterEnd: value } as any),
+        // deno-lint-ignore no-explicit-any
+        () => zlib.createInflate({ rejectGarbageAfterEnd: value } as any),
+      ]
+    ) {
+      const err = assertThrows(fn) as { code?: string; name?: string };
+      assertEquals(err.code, "ERR_INVALID_ARG_TYPE");
+      assertEquals(err.name, "TypeError");
+    }
+  }
+});
+
+Deno.test("zstd decompresses concatenated frames regardless of chunking", async () => {
+  const first = zlib.zstdCompressSync("a");
+  const second = zlib.zstdCompressSync("b");
+  const skippable = Buffer.alloc(12);
+  skippable.writeUInt32LE(0x184d2a50, 0);
+  skippable.writeUInt32LE(4, 4);
+  skippable.write("meta", 8);
+
+  for (
+    const input of [
+      Buffer.concat([first, second]),
+      Buffer.concat([first, skippable, second]),
+    ]
+  ) {
+    for (const rejectGarbageAfterEnd of [false, true]) {
+      const options = { rejectGarbageAfterEnd };
+      assertEquals(
+        // deno-lint-ignore no-explicit-any
+        zlib.zstdDecompressSync(input, options as any).toString(),
+        "ab",
+      );
+      assertEquals(
+        (await rejectGarbageCallAsync(zlib.zstdDecompress, input, options))
+          .toString(),
+        "ab",
+      );
+
+      for (let split = 0; split <= input.length; split++) {
+        assertEquals(
+          (await rejectGarbageCollect(
+            // deno-lint-ignore no-explicit-any
+            zlib.createZstdDecompress(options as any),
+            input.subarray(0, split),
+            input.subarray(split),
+          )).toString(),
+          "ab",
+          `split at byte ${split}`,
+        );
+      }
+    }
+  }
+});
+
+Deno.test("zstd trailing junk handling is independent of chunking", async () => {
+  const compressed = zlib.zstdCompressSync("a");
+  const laterFrame = zlib.zstdCompressSync("b");
+  const junk = Buffer.from("trailing junk");
+
+  assertEquals(
+    (await rejectGarbageCollect(
+      zlib.createZstdDecompress(),
+      compressed,
+      junk,
+      laterFrame,
+    )).toString(),
+    "a",
+  );
+  await assertRejectsTrailingJunk(
+    rejectGarbageCollect(
+      // deno-lint-ignore no-explicit-any
+      zlib.createZstdDecompress({ rejectGarbageAfterEnd: true } as any),
+      compressed,
+      junk,
+    ),
+  );
+});
+
+Deno.test("zstd handles incomplete trailing frame identifiers as junk", async () => {
+  const compressed = zlib.zstdCompressSync("a");
+  const framePrefix = zlib.zstdCompressSync("b").subarray(0, 3);
+
+  for (let length = 1; length <= framePrefix.length; length++) {
+    const trailing = framePrefix.subarray(0, length);
+    assertEquals(
+      zlib.zstdDecompressSync(Buffer.concat([compressed, trailing])).toString(),
+      "a",
+    );
+    assertThrowsTrailingJunk(() =>
+      zlib.zstdDecompressSync(
+        Buffer.concat([compressed, trailing]),
+        // deno-lint-ignore no-explicit-any
+        { rejectGarbageAfterEnd: true } as any,
+      )
+    );
+    assertEquals(
+      (await rejectGarbageCollect(
+        zlib.createZstdDecompress(),
+        compressed,
+        trailing,
+      )).toString(),
+      "a",
+    );
+  }
+});
+
+Deno.test("zstd reports errors in subsequent frames", async () => {
+  const first = zlib.zstdCompressSync("a");
+  const second = zlib.zstdCompressSync("b", {
+    params: {
+      [zlib.constants.ZSTD_c_checksumFlag]: 1,
+    },
+  });
+  second[second.length - 1] ^= 1;
+  const input = Buffer.concat([first, second]);
+
+  const err = assertThrows(() => zlib.zstdDecompressSync(input)) as {
+    code?: string;
+  };
+  assertEquals(err.code, "ZSTD_error_checksum_wrong");
+  let streamError: { code?: string } | undefined;
+  try {
+    await rejectGarbageCollect(zlib.createZstdDecompress(), first, second);
+  } catch (e) {
+    streamError = e as { code?: string };
+  }
+  assertEquals(streamError?.code, "ZSTD_error_checksum_wrong");
+});
+
+Deno.test("zstd decompresses multiple frames across output buffers", async () => {
+  const firstInput = Buffer.allocUnsafe(1024);
+  const secondInput = Buffer.allocUnsafe(1024);
+  for (let i = 0; i < firstInput.length; i++) {
+    firstInput[i] = i;
+    secondInput[i] = i + 1;
+  }
+  const input = Buffer.concat([
+    zlib.zstdCompressSync(firstInput),
+    zlib.zstdCompressSync(secondInput),
+  ]);
+  const expected = Buffer.concat([firstInput, secondInput]);
+  const options = { chunkSize: 64 };
+
+  assertEquals(zlib.zstdDecompressSync(input, options), expected);
+  assertEquals(
+    await rejectGarbageCollect(zlib.createZstdDecompress(options), input),
+    expected,
+  );
 });
