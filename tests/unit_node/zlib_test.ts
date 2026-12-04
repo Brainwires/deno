@@ -1054,11 +1054,16 @@ Deno.test("rejectGarbageAfterEnd must be a boolean", () => {
   for (const value of [1, "true", null]) {
     for (
       const fn of [
-        // deno-lint-ignore no-explicit-any
+        // A wrong type on purpose: the option must be a boolean.
         () =>
-          zlib.inflateSync(compressed, { rejectGarbageAfterEnd: value } as any),
-        // deno-lint-ignore no-explicit-any
-        () => zlib.createInflate({ rejectGarbageAfterEnd: value } as any),
+          zlib.inflateSync(
+            compressed,
+            { rejectGarbageAfterEnd: value } as unknown as zlib.ZlibOptions,
+          ),
+        () =>
+          zlib.createInflate(
+            { rejectGarbageAfterEnd: value } as unknown as zlib.ZlibOptions,
+          ),
       ]
     ) {
       const err = assertThrows(fn) as { code?: string; name?: string };
