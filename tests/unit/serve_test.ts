@@ -6931,3 +6931,128 @@ Deno.test(
     );
   },
 );
+
+// denoland/deno#37210 (port of denoland/deno#37222): a handler that reads a
+// chunked request body slowly holds back the client, instead of the server
+// reading the body ahead of it without bound.
+Deno.test(
+  { permissions: { net: true } },
+  async function httpServerChunkedRequestBodyBackpressure() {
+    const payloadSize = 32 * 1024 * 1024;
+    const chunkSize = 1024;
+    const slowReads = 600;
+    const listening = Promise.withResolvers<number>();
+    const serverReadDone = Promise.withResolvers<number>();
+    let pulled = 0;
+    let leadAtSlowPause = 0;
+
+    await using server = Deno.serve(
+      {
+        port: 0,
+        hostname: "127.0.0.1",
+        onListen: ({ port }) => listening.resolve(port),
+      },
+      async (req) => {
+        const reader = req.body!.getReader();
+        let read = 0;
+        for (let i = 0; i < slowReads; i++) {
+          const r = await reader.read();
+          if (r.done) break;
+          read += r.value.byteLength;
+          if (i % 10 === 0) await delay(1);
+        }
+        await delay(50);
+        leadAtSlowPause = pulled - read;
+        while (true) {
+          const r = await reader.read();
+          if (r.done) break;
+          read += r.value.byteLength;
+        }
+        serverReadDone.resolve(read);
+        return new Response("ok");
+      },
+    );
+
+    const port = await listening.promise;
+    const chunk = new Uint8Array(chunkSize).fill(0x61);
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled >= payloadSize) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(chunk.slice());
+        pulled += chunk.byteLength;
+      },
+    }, { highWaterMark: 0 });
+
+    const res = await fetch(`http://127.0.0.1:${port}/`, {
+      method: "POST",
+      body,
+    });
+    assertEquals(await res.text(), "ok");
+    assertEquals(await serverReadDone.promise, payloadSize);
+    assert(
+      leadAtSlowPause < 16 * 1024 * 1024,
+      `expected bounded client lead, got ${leadAtSlowPause} bytes`,
+    );
+    await server.shutdown();
+  },
+);
+
+// denoland/deno#37210: a BYOB read into a view smaller than a chunk's size
+// line still parses the framing (before, the size line cut at the view's
+// length never parsed, and the server read the rest of the socket into
+// memory looking for it).
+Deno.test(
+  { permissions: { net: true } },
+  async function httpServerChunkedRequestBodySmallByobReads() {
+    const listening = Promise.withResolvers<number>();
+    const chunkSize = 4096;
+    const chunkCount = 16;
+
+    await using server = Deno.serve(
+      {
+        port: 0,
+        hostname: "127.0.0.1",
+        onListen: ({ port }) => listening.resolve(port),
+      },
+      async (req) => {
+        const reader = req.body!.getReader({ mode: "byob" });
+        let read = 0;
+        let sum = 0;
+        while (true) {
+          const r = await reader.read(new Uint8Array(3));
+          if (r.done) break;
+          assert(r.value.byteLength <= 3);
+          read += r.value.byteLength;
+          for (const b of r.value) sum += b;
+        }
+        return Response.json({ read, sum });
+      },
+    );
+
+    const port = await listening.promise;
+    const conn = await Deno.connect({ hostname: "127.0.0.1", port });
+    let request =
+      "POST / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n" +
+      "Transfer-Encoding: chunked\r\n\r\n";
+    for (let i = 0; i < chunkCount; i++) {
+      request += `${chunkSize.toString(16)}\r\n${"b".repeat(chunkSize)}\r\n`;
+    }
+    request += "0\r\nX-Trailer: done\r\n\r\n";
+    const encoded = new TextEncoder().encode(request);
+    let written = 0;
+    while (written < encoded.length) {
+      written += await conn.write(encoded.subarray(written));
+    }
+    const response = await new Response(conn.readable).text();
+    assertStringIncludes(response, "HTTP/1.1 200 OK");
+    const total = chunkSize * chunkCount;
+    assertStringIncludes(
+      response,
+      JSON.stringify({ read: total, sum: total * 0x62 }),
+    );
+    await server.shutdown();
+  },
+);

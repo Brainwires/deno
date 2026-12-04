@@ -106,6 +106,10 @@ const kBytesWritten = Symbol("kBytesWritten");
 export const kRejectNonStandardBodyWrites = Symbol(
   "kRejectNonStandardBodyWrites",
 );
+// denext: set once a body byte has been handed to the message (`write()`,
+// `end(chunk)`); `node:http`'s client never retries such a request on a
+// stale keep-alive socket (the server may already have taken the body).
+export const kBodyWritten = Symbol("kBodyWritten");
 
 const nop = () => {};
 
@@ -1460,6 +1464,10 @@ function write_(
     return true;
   }
 
+  if (chunk.length !== 0) {
+    msg[kBodyWritten] = true;
+  }
+
   // Auto-corking
   if (!fromEnd && msg.socket && !msg.socket.writableCorked) {
     msg.socket.cork();
@@ -1760,6 +1768,7 @@ export default {
   kUniqueHeaders,
   kHighWaterMark,
   kRejectNonStandardBodyWrites,
+  kBodyWritten,
   validateHeaderName,
   validateHeaderValue,
   parseUniqueHeadersOption,

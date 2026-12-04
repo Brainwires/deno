@@ -45,6 +45,7 @@ const {
   ReflectApply,
   SafeArrayIterator,
   SafeRegExp,
+  SafeSet,
   String,
   StringPrototypeCharCodeAt,
   StringPrototypeIncludes,
@@ -74,6 +75,7 @@ import {
   prepareError,
 } from "node:_http_common";
 import {
+  kBodyWritten,
   kUniqueHeaders,
   OutgoingMessage,
   parseUniqueHeadersOption,
@@ -139,6 +141,8 @@ const kPerfStartTime = Symbol("kPerfStartTime");
 const kRetryData = Symbol("kRetryData");
 const kRetryDataSize = Symbol("kRetryDataSize");
 const kRetryOptions = Symbol("kRetryOptions");
+// denext: a response byte arrived on this attempt's socket.
+const kResponseStarted = Symbol("kResponseStarted");
 const kProxy = Symbol("kProxy");
 const kInspectorRequestId = Symbol("kInspectorRequestId");
 const kInspectorNetwork = Symbol("kInspectorNetwork");
@@ -1199,8 +1203,27 @@ function ondrain() {
   }
 }
 
+// Methods a stale keep-alive socket may be retried for (RFC 9110 9.2.2).
+const kRetryableMethods = new SafeSet([
+  "GET",
+  "HEAD",
+  "OPTIONS",
+  "PUT",
+  "DELETE",
+]);
+
+// denext: Node never resends a request; it surfaces the socket error and
+// leaves `reusedSocket` for the caller to decide. This client resends one
+// only when doing so cannot repeat anything the server may have acted on:
+// an idempotent method with no body byte written, on a reused keep-alive
+// socket that closed before any response byte, and never a request the
+// caller destroyed (`destroy()`, `abort()`, its signal, a timeout handler:
+// denoland/deno#36786). A POST on a stale socket fails with ECONNRESET, as
+// in Node.
 function canRetryRequest(req) {
-  return req.reusedSocket && !req.res && req.agent && !req._retrying &&
+  return !req.destroyed && req.reusedSocket && !req.res &&
+    !req[kResponseStarted] && req.agent && !req._retrying &&
+    !req[kBodyWritten] && kRetryableMethods.has(req.method) &&
     req[kRetryData] !== null;
 }
 
@@ -1289,6 +1312,7 @@ function maybeRetryRequest(req, socket) {
   // happens to land on another pooled free socket. Otherwise the request
   // goes to a brand-new connection and the flag must stay false.
   req.reusedSocket = false;
+  req[kResponseStarted] = false;
 
   // Restore output data saved before the first flush attempt
   if (req[kRetryData]) {
@@ -1426,6 +1450,9 @@ function socketOnData(d) {
 
   assert(parser && parser.socket === socket);
 
+  if (req && d.length !== 0) {
+    req[kResponseStarted] = true;
+  }
   const ret = parser.execute(d);
   if (ObjectPrototypeIsPrototypeOf(ErrorPrototype, ret)) {
     prepareError(ret, parser, d);

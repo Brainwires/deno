@@ -981,9 +981,15 @@ where
       }
 
       if !self.buffered.is_empty() {
-        let read = self.buffered.len().min(limit);
-        match body_status_from_buf(&mut self.protocol, &self.buffered[..read])?
-        {
+        // The limit bounds the payload handed out, not the framing parsed: a
+        // chunk-size line or CRLF cut at the limit never completes, and each
+        // pass would read more from the socket into `buffered` without bound
+        // (denoland/deno#37210).
+        match body_status_from_buf_limited(
+          &mut self.protocol,
+          &self.buffered,
+          limit,
+        )? {
           ConnBodyStatus::Chunk {
             offset,
             len,
@@ -1028,10 +1034,10 @@ where
         continue;
       }
 
-      let parse_read = read.min(limit);
-      match body_status_from_buf(
+      match body_status_from_buf_limited(
         &mut self.protocol,
-        &scratch.read_buf[..parse_read],
+        &scratch.read_buf[..read],
+        limit,
       )? {
         ConnBodyStatus::Chunk {
           offset,
@@ -1047,28 +1053,18 @@ where
           return Poll::Ready(Ok(SharedBodyChunk::Chunk(result)));
         }
         ConnBodyStatus::Complete { consumed } => {
-          if consumed < parse_read {
+          if consumed < read {
             self
               .buffered
-              .extend_from_slice(&scratch.read_buf[consumed..parse_read]);
-          }
-          if parse_read < read {
-            self
-              .buffered
-              .extend_from_slice(&scratch.read_buf[parse_read..read]);
+              .extend_from_slice(&scratch.read_buf[consumed..read]);
           }
           return Poll::Ready(Ok(SharedBodyChunk::Complete));
         }
         ConnBodyStatus::Partial { consumed } => {
-          if consumed < parse_read {
+          if consumed < read {
             self
               .buffered
-              .extend_from_slice(&scratch.read_buf[consumed..parse_read]);
-          }
-          if parse_read < read {
-            self
-              .buffered
-              .extend_from_slice(&scratch.read_buf[parse_read..read]);
+              .extend_from_slice(&scratch.read_buf[consumed..read]);
           }
         }
       }
@@ -1634,7 +1630,17 @@ fn body_status_from_buf(
   protocol: &mut Protocol,
   buf: &[u8],
 ) -> Result<ConnBodyStatus, Error> {
-  let status = protocol.body_chunk(buf).map_err(protocol_error)?;
+  body_status_from_buf_limited(protocol, buf, usize::MAX)
+}
+
+fn body_status_from_buf_limited(
+  protocol: &mut Protocol,
+  buf: &[u8],
+  limit: usize,
+) -> Result<ConnBodyStatus, Error> {
+  let status = protocol
+    .body_chunk_limited(buf, limit)
+    .map_err(protocol_error)?;
   Ok(match status {
     BodyStatus::Chunk { bytes, consumed } => ConnBodyStatus::Chunk {
       offset: consumed - bytes.len(),
@@ -2465,6 +2471,172 @@ mod tests {
       received.extend_from_slice(&chunk);
     }
     assert_eq!(received, body);
+    Ok(())
+  }
+
+  // denoland/deno#37210 (port of denoland/deno#37222): a read limit smaller
+  // than a chunk's framing (its size line, the CRLF after it, the trailers)
+  // still parses the framing whole and hands out at most `limit` bytes.
+  #[tokio::test]
+  async fn shared_conn_chunked_body_with_tiny_read_limit() -> TestResult<()> {
+    let io = FragmentIo::new(&[
+      b"POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\nX-Trailer: val\r\n\r\n",
+    ]);
+    let mut conn = SharedConn::new(io);
+    let mut scratch = SharedScratch::default();
+
+    let body_kind = std::future::poll_fn(|cx| {
+      conn.poll_next_request_with(cx, &mut scratch, |request| request.body)
+    })
+    .await?
+    .unwrap();
+    assert_eq!(body_kind, BodyKind::Chunked);
+
+    let mut body = Vec::new();
+    while let SharedBodyChunk::Chunk(chunk) = std::future::poll_fn(|cx| {
+      conn.poll_read_body_chunk_limited_with(cx, &mut scratch, 2, |chunk| {
+        chunk.to_vec()
+      })
+    })
+    .await?
+    {
+      assert!(!chunk.is_empty() && chunk.len() <= 2);
+      body.extend_from_slice(&chunk);
+    }
+    assert_eq!(body, b"hello world");
+    Ok(())
+  }
+
+  // denoland/deno#37210: a one-byte reader (a BYOB read into a one-byte
+  // view) of a chunked body never makes the connection buffer more than one
+  // socket read ahead. Before, the size line cut at the limit never parsed,
+  // and every pass read more of the socket into `buffered`.
+  #[tokio::test]
+  async fn shared_conn_chunked_body_one_byte_limit_stays_bounded()
+  -> TestResult<()> {
+    const CHUNK_COUNT: usize = 64;
+    const CHUNK_SIZE: usize = 2048;
+
+    let (mut client, server) = tokio::io::duplex(256 * 1024);
+    let mut conn = SharedConn::new(server);
+    let mut scratch = SharedScratch::default();
+    let mut request =
+      b"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n"
+        .to_vec();
+    for _ in 0..CHUNK_COUNT {
+      request.extend_from_slice(format!("{CHUNK_SIZE:x}\r\n").as_bytes());
+      request.extend_from_slice(&[b'a'; CHUNK_SIZE]);
+      request.extend_from_slice(b"\r\n");
+    }
+    request.extend_from_slice(b"0\r\n\r\n");
+    // The client stays connected: the whole body is in the socket at once.
+    client.write_all(&request).await?;
+
+    let body_kind = std::future::poll_fn(|cx| {
+      conn.poll_next_request_with(cx, &mut scratch, |request| request.body)
+    })
+    .await?
+    .unwrap();
+    assert_eq!(body_kind, BodyKind::Chunked);
+
+    let bound = conn.buffered.len().max(scratch.read_buf.len()) * 2;
+    let mut total = 0;
+    while let SharedBodyChunk::Chunk(len) = std::future::poll_fn(|cx| {
+      conn.poll_read_body_chunk_limited_with(cx, &mut scratch, 1, |chunk| {
+        chunk.len()
+      })
+    })
+    .await?
+    {
+      assert_eq!(len, 1);
+      total += len;
+      assert!(
+        conn.buffered.len() <= bound,
+        "read {} bytes ahead of a one-byte reader",
+        conn.buffered.len()
+      );
+    }
+    assert_eq!(total, CHUNK_COUNT * CHUNK_SIZE);
+    Ok(())
+  }
+
+  // The disconnect poll's read-ahead cap (item 72, denoland/deno#36869) holds
+  // for a chunked body too, and the body is then read in full under a limit
+  // that cuts through the buffered chunks (adapted from
+  // denoland/deno#37222's test: here a full buffer reports "not closed"
+  // instead of parking).
+  #[tokio::test]
+  async fn shared_conn_peer_closed_poll_limits_chunked_read_ahead()
+  -> TestResult<()> {
+    const CHUNK_COUNT: usize = 40;
+    const CHUNK_SIZE: usize = 2048;
+
+    let (mut client, server) = tokio::io::duplex(256 * 1024);
+    let mut conn = SharedConn::new(server);
+    let mut scratch = SharedScratch::default();
+    let mut request =
+      b"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n"
+        .to_vec();
+    for _ in 0..CHUNK_COUNT {
+      request.extend_from_slice(format!("{CHUNK_SIZE:x}\r\n").as_bytes());
+      request.extend_from_slice(&[b'a'; CHUNK_SIZE]);
+      request.extend_from_slice(b"\r\n");
+    }
+    request.extend_from_slice(b"0\r\n\r\n");
+    client.write_all(&request).await?;
+
+    let body_kind = std::future::poll_fn(|cx| {
+      conn.poll_next_request_with(cx, &mut scratch, |request| request.body)
+    })
+    .await?
+    .unwrap();
+    assert_eq!(body_kind, BodyKind::Chunked);
+
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    for _ in 0..1024 {
+      if conn.buffered.len() >= MAX_READ_AHEAD_BYTES {
+        break;
+      }
+      assert!(matches!(
+        conn.poll_peer_closed_with(&mut cx, &mut scratch),
+        Poll::Ready(Ok(false))
+      ));
+    }
+    assert_eq!(conn.buffered.len(), MAX_READ_AHEAD_BYTES);
+    assert!(matches!(
+      conn.poll_peer_closed_with(&mut cx, &mut scratch),
+      Poll::Ready(Ok(false))
+    ));
+    assert_eq!(conn.buffered.len(), MAX_READ_AHEAD_BYTES);
+
+    let SharedBodyChunk::Chunk(first_len) = std::future::poll_fn(|cx| {
+      conn.poll_read_body_chunk_limited_with(cx, &mut scratch, 1024, |chunk| {
+        chunk.len()
+      })
+    })
+    .await?
+    else {
+      panic!("expected the first chunk");
+    };
+    assert_eq!(first_len, 1024);
+
+    let mut total = first_len;
+    while let SharedBodyChunk::Chunk(len) = std::future::poll_fn(|cx| {
+      conn.poll_read_body_chunk_limited_with(cx, &mut scratch, 4096, |chunk| {
+        chunk.len()
+      })
+    })
+    .await?
+    {
+      total += len;
+    }
+    assert_eq!(total, CHUNK_COUNT * CHUNK_SIZE);
+
+    drop(client);
+    assert!(matches!(
+      conn.poll_peer_closed_with(&mut cx, &mut scratch),
+      Poll::Ready(Ok(true))
+    ));
     Ok(())
   }
 

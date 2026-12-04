@@ -1,9 +1,12 @@
-// Test that POST requests on stale keepAlive connections are transparently
-// retried with the request body intact (not lost, which causes hangs).
-// Regression test for https://github.com/denoland/deno/issues/32006
+// Test that a POST on a stale keepAlive connection settles (no hang:
+// https://github.com/denoland/deno/issues/32006) and is never resent: as in
+// Node, it either fails with the socket error (the pooled socket was stale)
+// or runs on a new connection (the client saw the close first), and the
+// server takes its body at most once (denoland/deno#36786).
 import http from "node:http";
 import net from "node:net";
 
+let bodiesReceived = 0;
 let idleSocketClosed: Promise<void>;
 let resolveIdleSocketClosed: () => void;
 idleSocketClosed = new Promise((r) => (resolveIdleSocketClosed = r));
@@ -30,6 +33,7 @@ const server = net.createServer((socket) => {
     const body = buffer.substring(bodyStart, bodyStart + contentLength);
 
     if (body.length < contentLength) return; // wait for full body
+    bodiesReceived++;
 
     const responseBody = JSON.stringify({ received: body });
     const response = [
@@ -95,9 +99,22 @@ server.listen(0, async () => {
     await idleSocketClosed;
     await new Promise((r) => setTimeout(r, 50));
 
-    // Second POST request on stale socket - should retry with body
-    const second = await postRequest(port);
-    console.log("Request 2: OK", second);
+    // Second POST request on the stale socket: never resent
+    const before = bodiesReceived;
+    let failed = false;
+    try {
+      await postRequest(port);
+    } catch (e) {
+      const code = (e as Error & { code?: string }).code;
+      if (code !== "ECONNRESET" && code !== "EPIPE") throw e;
+      failed = true;
+    }
+    // a resend would reach the server after the outcome
+    await new Promise((r) => setTimeout(r, 100));
+    const taken = bodiesReceived - before;
+    if (taken > 1) throw new Error(`the server took the body ${taken} times`);
+    if (!failed && taken !== 1) throw new Error("answered without the body");
+    console.log("Request 2: settled, body taken at most once");
 
     console.log("PASS");
   } catch (e) {

@@ -25113,6 +25113,74 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        download to equal the runtime archive's hosts everywhere.
      - Node tests enabled: none; no Node API changes.
 
+620. **`fix(ext/node)`: `node:http` never resends a destroyed request, nor a
+     non-idempotent one** (for denoland/deno#36786; `_http_client.js`,
+     `_http_outgoing.ts`).
+     - The client resends a request whose reused keep-alive socket closes before
+       a response (`maybeRetryRequest`, from upstream's node:http rewrite,
+       denoland/deno#33208; Node has no such retry and surfaces the socket error
+       with `reusedSocket` for the caller to decide). It resent any method with
+       its body, and a request the caller had destroyed (`destroy()`, `abort()`,
+       its signal, a timeout handler): the retry reset `req.destroyed` and sent
+       it again, so a POST the server had already taken ran twice.
+     - `canRetryRequest` now resends only a request the caller has not
+       destroyed, with an idempotent method (GET, HEAD, OPTIONS, PUT, DELETE),
+       no body byte written (`kBodyWritten`, set in `write_` for a non-empty
+       chunk) and no response byte read on that socket (`kResponseStarted`, set
+       in `socketOnData`). Anything else fails as in Node (`ECONNRESET`).
+     - Every client body byte goes through `write_` (`write()` and
+       `end(chunk)`), so `kBodyWritten` covers every send path. The direct-send
+       paths in `end()` (`tryDirectEnd` / `tryDirectEmptyEnd`) serve only a
+       `ServerResponse` (they require `msg.req`), never a `ClientRequest`, and
+       there is no native send or retry under node:http's client.
+     - A DELETE (or GET / HEAD / OPTIONS) gets no `Content-Length` or chunked
+       framing by default, as in Node (`useChunkedEncodingByDefault`), so
+       `end(body)` without a `Content-Length` header puts the bytes on the wire
+       unframed: the server reads a bodyless request, fails to parse the bytes
+       that follow and answers `400 Bad Request`. That response, not a resend,
+       made the spec's DELETE-with-body case "succeed"; the spec now frames
+       every body with an explicit `Content-Length`.
+     - Not a port: upstream's denoland/deno#36801 (closed by its author
+       unmerged, no review) added only the `!req.destroyed` check; its test is
+       ported with a GET variant, the method the retry still serves.
+     - Tests changed: specs `node::http_agent_keepalive_stale_post` and
+       `node::http_agent_keepalive_stale_streaming_post` expected a POST on a
+       stale socket to be resent with its body (denoland/deno#32006); they now
+       check it settles (no hang) and reaches the server at most once.
+     - Tests: specs `node::http_client_cancelled_no_retry` (upstream's, HTTP and
+       HTTPS, POST and GET, five ways to cancel, a fresh-socket control) and
+       `node::http_client_keepalive_no_resend` (the server takes a request on a
+       reused socket and closes it: POST / PATCH / PUT or DELETE with a body
+       fail once, bodiless GET / HEAD / DELETE / PUT are resent).
+     - Node tests enabled: none.
+
+621. **`fix(ext/http)`: a chunked request body's read limit bounds the payload,
+     not the framing** (security, network DoS; port of denoland/deno#37222, for
+     denoland/deno#37210; `libs/http_h1/protocol.rs`, `libs/http_h1/conn.rs`).
+     - On the Deno-owned HTTP/1.1 serve path a body read cut the connection's
+       buffered input at the read's limit before parsing it. A limit smaller
+       than a chunk's framing (its size line, the CRLF after its data, the
+       trailers; a BYOB read into a small view) never parsed, so every pass read
+       more of the socket into `buffered` looking for it: the server took the
+       whole upload into memory, and a body whose framing never completed there
+       failed with an unexpected end of file.
+     - `Protocol::body_chunk_limited` applies the limit to the decoded payload
+       (Content-Length and chunked); `poll_read_body_chunk_limited_inner` parses
+       the whole buffered input and the whole socket read through it.
+     - Adapted: the read-ahead half of upstream's patch (capping
+       `poll_peer_closed_with` and skipping the probe while bytes are buffered)
+       is item 72's cap (denoland/deno#36869), which the fork already has: its
+       full buffer reports "not closed" rather than parking on a waker, so
+       `drain_buffered` and the probe guard in `ext/http/http_next.rs` are not
+       taken.
+     - Tests: `deno_http_h1` `shared_conn_chunked_body_with_tiny_read_limit`
+       (upstream's), `shared_conn_chunked_body_one_byte_limit_stays_bounded`,
+       `shared_conn_peer_closed_poll_limits_chunked_read_ahead` (upstream's,
+       adapted to the fork's cap); unit `serve_test.ts`
+       `httpServerChunkedRequestBodyBackpressure` (upstream's) and
+       `httpServerChunkedRequestBodySmallByobReads`.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

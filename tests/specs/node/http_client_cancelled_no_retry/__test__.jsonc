@@ -1,0 +1,100 @@
+{
+  "tests": {
+    "http_post_destroy_error": {
+      "args": "run -A main.mjs http POST destroy-error",
+      "output": "ok\n"
+    },
+    "http_post_destroy": {
+      "args": "run -A main.mjs http POST destroy",
+      "output": "ok\n"
+    },
+    "http_post_abort": {
+      "args": "run -A main.mjs http POST abort",
+      "output": "ok\n"
+    },
+    "http_post_signal": {
+      "args": "run -A main.mjs http POST signal",
+      "output": "ok\n"
+    },
+    "http_post_timeout": {
+      "args": "run -A main.mjs http POST timeout",
+      "output": "ok\n"
+    },
+    "http_post_fresh_socket_control": {
+      "args": "run -A main.mjs http POST destroy-error fresh",
+      "output": "ok\n"
+    },
+    "http_get_destroy_error": {
+      "args": "run -A main.mjs http GET destroy-error",
+      "output": "ok\n"
+    },
+    "http_get_destroy": {
+      "args": "run -A main.mjs http GET destroy",
+      "output": "ok\n"
+    },
+    "http_get_abort": {
+      "args": "run -A main.mjs http GET abort",
+      "output": "ok\n"
+    },
+    "http_get_signal": {
+      "args": "run -A main.mjs http GET signal",
+      "output": "ok\n"
+    },
+    "http_get_timeout": {
+      "args": "run -A main.mjs http GET timeout",
+      "output": "ok\n"
+    },
+    "http_get_fresh_socket_control": {
+      "args": "run -A main.mjs http GET destroy-error fresh",
+      "output": "ok\n"
+    },
+    "https_post_destroy_error": {
+      "args": "run -A main.mjs https POST destroy-error",
+      "output": "ok\n"
+    },
+    "https_post_destroy": {
+      "args": "run -A main.mjs https POST destroy",
+      "output": "ok\n"
+    },
+    "https_post_abort": {
+      "args": "run -A main.mjs https POST abort",
+      "output": "ok\n"
+    },
+    "https_post_signal": {
+      "args": "run -A main.mjs https POST signal",
+      "output": "ok\n"
+    },
+    "https_post_timeout": {
+      "args": "run -A main.mjs https POST timeout",
+      "output": "ok\n"
+    },
+    "https_post_fresh_socket_control": {
+      "args": "run -A main.mjs https POST destroy-error fresh",
+      "output": "ok\n"
+    },
+    "https_get_destroy_error": {
+      "args": "run -A main.mjs https GET destroy-error",
+      "output": "ok\n"
+    },
+    "https_get_destroy": {
+      "args": "run -A main.mjs https GET destroy",
+      "output": "ok\n"
+    },
+    "https_get_abort": {
+      "args": "run -A main.mjs https GET abort",
+      "output": "ok\n"
+    },
+    "https_get_signal": {
+      "args": "run -A main.mjs https GET signal",
+      "output": "ok\n"
+    },
+    "https_get_timeout": {
+      "args": "run -A main.mjs https GET timeout",
+      "output": "ok\n"
+    },
+    "https_get_fresh_socket_control": {
+      "args": "run -A main.mjs https GET destroy-error fresh",
+      "output": "ok\n"
+    }
+  }
+}

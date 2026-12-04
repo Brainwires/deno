@@ -1,0 +1,9 @@
+POST-body: ECONNRESET, sent once
+POST-empty: ECONNRESET, sent once
+PATCH-body: ECONNRESET, sent once
+PUT-body: ECONNRESET, sent once
+DELETE-body: ECONNRESET, sent once
+GET-empty: resent
+HEAD-empty: resent
+DELETE-empty: resent
+PUT-empty: resent
