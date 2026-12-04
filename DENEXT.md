@@ -24446,6 +24446,33 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        fail once, bodiless GET / HEAD / DELETE / PUT are resent).
      - Node tests enabled: none.
 
+606. **`fix(ext/http)`: a chunked request body's read limit bounds the payload,
+     not the framing** (security, network DoS; port of denoland/deno#37222, for
+     denoland/deno#37210; `libs/http_h1/protocol.rs`, `libs/http_h1/conn.rs`).
+     - On the Deno-owned HTTP/1.1 serve path a body read cut the connection's
+       buffered input at the read's limit before parsing it. A limit smaller
+       than a chunk's framing (its size line, the CRLF after its data, the
+       trailers; a BYOB read into a small view) never parsed, so every pass read
+       more of the socket into `buffered` looking for it: the server took the
+       whole upload into memory, and a body whose framing never completed there
+       failed with an unexpected end of file.
+     - `Protocol::body_chunk_limited` applies the limit to the decoded payload
+       (Content-Length and chunked); `poll_read_body_chunk_limited_inner` parses
+       the whole buffered input and the whole socket read through it.
+     - Adapted: the read-ahead half of upstream's patch (capping
+       `poll_peer_closed_with` and skipping the probe while bytes are buffered)
+       is item 72's cap (denoland/deno#36869), which the fork already has: its
+       full buffer reports "not closed" rather than parking on a waker, so
+       `drain_buffered` and the probe guard in `ext/http/http_next.rs` are not
+       taken.
+     - Tests: `deno_http_h1` `shared_conn_chunked_body_with_tiny_read_limit`
+       (upstream's), `shared_conn_chunked_body_one_byte_limit_stays_bounded`,
+       `shared_conn_peer_closed_poll_limits_chunked_read_ahead` (upstream's,
+       adapted to the fork's cap); unit `serve_test.ts`
+       `httpServerChunkedRequestBodyBackpressure` (upstream's) and
+       `httpServerChunkedRequestBodySmallByobReads`.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
