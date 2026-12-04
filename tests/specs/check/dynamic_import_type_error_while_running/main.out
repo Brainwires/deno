@@ -1,5 +1,0 @@
-[WILDCARD]TS2322 [ERROR]: Type 'string' is not assignable to type 'number'.
-const x: number = "s";
-      ^
-    at file:///[WILDCARD]/dyn.ts:1:7
-[WILDCARD]

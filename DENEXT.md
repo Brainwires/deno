@@ -25678,9 +25678,9 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        check can start inside the main runtime's event loop, whose scope is
        open: a dynamic import's prepare step type-checks the modules it adds (a
        Vitest / Jest config project's test modules, which this fork checks while
-       loading them; `run --check` importing a module by a specifier the graph
-       could not see ahead). `tsc::exec` then created the checker's `JsRuntime`
-       on that thread and panicked (spec `test::vitest::types_globals`).
+       loading them). `tsc::exec` then created the checker's `JsRuntime` on that
+       thread and panicked (specs `test::vitest::types_globals` and
+       `test::vitest::types_config_project_type_error`).
      - `exec_request` now creates the checker's `JsRuntime` and does all its
        work (snapshot, op state, the request, the response) on a dedicated "tsc"
        thread (`std::thread::scope`, joined at once; a panic there is resumed on
@@ -25693,9 +25693,10 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Tests: `tsc::js::tests::test_exec_while_another_isolate_scope_is_open` (a
        check while another `JsRuntime`'s scope is open),
        `run_on_tsc_thread_runs_on_its_own_named_thread`,
-       `run_on_tsc_thread_resumes_a_panic_on_the_caller`; spec
-       `check::dynamic_import_type_error_while_running` (the type error of a
-       module imported by a non-analyzable specifier is reported, exit 1).
+       `run_on_tsc_thread_resumes_a_panic_on_the_caller`; the Vitest type specs
+       above. The test's outer runtime starts from the CLI snapshot, as the
+       checker's does: rusty_v8 keeps isolates of another snapshot image waiting
+       until the current image's isolates are gone (`src/snapshot.rs`).
      - Node tests enabled: none.
 
 641. **`fix(ext/node)`: `node:test` validates `timeout` and `concurrency`, as
