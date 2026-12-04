@@ -7257,8 +7257,8 @@ dependencies = [
 
 [[package]]
 name = "laufey"
-version = "0.10.0"
-source = "git+https://github.com/Brainwires/laufey?rev=4cc60150ede5e887ae9d2b3d7782ed4f1b488a23#4cc60150ede5e887ae9d2b3d7782ed4f1b488a23"
+version = "0.11.0"
+source = "git+https://github.com/Brainwires/laufey?rev=adc7bed5032b386927d29bb47b9ce8613633d8ca#adc7bed5032b386927d29bb47b9ce8613633d8ca"
 dependencies = [
  "bindgen 0.72.1",
  "tokio",

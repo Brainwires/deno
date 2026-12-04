@@ -58,7 +58,7 @@ use denort::run::RunOptions;
 /// makes the failure mode obvious instead of "the desktop app silently won't
 /// launch".
 const _: () = assert!(
-  laufey::LAUFEY_API_VERSION == 61,
+  laufey::LAUFEY_API_VERSION == 62,
   "LAUFEY_API_VERSION mismatch: update this assert and the prebuilt backend release pin in cli/tools/desktop.rs when laufey bumps its API version",
 );
 
@@ -904,21 +904,14 @@ fn native_tree_capability<T>(
 }
 
 /// `windowCapabilities().vibrancyState` / `vibrancyCornerRadius` (laufey API
-/// 62; false while the `backdrop-options` feature is off).
-#[cfg(feature = "backdrop-options")]
+/// 62).
 fn backdrop_option_capabilities(
   c: &laufey::WindowCapabilities,
 ) -> (bool, bool) {
   (c.vibrancy_state(), c.backdrop_corner_radius())
 }
 
-#[cfg(not(feature = "backdrop-options"))]
-fn backdrop_option_capabilities<T>(_c: &T) -> (bool, bool) {
-  (false, false)
-}
-
 /// laufey's `BackdropOptions` for the runtime's (laufey API 62).
-#[cfg(feature = "backdrop-options")]
 fn laufey_backdrop_options(
   options: deno_runtime::ops::desktop::BackdropOptions,
 ) -> laufey::BackdropOptions {
@@ -2244,19 +2237,9 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
     let Some(backdrop) = laufey_backdrop(backdrop, material) else {
       return false;
     };
-    #[cfg(feature = "backdrop-options")]
-    {
-      laufey::Window::from_id(window_id)
-        .set_backdrop_with_options(backdrop, laufey_backdrop_options(options))
-        .unwrap_or(false)
-    }
-    // A laufey from before API 62: the backdrop alone, the options ignored
-    // (both capabilities report false).
-    #[cfg(not(feature = "backdrop-options"))]
-    {
-      let _ = options;
-      laufey::Window::from_id(window_id).set_backdrop(backdrop)
-    }
+    laufey::Window::from_id(window_id)
+      .set_backdrop_with_options(backdrop, laufey_backdrop_options(options))
+      .unwrap_or(false)
   }
 
   fn get_normal_bounds(&self, window_id: u32) -> Option<(i32, i32, i32, i32)> {
@@ -5608,7 +5591,6 @@ mod tests {
     assert_eq!(super::laufey_backdrop(6, 0), None);
   }
 
-  #[cfg(feature = "backdrop-options")]
   #[test]
   fn backdrop_options_map_to_laufey() {
     // DESKTOP_JS's VIBRANCY_STATES numbers (laufey API 62).
@@ -5633,13 +5615,6 @@ mod tests {
       super::laufey_backdrop_options(O::default()),
       laufey::BackdropOptions::default()
     );
-  }
-
-  #[cfg(not(feature = "backdrop-options"))]
-  #[test]
-  fn backdrop_options_are_off_before_laufey_api_62() {
-    let caps = super::backdrop_option_capabilities(&());
-    assert_eq!(caps, (false, false));
   }
 
   #[test]
