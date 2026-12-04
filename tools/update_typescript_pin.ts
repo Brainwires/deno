@@ -77,9 +77,14 @@ async function main() {
   const version = await resolveVersion(
     spec ?? (role === "lsp" ? "next" : "latest"),
   );
-  if (role === "lsp" && !/^7\.\d+\.\d+-dev\.\d{8}\.\d+$/.test(version)) {
+  if (
+    role === "lsp" &&
+    !/^7\.\d+\.\d+-(dev\.\d{8}\.\d+|beta(\.\d+)?|rc(\.\d+)?)$/.test(
+      version,
+    )
+  ) {
     console.warn(
-      `note: ${version} is not a dated 7.x nightly; the lsp pin is meant to track one until 7.1 is stable`,
+      `note: ${version} is not a 7.x nightly, beta or release candidate; the lsp pin is meant to track one until 7.1 is stable`,
     );
   }
   const platforms: Record<string, PlatformPin> = {};
