@@ -24263,13 +24263,17 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - `ENGINE_STALENESS_ENFORCE_V8` is `tag` again: 3.0.0-denext.36 shipped at
        `warn` with V8 15.6.75.63; 15.8.62.91 is Chrome Stable's milestone and
        patch.
-     - **Placeholders until the rusty_v8 release exists:** `Cargo.toml`'s and
-       `Cargo.lock`'s `v8` rev is `TODO_V158_CRATE_COMMIT` (the `crate` branch
-       commit the release-denext run for `v158.0.0-denext.1` pushes), and
-       `rusty_v8.sha256` names tag `v158.0.0-denext.1` with `TODO_SHA256` for
-       all 12 files (the release's `SHA256SUMS`, checked with
-       `gh attestation verify -R Brainwires/rusty_v8`). Nothing builds until
-       both are filled in.
+     - `Cargo.toml`'s rev is `9ea98a1e`, the `crate` commit release
+       `v158.0.0-denext.1` names. `rusty_v8.sha256` holds the release's
+       `SHA256SUMS`; all 12 files were checked against it and against their
+       build-provenance attestations (`gh attestation verify -R
+       Brainwires/rusty_v8`). The release run is Brainwires/rusty_v8 run
+       47282265940. Its publish step was refused creating the release (HTTP 403
+       for the workflow token, twice), so the release was published by hand
+       from that run's own artifacts; the attestations are the run's.
+     - V8's "[wasm][streaming] Always defer WasmStreaming::Finish" (crbug
+       590127500) is on this branch too: a streaming wasm compile completes in
+       a foreground task (see item 604 for 15.6).
      - User-facing note: the runtime carries V8 15.8.62.91, Chrome Stable 158's
        V8, up from 15.6.75.63, with the V8 security fixes of Chrome 157 and 158
        and 65 `[M158]` merges after 15.8.62.23.

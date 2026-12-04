@@ -787,8 +787,4 @@ tokio-postgres = { path = "libs/vendor/tokio-postgres" }
 # `npm:/pkg@^1/` and `jsr:/@scope/pkg@^1/` specifiers deno_semver and
 # deno_graph parse (DENEXT.md item 491). Remove when those parse the encoded form.
 url = { path = "libs/vendor/url" }
-# TODO(v158.0.0-denext.1): replace TODO_V158_CRATE_COMMIT (here and in
-# Cargo.lock's `v8` source) with the `crate` branch commit that
-# Brainwires/rusty_v8's release-denext run for tag v158.0.0-denext.1 pushes
-# (the release notes name it), from branch v8-15.8-denext.
-v8 = { git = "https://github.com/Brainwires/rusty_v8", rev = "TODO_V158_CRATE_COMMIT" }
+v8 = { git = "https://github.com/Brainwires/rusty_v8", rev = "9ea98a1e5861215cb660e79b66a100c23dfa22e4" }
