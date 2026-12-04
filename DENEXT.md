@@ -24509,6 +24509,36 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        and needs V8's parser fix.
      - Node tests enabled: none.
 
+665. **`test(core)`: `import()` waits for a pending top-level await in two more
+     cases** (tests only; denoland/deno#37259 and denoland/deno#37261, upstream
+     fixes denoland/deno#37260 and denoland/deno#37262 not ported;
+     `libs/core/modules/tests.rs`, `tests/specs/run`).
+     - denoland/deno#37259: a second `import()` of a module still in its
+       top-level await, made from code that another dynamic import's settling
+       resumed, got its namespace early (`Cannot access 'default' before
+       initialization`): `evaluate_dyn_imports` takes the whole
+       `pending_dyn_mod_evaluations` list while it resolves settled imports, so
+       the fast path in `load_dynamic_import` saw no pending evaluation.
+       denoland/deno#37261: the module was a static dependency of another
+       dynamic import, which that list never holds.
+     - Item 393 already covers both: the fast path now runs only for a module
+       whose graph is synchronous (`!module.is_graph_async()`), and both modules
+       have a top-level await, so `import()` takes the regular load path, whose
+       `module.evaluate()` returns the pending evaluation promise (the module's
+       own capability, created when it was evaluated as a dependency) and waits
+       on it. The `pending_dyn_mod_evaluations` check that both upstream patches
+       change is reached only for synchronous graphs, whose evaluation has
+       already settled, so neither patch changes behavior here and neither was
+       ported.
+     - Tests: `deno_core`'s
+       `modules::tests::test_dyn_import_waits_for_pending_tla_after_other_import_settles`
+       (upstream's two tests in one, adapted: the slow module signals that it
+       started before the main module goes on, so the test never races its
+       release), spec `run::dynamic_import_pending_tla_other_import_settles` and
+       `run::dynamic_import_pending_tla_static_dependency` (the issues' repros,
+       released deterministically instead of by timers).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
