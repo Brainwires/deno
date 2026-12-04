@@ -650,6 +650,29 @@ declare namespace Deno {
     | "under-window"
     | "under-page";
 
+  /** When macOS vibrancy blurs (NSVisualEffectState): `"followsWindow"` (the
+   * default) only while the window is key, so a window that never becomes
+   * key (`noActivate: true`) shows the flat inactive material;
+   * `"active"` always; `"inactive"` never. */
+  export type VibrancyState = "active" | "inactive" | "followsWindow";
+
+  /** The options of {@linkcode BrowserWindow.setVibrancy} and
+   * {@linkcode BrowserWindow.setBackgroundMaterial}. A call replaces the
+   * window's whole backdrop setup, so an option left out undoes an earlier
+   * call's. */
+  export interface BackdropOptions {
+    /** macOS vibrancy only (see
+     * {@linkcode Deno.desktop.WindowCapabilities.vibrancyState}). */
+    state?: VibrancyState;
+    /** Round the window's corners to this many CSS pixels (0: square); left
+     * out, the OS's own corners. A finite number, 0 or more (else a
+     * `TypeError`); one larger than half the window's shorter side is
+     * clamped to it. macOS vibrancy: exact, the backdrop and the page both
+     * (see {@linkcode Deno.desktop.WindowCapabilities.vibrancyCornerRadius});
+     * Windows 11: DWM's square (0), small (under 6) or round corners. */
+    cornerRadius?: number;
+  }
+
   interface BrowserWindowObject {
     [key: string]: BrowserWindowValue;
   }
@@ -1292,11 +1315,20 @@ declare namespace Deno {
      * (and changes nothing) where unsupported: other OSes and desktops,
      * Windows before 11 (Acrylic and tabbed need 22H2), and the CEF backend.
      * {@linkcode Deno.desktop.windowCapabilities} says which work. */
-    setBackgroundMaterial(material: BackgroundMaterial): boolean;
+    setBackgroundMaterial(
+      material: BackgroundMaterial,
+      options?: BackdropOptions,
+    ): boolean;
     /** Put macOS vibrancy (an NSVisualEffectView) behind the page; it shows
      * where the page's background is transparent. `null` removes it. Returns
-     * `false` where unsupported: other OSes and the CEF backend. */
-    setVibrancy(material: VibrancyMaterial | null): boolean;
+     * `false` where unsupported: other OSes and the CEF backend, and options
+     * this runtime's backend can't take. `options.state: "active"` blurs a
+     * window that is not key (an overlay); `options.cornerRadius` rounds the
+     * backdrop and the page. */
+    setVibrancy(
+      material: VibrancyMaterial | null,
+      options?: BackdropOptions,
+    ): boolean;
 
     isVisible(): boolean;
     show(): void;
@@ -2692,6 +2724,11 @@ declare namespace Deno {
       acrylic: boolean;
       tabbed: boolean;
       vibrancy: boolean;
+      /** `setVibrancy(material, { state })` is honoured (macOS). */
+      vibrancyState: boolean;
+      /** `setVibrancy(material, { cornerRadius })` rounds to exactly that
+       * radius (macOS). */
+      vibrancyCornerRadius: boolean;
       /** getNormalBounds tracks the bounds to return to. */
       normalBounds: boolean;
       /** {@linkcode quitOnLastWindowClosed} works. */

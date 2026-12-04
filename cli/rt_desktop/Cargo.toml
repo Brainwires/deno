@@ -30,6 +30,19 @@ panic-trace = ["deno_runtime/panic-trace", "denort/panic-trace"]
 # pushed (API 62: also move lib.rs's `LAUFEY_API_VERSION == 61` guard to 62),
 # then make this unconditional (drop the feature and its cfgs).
 native-tree = []
+# denext: the vibrancy state and rounded corners (laufey API 62,
+# `set_window_backdrop_ex`; DENEXT.md item 630): `setVibrancy(material,
+# { state, cornerRadius })` and `windowCapabilities().vibrancyState` /
+# `vibrancyCornerRadius`. Off until the laufey pin below moves to a
+# Brainwires/laufey release with API 62 (branch
+# `feat/vibrancy-state-radius`); without it the options are refused (`false`)
+# and both capabilities are false.
+# TODO(item 630): bump the laufey rev (and LAUFEY_SHA, cli/laufey_sums.lock)
+# to the laufey release with API 62, move lib.rs's `LAUFEY_API_VERSION == 61`
+# guard to 62, then make this unconditional (drop the feature and its cfgs).
+# The gpui native tree above also planned API 62: whichever laufey release
+# lands second takes 63.
+backdrop-options = []
 
 [build-dependencies]
 deno_runtime.workspace = true
