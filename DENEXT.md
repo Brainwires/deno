@@ -24218,6 +24218,52 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        laufey's own (the clamping, the LauncherEntry Update on a private bus).
      - Node tests enabled: none; no Node API changes.
 
+597. **`ci(denext-runtime)`: the V8 staleness gate holds V8 to Chrome Stable and
+     its patches to 14 days** (CI; `.github/denext-runtime/engine_staleness.py`,
+     `.github/denext-runtime/engine_staleness_test.py`,
+     `.github/workflows/denext_runtime.yml`). The fork's V8 must be on the V8
+     major.minor Chrome **Stable** ships (not Extended Stable) and take each
+     patch on that branch promptly. The engine staleness gate (items 179, 218)
+     now enforces that for V8; CEF keeps its rule.
+     - **Milestone.** V8 is stale when its major.minor is older than Chrome
+       Stable's V8 major.minor. Chrome Stable comes from Google's versionhistory
+       API (no key, 15 s timeout); V8 x.y ships in Chrome 10x+y. There is no lag
+       and no Extended Stable exemption for V8. Extended Stable is fetched only
+       for CEF.
+     - **Patches.** V8 is stale once a newer tag on its pinned
+       `branch-heads/<major>.<minor>` has existed for more than 14 days (the
+       first `Version` commit past the pin, by its committer time). This
+       replaces the stricter reading CEF keeps, which also counted how far the
+       branch's newest patch is ahead of the pin. Under that reading a branch
+       that sat still for weeks failed a tag the day Google tagged the next
+       patch.
+     - **What to bump.** Every stale V8 line names the fix and the tag:
+       - a patch bump: dispatch Brainwires/rusty_v8's `v8-patch-bump.yml` on
+         `v8-<x.y>-denext` with the branch's newest tag, merge, release, then
+         move Cargo.toml's `v8` git rev, Cargo.lock and `rusty_v8.sha256`;
+       - a major move, by hand, to Chrome Stable's V8 branch and its newest tag,
+         which the gate looks up.
+     - **No silent pass at a release.** At a release tag, and on the
+       `release_version` dispatch that builds what the tag reuses (now run with
+       `--tag` too), V8 in `tag` mode fails on a Chrome Stable or patch level it
+       could not reach. The error names the source
+       (`could not reach
+       Chrome's version history (URLError: …)`). A
+       branch run still only warns, and `ENGINE_STALENESS_ENFORCE_V8=warn`
+       waives it deliberately.
+     - `ENGINE_STALENESS_ENFORCE_V8` is `tag` again. It was `warn` for .36,
+       which shipped V8 15.6.75.63. A release from this train needs the fork's
+       V8 on Chrome Stable's 15.8 line (rusty_v8 `v158.0.0-denext.N`).
+     - Tests: `engine_staleness_test.py`, with fixed fixture data and no
+       network. The new `V8Policy` class covers Stable's major.minor passing and
+       one minor behind failing with the bump named, Extended Stable not
+       excusing V8 (it still excuses CEF), a newer tag younger than 14 days
+       passing however old the pin, one older than 14 days failing with its tag
+       named, exactly 14 days passing, and unreachable sources failing a tag but
+       only warning on a branch or in `warn` mode. The script cases follow the
+       new rules and add Stable's newest tag in the hint.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
@@ -24434,6 +24480,28 @@ one requires a newer `GLIBC_` version than `GLIBC_CEILING`, which is only ever
 lowered (item 151); `manifest.json` records it as `cli.glibc`. The Deno Desktop
 runtime's `libdenort` and laufey hosts are still built on Ubuntu 22.04 (glibc
 2.35), which WebKitGTK 4.1 needs anyway.
+
+### The engine staleness gate
+
+`denext_runtime.yml`'s setup job runs
+`.github/denext-runtime/engine_staleness.py` on every run. A branch run only
+warns. A release tag, and the `release_version` dispatch whose build the tag
+reuses, fail on a stale pin in `tag` mode (`ENGINE_STALENESS_ENFORCE`, `_V8`,
+`_CEF`; `warn` waives it).
+
+- **V8** (Cargo.lock's `v8`, Brainwires/rusty_v8) must be on Chrome **Stable's**
+  V8 major.minor. A newer tag on its `branch-heads` may exist for at most 14
+  days. A Chrome Stable or patch level the gate could not reach fails a release
+  (item 599).
+- The fix for a stale V8:
+  - Patches: dispatch rusty_v8's `v8-patch-bump.yml` on `v8-<x.y>-denext`, merge
+    its pull request, release with `release-denext.yml`, then move Cargo.toml's
+    `v8` git rev, Cargo.lock and `rusty_v8.sha256`.
+  - A new Chrome Stable major: a new rusty_v8 line by hand, then the same.
+  - The error line names the tag to move to.
+- **CEF** (laufey's `CEF_FULL_VERSION`) may trail stable by one major, or sit on
+  Extended Stable, and may be at most 14 days behind its milestone's builds. A
+  source the gate could not reach only warns (items 179, 218).
 
 ## Reproducing a build
 

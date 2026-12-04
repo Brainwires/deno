@@ -112,25 +112,22 @@ env:
   # it downloads the toolchain. Only ever lowered, never raised. See
   # DENEXT.md item 151.
   GLIBC_CEILING: '2.27'
-  # The engine staleness gate (.github/denext-runtime/engine_staleness.py):
-  # a V8 (Cargo.lock's v8 crate) or CEF (laufey's CEF_FULL_VERSION) pin more
-  # than one Chrome stable major behind, and not on Chrome's Extended Stable
-  # milestone, or more than 14 days behind its own branch's patches (V8's
-  # `Version` commits on its branch-heads, CEF's builds on its milestone;
-  # plans/fork-own-v8.md), warns on every run and, with `tag`, fails a
-  # release tag; `warn` keeps a tag at a warning. A branch run only ever
-  # warns. A pin on the Extended Stable milestone only warns, and says it is
-  # still patched (DENEXT.md item 179). A failed lookup (Chrome stable, a
-  # patch level) only warns. V8 is `tag` since the fork builds its own V8
-  # line on Chrome's Extended Stable branch (V8 15.6, DENEXT.md item 218);
-  # CEF is `tag` too since laufey moved to CEF 156 (Chrome Extended Stable
-  # 156): a release no longer ships a browser engine that misses fixes.
+  # The engine staleness gate (.github/denext-runtime/engine_staleness.py)
+  # warns on every run and, with `tag`, fails a release tag and the release
+  # build dispatch before it (release_version); `warn` keeps them at a
+  # warning. A branch run only ever warns.
+  # - V8 (Cargo.lock's v8 crate; DENEXT.md item 599): stale when its
+  #   major.minor is older than Chrome Stable's V8 (no Extended Stable
+  #   exemption), or when a newer tag on its branch-heads has existed for
+  #   more than 14 days. Each stale line names the bump and the tag. At a
+  #   release, a Chrome Stable or patch level it could not reach fails too.
+  # - CEF (laufey's CEF_FULL_VERSION): stale more than one Chrome stable
+  #   major behind and not on Chrome's Extended Stable milestone (DENEXT.md
+  #   item 179), or more than 14 days behind its milestone's builds; a failed
+  #   lookup only warns. `tag` since laufey moved to CEF 156.
   ENGINE_STALENESS_ENFORCE: tag
   ENGINE_STALENESS_ENFORCE_CEF: tag
-  # 3.0.0-denext.36 ships with V8 15.6.75.63, more than 14 days behind its
-  # branch (15.6.75.96), so that it can carry .35's and .36's security fixes
-  # now; the V8 update follows in .37. Set back to `tag` with it.
-  ENGINE_STALENESS_ENFORCE_V8: warn
+  ENGINE_STALENESS_ENFORCE_V8: tag
 
 jobs:
   # Where the workflow's Linux jobs that do not come from the release matrix
@@ -398,13 +395,14 @@ jobs:
           test -n "$laufey_api" ||
             { echo "::error::no LAUFEY_API_VERSION in $LAUFEY_REPOSITORY's capi/include/laufey.h at $laufey_sha"; exit 1; }
 
-          # Engine staleness: V8 and CEF more than one Chrome stable major
-          # behind get no upstream security fixes, and a pin more than 14 days
-          # behind its branch's patches misses the fixes merged there. Warns
-          # on branches, fails a tag (ENGINE_STALENESS_ENFORCE[_V8|_CEF]);
-          # offline it warns and passes.
+          # Engine staleness: V8 behind Chrome Stable's V8, CEF more than one
+          # Chrome stable major behind, or a pin that has not taken a newer
+          # tag of its branch within 14 days misses upstream security fixes.
+          # Warns on branches; fails a tag and the release build dispatch
+          # that precedes it (ENGINE_STALENESS_ENFORCE[_V8|_CEF]), where a V8
+          # check that could not reach its sources fails too.
           tag_flag=()
-          if [ "$REF_TYPE" = tag ]; then tag_flag=(--tag); fi
+          if [ "$REF_TYPE" = tag ] || [ -n "$RELEASE_VERSION" ]; then tag_flag=(--tag); fi
           python3 -I .github/denext-runtime/engine_staleness.py "${tag_flag[@]}" --cef "$cef_version" ||
             { echo "::error::the engine staleness gate refused this release (see above)"; exit 1; }
 
