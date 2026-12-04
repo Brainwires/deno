@@ -1050,7 +1050,7 @@ jobs:
       - name: Rust toolchain
         run: |
           tc=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-          # An exact release (1.99.1), never a moving channel (stable,
+          # An exact release (1.100.1), never a moving channel (stable,
           # nightly) or a bare minor: the build's toolchain is reproducible
           # (the production audit's P9).
           [[ "$tc" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
@@ -1094,12 +1094,15 @@ jobs:
       # checked against .github/denext-runtime/rusty_v8.sha256, never from
       # denoland's (DENEXT.md item 162). Fails closed.
       - name: Prebuilt V8
-        # After the cache: rust-cache keeps only build/, .fingerprint/ and
-        # deps/ of target/release, and on a partial key match it pre-cleans
-        # the restored tree the same way, deleting a gn_out seeded before it.
-        # --seed-dir puts the library back in target/release/gn_out, where
-        # the build script (skipped: its fingerprint was restored) would.
-        run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ matrix.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release --github-env
+        # After the cache: rust-cache keeps only the build units of
+        # target/release, and on a partial key match it pre-cleans the
+        # restored tree the same way, deleting a gn_out seeded before it.
+        # --seed-dir puts the library back in target/release/build/gn_out,
+        # where the build script (skipped: its fingerprint was restored)
+        # would: it names the directory three levels above its OUT_DIR, which
+        # Cargo 1.100's build-dir layout puts at
+        # target/release/build/v8/<hash>/out.
+        run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ matrix.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release/build --github-env
 
       # The laufey crate libdenort links and the backend hosts must come from
       # the SAME laufey revision: laufey's init_api rejects any C ABI version
@@ -1404,7 +1407,7 @@ jobs:
       - name: Rust toolchain
         run: |
           tc=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-          # An exact release (1.99.1), never a moving channel (stable,
+          # An exact release (1.100.1), never a moving channel (stable,
           # nightly) or a bare minor: the build's toolchain is reproducible
           # (the production audit's P9).
           [[ "$tc" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
@@ -1448,12 +1451,15 @@ jobs:
       # checked against .github/denext-runtime/rusty_v8.sha256, never from
       # denoland's (DENEXT.md item 162). Fails closed.
       - name: Prebuilt V8
-        # After the cache: rust-cache keeps only build/, .fingerprint/ and
-        # deps/ of target/release, and on a partial key match it pre-cleans
-        # the restored tree the same way, deleting a gn_out seeded before it.
-        # --seed-dir puts the library back in target/release/gn_out, where
-        # the build script (skipped: its fingerprint was restored) would.
-        run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ matrix.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release --github-env
+        # After the cache: rust-cache keeps only the build units of
+        # target/release, and on a partial key match it pre-cleans the
+        # restored tree the same way, deleting a gn_out seeded before it.
+        # --seed-dir puts the library back in target/release/build/gn_out,
+        # where the build script (skipped: its fingerprint was restored)
+        # would: it names the directory three levels above its OUT_DIR, which
+        # Cargo 1.100's build-dir layout puts at
+        # target/release/build/v8/<hash>/out.
+        run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ matrix.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release/build --github-env
 
       # Linux: link against upstream Deno's glibc 2.27 sysroot (clang + lld,
       # the sysroot's flags and tools/'s shims) instead of the runner's glibc
@@ -1741,7 +1747,7 @@ jobs:
       - name: Rust toolchain
         run: |
           tc=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-          # An exact release (1.99.1), never a moving channel (stable,
+          # An exact release (1.100.1), never a moving channel (stable,
           # nightly) or a bare minor: the build's toolchain is reproducible
           # (the production audit's P9).
           [[ "$tc" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
@@ -1785,12 +1791,15 @@ jobs:
       # checked against .github/denext-runtime/rusty_v8.sha256, never from
       # denoland's (DENEXT.md item 162). Fails closed.
       - name: Prebuilt V8
-        # After the cache: rust-cache keeps only build/, .fingerprint/ and
-        # deps/ of target/release, and on a partial key match it pre-cleans
-        # the restored tree the same way, deleting a gn_out seeded before it.
-        # --seed-dir puts the library back in target/release/gn_out, where
-        # the build script (skipped: its fingerprint was restored) would.
-        run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ matrix.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release --github-env
+        # After the cache: rust-cache keeps only the build units of
+        # target/release, and on a partial key match it pre-cleans the
+        # restored tree the same way, deleting a gn_out seeded before it.
+        # --seed-dir puts the library back in target/release/build/gn_out,
+        # where the build script (skipped: its fingerprint was restored)
+        # would: it names the directory three levels above its OUT_DIR, which
+        # Cargo 1.100's build-dir layout puts at
+        # target/release/build/v8/<hash>/out.
+        run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ matrix.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release/build --github-env
 
       # Linux: link against upstream Deno's glibc 2.27 sysroot (clang + lld,
       # the sysroot's flags and tools/'s shims) instead of the runner's glibc

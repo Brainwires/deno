@@ -28,8 +28,10 @@ Usage:
   --seed-dir <dir>
                   also unpack the verified library to
                   <dir>/gn_out/obj/librusty_v8.a (rusty_v8.lib on Windows),
-                  where the build script puts it; <dir> is the cargo profile
-                  directory (target/release, target/debug). A build cache
+                  where the build script puts it; <dir> is the directory three
+                  levels above the script's OUT_DIR: the profile's build
+                  directory in Cargo 1.100's build-dir layout
+                  (target/release/build, target/debug/build). A build cache
                   (Swatinem/rust-cache) keeps the `v8` crate's build-script
                   fingerprint but drops gn_out, so a restored build would not
                   rerun the script and would find no library to link. When the

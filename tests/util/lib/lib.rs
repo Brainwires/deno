@@ -369,7 +369,19 @@ pub fn std_file_url() -> String {
 
 pub fn target_dir() -> PathRef {
   let current_exe = std::env::current_exe().unwrap();
-  let target_dir = current_exe.parent().unwrap().parent().unwrap();
+  let exe_dir = current_exe.parent().unwrap();
+  // denext fork: Cargo 1.100's build-dir layout runs a test binary from
+  // target/<profile>/build/<package>/<hash>/out/; before it, from
+  // target/<profile>/deps/. Either way the profile directory is returned.
+  let target_dir = match exe_dir.ancestors().nth(3) {
+    Some(build)
+      if exe_dir.file_name() == Some("out".as_ref())
+        && build.file_name() == Some("build".as_ref()) =>
+    {
+      build.parent().unwrap()
+    }
+    _ => exe_dir.parent().unwrap(),
+  };
   PathRef::new(target_dir)
 }
 
