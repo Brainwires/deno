@@ -199,6 +199,12 @@ mod impl_ {
       None => return Ok(None),
     };
     log::debug!("op_node_child_ipc_pipe: {:?}, {:?}", fd, serialization);
+    // The parent cleared close-on-exec so the channel survived the exec into
+    // this process; once adopted it must not reach the processes this one
+    // starts (denoland/deno#37041). The CLI already did this at startup
+    // (`node_ipc_init`); an embedder that puts `ChildPipeFd` itself gets it
+    // here.
+    deno_process::ipc::keep_child_channel_from_children(fd);
     let ref_tracker = IpcRefTracker::new(state.external_ops_tracker.clone());
     match serialization {
       ChildIpcSerialization::Json => {

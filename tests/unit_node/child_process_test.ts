@@ -1466,6 +1466,83 @@ Deno.test(async function ipcSerializationAdvanced() {
   assertEquals(i, expect.length);
 });
 
+// https://github.com/denoland/deno/issues/37041 (port of denoland/deno#37219)
+Deno.test({
+  ignore: Deno.build.os !== "linux",
+  name:
+    "[node/child_process fork] grandchild does not inherit the IPC channel fd",
+  async fn() {
+    const timeout = withTimeout<void>();
+    // The forked child spawns `ls` with only stdout piped and sends the
+    // grandchild's fd listing back over IPC. The listing must not contain
+    // the parent's IPC channel socket: the adopted NODE_CHANNEL_FD is
+    // close-on-exec, so `spawn()` from the child must not pass it on.
+    const script = `
+      import { spawnSync } from "node:child_process";
+      const fds = spawnSync("ls", ["-l", "/proc/self/fd"], {
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      process.send(fds.stdout.toString());
+    `;
+    const file = await Deno.makeTempFile({ suffix: ".mjs" });
+    try {
+      await Deno.writeTextFile(file, script);
+      const child = CP.fork(file, [], {
+        stdio: ["ignore", "ignore", "inherit", "ipc"],
+      });
+      let received = false;
+      child.on("message", (fds: string) => {
+        received = true;
+        assert(
+          !fds.includes("socket:"),
+          `grandchild inherited the IPC channel:\n${fds}`,
+        );
+      });
+      child.on("close", () => timeout.resolve());
+      await timeout.promise;
+      assert(received, "forked child did not send its grandchild fd listing");
+    } finally {
+      await Deno.remove(file);
+    }
+  },
+});
+
+// denext: the same on every Unix (macOS has no /proc), for both
+// serializations, the channel on fd 3 ("ipc" fourth in `stdio`).
+for (const serialization of ["json", "advanced"] as const) {
+  Deno.test({
+    ignore: Deno.build.os === "windows",
+    name:
+      `[node/child_process fork] the IPC channel fd is close-on-exec (${serialization})`,
+    async fn() {
+      const timeout = withTimeout<void>();
+      // `[ -e /dev/fd/3 ]` stats the shell's own fd 3 without opening one.
+      const script = `
+        import { spawnSync } from "node:child_process";
+        const r = spawnSync("sh", ["-c", "if [ -e /dev/fd/3 ]; then echo open; else echo closed; fi"], {
+          stdio: ["ignore", "pipe", "ignore"],
+        });
+        process.send(r.stdout.toString().trim());
+      `;
+      const file = await Deno.makeTempFile({ suffix: ".mjs" });
+      try {
+        await Deno.writeTextFile(file, script);
+        const child = CP.fork(file, [], {
+          stdio: ["ignore", "ignore", "inherit", "ipc"],
+          serialization,
+        });
+        const messages: string[] = [];
+        child.on("message", (m: string) => messages.push(m));
+        child.on("close", () => timeout.resolve());
+        await timeout.promise;
+        assertEquals(messages, ["closed"]);
+      } finally {
+        await Deno.remove(file);
+      }
+    },
+  });
+}
+
 Deno.test(async function childProcessExitsGracefully() {
   const testdataDir = path.join(
     path.dirname(path.fromFileUrl(import.meta.url)),

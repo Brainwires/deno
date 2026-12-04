@@ -81,6 +81,12 @@ pub fn node_ipc_init(
       std::env::remove_var("NODE_CHANNEL_SERIALIZATION_MODE");
     }
     let node_channel_fd = node_channel_fd.parse::<i64>()?;
+    // The channel is this process's: the programs it starts (an npm
+    // lifecycle script during startup, or anything the program spawns)
+    // never inherit it (denoland/deno#37041).
+    deno_runtime::deno_process::ipc::keep_child_channel_from_children(
+      node_channel_fd,
+    );
     Ok(Some((
       node_channel_fd,
       maybe_node_channel_serialization.unwrap_or(ChildIpcSerialization::Json),
