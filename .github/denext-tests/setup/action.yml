@@ -199,14 +199,6 @@ runs:
     # library goes there. After the restore: on a partial match the cache action
     # empties target/ of what it doesn't keep first, which took a library seeded
     # earlier with it (an unresolved `rusty_v8` link on any run with a cache).
-    # libffi-sys runs autotools in its OUT_DIR, and configure continues in a
-    # build dir it finds there: one restored from another image's cache made
-    # "C compiler cannot create executables" on a hosted ubuntu-22.04 runner
-    # (run 47280908407). Configure afresh; it takes seconds.
-    - name: Drop restored libffi configure state
-      shell: bash
-      run: rm -rf target/*/build/libffi-sys-*/out/libffi-build
-
     - name: Seed the prebuilt V8 for a restored build
       shell: bash
       run: |

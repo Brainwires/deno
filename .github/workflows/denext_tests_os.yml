@@ -284,12 +284,15 @@ jobs:
       - name: Test libs (targeted)
         if: inputs.only != ''
         env:
-          LIBS: ${{ needs.plan.outputs.libs }}
+          # Not `LIBS`: autotools reads LIBS as libraries to link, so a crate built
+          # from source (libffi-sys's configure) tried to link "deno:tools::desktop"
+          # and reported that the C compiler cannot create executables.
+          LIB_TEST_ITEMS: ${{ needs.plan.outputs.libs }}
         run: |
           set -uo pipefail
           set -f
           failed=()
-          for item in $LIBS; do
+          for item in $LIB_TEST_ITEMS; do
             crate=${item%%:*}
             filter=
             case "$item" in *:*) filter=${item#*:} ;; esac
