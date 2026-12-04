@@ -938,9 +938,29 @@ fn exit_for_node_error(error: &deno_core::error::JsError) -> ! {
     eprint!("{text}");
   }
   if ABORT_ON_UNCAUGHT_EXCEPTION.load(std::sync::atomic::Ordering::Relaxed) {
-    std::process::abort();
+    abort_as_node();
   }
   deno_runtime::exit(1);
+}
+
+/// denext: ends the process the way Node's `ABORT_NO_BACKTRACE()` does. On
+/// Unix that is `abort()` (SIGABRT). On Windows Node exits with code 134
+/// (`_exit(134)`), which is what Node's tests and tools expect of an abort:
+/// Rust's `std::process::abort()` there is `__fastfail`, exit code
+/// 0xC0000409 (STATUS_STACK_BUFFER_OVERRUN), which reads as memory
+/// corruption and is not an abort to anything that checks.
+fn abort_as_node() -> ! {
+  #[cfg(windows)]
+  {
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    use windows_sys::Win32::System::Threading::TerminateProcess;
+    // SAFETY: Win32 call on the pseudo handle of this process; it does not
+    // return on success.
+    unsafe {
+      TerminateProcess(GetCurrentProcess(), 134);
+    }
+  }
+  std::process::abort();
 }
 
 /// Substring present in every "package rejected because it is newer than the

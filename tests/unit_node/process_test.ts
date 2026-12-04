@@ -2377,3 +2377,64 @@ Deno.test({
     assertMatch(stderr, /NotCapable|Requires run access/);
   },
 });
+
+// An uncaught error in a callback under --abort-on-uncaught-exception
+// (Node mode) is reported as Node reports it, then aborts as Node does:
+// SIGABRT on Unix, exit code 134 on Windows (Node's `_exit(134)`), never
+// __fastfail (0xC0000409), which Node's `nodeProcessAborted` rejects.
+Deno.test({
+  name: "uncaught error in a callback aborts as Node under " +
+    "--abort-on-uncaught-exception",
+  async fn() {
+    const dir = await Deno.makeTempDir();
+    try {
+      const cases = {
+        "timer.cjs": `const d = require("domain").create();
+          d.run(() => setTimeout(() => { throw new Error("boom!"); }, 1));`,
+        "fs.cjs": `require("fs").exists("/non/existing/file", () => {
+            throw new Error("boom!");
+          });`,
+        "tick.cjs": `process.nextTick(() => { throw new Error("boom!"); });`,
+      };
+      for (const [name, source] of Object.entries(cases)) {
+        const file = path.join(dir, name);
+        await Deno.writeTextFile(file, source);
+        const denoArgs = [
+          "run",
+          "-A",
+          "--quiet",
+          "--unstable-node-errors",
+          "--v8-flags=--abort-on-uncaught-exception",
+          file,
+        ];
+        // No core file on Unix, as Node's childShouldThrowAndAbort.
+        const command = Deno.build.os === "windows"
+          ? new Deno.Command(Deno.execPath(), {
+            args: denoArgs,
+            env: { NO_COLOR: "1" },
+          })
+          : new Deno.Command("sh", {
+            args: [
+              "-c",
+              'ulimit -c 0 && exec "$0" "$@"',
+              Deno.execPath(),
+              ...denoArgs,
+            ],
+            env: { NO_COLOR: "1" },
+          });
+        const { code, signal, stderr } = await command.output();
+        const text = new TextDecoder().decode(stderr);
+        assertMatch(text, /Error: boom!/, name);
+        assertFalse(text.includes("TerminationException"), text);
+        assertFalse(text.includes("Fatal error"), text);
+        if (Deno.build.os === "windows") {
+          assertEquals(code, 134, `${name}: ${text}`);
+        } else {
+          assertEquals(signal, "SIGABRT", `${name}: ${text}`);
+        }
+      }
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});

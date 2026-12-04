@@ -15937,7 +15937,7 @@ one a file should carry; that is the rule above.
      sub-millisecond fraction before reaching ops that already take nanoseconds.
      The value is now truncated only after the conversion to nanoseconds; a
      `Date` keeps its millisecond rounding. The read side of #36983 (`Deno.stat`
-     and `fs.statSync` reporting whole milliseconds) is item 610.
+     and `fs.statSync` reporting whole milliseconds) is item 611.
      - User-facing note: `fs.utimesSync(p, 1.2345678, 1.2345678)` sets the
        file's time to the 100-nanosecond precision the file system keeps.
      - Tests: the integration test `run::utime_submillisecond_precision` (every
@@ -24466,7 +24466,33 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        string).
      - Node tests enabled: none.
 
-607. **`chore`: Rust 1.100.1, the dependency and Actions refresh for
+607. **`fix(cli)`: an abort under `--abort-on-uncaught-exception` exits 134 on
+     Windows, as Node** (`cli/lib.rs`).
+     - Node mode reports an uncaught error in a callback (a timer, a
+       `process.nextTick`, an `fs` callback) itself and then aborted with
+       `std::process::abort()`, which on Windows is `__fastfail`: exit code
+       0xC0000409 (`STATUS_STACK_BUFFER_OVERRUN`), which Node's
+       `nodeProcessAborted` does not take for an abort. Node's
+       `ABORT_NO_BACKTRACE()` is `_exit(134)` there; `abort_as_node` now ends
+       the process with 134 on Windows (`TerminateProcess`) and keeps `abort()`
+       (SIGABRT) on Unix.
+     - V8 15.6.75.97 (item 604) exposed it: before "[execution] Skip building
+       error messages on termination", `Isolate::Throw` under the flag also
+       aborted on the termination exception Deno raises while it exits, ahead of
+       Node mode's report, so the child died in V8's `OS::Abort` (a breakpoint,
+       0x80000003 on Windows, SIGTRAP on Unix) printing
+       `Uncaught TerminationException` instead of the error. A termination
+       exception no longer builds a message, so V8 no longer aborts on it and
+       Node mode's own abort runs.
+     - Tests: unit_node `process_test.ts` (a timer in a domain, an `fs` callback
+       and a `process.nextTick` callback: the error is reported as Node reports
+       it, with no `TerminationException`, and the process ends by SIGABRT on
+       Unix and with 134 on Windows).
+     - Node tests enabled: none; the six
+       `test-domain-no-error-handler-abort-on-uncaught` tests the V8 update
+       broke on Windows pass again.
+
+608. **`chore`: Rust 1.100.1, the dependency and Actions refresh for
      `3.0.0-denext.38`** (`chore/d38-deps`; `rust-toolchain.toml`, `Cargo.toml`,
      `Cargo.lock`, `libs/dcore/Cargo.toml`, `cli/tsc/typescript_pins.json`,
      `.github/`, `tests/util/lib/lib.rs`).
@@ -24535,7 +24561,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        allowed warnings as before.
      - Node tests enabled: none.
 
-608. **`ci(denext-runtime)`: the V8 staleness gate holds V8 to Chrome Stable and
+609. **`ci(denext-runtime)`: the V8 staleness gate holds V8 to Chrome Stable and
      its patches to 14 days** (CI; `.github/denext-runtime/engine_staleness.py`,
      `.github/denext-runtime/engine_staleness_test.py`,
      `.github/workflows/denext_runtime.yml`). The fork's V8 must be on the V8
@@ -24581,7 +24607,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        new rules and add Stable's newest tag in the hint.
      - Node tests enabled: none.
 
-609. **`chore(deps)`: V8 15.8.62.91, Chrome Stable 158, from Brainwires/rusty_v8
+610. **`chore(deps)`: V8 15.8.62.91, Chrome Stable 158, from Brainwires/rusty_v8
      `v158.0.0-denext.1`** (`v8` crate `158.0.0+denext.1`; runtime and CI;
      `feat/v8-15.8`; `Cargo.toml`, `Cargo.lock`, `libs/deno_v8/Cargo.toml`,
      `.github/denext-runtime/rusty_v8.sha256`, `libs/core`,
@@ -24644,7 +24670,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Node tests enabled: none, because this is the JavaScript engine, not a
        Node API.
 
-610. **`fix(ext/fs)`: `Deno.stat` and `node:fs` stats keep sub-millisecond
+611. **`fix(ext/fs)`: `Deno.stat` and `node:fs` stats keep sub-millisecond
      times** (the read side of denoland/deno#36983, after item 416's write side;
      `ext/io/fs.rs`, `ext/io/lib.rs`, `ext/fs/ops.rs`, `ext/fs/scoped.rs`,
      `ext/fs/30_fs.js`, `ext/node/ops/fs.rs`,
@@ -24698,7 +24724,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Node tests enabled: none known; `parallel/test-fs-stat-bigint.js`
        (already enabled) now compares fractional milliseconds, within its delta.
 
-611. **`fix(workers)`: a worker stopped by its heap limit in a callback reports
+612. **`fix(workers)`: a worker stopped by its heap limit in a callback reports
      it while coverage is collected** (`runtime/web_worker.rs`; follows item
      91). A `deno.memoryMb` (or `resourceLimits`) worker stopped by its limit
      inside a message handler never sent its parent the `error` event when
@@ -24725,7 +24751,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Node tests enabled: none; `node:worker_threads`' `resourceLimits` reaches
        the same path.
 
-612. **`feat(ext/http)`: `Deno.serve` has safe default header and idle timeouts,
+613. **`feat(ext/http)`: `Deno.serve` has safe default header and idle timeouts,
      and options for them and for size limits** (denoland/deno#3515;
      `ext/http/serve_limits.rs`, `ext/http/http_next.rs`, `ext/http/service.rs`,
      `ext/http/request_body.rs`, `ext/http/lib.rs`, `ext/http/00_serve.ts`,
@@ -24805,7 +24831,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `shared_conn_reports_buffered_input`.
      - Node tests enabled: none (`node:http` is not on this server).
 
-613. **`fix(runtime)`: `terminate()` interrupts a worker spinning in synchronous
+614. **`fix(runtime)`: `terminate()` interrupts a worker spinning in synchronous
      code, and `Worker[Symbol.asyncDispose]` waits for it to stop** (carried
      from the open draft pull request
      [denoland/deno#36955](https://github.com/denoland/deno/pull/36955), head
@@ -24892,7 +24918,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `parallel/test-worker-terminate-*` (microtask loop, nested, timers,
        unrefed, …) exercise the new interrupt.
 
-614. **`fix(process)`: on Windows an extra stdio pipe reaches the Deno API as
+615. **`fix(process)`: on Windows an extra stdio pipe reaches the Deno API as
      the pipe** (`ext/process/lib.rs`). `create_command` wrapped the parent's
      end of each extra stdio pipe (`stdio` slots past 2) in a CRT fd for
      node:child_process's `Pipe.open(fd)`, and `spawn_child`, the Deno API's
@@ -24916,7 +24942,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `parallel/test-http2-pipe-named-pipe.js` uses a named-pipe server and
        client, no child process, so its time-out has another cause.
 
-615. **`fix(node)`: on Windows a server listening with no host is dual-stack, as
+616. **`fix(node)`: on Windows a server listening with no host is dual-stack, as
      in Node** (`ext/node/polyfills/net.ts`). node:net (and node:http,
      node:https, node:http2, which listen through it) kept Windows off the `::`
      bind that a `listen()` with no host makes elsewhere and bound 0.0.0.0 only,
@@ -24939,7 +24965,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `sequential/test-net-server-address.js`: each listens with no host and
        connects to `::1`, or expects `::` from `server.address()`.
 
-616. **`fix(desktop)`: the Linux `.desktop` `Name=` is `desktop.app.name`, an
+617. **`fix(desktop)`: the Linux `.desktop` `Name=` is `desktop.app.name`, an
      output path or not** (denoland/deno#36776; `cli/tools/desktop.rs`,
      `libs/cli_parser/src/flags.rs`, `cli/schemas/config-file.v1.json`).
      `desktop.app.name` only filled the output path when none was given, and
@@ -24969,7 +24995,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        packages), in `deno`'s `tools::desktop` tests.
      - Node tests enabled: none.
 
-617. **`test(node)`: the self-signal profile tests run on Windows** (item 373;
+618. **`test(node)`: the self-signal profile tests run on Windows** (item 373;
      `tests/node_compat/config.jsonc`). `sequential/test-cpu-prof-kill.js` and
      `parallel/test-heap-prof-sigint.js` were left `"windows": false` with the
      reason item 373 removed (the process ended at once, so no profile was
@@ -24990,7 +25016,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Node tests enabled: `sequential/test-cpu-prof-kill.js`,
        `parallel/test-heap-prof-sigint.js` (Windows).
 
-618. **`feat(desktop)`: `unix:$DENO_DESKTOP_IPC`, a packaged app's whole local
+619. **`feat(desktop)`: `unix:$DENO_DESKTOP_IPC`, a packaged app's whole local
      IPC namespace in one network grant** (runtime;
      `runtime/permissions/desktop_ipc.rs`, `runtime/permissions/lib.rs`,
      `ext/net/lib.rs`, `cli/rt/run.rs`, `cli/rt/kernel_desktop.rs`).
@@ -25070,7 +25096,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `desktop_ipc_token_on_windows_and_without_an_identifier` (`cli/rt`);
        `the_kernel_never_sees_the_desktop_ipc_entry` (`kernel_desktop`).
      - Node tests enabled: none (`node:net`'s pipe paths run the same check).
-619. **`feat(desktop)`: `deno desktop` downloads the pinned laufey release's
+620. **`feat(desktop)`: `deno desktop` downloads the pinned laufey release's
      hosts again; the pin, `cli/laufey_sums.lock` and the switch are tested
      together** (CLI; `cli/tools/desktop.rs`, `cli/build.rs`).
      - Where things stood: the laufey `rev` is `4cc60150`, the commit of the
@@ -25117,7 +25143,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        download to equal the runtime archive's hosts everywhere.
      - Node tests enabled: none; no Node API changes.
 
-620. **`fix(ext/node)`: `node:http` never resends a destroyed request, nor a
+621. **`fix(ext/node)`: `node:http` never resends a destroyed request, nor a
      non-idempotent one** (for denoland/deno#36786; `_http_client.js`,
      `_http_outgoing.ts`).
      - The client resends a request whose reused keep-alive socket closes before
@@ -25158,7 +25184,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        fail once, bodiless GET / HEAD / DELETE / PUT are resent).
      - Node tests enabled: none.
 
-621. **`fix(ext/http)`: a chunked request body's read limit bounds the payload,
+622. **`fix(ext/http)`: a chunked request body's read limit bounds the payload,
      not the framing** (security, network DoS; port of denoland/deno#37222, for
      denoland/deno#37210; `libs/http_h1/protocol.rs`, `libs/http_h1/conn.rs`).
      - On the Deno-owned HTTP/1.1 serve path a body read cut the connection's
@@ -25185,7 +25211,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `httpServerChunkedRequestBodySmallByobReads`.
      - Node tests enabled: none.
 
-622. **`fix(core)`: a promise settled while the isolate terminates no longer
+623. **`fix(core)`: a promise settled while the isolate terminates no longer
      aborts the process** (port of denoland/deno#37235, issue #37233;
      `libs/core/runtime/bindings.rs`, `libs/core/modules/map/dynamic.rs`,
      `ext/webgpu/shader.rs`, `ext/canvas/canvas.rs`).
@@ -25207,7 +25233,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        (`deno_core`, upstream's).
      - Node tests enabled: none.
 
-623. **`fix(core)`: an over-long stack trace throws instead of aborting; long
+624. **`fix(core)`: an over-long stack trace throws instead of aborting; long
      error strings are cut to fit** (port of denoland/deno#37236, issue #37232;
      `libs/core/error.rs`, `libs/core/runtime/bindings.rs`).
      - `format_stack_trace` unwrapped `v8::String::new` on the trace it built,
@@ -25231,7 +25257,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `tokio::test`) and `op_error_message_longer_than_a_string` (new).
      - Node tests enabled: none.
 
-624. **`fix(ext/web)`: blob slices no longer nest** (port of
+625. **`fix(ext/web)`: blob slices no longer nest** (port of
      denoland/deno#37234, issue #37231; `ext/web/blob.rs`).
      - A slice of a slice wrapped the previous `SlicedBlobPart`, so the nesting
        depth equalled the number of `slice()` calls, and reading or dropping a
@@ -25243,7 +25269,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `tests/unit/blob_test.ts` (`blobSliceChain`), upstream's.
      - Node tests enabled: none.
 
-625. **`fix(core)`: a Wasm module imported again through a redirect no longer
+626. **`fix(core)`: a Wasm module imported again through a redirect no longer
      panics "RefCell already borrowed"** (port of denoland/deno#37176, issue
      #37172; `libs/core/modules/map/wasm.rs`).
      - `ModuleMap::new_wasm_module_source` looked up an already compiled source
@@ -25257,7 +25283,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        (`deno_core`, upstream's, on `tokio::test`).
      - Node tests enabled: none.
 
-626. **`fix(ext/napi)`: environment cleanup hooks run in a handle scope** (port
+627. **`fix(ext/napi)`: environment cleanup hooks run in a handle scope** (port
      of denoland/deno#37283, issue #37275; `ext/napi/lib.rs`).
      - `NapiState`'s drop runs the Node-API environment cleanup hooks after the
        main realm has been destroyed, with no `HandleScope` open, so a hook that
@@ -25275,7 +25301,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `tests/integration/napi_tests.rs` (`napi_tests`).
      - Node tests enabled: none.
 
-627. **`fix(ext/webgpu)`: empty data no longer panics `writeBuffer` and
+628. **`fix(ext/webgpu)`: empty data no longer panics `writeBuffer` and
      `setBindGroup`** (port of denoland/deno#37264, issue #37182;
      `ext/webgpu/queue.rs`, `compute_pass.rs`, `render_pass.rs`,
      `render_bundle.rs`).
@@ -25294,7 +25320,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        where the CI host has no GPU, as the other WebGPU tests are.
      - Node tests enabled: none.
 
-628. **`fix(ext/node)`: a top-level throw after a `node:test` registration fails
+629. **`fix(ext/node)`: a top-level throw after a `node:test` registration fails
      the run** (denoland/deno#37139, no upstream PR;
      `ext/node/polyfills/testing.ts`).
      - A module that registered a test with `node:test` (`test`, `it`,
@@ -25317,7 +25343,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `deno_test_suite_rejection`, `deno_run`).
      - Node tests enabled: none.
 
-629. **`fix(ext/node)`: `buf.write(s, offset, 0)` writes nothing** (port of
+630. **`fix(ext/node)`: `buf.write(s, offset, 0)` writes nothing** (port of
      denoland/deno#37145, fixes denoland/deno#37140;
      `ext/node/polyfills/internal/buffer.mjs`).
      - `Buffer.prototype.utf8Write` capped the write at `length || Infinity`, so
@@ -25340,7 +25366,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        offsets 0, 1 and the end).
      - Node tests enabled: none.
 
-630. **`fix(ext/node)`: `buf.fill(v, undefined, end)` no longer loops 2^32
+631. **`fix(ext/node)`: `buf.fill(v, undefined, end)` no longer loops 2^32
      times; `fill` follows Node's `_fill`** (port of denoland/deno#37213, fixes
      denoland/deno#37144; `ext/node/polyfills/internal/buffer.mjs`).
      - With `offset` left `undefined`, `end` was never validated, and
@@ -25371,7 +25397,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `test-buffer-alloc.js` keep running.
      - Node tests enabled: none.
 
-631. **`fix(ext/node)`: zstd decompression decodes every frame**
+632. **`fix(ext/node)`: zstd decompression decodes every frame**
      (denoland/deno#37146, no upstream PR; `ext/node/ops/zlib/mod.rs`).
      - A zstd stream is one or more frames, and decoders skip skippable frames
        (RFC 8878 section 3.1). `ZstdDecompress::write` / `write_sync` called
@@ -25406,7 +25432,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `zstd decompression stops at trailing input that is not a frame`).
      - Node tests enabled: none.
 
-632. **`test(core)`: `JSON.parse` keeps escaped keys of nested sibling objects**
+633. **`test(core)`: `JSON.parse` keeps escaped keys of nested sibling objects**
      (tests only; denoland/deno#37267, a suspected V8 15.0 bug;
      `tests/unit/json_test.ts`).
      - Reported on V8 15.0: in `{"a":{"\r":0,"\\":0},"b":{"\r":0,"\"":0}}` the
@@ -25425,7 +25451,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        and needs V8's parser fix.
      - Node tests enabled: none.
 
-633. **`test(core)`: `import()` waits for a pending top-level await in two more
+634. **`test(core)`: `import()` waits for a pending top-level await in two more
      cases** (tests only; denoland/deno#37259 and denoland/deno#37261, upstream
      fixes denoland/deno#37260 and denoland/deno#37262 not ported;
      `libs/core/modules/tests.rs`, `tests/specs/run`).
@@ -25457,7 +25483,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        released deterministically instead of by timers).
      - Node tests enabled: none.
 
-634. **`test(ext/node)`: node:sqlite iterators alive at isolate teardown**
+635. **`test(ext/node)`: node:sqlite iterators alive at isolate teardown**
      (tests only; denoland/rusty_v8#2084, suspected;
      `tests/specs/node/sqlite_iterators_alive_at_teardown`).
      - rusty_v8#2084: `OwnedIsolate::drop` clears the isolate handle before the
@@ -25488,7 +25514,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        gone).
      - Node tests enabled: none.
 
-635. **`test(runtime)`: `worker.terminate()` stops a TurboFan-optimized loop**
+636. **`test(runtime)`: `worker.terminate()` stops a TurboFan-optimized loop**
      (tests only; denoland/rusty_v8#2088, suspected V8 bug;
      `tests/specs/run/worker_terminate_optimized_loop`).
      - rusty_v8#2088: on V8 15.0, `terminate_execution()` never interrupted a
@@ -25507,11 +25533,11 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Tests: spec `run::worker_terminate_optimized_loop`. No fix: a failure
        means the fork's V8 needs the upstream fix (an interrupt check in the
        optimized loop), or a mitigation such as `--no-turbofan` for workers.
-       Both loops stop since item 613's port of denoland/deno#36955; the fill
+       Both loops stop since item 614's port of denoland/deno#36955; the fill
        case lands with the V8 fix for rusty_v8#2088.
      - Node tests enabled: none.
 
-636. **`feat(desktop)`: vibrancy that blurs in a never-key window, and rounded
+637. **`feat(desktop)`: vibrancy that blurs in a never-key window, and rounded
      corners** (runtime; laufey API 62; `runtime/ops/desktop.rs`,
      `cli/rt/desktop.rs`, `cli/rt_desktop/lib.rs`,
      `cli/tsc/dts/lib.deno.desktop.d.ts`). laufey always set the
@@ -25546,7 +25572,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        until the laufey pin has API 62. The cppgc method
        `Deno_privateDesktopBackdropOptions` refuses values DESKTOP_JS never
        sends (`BackdropOptions::from_js`).
-     - TODO(item 636): `cli/rt_desktop`'s `backdrop-options` feature gates the
+     - TODO(item 637): `cli/rt_desktop`'s `backdrop-options` feature gates the
        laufey calls. Once Brainwires/laufey releases API 62 (branch
        `feat/vibrancy-state-radius`), move the laufey `rev` (and `LAUFEY_SHA`,
        `cli/laufey_sums.lock`), the `LAUFEY_API_VERSION` guard to 62, and drop
@@ -25791,7 +25817,7 @@ reuses, fail on a stale pin in `tag` mode (`ENGINE_STALENESS_ENFORCE`, `_V8`,
 - **V8** (Cargo.lock's `v8`, Brainwires/rusty_v8) must be on Chrome **Stable's**
   V8 major.minor. A newer tag on its `branch-heads` may exist for at most 14
   days. A Chrome Stable or patch level the gate could not reach fails a release
-  (item 608).
+  (item 609).
 - The fix for a stale V8:
   - Patches: dispatch rusty_v8's `v8-patch-bump.yml` on `v8-<x.y>-denext`, merge
     its pull request, release with `release-denext.yml`, then move Cargo.toml's
