@@ -39,7 +39,11 @@ pub const UNSTABLE_FEATURE_NAME: &str = "net";
 /// (Docker, dbus, podman, etc.) with no `--allow-net` grant.
 ///
 /// Abstract socket paths (Linux, leading NUL) have no filesystem entry, so
-/// they skip the filesystem check and rely on the network check alone.
+/// they skip the filesystem check and rely on the network check alone. So
+/// does a Windows named pipe in a packaged desktop app's IPC namespace
+/// (denext, DENEXT.md item 620: `unix:$DENO_DESKTOP_IPC`): a pipe is no file,
+/// and the file check of a device path asks for every permission; its
+/// network check (the namespace grant, any denial) still applies.
 pub fn check_unix_socket_path<'a>(
   permissions: &mut deno_permissions::PermissionsContainer,
   path: std::borrow::Cow<'a, std::path::Path>,
@@ -50,7 +54,10 @@ pub fn check_unix_socket_path<'a>(
   deno_permissions::CheckedPath<'a>,
   deno_permissions::PermissionCheckError,
 > {
-  let checked = if is_unix_socket_abstract_path(path.as_ref()) {
+  let checked = if is_unix_socket_abstract_path(path.as_ref())
+    || deno_permissions::desktop_ipc::registered_namespace_covers_pipe(
+      path.as_ref(),
+    ) {
     deno_permissions::CheckedPath::unsafe_new(path)
   } else {
     permissions.check_open(path, access_kind, api_name)?

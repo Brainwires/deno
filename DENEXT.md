@@ -24217,6 +24217,86 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `dock_progress_modes_map_to_laufey` (rt_desktop), beside the badge's;
        laufey's own (the clamping, the LauncherEntry Update on a private bus).
      - Node tests enabled: none; no Node API changes.
+620. **`feat(desktop)`: `unix:$DENO_DESKTOP_IPC`, a packaged app's whole local
+     IPC namespace in one network grant** (runtime;
+     `runtime/permissions/desktop_ipc.rs`, `runtime/permissions/lib.rs`,
+     `ext/net/lib.rs`, `cli/rt/run.rs`, `cli/rt/kernel_desktop.rs`).
+     - A desktop app's baked `--allow-net` / `--allow-net-connect` /
+       `--allow-net-listen` value (and the matching `--deny-*`) may be exactly
+       `unix:$DENO_DESKTOP_IPC`: every local IPC channel denext's
+       `localIpcPath(name)` names for this app and this user, whatever `name`
+       is. Before this a Windows pipe (`\\.\pipe\<appId>.<user>.<name>`) could
+       only be granted as `["*"]` plus every other permission (the file check of
+       a device path asks for all of them), and an app whose channel names are
+       made at run time (one per terminal tile, `hub-<pid>-<ptyId>`) could not
+       bake their names at all.
+     - What it names, computed at launch from `desktop.app.identifier` (the
+       binary's `app_identifier`) sanitized as denext's `sanitizeAppId` does
+       (each UTF-16 code unit outside `[A-Za-z0-9._-]` becomes `-`; no ASCII
+       letter or digit: nothing):
+       - macOS / Linux: any socket **directly** in `<app data>/ipc`, the app's
+         data folder (item 191's, for the sanitized identifier) + `ipc`; not one
+         in a folder beneath it, not one elsewhere. A socket is a file the
+         socket check also needs read and write access to, so the runtime adds
+         that folder to the read and write grants (an unscoped grant stays
+         unscoped).
+       - Windows: any pipe whose path is `\\.\pipe\<appId>.<user>.` followed by
+         one non-empty name with no `\`, `/` or NUL. `<user>` is denext's
+         `localIpcUserToken`: the first 12 hex digits of the SHA-256 of
+         `profile:<USERPROFILE, else HOME>` (trimmed, `/` as `\`, lowercased),
+         or of `user:<USERNAME lowercased>` when the profile is unset or blank
+         (`USERPROFILE` set but empty does not fall back to `HOME`, as denext's
+         `??`). A pipe in the namespace needs no file grant (it is no file); its
+         network check still runs. The one Rust definition is
+         `deno_permissions::desktop_ipc` (`sanitize_app_id`, `user_token`); its
+         tests pin the vectors `user:alice` → `dabd1db8d35a`,
+         `profile:c:\users\alice` → `9a57d239a892`, `user:` → `0a478cd08199`,
+         which denext's `localIpcUserToken` gives too (its tests are to pin the
+         same three).
+     - How: the runtime does not rewrite the entry. When an allow list holds it
+       and the app has an identifier, `run.rs` registers the namespace once per
+       process (`register_desktop_ipc_namespace`; a second, different one is a
+       startup error), and the net descriptor parser reads the entry as
+       `Host::UnixSocketNamespace`. An allow rule matches a socket path by its
+       exact spelling, as an exact `unix:` rule does (`\\.\PIPE\…`, `//./pipe/…`
+       and `\\?\pipe\…` are not the namespace's); a denial of the namespace
+       holds for every case spelling (pipe names are case-insensitive; a Unix
+       folder by the comparison key every path scope uses), and an exact denial
+       of one socket inside the namespace wins over it. The entry is shown (and
+       handed to a worker) as `unix:$DENO_DESKTOP_IPC`, which parses back to the
+       same namespace.
+     - Refused elsewhere, with the reason: `deno run`, `deno serve`, a compiled
+       non-desktop binary, a desktop app without an identifier (nothing
+       registered) get
+       `invalid unix socket: 'unix:$DENO_DESKTOP_IPC'
+       (… only a deno desktop app built with an app identifier
+       (denext: desktop.app.identifier) can grant it)`,
+       and the app does not start. The token takes no path or suffix
+       (`unix:$DENO_DESKTOP_IPC/x`, `unix:$DENO_DESKTOP_IPCX` are refused:
+       "stands alone").
+     - Not across apps: the namespace is fixed by this binary's identifier and
+       this user's token, and one process registers one. Another app's namespace
+       (another identifier), another user's pipes (another token) and every
+       other socket stay outside it. It is a guardrail like every grant (another
+       program of the user can create a pipe of that name first on Windows;
+       denext's IPC authenticates sensitive channels).
+     - The kernel sandbox (item 504) never sees the entry
+       (`without_desktop_ipc_entries` in `kernel_desktop::baked_options`): no
+       Landlock / Seatbelt rule holds a socket-name prefix, so under an
+       enforcing kernel sandbox the namespace's sockets are refused by the
+       kernel (fail closed), the folder grants on Unix still applying. Name a
+       socket exactly (`unix:$DENO_DESKTOP_DATA/ipc/<name>.sock`) where the
+       kernel must allow it.
+     - Tests: `desktop_ipc::tests` (the vectors, `USERPROFILE` / `HOME` /
+       `USERNAME`, sanitizing, Windows and Unix matching for allow and deny);
+       `desktop_ipc_token_*` and `desktop_ipc_namespace_*` in
+       `runtime/permissions/lib.rs` (refused without a namespace, parse, grants
+       only its own pipes / sockets, denials);
+       `desktop_app_ipc_namespace_per_os`,
+       `desktop_ipc_token_adds_the_folder_grants_on_unix`,
+       `desktop_ipc_token_on_windows_and_without_an_identifier` (`cli/rt`);
+       `the_kernel_never_sees_the_desktop_ipc_entry` (`kernel_desktop`).
+     - Node tests enabled: none (`node:net`'s pipe paths run the same check).
 
 ## Permissions: least-privilege guardrails
 
