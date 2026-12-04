@@ -24796,7 +24796,10 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
          given. The connection then closes as after a 413: half-closed, the rest
          of the head discarded until the client closes or 500 ms pass. A plain
          close with the head's tail unread made the kernel reset the connection,
-         and on Windows the reset discards the 431 before the client reads it.
+         and on Windows the reset discards the 431 before the client reads it. A
+         400 for a malformed head (and for an absolute-form target that claims
+         another transport's scheme) closes the same way; it used to close with
+         the input after the head unread and was lost the same way on Windows.
        - `maxRequestBodySize` (bytes, default none): a request whose
          `Content-Length` (HTTP/1) or `content-length` (HTTP/2) is longer gets
          `413 Content Too Large` before the handler runs (and before a
@@ -24824,13 +24827,14 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Tests: unit `serve_limits_test.ts` (408 for a slow head, a silent
        connection closed, a head in pieces within the time, `null` turning both
        timeouts off, the keep-alive close and its hand-over to `headersTimeout`,
-       431 and `maxHeaderSize: null`, 413 for a long `Content-Length` and with
-       `Expect: 100-continue`, a chunked body cut off, no default body limit (8
-       MiB), invalid options, the advertised HTTP/2 settings and their defaults,
-       `maxHeaderSize` carried to HTTP/2, `GOAWAY` after `keepAliveTimeout`,
-       HTTP/2 413 and streamed cut-off); unit `serve_test.ts`
-       `httpServerRejectsOversizedRequestHead` now expects 431; Rust
-       `deno_http::serve_limits::tests` (slot parsing) and `deno_http_h1`
+       431 and `maxHeaderSize: null`, a 400 read in full with input left unread
+       (`serveBadRequestAnswers400WithUnreadInput`), 413 for a long
+       `Content-Length` and with `Expect: 100-continue`, a chunked body cut off,
+       no default body limit (8 MiB), invalid options, the advertised HTTP/2
+       settings and their defaults, `maxHeaderSize` carried to HTTP/2, `GOAWAY`
+       after `keepAliveTimeout`, HTTP/2 413 and streamed cut-off); unit
+       `serve_test.ts` `httpServerRejectsOversizedRequestHead` now expects 431;
+       Rust `deno_http::serve_limits::tests` (slot parsing) and `deno_http_h1`
        `shared_conn_max_head_bytes_is_configurable`,
        `shared_conn_reports_buffered_input`.
      - Node tests enabled: none (`node:http` is not on this server).
