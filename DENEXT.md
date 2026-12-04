@@ -24240,6 +24240,37 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        intact; cancelling mid-stream closes the sink while `pull` still runs).
      - Node tests enabled: none.
 
+601. **`fix(ext/http)`: a native response pointer from JS is checked before
+     use** (security hardening; `ext/http/service.rs`, `ext/http/http_next.rs`).
+     - A `Response` that `Deno.serve` can send natively carries its
+       `NativeResponseCell` as a raw pointer in a `v8::External`, stored under
+       a plain symbol (`Symbol("serve native response")`) that user code can
+       read and write (`Object.getOwnPropertySymbols`).
+       `op_http_set_response_native`, `op_http_drop_response_native` and the
+       native serve callback trusted that pointer, so a pointer copied onto a
+       second `Response`, or a forged one, made the runtime take from or free
+       a cell that was already freed (a use-after-free / double free). Found
+       while auditing raw pointers handed to JS for item 600.
+     - Every cell made by `NativeResponseCell::new` is now recorded in a
+       thread-local set of live cells (a cell is an `Rc`, so it never leaves
+       its isolate's thread); `take` and `drop` ignore a pointer that is not
+       in it, and `drop` removes it, so it runs once per cell. `take` / `drop`
+       are now safe functions. A stale pointer whose address a newer cell
+       reuses names that live cell: still memory-safe (the cell's owner then
+       sends its response the normal way).
+     - Reachability: up to 3.0.0-denext.18 `new Response(body, { headers })`
+       made the native response in the constructor, so any script could copy
+       it and free it twice with no permissions. Since 3.0.0-denext.19
+       (lazy native Response) it exists only between `Deno.serve` making and
+       sending it, out of user code's reach, so the remaining way to put an
+       `External` there is FFI (`Deno.UnsafePointer`), which is full trust
+       anyway. The code came from upstream's Deno-owned HTTP/1.1 serve path
+       (denoland/deno#34446), which still creates it in the constructor.
+     - Tests: spec `serve::native_response_foreign_pointer` (a forged pointer
+       on a served `Response` falls back to the normal path; dropping one is
+       a no-op).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
