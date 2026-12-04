@@ -2182,6 +2182,7 @@ fn stat_submillisecond_precision() {
   let output = context
     .new_command()
     .args_vec(["run", "--allow-read", "--allow-write", "main.ts"])
+    .split_output()
     .run();
   output.assert_exit_code(0);
 
@@ -2223,7 +2224,12 @@ fn stat_submillisecond_precision() {
     checked += 1;
   }
   // 10 APIs, atime and mtime at least.
-  assert!(checked >= 20, "{}", output.combined_output());
+  assert!(
+    checked >= 20,
+    "stdout:\n{}\nstderr:\n{}",
+    output.stdout(),
+    output.stderr()
+  );
 }
 
 #[test]
