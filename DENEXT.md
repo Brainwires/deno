@@ -24467,6 +24467,32 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        string).
      - Node tests enabled: none.
 
+607. **`fix(cli)`: an abort under `--abort-on-uncaught-exception` exits 134 on
+     Windows, as Node** (`cli/lib.rs`).
+     - Node mode reports an uncaught error in a callback (a timer, a
+       `process.nextTick`, an `fs` callback) itself and then aborted with
+       `std::process::abort()`, which on Windows is `__fastfail`: exit code
+       0xC0000409 (`STATUS_STACK_BUFFER_OVERRUN`), which Node's
+       `nodeProcessAborted` does not take for an abort. Node's
+       `ABORT_NO_BACKTRACE()` is `_exit(134)` there; `abort_as_node` now ends
+       the process with 134 on Windows (`TerminateProcess`) and keeps `abort()`
+       (SIGABRT) on Unix.
+     - V8 15.6.75.97 (item 604) exposed it: before "[execution] Skip building
+       error messages on termination", `Isolate::Throw` under the flag also
+       aborted on the termination exception Deno raises while it exits, ahead of
+       Node mode's report, so the child died in V8's `OS::Abort` (a breakpoint,
+       0x80000003 on Windows, SIGTRAP on Unix) printing
+       `Uncaught TerminationException` instead of the error. A termination
+       exception no longer builds a message, so V8 no longer aborts on it and
+       Node mode's own abort runs.
+     - Tests: unit_node `process_test.ts` (a timer in a domain, an `fs` callback
+       and a `process.nextTick` callback: the error is reported as Node reports
+       it, with no `TerminationException`, and the process ends by SIGABRT on
+       Unix and with 134 on Windows).
+     - Node tests enabled: none; the six
+       `test-domain-no-error-handler-abort-on-uncaught` tests the V8 update
+       broke on Windows pass again.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
