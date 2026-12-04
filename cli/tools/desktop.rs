@@ -2393,7 +2393,7 @@ impl LaufeyBackendResolver {
       std::fs::remove_dir_all(&dir)?;
     }
 
-    let staging_path = staging.into_path();
+    let staging_path = staging.keep();
     if let Err(e) = std::fs::rename(&staging_path, &dir) {
       // Lost a rename race with a concurrent process — its dir is at
       // our target path now. Drop our staged copy and use theirs.
@@ -2830,7 +2830,7 @@ fn create_bare_host_app_bundle(
   std::fs::write(staging.path().join("Contents/Info.plist"), info_plist)
     .with_context(|| format!("failed to write the {stem}.app Info.plist"))?;
 
-  let staging_path = staging.into_path();
+  let staging_path = staging.keep();
   if let Err(e) = std::fs::rename(&staging_path, bundle) {
     let _ = std::fs::remove_dir_all(&staging_path);
     // `rename` refuses a non-empty target: a concurrent process already
