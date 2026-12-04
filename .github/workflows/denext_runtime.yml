@@ -122,15 +122,15 @@ env:
   # warns. A pin on the Extended Stable milestone only warns, and says it is
   # still patched (DENEXT.md item 179). A failed lookup (Chrome stable, a
   # patch level) only warns. V8 is `tag` since the fork builds its own V8
-  # line on Chrome's Extended Stable branch (V8 15.6, DENEXT.md item 218);
-  # CEF is `tag` too since laufey moved to CEF 156 (Chrome Extended Stable
-  # 156): a release no longer ships a browser engine that misses fixes.
+  # line (V8 15.6 on Chrome's Extended Stable branch, DENEXT.md item 218;
+  # V8 15.8, Chrome Stable 158's, item 597); CEF is `tag` too since laufey
+  # moved to CEF 156 (Chrome Extended Stable 156): a release no longer ships
+  # a browser engine that misses fixes.
   ENGINE_STALENESS_ENFORCE: tag
   ENGINE_STALENESS_ENFORCE_CEF: tag
-  # 3.0.0-denext.36 ships with V8 15.6.75.63, more than 14 days behind its
-  # branch (15.6.75.96), so that it can carry .35's and .36's security fixes
-  # now; the V8 update follows in .37. Set back to `tag` with it.
-  ENGINE_STALENESS_ENFORCE_V8: warn
+  # Back to `tag` with V8 15.8.62.84 (item 597): 3.0.0-denext.36 shipped at
+  # `warn` with V8 15.6.75.63, more than 14 days behind its branch.
+  ENGINE_STALENESS_ENFORCE_V8: tag
 
 jobs:
   # Where the workflow's Linux jobs that do not come from the release matrix
