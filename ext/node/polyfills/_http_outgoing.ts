@@ -591,13 +591,6 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
           return this;
         }
 
-        // tryDirectEnd sends the body without write_(), so mark it here: a
-        // request that carried body bytes is never resent on a stale
-        // keep-alive socket (denoland/deno#36786).
-        if (chunk.length !== 0) {
-          this[kBodyWritten] = true;
-        }
-
         if (tryDirectEnd(this, chunk, encoding, callback)) {
           return this;
         }

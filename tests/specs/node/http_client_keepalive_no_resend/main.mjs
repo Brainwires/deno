@@ -6,6 +6,7 @@
 // error and reaches the server exactly once, as in Node, which resends
 // nothing (denoland/deno#36786).
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { once } from "node:events";
 import http from "node:http";
 
@@ -32,9 +33,16 @@ const port = server.address().port;
 const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
 
 function request(method, path, body) {
+  // The body is framed with an explicit Content-Length: as in Node, a GET /
+  // HEAD / DELETE / OPTIONS request gets no Content-Length or chunked framing
+  // by default, so end(body) would put the bytes on the wire unframed and the
+  // server would answer them with a 400 instead of taking the request.
+  const headers = body === undefined
+    ? {}
+    : { "content-length": Buffer.byteLength(body) };
   return new Promise((resolve) => {
     const req = http.request(
-      { host: "127.0.0.1", port, method, path, agent },
+      { host: "127.0.0.1", port, method, path, agent, headers },
       (res) => {
         let data = "";
         res.setEncoding("utf8");
@@ -84,7 +92,10 @@ try {
       assert.equal(result.reused, false);
       assert.equal(seen.get(key), 2);
     } else {
-      assert.ok(result.err, `${name} must fail`);
+      assert.ok(
+        result.err,
+        `${name} must fail, got ${JSON.stringify(result.ok)}`,
+      );
       assert.equal(result.err.code, "ECONNRESET", `${name}: ${result.err}`);
       assert.equal(result.reused, true);
       // a resend would reach the server after the error

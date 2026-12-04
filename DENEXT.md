@@ -24432,6 +24432,18 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        no body byte written (`kBodyWritten`, set in `write_` for a non-empty
        chunk) and no response byte read on that socket (`kResponseStarted`, set
        in `socketOnData`). Anything else fails as in Node (`ECONNRESET`).
+     - Every client body byte goes through `write_` (`write()` and
+       `end(chunk)`), so `kBodyWritten` covers every send path. The direct-send
+       paths in `end()` (`tryDirectEnd` / `tryDirectEmptyEnd`) serve only a
+       `ServerResponse` (they require `msg.req`), never a `ClientRequest`, and
+       there is no native send or retry under node:http's client.
+     - A DELETE (or GET / HEAD / OPTIONS) gets no `Content-Length` or chunked
+       framing by default, as in Node (`useChunkedEncodingByDefault`), so
+       `end(body)` without a `Content-Length` header puts the bytes on the wire
+       unframed: the server reads a bodyless request, fails to parse the bytes
+       that follow and answers `400 Bad Request`. That response, not a resend,
+       made the spec's DELETE-with-body case "succeed"; the spec now frames
+       every body with an explicit `Content-Length`.
      - Not a port: upstream's denoland/deno#36801 (closed by its author
        unmerged, no review) added only the `!req.destroyed` check; its test is
        ported with a GET variant, the method the retry still serves.
