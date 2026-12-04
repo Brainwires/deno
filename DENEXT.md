@@ -24218,6 +24218,75 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        laufey's own (the clamping, the LauncherEntry Update on a private bus).
      - Node tests enabled: none; no Node API changes.
 
+597. **`chore`: Rust 1.100.1, the dependency and Actions refresh for
+     `3.0.0-denext.38`** (`chore/d38-deps`; `rust-toolchain.toml`, `Cargo.toml`,
+     `Cargo.lock`, `libs/dcore/Cargo.toml`, `cli/tsc/typescript_pins.json`,
+     `.github/`, `tests/util/lib/lib.rs`).
+     - **Rust 1.99.1 -> 1.100.1** (stable, 2026-11-27). Cargo 1.100 makes the
+       new build-dir layout the only one: a build unit's files live in
+       `target/<profile>/build/<package>/<hash>/` (no `deps/` or
+       `.fingerprint/`), and test binaries run from its `out/`. Two things
+       followed it. `test_util::target_dir()` walked up two levels from the
+       running test binary, which now lands in `build/<package>/<hash>`; it
+       recognises both layouts and returns `target/<profile>` either way. The
+       `v8` build script puts the prebuilt library three levels above its
+       `OUT_DIR`, now `target/<profile>/build/gn_out`, so the cache restore's
+       `fetch_rusty_v8.py --seed-dir` moves to `target/<profile>/build` (the
+       test setup action and the three runtime release builds). The final
+       binaries (`target/<profile>/deno`, `.dSYM`, `.pdb`, `.dwp`) stay where
+       they were. Clippy 1.100's `needless_bool` now also fires on an
+       `if c { return true; }` (or `false`) followed by the opposite literal:
+       eight such tails become the condition itself (`deno_ops` signature
+       parsing, `deno_core`'s uv loop, `ext/http` request validation, five in
+       the CLI). Cargo 1.100's new `unused_workspace_dependencies` /
+       `unused_dependencies` lints warn only and are left alone.
+     - **Networking / TLS**: tokio `=1.53.3` -> `=1.54.1` (still exact), hyper
+       1.11.1 -> 1.13.0 (and `dcore`'s exact pin with it), h2 0.4.19 -> 0.4.21,
+       rustls 0.23.46 -> 0.23.48, rustls-webpki 0.103.16 -> 0.103.17, aws-lc-rs
+       1.18.2 -> 1.19.0, aws-lc-sys 0.46.0 -> 0.47.0, quinn 0.11.8 -> 0.11.12
+       (quinn-udp stays 0.5.16), hickory-* 0.26.3 -> 0.26.4, tokio-rustls 0.26.0
+       -> 0.26.6, hyper-rustls 0.27.6 -> 0.27.10, webpki-roots /
+       webpki-root-certs 1.0.10 -> 1.0.12.
+     - **Compression / archives**: zip 9.0.5 -> 9.9.0, tempfile 3.10.1 ->
+       3.27.0, flate2 1.1.10 -> 1.1.11, brotli 9.1.1 -> 9.1.3
+       (brotli-decompressor 6.2.0 -> 6.4.1), async-compression 0.4.51 -> 0.4.54
+       (compression-codecs 0.4.46 -> 0.4.49), libdeflater 1.25.2 -> 1.26.1,
+       liblzma 0.4.6 -> 0.4.9. libz-sys stays 1.1.20 (`.cargo/audit.toml`).
+     - **Deprecations the bumps raise**: tempfile 3.20 deprecates
+       `TempDir::into_path` for `TempDir::keep` (four call sites: the native
+       addon fallback directory, the Node headers cache and two `deno desktop`
+       staging directories); hickory-proto 0.26.4 deprecates `TXT::from_bytes`
+       for `TXT::try_new` (one `ext/net` test).
+     - **Hygiene**: uuid 1.21.0 -> 1.29.3, serde_json 1.0.140 -> 1.0.154, regex
+       1.12.2 -> 1.13.2, indexmap 2.12.0 -> 2.14.2, chrono 0.4.42 -> 0.4.45,
+       bytes 1.12.1 -> 1.12.2, deno_doc 0.207.0 -> 0.210.0 (comrak 0.29 ->
+       0.56), deno_error 0.7.1 -> 0.7.3, deno_core_icudata 0.77.0 -> 0.78.0 (ICU
+       78, the ICU of the pinned V8; `deno_core`'s `include_icu_data` feature
+       now calls `set_common_data_78`).
+     - **Behaviour that can show**: rustls 0.23.48 prefers `X25519MLKEM768`,
+       then P-384 over X25519 / P-256 in the default key exchange, so a
+       ClientHello's key shares change; serde_json writes floats with Zmij
+       instead of Ryu, with an explicit exponent sign (`1.23e+45`, was
+       `1.23e45`); regex 1.13 corrects some match offsets (alternations whose
+       branches start with the same repetition); comrak 0.56 renders
+       `deno doc --html` Markdown; zip 9.x writes extended timestamps only to
+       local headers.
+     - **Actions**: upload-artifact v7.0.2, download-artifact v8.0.2, setup-node
+       v7.2.0, setup-python v7.1.0, Swatinem/rust-cache v2.9.3, all pinned by
+       commit; upstream's gagen generators (their `.generated.yml` stay deleted)
+       name exact releases, azure/login v3.1.0, Azure/artifact-signing-action
+       v2.0.0 (`signing-account-name`) and softprops/action-gh-release v3.0.5
+       included, and pin `cargo-bins/cargo-binstall` / `dtolnay/rust-toolchain`
+       by commit.
+     - **tsgo**: the `deno lsp` pin moves from `7.1.0-dev.20261017.1` to
+       `7.1.0-beta` (npm, 2026-10-20); the pin test accepts a 7.x beta or
+       release candidate as well as a dated nightly.
+     - Tests: no new ones; covered by the full `denext tests` matrix and a
+       `denext runtime` release build (the toolchain, the build layout and the
+       TLS stack all change). `cargo audit`: no vulnerabilities, the same 23
+       allowed warnings as before.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
