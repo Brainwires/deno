@@ -24447,6 +24447,20 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `tests/unit/blob_test.ts` (`blobSliceChain`), upstream's.
      - Node tests enabled: none.
 
+653. **`fix(core)`: a Wasm module imported again through a redirect no longer
+     panics "RefCell already borrowed"** (port of denoland/deno#37176, issue
+     #37172; `libs/core/modules/map/wasm.rs`).
+     - `ModuleMap::new_wasm_module_source` looked up an already compiled source
+       in an `if let` whose scrutinee held the `ModuleMapData` borrow through
+       the then-block, where `borrow_mut()` registered the new specifier. A new
+       specifier redirecting to a loaded Wasm module (a computed dynamic import
+       of a redirecting URL after the target was imported) panicked. The lookup
+       is bound first.
+     - Tests:
+       `modules::tests::test_wasm_module_source_redirect_to_loaded_module`
+       (`deno_core`, upstream's, on `tokio::test`).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
