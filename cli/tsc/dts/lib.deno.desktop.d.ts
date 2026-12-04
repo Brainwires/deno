@@ -1321,10 +1321,11 @@ declare namespace Deno {
     ): boolean;
     /** Put macOS vibrancy (an NSVisualEffectView) behind the page; it shows
      * where the page's background is transparent. `null` removes it. Returns
-     * `false` where unsupported: other OSes and the CEF backend, and options
-     * this runtime's backend can't take. `options.state: "active"` blurs a
-     * window that is not key (an overlay); `options.cornerRadius` rounds the
-     * backdrop and the page. */
+     * `false` where unsupported: other OSes and the CEF backend.
+     * `options.state: "active"` blurs a window that is not key (an overlay);
+     * `options.cornerRadius` rounds the backdrop and the page. Options the
+     * backend can't honour are ignored (see
+     * {@linkcode Deno.desktop.WindowCapabilities.vibrancyState}). */
     setVibrancy(
       material: VibrancyMaterial | null,
       options?: BackdropOptions,

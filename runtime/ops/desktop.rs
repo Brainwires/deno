@@ -3472,17 +3472,17 @@ pub trait DesktopApi: Send + Sync + 'static {
   /// [`DesktopApi::set_backdrop`] with [`BackdropOptions`] (laufey API 62:
   /// the vibrancy state and rounded corners; already validated). The call
   /// replaces the whole backdrop setup. The default is a backend without
-  /// options: the default options apply the backdrop alone, any other
-  /// changes nothing (`false`).
+  /// options: it applies the backdrop alone and ignores them, as a backend
+  /// that can't honour them does (`windowCapabilities()` says where they
+  /// are).
   fn set_backdrop_with_options(
     &self,
     window_id: u32,
     backdrop: i32,
     material: i32,
-    options: BackdropOptions,
+    _options: BackdropOptions,
   ) -> bool {
-    options == BackdropOptions::default()
-      && self.set_backdrop(window_id, backdrop, material)
+    self.set_backdrop(window_id, backdrop, material)
   }
   /// Normal bounds as (x, y, content width, content height).
   fn get_normal_bounds(&self, _window_id: u32) -> Option<(i32, i32, i32, i32)> {

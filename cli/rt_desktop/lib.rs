@@ -2250,11 +2250,12 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
         .set_backdrop_with_options(backdrop, laufey_backdrop_options(options))
         .unwrap_or(false)
     }
-    // A laufey from before API 62: the backdrop alone, no options.
+    // A laufey from before API 62: the backdrop alone, the options ignored
+    // (both capabilities report false).
     #[cfg(not(feature = "backdrop-options"))]
     {
-      options == deno_runtime::ops::desktop::BackdropOptions::default()
-        && laufey::Window::from_id(window_id).set_backdrop(backdrop)
+      let _ = options;
+      laufey::Window::from_id(window_id).set_backdrop(backdrop)
     }
   }
 

@@ -24218,7 +24218,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        laufey's own (the clamping, the LauncherEntry Update on a private bus).
      - Node tests enabled: none; no Node API changes.
 
-597. **`feat(desktop)`: vibrancy that blurs in a never-key window, and rounded
+630. **`feat(desktop)`: vibrancy that blurs in a never-key window, and rounded
      corners** (runtime; laufey API 62; `runtime/ops/desktop.rs`,
      `cli/rt/desktop.rs`, `cli/rt_desktop/lib.rs`,
      `cli/tsc/dts/lib.deno.desktop.d.ts`). laufey always set the
@@ -24248,10 +24248,11 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        the options; Winit has none.
      - `DesktopApi::set_backdrop_with_options(window, backdrop, material,
        BackdropOptions)`;
-       the default applies the backdrop for the default options and refuses
-       others, which is what `rt_desktop` does until the laufey pin has API 62.
-       The cppgc method `Deno_privateDesktopBackdropOptions` refuses values
-       DESKTOP_JS never sends (`BackdropOptions::from_js`).
+       the default applies the backdrop and ignores the options (as laufey's
+       backends that can't honour them do), which is what `rt_desktop` does
+       until the laufey pin has API 62. The cppgc method
+       `Deno_privateDesktopBackdropOptions` refuses values DESKTOP_JS never
+       sends (`BackdropOptions::from_js`).
      - TODO(item 630): `cli/rt_desktop`'s `backdrop-options` feature gates the
        laufey calls. Once Brainwires/laufey releases API 62 (branch
        `feat/vibrancy-state-radius`), move the laufey `rev` (and `LAUFEY_SHA`,

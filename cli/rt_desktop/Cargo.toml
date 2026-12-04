@@ -35,8 +35,8 @@ native-tree = []
 # { state, cornerRadius })` and `windowCapabilities().vibrancyState` /
 # `vibrancyCornerRadius`. Off until the laufey pin below moves to a
 # Brainwires/laufey release with API 62 (branch
-# `feat/vibrancy-state-radius`); without it the options are refused (`false`)
-# and both capabilities are false.
+# `feat/vibrancy-state-radius`); without it the options are ignored (the
+# backdrop alone applies) and both capabilities are false.
 # TODO(item 630): bump the laufey rev (and LAUFEY_SHA, cli/laufey_sums.lock)
 # to the laufey release with API 62, move lib.rs's `LAUFEY_API_VERSION == 61`
 # guard to 62, then make this unconditional (drop the feature and its cfgs).
