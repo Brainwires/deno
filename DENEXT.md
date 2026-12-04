@@ -24074,7 +24074,11 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        globals), `Navigator.storage` and `WorkerNavigator.storage`.
      - Not in phase 1: `createSyncAccessHandle()` and handles through
        `postMessage` / `structuredClone` (phase 2), `FileSystemObserver` (phase
-       3).
+       3). Until phase 2 a handle, like a `StorageManager` (not
+       `[Serializable]`), throws `DataCloneError` there instead of cloning as
+       an empty object: `00_frontend.js` marks the prototypes with ext/web's
+       `markNotSerializable` (the factory keeps away from the runtime's
+       internals), so `structured_clone_test.ts`'s sweep of the globals passes.
      - WPT: `fs/` and `storage/` run, with `expectations/fs.json` and
        `expectations/storage.json`, in denext_tests_os.yml's `wpt-webrtc` job (a
        second step, report `wptreport-fs-<os>`). Expected failures and why:
