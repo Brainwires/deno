@@ -2079,70 +2079,78 @@ Deno.test("webrtcStatsReferencesResolve", async () => {
     kind: "audio",
     mimeType: "audio/opus",
   });
-  a.addTrack(track);
-  const channel = a.createDataChannel("x");
-  // No trickling: the remote candidates come from the descriptions, and the
-  // pair that wins may be one a connectivity check discovered.
-  await a.setLocalDescription();
-  await waitGathered(a);
-  await b.setRemoteDescription(a.localDescription!);
-  await b.setLocalDescription();
-  await waitGathered(b);
-  await a.setRemoteDescription(b.localDescription!);
-  await Promise.all([connected(a), connected(b)]);
-  if (channel.readyState !== "open") await once(channel, "open");
-  const report = await a.getStats();
-  const all = [...report.values()];
-  const types = new Set(all.map((s) => s.type));
-  for (
-    const type of [
-      "peer-connection",
-      "transport",
-      "candidate-pair",
-      "local-candidate",
-      "remote-candidate",
-      "certificate",
-      "codec",
-      "outbound-rtp",
-      "media-source",
-      "data-channel",
-    ]
-  ) {
-    assert(types.has(type), `${type} in ${[...types]}`);
-  }
-  // Every `...Id` member names a stats object of the same report (none is
-  // an empty placeholder), and no enum member is `Unspecified`.
-  for (const stats of all) {
-    for (const [key, value] of Object.entries(stats)) {
-      if (key !== "id" && key.endsWith("Id") && typeof value === "string") {
-        assert(report.has(value), `${stats.type}.${key} = ${value}`);
-      }
-      assert(value !== "Unspecified", `${stats.type}.${key}`);
+  try {
+    a.addTrack(track);
+    const channel = a.createDataChannel("x");
+    // No trickling: the remote candidates come from the descriptions, and the
+    // pair that wins may be one a connectivity check discovered.
+    await a.setLocalDescription();
+    await waitGathered(a);
+    await b.setRemoteDescription(a.localDescription!);
+    await b.setLocalDescription();
+    await waitGathered(b);
+    await a.setRemoteDescription(b.localDescription!);
+    await Promise.all([connected(a), connected(b)]);
+    if (channel.readyState !== "open") await once(channel, "open");
+    const report = await a.getStats();
+    const all = [...report.values()];
+    const types = new Set(all.map((s) => s.type));
+    for (
+      const type of [
+        "peer-connection",
+        "transport",
+        "candidate-pair",
+        "local-candidate",
+        "remote-candidate",
+        "certificate",
+        "codec",
+        "outbound-rtp",
+        "media-source",
+        "data-channel",
+      ]
+    ) {
+      assert(types.has(type), `${type} in ${[...types]}`);
     }
+    // Every `...Id` member names a stats object of the same report (none is
+    // an empty placeholder), and no enum member is `Unspecified`.
+    for (const stats of all) {
+      for (const [key, value] of Object.entries(stats)) {
+        if (key !== "id" && key.endsWith("Id") && typeof value === "string") {
+          assert(report.has(value), `${stats.type}.${key} = ${value}`);
+        }
+        assert(value !== "Unspecified", `${stats.type}.${key}`);
+      }
+    }
+    // The pair in use: ICE connects on a pair before it is nominated (the
+    // preselected pair, RFC 8445 section 12.1), so the nominated flag may not
+    // be set yet; the transport names the selected pair either way.
+    const transport = all.find((s) => s.type === "transport");
+    const pair = report.get(transport.selectedCandidatePairId);
+    assertEquals(pair?.type, "candidate-pair");
+    assertEquals(report.get(pair.localCandidateId).type, "local-candidate");
+    assertEquals(report.get(pair.remoteCandidateId).type, "remote-candidate");
+    const outbound = all.find((s) => s.type === "outbound-rtp");
+    const codec = report.get(outbound.codecId);
+    assertEquals(codec.type, "codec");
+    assertEquals(codec.mimeType.toLowerCase(), "audio/opus");
+    assertEquals(report.get(codec.transportId).type, "transport");
+    const source = report.get(outbound.mediaSourceId);
+    assertEquals(
+      [source.type, source.kind, source.trackIdentifier],
+      ["media-source", "audio", track.id],
+    );
+    // The certificate is base64 DER.
+    const certificate = all.find((s) => s.type === "certificate");
+    const der = Uint8Array.from(
+      atob(certificate.base64Certificate),
+      (c) => c.charCodeAt(0),
+    );
+    assertEquals(der[0], 0x30);
+  } finally {
+    a.close();
+    b.close();
+    track.stop();
   }
-  const pair = all.find((s) => s.type === "candidate-pair" && s.nominated);
-  assertEquals(report.get(pair.localCandidateId).type, "local-candidate");
-  assertEquals(report.get(pair.remoteCandidateId).type, "remote-candidate");
-  const outbound = all.find((s) => s.type === "outbound-rtp");
-  const codec = report.get(outbound.codecId);
-  assertEquals(codec.type, "codec");
-  assertEquals(codec.mimeType.toLowerCase(), "audio/opus");
-  assertEquals(report.get(codec.transportId).type, "transport");
-  const source = report.get(outbound.mediaSourceId);
-  assertEquals(
-    [source.type, source.kind, source.trackIdentifier],
-    ["media-source", "audio", track.id],
-  );
-  // The certificate is base64 DER.
-  const certificate = all.find((s) => s.type === "certificate");
-  const der = Uint8Array.from(
-    atob(certificate.base64Certificate),
-    (c) => c.charCodeAt(0),
-  );
-  assertEquals(der[0], 0x30);
-  a.close();
-  b.close();
-  track.stop();
 });
 
 Deno.test("webrtcSendEncodingsRules", async () => {

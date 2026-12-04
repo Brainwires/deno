@@ -25658,6 +25658,25 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Tests: `parallel/test-runner-option-validation.js` (node_compat).
      - Node tests enabled: none (already enabled; it passes for real now).
 
+642. **`test(ext/webrtc)`: `webrtcStatsReferencesResolve` follows the selected
+     pair, and closes its connections on failure**
+     (`tests/unit/webrtc_test.ts`).
+     - The test looked up the `candidate-pair` stats with `nominated` set right
+       after both peers reported `connected`. rtci connects on the preselected
+       pair (RFC 8445 section 12.1) before the controlling side's nomination
+       completes, and its stats report that pair with `nominated: false` until
+       then, so on the Windows runner no pair was nominated yet and the test
+       threw. It now takes the pair from the transport's
+       `selectedCandidatePairId` (webrtc-stats: the pair in use, set from the
+       selection) and checks that it is a `candidate-pair`.
+     - Its peer connections and track are closed in a `finally`: a failure left
+       both connections open and the next test (`webrtcSendEncodingsRules`)
+       failed with "Leaks detected".
+     - Not a `.38` regression: no WebRTC code, test or rtci version changed from
+       `3.0.0-denext.37`; the race was there before.
+     - Tests: unit `webrtc_test.ts` `webrtcStatsReferencesResolve`.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
