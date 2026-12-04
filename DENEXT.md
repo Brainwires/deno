@@ -24539,6 +24539,37 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        released deterministically instead of by timers).
      - Node tests enabled: none.
 
+666. **`test(ext/node)`: node:sqlite iterators alive at isolate teardown**
+     (tests only; denoland/rusty_v8#2084, suspected;
+     `tests/specs/node/sqlite_iterators_alive_at_teardown`).
+     - rusty_v8#2084: `OwnedIsolate::drop` clears the isolate handle before the
+       remaining finalizers run and before `dispose()`. A `v8::Weak` dropped in
+       that window (or during the teardown GC) cannot reach the isolate, so
+       `Weak::drop` frees its `WeakData` without resetting the global, and the
+       teardown GC (`CppHeap::StartDetachingIsolate`) then runs
+       `first_pass_callback` / `second_pass_callback` on the freed box: an abort
+       (`panic in a function that cannot unwind`) or a segfault. It needs
+       marking in progress at teardown (`--stress-marking`) or an earlier GC
+       that ran a first pass. The fork's `node:sqlite` iterators
+       (`StatementSync#iterate`, the tag store's `iterate`) hold two
+       `Weak::with_finalizer` handles each, and the finalizer of one releases
+       the shared iterator context, dropping the other `Weak`; a teardown GC
+       that collects an iterator does exactly that.
+     - The test fills workers with thousands of iterators (statement and
+       tag-store, partly consumed, some kept alive, most garbage) among other
+       garbage, then ends them three ways: `terminate()` after setup,
+       `terminate()` while the worker still allocates, and `self.close()`; then
+       the main isolate exits with its own iterators alive. It expects a clean
+       exit (no crash, no hang: a 60 s parent timer prints and exits 1). Run
+       plain and with `--v8-flags=--stress-compaction,--stress-marking=1`, the
+       issue's trigger.
+     - Tests: spec `node::sqlite_iterators_alive_at_teardown` (`default`,
+       `stress_marking`). No fix: a failure (a crash) means the pinned rusty_v8
+       needs the issue's fix (reset the global in `Weak::drop` while the isolate
+       is still reachable, or keep the `WeakData` alive until V8's callbacks are
+       gone).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
