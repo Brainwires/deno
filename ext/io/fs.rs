@@ -116,10 +116,20 @@ pub struct FsStat {
   pub is_symlink: bool,
   pub size: u64,
 
+  /// Whole milliseconds since the Unix epoch, truncated toward zero (what a
+  /// JavaScript `Date` holds).
   pub mtime: Option<i64>,
   pub atime: Option<i64>,
   pub birthtime: Option<i64>,
   pub ctime: Option<i64>,
+  /// denext: the nanoseconds past the millisecond in `mtime` (and so on for
+  /// the other times), with the millisecond's sign, so the exact time is
+  /// `mtime * 1_000_000 + mtime_sub_ms_ns` nanoseconds. Zero when the time
+  /// is unknown. See [`split_time_ns`].
+  pub mtime_sub_ms_ns: i32,
+  pub atime_sub_ms_ns: i32,
+  pub birthtime_sub_ms_ns: i32,
+  pub ctime_sub_ms_ns: i32,
 
   pub dev: u64,
   pub ino: Option<u64>,
@@ -147,6 +157,34 @@ pub struct FsStatFs {
   pub bavail: u64,
   pub files: u64,
   pub ffree: u64,
+}
+
+/// denext: splits a time given as nanoseconds since the Unix epoch into whole
+/// milliseconds, truncated toward zero, and the nanoseconds past that
+/// millisecond, which take the millisecond's sign (`-1.5` ms is `(-1,
+/// -500_000)`). The milliseconds saturate at `i64`'s range.
+pub fn split_time_ns(ns: i128) -> (i64, i32) {
+  let ms = ns / 1_000_000;
+  let sub_ms_ns = (ns % 1_000_000) as i32;
+  let ms = ms.clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+  (ms, sub_ms_ns)
+}
+
+/// denext: [`split_time_ns`] of a `timespec`-style time: whole seconds since
+/// the Unix epoch and the nanoseconds past them (`0..1_000_000_000`, or
+/// negative where a platform reports them so).
+pub fn split_time_timespec(secs: i64, nsecs: i64) -> (i64, i32) {
+  split_time_ns(secs as i128 * 1_000_000_000 + nsecs as i128)
+}
+
+/// denext: [`split_time_ns`] of a `SystemTime`, keeping the platform's full
+/// precision (nanoseconds on Unix, 100 ns on Windows).
+pub fn split_system_time(time: SystemTime) -> (i64, i32) {
+  match time.duration_since(UNIX_EPOCH) {
+    Ok(d) => split_time_ns(d.as_nanos() as i128),
+    // Pre-epoch: negate the duration
+    Err(e) => split_time_ns(-(e.duration().as_nanos() as i128)),
+  }
 }
 
 impl FsStat {
@@ -194,29 +232,34 @@ impl FsStat {
     }
 
     #[inline(always)]
-    fn to_msec(maybe_time: Result<SystemTime, io::Error>) -> Option<i64> {
+    fn to_msec(
+      maybe_time: Result<SystemTime, io::Error>,
+    ) -> (Option<i64>, i32) {
       match maybe_time {
         Ok(time) => {
-          let ms = match time.duration_since(UNIX_EPOCH) {
-            Ok(d) => d.as_millis() as i64,
-            // Pre-epoch: negate the duration
-            Err(e) => -(e.duration().as_millis() as i64),
-          };
-          Some(ms)
+          let (ms, sub_ms_ns) = split_system_time(time);
+          (Some(ms), sub_ms_ns)
         }
-        Err(_) => None,
+        Err(_) => (None, 0),
       }
     }
 
     #[inline(always)]
-    fn get_ctime(ctime_secs: i64) -> Option<i64> {
-      if ctime_secs != 0 {
-        // ctime is seconds since epoch; convert to milliseconds
-        Some(ctime_secs * 1000)
+    fn get_ctime(ctime_secs: i64, ctime_nsecs: i64) -> (Option<i64>, i32) {
+      if ctime_secs != 0 || ctime_nsecs != 0 {
+        // ctime is seconds plus nanoseconds since the epoch
+        let (ms, sub_ms_ns) = split_time_timespec(ctime_secs, ctime_nsecs);
+        (Some(ms), sub_ms_ns)
       } else {
-        None
+        (None, 0)
       }
     }
+
+    let (mtime, mtime_sub_ms_ns) = to_msec(metadata.modified());
+    let (atime, atime_sub_ms_ns) = to_msec(metadata.accessed());
+    let (birthtime, birthtime_sub_ms_ns) = to_msec(metadata.created());
+    let (ctime, ctime_sub_ms_ns) =
+      get_ctime(unix_or_zero!(ctime), unix_or_zero!(ctime_nsec));
 
     Self {
       is_file: metadata.is_file(),
@@ -224,10 +267,14 @@ impl FsStat {
       is_symlink: metadata.file_type().is_symlink(),
       size: metadata.len(),
 
-      mtime: to_msec(metadata.modified()),
-      atime: to_msec(metadata.accessed()),
-      birthtime: to_msec(metadata.created()),
-      ctime: get_ctime(unix_or_zero!(ctime)),
+      mtime,
+      atime,
+      birthtime,
+      ctime,
+      mtime_sub_ms_ns,
+      atime_sub_ms_ns,
+      birthtime_sub_ms_ns,
+      ctime_sub_ms_ns,
 
       dev: unix_or_zero!(dev),
       ino: unix_some_or_none!(ino),

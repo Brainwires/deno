@@ -1806,12 +1806,15 @@ pub fn stat_extra(file: &std::fs::File, fsstat: &mut FsStat) -> FsResult<()> {
     }
   }
 
-  const WINDOWS_TICK: i64 = 10_000; // 100-nanosecond intervals in a millisecond
-  const SEC_TO_UNIX_EPOCH: i64 = 11_644_473_600; // Seconds between Windows epoch and Unix epoch
+  const SEC_TO_UNIX_EPOCH: i128 = 11_644_473_600; // Seconds between Windows epoch and Unix epoch
 
-  fn windows_time_to_unix_time_msec(windows_time: &i64) -> i64 {
-    let milliseconds_since_windows_epoch = windows_time / WINDOWS_TICK;
-    milliseconds_since_windows_epoch - SEC_TO_UNIX_EPOCH * 1000
+  /// A FILETIME-style time (100-nanosecond intervals since 1601) as
+  /// milliseconds since the Unix epoch and the nanoseconds past them, keeping
+  /// its full 100 ns precision.
+  fn windows_time_to_unix_time(windows_time: i64) -> (i64, i32) {
+    crate::fs::split_time_ns(
+      (windows_time as i128 - SEC_TO_UNIX_EPOCH * 10_000_000) * 100,
+    )
   }
 
   use windows_sys::Wdk::Storage::FileSystem::FILE_ALL_INFORMATION;
@@ -1861,9 +1864,10 @@ pub fn stat_extra(file: &std::fs::File, fsstat: &mut FsStat) -> FsResult<()> {
     fsstat.dev = get_dev(file_handle)?;
 
     if let Ok(file_info) = query_file_information(file_handle) {
-      fsstat.ctime = Some(windows_time_to_unix_time_msec(
-        &file_info.BasicInformation.ChangeTime,
-      ));
+      let (ctime, ctime_sub_ms_ns) =
+        windows_time_to_unix_time(file_info.BasicInformation.ChangeTime);
+      fsstat.ctime = Some(ctime);
+      fsstat.ctime_sub_ms_ns = ctime_sub_ms_ns;
 
       if file_info.BasicInformation.FileAttributes
         & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT

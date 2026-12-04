@@ -317,3 +317,123 @@ Deno.test(
     );
   },
 );
+
+// denext: the stat times keep sub-millisecond precision in `*Ns`
+// (denoland/deno#36983's read side). `2 ** -7` s keeps every float
+// conversion exact, and the 812500 ns past its millisecond are a multiple of
+// NTFS's 100 ns.
+const SUB_MS_ATIME = 1_600_000_000.5078125;
+const SUB_MS_MTIME = 1_700_000_000.0078125;
+const SUB_MS_ATIME_NS = 1_600_000_000_507_812_500n;
+const SUB_MS_MTIME_NS = 1_700_000_000_007_812_500n;
+
+/** Whether the file system under `dir` keeps times finer than a millisecond:
+ * one of a few new files' kernel-set times has a part past its millisecond.
+ * (FAT keeps 10 ms or 2 s, HFS+ whole seconds.) The integration test
+ * `run::stat_submillisecond_precision` checks the same times against the
+ * file's own metadata, which this probe can't. */
+function keepsSubMillisecondTimes(dir: string): boolean {
+  for (let i = 0; i < 5; i++) {
+    const probe = Deno.makeTempFileSync({ dir });
+    const info = Deno.statSync(probe);
+    Deno.removeSync(probe);
+    for (const ns of [info.mtimeNs, info.atimeNs, info.ctimeNs]) {
+      if (ns != null && ns % 1_000_000n !== 0n) return true;
+    }
+  }
+  return false;
+}
+
+Deno.test(
+  { permissions: { read: true, write: true } },
+  async function statTimesKeepSubMillisecondPrecision() {
+    const dir = Deno.makeTempDirSync();
+    try {
+      const path = `${dir}/file.txt`;
+      Deno.writeTextFileSync(path, "");
+      Deno.utimeSync(path, SUB_MS_ATIME, SUB_MS_MTIME);
+      using file = Deno.openSync(path);
+      using root = Deno.openRootSync(dir);
+      const infos: [string, Deno.FileInfo][] = [
+        ["Deno.statSync", Deno.statSync(path)],
+        ["Deno.stat", await Deno.stat(path)],
+        ["Deno.lstatSync", Deno.lstatSync(path)],
+        ["Deno.lstat", await Deno.lstat(path)],
+        ["FsFile.statSync", file.statSync()],
+        ["FsFile.stat", await file.stat()],
+        ["Root.statSync", root.statSync("file.txt")],
+        ["Root.lstat", await root.lstat("file.txt")],
+      ];
+      const exact = keepsSubMillisecondTimes(dir);
+      for (const [api, info] of infos) {
+        assertEquals(typeof info.mtimeNs, "bigint", api);
+        assertEquals(typeof info.atimeNs, "bigint", api);
+        if (exact) {
+          assertEquals(info.mtimeNs, SUB_MS_MTIME_NS, `${api} mtimeNs`);
+          assertEquals(info.atimeNs, SUB_MS_ATIME_NS, `${api} atimeNs`);
+          // The Dates keep the whole milliseconds.
+          assertEquals(info.mtime!.getTime(), 1_700_000_000_007, api);
+          assertEquals(info.atime!.getTime(), 1_600_000_000_507, api);
+        } else {
+          // A coarser file system rounds down, by less than its 2 s at most.
+          for (
+            const [ns, want] of [
+              [info.mtimeNs!, SUB_MS_MTIME_NS],
+              [info.atimeNs!, SUB_MS_ATIME_NS],
+            ]
+          ) {
+            assert(ns <= want && want - ns < 2_000_000_000n, `${api}: ${ns}`);
+          }
+        }
+      }
+    } finally {
+      Deno.removeSync(dir, { recursive: true });
+    }
+  },
+);
+
+Deno.test(
+  { permissions: { read: true, write: true } },
+  function statTimesBeforeTheEpochKeepSubMillisecondPrecision() {
+    const dir = Deno.makeTempDirSync();
+    try {
+      const path = `${dir}/file.txt`;
+      Deno.writeTextFileSync(path, "");
+      if (!keepsSubMillisecondTimes(dir)) return;
+      // -1.5078125 s: the part past the millisecond takes its sign, and the
+      // Date truncates toward zero as before.
+      Deno.utimeSync(path, -1.5078125, -1.5078125);
+      const info = Deno.statSync(path);
+      assertEquals(info.mtimeNs, -1_507_812_500n);
+      assertEquals(info.mtime!.getTime(), -1507);
+      assertEquals((Deno.lstatSync(path)).atimeNs, -1_507_812_500n);
+    } finally {
+      Deno.removeSync(dir, { recursive: true });
+    }
+  },
+);
+
+Deno.test(
+  { permissions: { read: true, write: true } },
+  async function statTimesNsMatchTheirDates() {
+    // Every `*Ns` is null exactly where its Date is, and truncates to it.
+    const path = Deno.makeTempFileSync();
+    try {
+      for (const info of [Deno.statSync(path), await Deno.stat(path)]) {
+        for (
+          const k of ["mtime", "atime", "birthtime", "ctime"] as const
+        ) {
+          const date = info[k];
+          const ns = info[`${k}Ns` as const];
+          if (date === null) {
+            assertEquals(ns, null, k);
+          } else {
+            assertEquals(ns! / 1_000_000n, BigInt(date.getTime()), k);
+          }
+        }
+      }
+    } finally {
+      Deno.removeSync(path);
+    }
+  },
+);

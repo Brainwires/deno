@@ -105,6 +105,24 @@ const dateFields = [
   "birthtime",
 ];
 
+const timeFields = ["atime", "mtime", "birthtime", "ctime"] as const;
+
+/** A stat time of `expected` in nanoseconds: `Deno.FileInfo`'s exact `*Ns`
+ * field, else its Date's whole milliseconds. */
+function expectedTimeNs(
+  expected: Deno.FileInfo,
+  k: typeof timeFields[number],
+): bigint {
+  return expected[`${k}Ns` as const] ??
+    BigInt(expected[k]!.getTime()) * 1000000n;
+}
+
+/** Milliseconds with their fraction, as Node's `Stats.*Ms` hold them. */
+function msFromNs(ns: bigint): number {
+  const ms = ns / 1000000n;
+  return Number(ms) + Number(ns - ms * 1000000n) / 1e6;
+}
+
 export function assertStats(actual: Stats, expected: Deno.FileInfo) {
   [...numberFields, ...dateFields].forEach(function (k) {
     assert(k in actual, `${k} should be in Stats`);
@@ -149,41 +167,13 @@ export function assertStats(actual: Stats, expected: Deno.FileInfo) {
   if (expected.nlink) assertEquals(actual.nlink, expected.nlink, "Stats.nlink");
   if (expected.rdev) assertEquals(actual.rdev, expected.rdev, "Stats.rdev");
   if (expected.uid) assertEquals(actual.uid, expected.uid, "Stats.uid");
-  if (expected.atime?.getTime()) {
-    assertEquals(
-      actual.atime.getTime(),
-      expected.atime.getTime(),
-      "Stats.atime",
-    );
-    assertEquals(actual.atimeMs, expected.atime.getTime(), "Stats.atimeMs");
-  }
-  if (expected.mtime?.getTime()) {
-    assertEquals(
-      actual.mtime.getTime(),
-      expected.mtime.getTime(),
-      "Stats.mtime",
-    );
-    assertEquals(actual.mtimeMs, expected.mtime.getTime(), "Stats.mtimeMs");
-  }
-  if (expected.birthtime?.getTime()) {
-    assertEquals(
-      actual.birthtime.getTime(),
-      expected.birthtime.getTime(),
-      "Stats.birthtime",
-    );
-    assertEquals(
-      actual.birthtimeMs,
-      expected.birthtime.getTime(),
-      "Stats.birthtimeMs",
-    );
-  }
-  if (expected.ctime?.getTime()) {
-    assertEquals(
-      actual.ctime.getTime(),
-      expected.ctime.getTime(),
-      "Stats.ctime",
-    );
-    assertEquals(actual.ctimeMs, expected.ctime.getTime(), "Stats.ctimeMs");
+  for (const k of timeFields) {
+    if (!expected[k]?.getTime()) continue;
+    // Stats keeps the file system's sub-millisecond precision as a fraction
+    // of `*Ms` (Node: `sec * 1e3 + nsec / 1e6`), and its Date rounds it.
+    const ms = msFromNs(expectedTimeNs(expected, k));
+    assertEquals(actual[`${k}Ms` as const], ms, `Stats.${k}Ms`);
+    assertEquals(actual[k].getTime(), Math.round(ms), `Stats.${k}`);
   }
   assertEquals(actual.isFile(), expected.isFile, "Stats.isFile");
   assertEquals(actual.isDirectory(), expected.isDirectory, "Stats.isDirectory");
@@ -289,72 +279,20 @@ export function assertStatsBigInt(
   if (expected.uid) {
     assertEquals(actual.uid, toBigInt(expected.uid), "BigIntStats.uid");
   }
-  if (expected.atime?.getTime()) {
+  for (const k of timeFields) {
+    if (!expected[k]?.getTime()) continue;
+    // BigIntStats' `*Ns` are exact; `*Ms` and the Date truncate them.
+    const ns = expectedTimeNs(expected, k);
+    assertEquals(actual[`${k}Ns` as const], ns, `BigIntStats.${k}Ns`);
     assertEquals(
-      actual.atime.getTime(),
-      expected.atime.getTime(),
-      "BigIntStats.atime",
+      actual[`${k}Ms` as const],
+      ns / 1000000n,
+      `BigIntStats.${k}Ms`,
     );
     assertEquals(
-      actual.atimeMs,
-      toBigInt(expected.atime.getTime()),
-      "BigIntStats.atimeMs",
-    );
-    assertEquals(
-      actual.atimeNs,
-      toBigInt(expected.atime.getTime()) as bigint * 1000000n,
-      "BigIntStats.atimeNs",
-    );
-  }
-  if (expected.mtime?.getTime()) {
-    assertEquals(
-      actual.mtime.getTime(),
-      expected.mtime.getTime(),
-      "BigIntStats.mtime",
-    );
-    assertEquals(
-      actual.mtimeMs,
-      toBigInt(expected.mtime.getTime()),
-      "BigIntStats.mtimeMs",
-    );
-    assertEquals(
-      actual.mtimeNs,
-      toBigInt(expected.mtime.getTime()) as bigint * 1000000n,
-      "BigIntStats.mtimeNs",
-    );
-  }
-  if (expected.birthtime?.getTime()) {
-    assertEquals(
-      actual.birthtime.getTime(),
-      expected.birthtime.getTime(),
-      "BigIntStats.birthtime",
-    );
-    assertEquals(
-      actual.birthtimeMs,
-      toBigInt(expected.birthtime.getTime()),
-      "BigIntStats.birthtimeMs",
-    );
-    assertEquals(
-      actual.birthtimeNs,
-      toBigInt(expected.birthtime.getTime()) as bigint * 1000000n,
-      "BigIntStats.birthtimeNs",
-    );
-  }
-  if (expected.ctime?.getTime()) {
-    assertEquals(
-      actual.ctime.getTime(),
-      expected.ctime.getTime(),
-      "BigIntStats.ctime",
-    );
-    assertEquals(
-      actual.ctimeMs,
-      toBigInt(expected.ctime.getTime()),
-      "BigIntStats.ctimeMs",
-    );
-    assertEquals(
-      actual.ctimeNs,
-      toBigInt(expected.ctime.getTime()) as bigint * 1000000n,
-      "BigIntStats.ctimeNs",
+      actual[k].getTime(),
+      expected[k]!.getTime(),
+      `BigIntStats.${k}`,
     );
   }
   assertEquals(

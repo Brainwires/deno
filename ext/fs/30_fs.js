@@ -98,6 +98,7 @@ const {
 } = core.ops;
 const {
   ArrayPrototypeFilter,
+  BigInt,
   Date,
   DatePrototypeGetTime,
   Error,
@@ -396,9 +397,11 @@ async function rename(oldpath, newpath) {
 // This is not a general purpose decoder. There are 5 types:
 //
 // 1. date
-//  offset += 4
-//  1/0 | extra padding | high u32 | low u32
-//  if date[0] == 1, new Date(u64) else null
+//  offset += 6
+//  1/0 | extra padding | high u32 | low u32 | sub-ms ns (i32) | padding
+//  if date[0] == 1, new Date(u64) else null; the `<name>Ns` field (denext)
+//  is the exact time in nanoseconds as a bigint: ms * 1e6 + sub-ms ns, or
+//  null. The `<name>Ns` fields come last in the object.
 //
 // 2. bool
 //  offset += 2
@@ -425,7 +428,9 @@ function createByteStruct(types) {
     'const unix = Deno.build.os === "darwin" || Deno.build.os === "linux" || Deno.build.os === "android" || Deno.build.os === "openbsd" || Deno.build.os === "freebsd";' +
     // Two's-complement inversion avoids float64 precision loss near 2^64.
     " const readI64Ms = (lo, hi) => hi < 2147483648 ? lo + hi * 4294967296 : -((~hi >>> 0) * 4294967296 + (~lo >>> 0) + 1);" +
+    " const timeNs = (ms, subMsNs) => BigInt(ms) * 1000000n + BigInt(subMsNs);" +
     " return {";
+  let nsStr = "";
   const typeEntries = ObjectEntries(types);
   for (let i = 0; i < typeEntries.length; ++i) {
     let { 0: name, 1: type } = typeEntries[i];
@@ -453,7 +458,11 @@ function createByteStruct(types) {
       str += `${name}: view[${offset}] === 0 ? null : new Date(readI64Ms(view[${
         offset + 2
       }], view[${offset + 3}])),`;
-      offset += 2;
+      nsStr +=
+        `${name}Ns: view[${offset}] === 0 ? null : timeNs(readI64Ms(view[${
+          offset + 2
+        }], view[${offset + 3}]), view[${offset + 4}] | 0),`;
+      offset += 4;
     } else {
       if (!optionalLoose) {
         str += `${name}: !!(view[${offset}] + view[${offset + 1}] * 2**32),`;
@@ -467,9 +476,10 @@ function createByteStruct(types) {
     }
     offset += 2;
   }
-  str += "};";
+  str += nsStr + "};";
   // ...so you don't like eval huh? don't worry, it only executes during snapshot :)
-  return [new Function("view", str), new Uint32Array(offset)];
+  const decode = new Function("view", "BigInt", str);
+  return [(view) => decode(view, BigInt), new Uint32Array(offset)];
 }
 
 const { 0: statStruct, 1: statBuf } = createByteStruct({
@@ -526,7 +536,25 @@ function parseFileInfo(response) {
     isCharDevice: unix ? response.isCharDevice : null,
     isFifo: unix ? response.isFifo : null,
     isSocket: unix ? response.isSocket : null,
+    mtimeNs: response.mtimeSet === true
+      ? timeNs(response.mtime, response.mtimeSubMsNs)
+      : null,
+    atimeNs: response.atimeSet === true
+      ? timeNs(response.atime, response.atimeSubMsNs)
+      : null,
+    birthtimeNs: response.birthtimeSet === true
+      ? timeNs(response.birthtime, response.birthtimeSubMsNs)
+      : null,
+    ctimeNs: response.ctimeSet === true
+      ? timeNs(response.ctime, response.ctimeSubMsNs)
+      : null,
   };
+}
+
+// denext: a stat time as exact nanoseconds since the Unix epoch, from its
+// whole milliseconds (a number or a bigint) and the nanoseconds past them.
+function timeNs(ms, subMsNs) {
+  return BigInt(ms) * 1000000n + BigInt(subMsNs ?? 0);
 }
 
 async function lstat(path) {
@@ -979,7 +1007,10 @@ async function writeFile(
   }
   try {
     if (
-      ObjectPrototypeIsPrototypeOf(lazyStreams().ReadableStreamPrototype, data)
+      ObjectPrototypeIsPrototypeOf(
+        lazyStreams().ReadableStreamPrototype,
+        data,
+      )
     ) {
       const file = await open(path, {
         mode: options.mode,
