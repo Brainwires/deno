@@ -51,6 +51,12 @@ pub fn baked_options(data: &StandaloneData) -> PermissionsOptions {
   // effect on the grant counts
   let _ = crate::run::take_desktop_embedded_programs(&mut options, &dirs);
   crate::run::expand_desktop_path_tokens(&mut options, &dirs);
+  // denext (DENEXT.md item 618): the namespace's folder grants count; the
+  // namespace itself is no rule the kernel layers can hold, so they never
+  // see it and refuse its sockets (fail closed; the runtime's own check
+  // still grants them where no kernel sandbox applies)
+  let _ = crate::run::apply_desktop_ipc_token(&mut options, &dirs);
+  without_desktop_ipc_entries(&mut options);
   if data.metadata.self_extracting.is_some() {
     crate::run::grant_vfs_read_access(&mut options, &data.root_path);
   }
@@ -64,6 +70,32 @@ pub fn baked_options(data: &StandaloneData) -> PermissionsOptions {
     }
   }
   options
+}
+
+/// Takes `unix:$DENO_DESKTOP_IPC` out of every net list. A list it leaves
+/// empty becomes `None` (no grant, no denial), never `Some(vec![])`, which
+/// would grant (or deny) everything. A denial of it goes too: the kernel
+/// refuses every socket no allow rule names, and the runtime's check keeps
+/// the denial.
+fn without_desktop_ipc_entries(options: &mut PermissionsOptions) {
+  use deno_runtime::deno_permissions::desktop_ipc::DESKTOP_IPC_NET_ENTRY;
+  for slot in [
+    &mut options.allow_net,
+    &mut options.allow_net_connect,
+    &mut options.allow_net_listen,
+    &mut options.deny_net,
+    &mut options.deny_net_connect,
+    &mut options.deny_net_listen,
+  ] {
+    let Some(list) = slot else { continue };
+    if !list.iter().any(|e| e == DESKTOP_IPC_NET_ENTRY) {
+      continue;
+    }
+    list.retain(|e| e != DESKTOP_IPC_NET_ENTRY);
+    if list.is_empty() {
+      *slot = None;
+    }
+  }
 }
 
 /// The install an executable at `exe` belongs to: the `.app` bundle on
@@ -174,5 +206,26 @@ mod tests {
       Path::new("/x/MacOS")
     );
     assert_eq!(install_root(Path::new("/")), None);
+  }
+
+  // DENEXT.md item 618
+  #[test]
+  fn the_kernel_never_sees_the_desktop_ipc_entry() {
+    let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+    let mut options = PermissionsOptions {
+      allow_net_connect: Some(strs(&["unix:$DENO_DESKTOP_IPC"])),
+      allow_net_listen: Some(strs(&["unix:$DENO_DESKTOP_IPC", "127.0.0.1:1"])),
+      deny_net_connect: Some(strs(&["unix:$DENO_DESKTOP_IPC"])),
+      deny_net_listen: Some(strs(&["unix:/x.sock", "unix:$DENO_DESKTOP_IPC"])),
+      ..Default::default()
+    };
+    without_desktop_ipc_entries(&mut options);
+    // a list left empty is no grant (never `Some([])`, everything)
+    assert_eq!(options.allow_net_connect, None);
+    assert_eq!(options.allow_net_listen, Some(strs(&["127.0.0.1:1"])));
+    // nor a denial of everything
+    assert_eq!(options.deny_net_connect, None);
+    assert_eq!(options.deny_net_listen, Some(strs(&["unix:/x.sock"])));
+    assert_eq!(options.allow_net, None);
   }
 }

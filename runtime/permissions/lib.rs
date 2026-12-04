@@ -36,6 +36,7 @@ use url::Url;
 pub mod broker;
 #[cfg(unix)]
 pub mod checked_open;
+pub mod desktop_ipc;
 mod ipc_pipe;
 pub mod kernel_broker;
 pub mod kernel_sandbox_state;
@@ -2464,6 +2465,9 @@ pub enum Host {
   Vsock(u32),
   IpSubnet(IpNet),
   UnixSocket(PathBuf),
+  /// denext (DENEXT.md item 618): `unix:$DENO_DESKTOP_IPC`, a packaged
+  /// desktop app's whole local IPC namespace (see [`desktop_ipc`]).
+  UnixSocketNamespace(desktop_ipc::DesktopIpcNamespace),
 }
 
 #[derive(Debug, thiserror::Error, deno_error::JsError)]
@@ -2528,6 +2532,25 @@ fn parse_unix_socket_allow_path(
   Err(NetDescriptorParseError::InvalidUnixSocket(
     hostname.to_string(),
   ))
+}
+
+/// denext (DENEXT.md item 618): `hostname`, a `unix:` value that starts
+/// with `$DENO_DESKTOP_IPC`, as the namespace `namespace` (what the desktop
+/// runtime registered): refused when it is anything but the whole entry
+/// `unix:$DENO_DESKTOP_IPC`, or when no namespace was registered (not a
+/// packaged desktop app with an identifier).
+fn parse_desktop_ipc_entry(
+  hostname: &str,
+  namespace: Option<&desktop_ipc::DesktopIpcNamespace>,
+) -> Result<NetDescriptor, NetDescriptorParseError> {
+  match namespace {
+    Some(ns) if hostname == desktop_ipc::DESKTOP_IPC_NET_ENTRY => {
+      Ok(NetDescriptor(Host::UnixSocketNamespace(ns.clone()), None))
+    }
+    _ => Err(NetDescriptorParseError::DesktopIpcToken(
+      hostname.to_string(),
+    )),
+  }
 }
 
 fn normalize_posix_unix_socket_path(path: &str) -> PathBuf {
@@ -2693,6 +2716,10 @@ impl QueryDescriptor for NetDescriptor {
       // case-sensitive or case-insensitive, and folding here would broaden an
       // allow rule on a case-sensitive volume.
       (Host::UnixSocket(a), Host::UnixSocket(b)) => a == b,
+      // denext (DENEXT.md item 618): a socket or pipe of the app's IPC
+      // namespace, by its exact spelling
+      (Host::UnixSocketNamespace(ns), Host::UnixSocket(b)) => ns.covers(b),
+      (Host::UnixSocketNamespace(a), Host::UnixSocketNamespace(b)) => a == b,
       (Host::IpSubnet(a), Host::Ip(b)) => a.contains(b),
       _ => false,
     }
@@ -2712,6 +2739,11 @@ impl QueryDescriptor for NetDescriptor {
       // DENEXT.md 225).
       (Host::UnixSocket(a), Host::UnixSocket(b)) => {
         comparison_key(a) == comparison_key(b)
+      }
+      // denext (DENEXT.md item 618): a denied namespace holds for every
+      // spelling of its sockets and pipes
+      (Host::UnixSocketNamespace(ns), Host::UnixSocket(b)) => {
+        ns.covers_for_deny(b, comparison_key)
       }
       _ => self.matches_allow(other),
     }
@@ -3009,6 +3041,21 @@ pub enum NetDescriptorParseError {
     "invalid unix socket: '{0}' (on Windows a leading '\\' is not an absolute path; use a drive letter, \\\\.\\pipe\\name, or a POSIX /path)"
   )]
   InvalidUnixSocketWindowsSlash(String),
+  /// denext (DENEXT.md item 618).
+  #[error(
+    "invalid unix socket: '{0}' ({reason})",
+    reason = desktop_ipc_token_reason(.0)
+  )]
+  DesktopIpcToken(String),
+}
+
+/// Why `entry`, a `unix:` value with the desktop IPC token, was refused.
+fn desktop_ipc_token_reason(entry: &str) -> &'static str {
+  if entry == desktop_ipc::DESKTOP_IPC_NET_ENTRY {
+    "unix:$DENO_DESKTOP_IPC names the local IPC namespace of a packaged desktop app; only a `deno desktop` app built with an app identifier (denext: desktop.app.identifier) can grant it"
+  } else {
+    "$DENO_DESKTOP_IPC stands alone after unix: (unix:$DENO_DESKTOP_IPC grants the whole namespace); it takes no path or suffix"
+  }
 }
 
 #[derive(Debug, thiserror::Error, deno_error::JsError)]
@@ -3057,6 +3104,12 @@ impl NetDescriptor {
     }
 
     if let Some(rest) = hostname.strip_prefix("unix:") {
+      if rest.starts_with(desktop_ipc::DESKTOP_IPC_TOKEN) {
+        return parse_desktop_ipc_entry(
+          hostname,
+          desktop_ipc::registered_desktop_ipc_namespace(),
+        );
+      }
       let path = parse_unix_socket_allow_path(hostname, rest)?;
       return Ok(NetDescriptor(Host::UnixSocket(path), None));
     }
@@ -3168,6 +3221,9 @@ impl fmt::Display for NetDescriptor {
       Host::Ip(IpAddr::V6(ip)) => write!(f, "[{ip}]"),
       Host::Vsock(cid) => write!(f, "vsock:{cid}"),
       Host::UnixSocket(path) => write!(f, "unix:{}", path.display()),
+      Host::UnixSocketNamespace(_) => {
+        f.write_str(desktop_ipc::DESKTOP_IPC_NET_ENTRY)
+      }
     }?;
     if let Some(port) = self.1 {
       write!(f, ":{}", port)?;
@@ -14583,6 +14639,139 @@ mod tests {
       NetDescriptor(Host::UnixSocket(PathBuf::from(r"\\.\pipe\other")), None);
     assert!(query_hit.matches_allow(&allow));
     assert!(!query_miss.matches_allow(&allow));
+  }
+
+  // --- unix:$DENO_DESKTOP_IPC (denext, DENEXT.md item 618) ---
+
+  fn unix_socket(path: &str) -> NetDescriptor {
+    NetDescriptor(Host::UnixSocket(PathBuf::from(path)), None)
+  }
+
+  #[test]
+  fn desktop_ipc_token_is_refused_without_a_registered_namespace() {
+    // nothing in this test binary registers one (only the desktop runtime
+    // does), so the entry is refused, with the reason
+    assert!(desktop_ipc::registered_desktop_ipc_namespace().is_none());
+    let err = NetDescriptor::parse_for_list("unix:$DENO_DESKTOP_IPC")
+      .unwrap_err()
+      .to_string();
+    assert!(err.contains("packaged desktop app"), "{err}");
+    assert!(err.contains("desktop.app.identifier"), "{err}");
+    for entry in [
+      "unix:$DENO_DESKTOP_IPC/x.sock",
+      r"unix:$DENO_DESKTOP_IPC\x",
+      "unix:$DENO_DESKTOP_IPCX",
+    ] {
+      let err = NetDescriptor::parse_for_list(entry)
+        .unwrap_err()
+        .to_string();
+      assert!(err.contains("stands alone"), "{entry}: {err}");
+    }
+    // the token is the whole value after `unix:`; anywhere else it is a path
+    assert!(NetDescriptor::parse_for_list("unix:/x/$DENO_DESKTOP_IPC").is_ok());
+  }
+
+  #[test]
+  fn desktop_ipc_token_parses_to_the_registered_namespace() {
+    let ns = desktop_ipc::DesktopIpcNamespace::windows("app", "dabd1db8d35a");
+    let desc =
+      parse_desktop_ipc_entry("unix:$DENO_DESKTOP_IPC", Some(&ns)).unwrap();
+    assert_eq!(
+      desc,
+      NetDescriptor(Host::UnixSocketNamespace(ns.clone()), None)
+    );
+    // shown (and handed to a worker) as the token, which parses back to it
+    assert_eq!(desc.to_string(), "unix:$DENO_DESKTOP_IPC");
+    // with a namespace, a suffix is still refused
+    assert!(
+      parse_desktop_ipc_entry("unix:$DENO_DESKTOP_IPC/x", Some(&ns)).is_err()
+    );
+  }
+
+  #[test]
+  fn desktop_ipc_namespace_grants_its_pipes_only() {
+    let ns = desktop_ipc::DesktopIpcNamespace::windows(
+      "com.example.app",
+      "dabd1db8d35a",
+    );
+    let allow =
+      parse_desktop_ipc_entry("unix:$DENO_DESKTOP_IPC", Some(&ns)).unwrap();
+    let mine = unix_socket(r"\\.\pipe\com.example.app.dabd1db8d35a.hub-1-2");
+    let other_app = unix_socket(r"\\.\pipe\com.example.evil.dabd1db8d35a.hub");
+    let other_user = unix_socket(r"\\.\pipe\com.example.app.9a57d239a892.hub");
+    assert!(mine.matches_allow(&allow));
+    assert!(!other_app.matches_allow(&allow));
+    assert!(!other_user.matches_allow(&allow));
+    // a namespace is no grant to a socket path elsewhere
+    assert!(!unix_socket("/tmp/x.sock").matches_allow(&allow));
+    // a namespace entry is covered by the same namespace (a worker's grant
+    // inside its parent's), not by one exact pipe
+    assert!(allow.matches_allow(&allow));
+    assert!(!allow.matches_allow(&unix_socket(
+      r"\\.\pipe\com.example.app.dabd1db8d35a.hub"
+    )));
+
+    let mut perm = Permissions::new_unary::<NetDescriptor>(
+      Some(vec![allow.clone()]),
+      None,
+      false,
+    );
+    assert!(perm.check(&mine, None).is_ok());
+    assert!(perm.check(&other_app, None).is_err());
+    assert!(perm.check(&other_user, None).is_err());
+
+    // an exact denial inside the namespace wins, and so does a denied
+    // namespace, for any case spelling
+    let admin = unix_socket(r"\\.\pipe\com.example.app.dabd1db8d35a.admin");
+    let mut perm = Permissions::new_unary::<NetDescriptor>(
+      Some(vec![allow.clone()]),
+      Some(vec![admin.clone()]),
+      false,
+    );
+    assert!(perm.check(&mine, None).is_ok());
+    assert!(perm.check(&admin, None).is_err());
+    let mut perm = Permissions::new_unary::<NetDescriptor>(
+      Some(vec![]),
+      Some(vec![allow]),
+      false,
+    );
+    assert!(perm.check(&mine, None).is_err());
+    assert!(
+      perm
+        .check(
+          &unix_socket(r"\\.\PIPE\COM.example.app.DABD1DB8D35A.hub"),
+          None
+        )
+        .is_err()
+    );
+    assert!(perm.check(&other_app, None).is_ok());
+  }
+
+  #[test]
+  fn desktop_ipc_namespace_grants_sockets_in_its_folder_only() {
+    let ns = desktop_ipc::DesktopIpcNamespace::unix(Path::new(
+      "/home/u/.local/share/com.example.app",
+    ));
+    let allow =
+      parse_desktop_ipc_entry("unix:$DENO_DESKTOP_IPC", Some(&ns)).unwrap();
+    let mut perm =
+      Permissions::new_unary::<NetDescriptor>(Some(vec![allow]), None, false);
+    assert!(
+      perm
+        .check(
+          &unix_socket("/home/u/.local/share/com.example.app/ipc/hub-1-2.sock"),
+          None
+        )
+        .is_ok()
+    );
+    for no in [
+      "/home/u/.local/share/other.app/ipc/hub.sock",
+      "/home/u/.local/share/com.example.app/hub.sock",
+      "/home/u/.local/share/com.example.app/ipc/sub/hub.sock",
+      "/var/run/docker.sock",
+    ] {
+      assert!(perm.check(&unix_socket(no), None).is_err(), "{no}");
+    }
   }
 
   /// The 8.3 alias of `path` (`GetShortPathNameW`), or `None` when the

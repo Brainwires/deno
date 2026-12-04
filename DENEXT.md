@@ -24986,6 +24986,133 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Node tests enabled: `sequential/test-cpu-prof-kill.js`,
        `parallel/test-heap-prof-sigint.js` (Windows).
 
+618. **`feat(desktop)`: `unix:$DENO_DESKTOP_IPC`, a packaged app's whole local
+     IPC namespace in one network grant** (runtime;
+     `runtime/permissions/desktop_ipc.rs`, `runtime/permissions/lib.rs`,
+     `ext/net/lib.rs`, `cli/rt/run.rs`, `cli/rt/kernel_desktop.rs`).
+     - A desktop app's baked `--allow-net` / `--allow-net-connect` /
+       `--allow-net-listen` value (and the matching `--deny-*`) may be exactly
+       `unix:$DENO_DESKTOP_IPC`: every local IPC channel denext's
+       `localIpcPath(name)` names for this app and this user, whatever `name`
+       is. Before this a Windows pipe (`\\.\pipe\<appId>.<user>.<name>`) could
+       only be granted as `["*"]` plus every other permission (the file check of
+       a device path asks for all of them), and an app whose channel names are
+       made at run time (one per terminal tile, `hub-<pid>-<ptyId>`) could not
+       bake their names at all.
+     - What it names, computed at launch from `desktop.app.identifier` (the
+       binary's `app_identifier`) sanitized as denext's `sanitizeAppId` does
+       (each UTF-16 code unit outside `[A-Za-z0-9._-]` becomes `-`; no ASCII
+       letter or digit: nothing):
+       - macOS / Linux: any socket **directly** in `<app data>/ipc`, the app's
+         data folder (item 191's, for the sanitized identifier) + `ipc`; not one
+         in a folder beneath it, not one elsewhere. A socket is a file the
+         socket check also needs read and write access to, so the runtime adds
+         that folder to the read and write grants (an unscoped grant stays
+         unscoped).
+       - Windows: any pipe whose path is `\\.\pipe\<appId>.<user>.` followed by
+         one non-empty name with no `\`, `/` or NUL. `<user>` is denext's
+         `localIpcUserToken`: the first 12 hex digits of the SHA-256 of
+         `profile:<USERPROFILE, else HOME>` (trimmed, `/` as `\`, lowercased),
+         or of `user:<USERNAME lowercased>` when the profile is unset or blank
+         (`USERPROFILE` set but empty does not fall back to `HOME`, as denext's
+         `??`). A pipe in the namespace needs no file grant (it is no file); its
+         network check still runs. The one Rust definition is
+         `deno_permissions::desktop_ipc` (`sanitize_app_id`, `user_token`); its
+         tests pin the vectors `user:alice` → `dabd1db8d35a`,
+         `profile:c:\users\alice` → `9a57d239a892`, `user:` → `0a478cd08199`,
+         which denext's `localIpcUserToken` gives too (its tests are to pin the
+         same three).
+     - How: the runtime does not rewrite the entry. When an allow list holds it
+       and the app has an identifier, `run.rs` registers the namespace once per
+       process (`register_desktop_ipc_namespace`; a second, different one is a
+       startup error), and the net descriptor parser reads the entry as
+       `Host::UnixSocketNamespace`. An allow rule matches a socket path by its
+       exact spelling, as an exact `unix:` rule does (`\\.\PIPE\…`, `//./pipe/…`
+       and `\\?\pipe\…` are not the namespace's); a denial of the namespace
+       holds for every case spelling (pipe names are case-insensitive; a Unix
+       folder by the comparison key every path scope uses), and an exact denial
+       of one socket inside the namespace wins over it. The entry is shown (and
+       handed to a worker) as `unix:$DENO_DESKTOP_IPC`, which parses back to the
+       same namespace.
+     - Refused elsewhere, with the reason: `deno run`, `deno serve`, a compiled
+       non-desktop binary, a desktop app without an identifier (nothing
+       registered) get
+       `invalid unix socket: 'unix:$DENO_DESKTOP_IPC'
+       (… only a deno desktop app built with an app identifier
+       (denext: desktop.app.identifier) can grant it)`,
+       and the app does not start. The token takes no path or suffix
+       (`unix:$DENO_DESKTOP_IPC/x`, `unix:$DENO_DESKTOP_IPCX` are refused:
+       "stands alone").
+     - Not across apps: the namespace is fixed by this binary's identifier and
+       this user's token, and one process registers one. Another app's namespace
+       (another identifier), another user's pipes (another token) and every
+       other socket stay outside it. It is a guardrail like every grant (another
+       program of the user can create a pipe of that name first on Windows;
+       denext's IPC authenticates sensitive channels).
+     - The kernel sandbox (item 504) never sees the entry
+       (`without_desktop_ipc_entries` in `kernel_desktop::baked_options`): no
+       Landlock / Seatbelt rule holds a socket-name prefix, so under an
+       enforcing kernel sandbox the namespace's sockets are refused by the
+       kernel (fail closed), the folder grants on Unix still applying. Name a
+       socket exactly (`unix:$DENO_DESKTOP_DATA/ipc/<name>.sock`) where the
+       kernel must allow it.
+     - Tests: `desktop_ipc::tests` (the vectors, `USERPROFILE` / `HOME` /
+       `USERNAME`, sanitizing, Windows and Unix matching for allow and deny);
+       `desktop_ipc_token_*` and `desktop_ipc_namespace_*` in
+       `runtime/permissions/lib.rs` (refused without a namespace, parse, grants
+       only its own pipes / sockets, denials);
+       `desktop_app_ipc_namespace_per_os`,
+       `desktop_ipc_token_adds_the_folder_grants_on_unix`,
+       `desktop_ipc_token_on_windows_and_without_an_identifier` (`cli/rt`);
+       `the_kernel_never_sees_the_desktop_ipc_entry` (`kernel_desktop`).
+     - Node tests enabled: none (`node:net`'s pipe paths run the same check).
+619. **`feat(desktop)`: `deno desktop` downloads the pinned laufey release's
+     hosts again; the pin, `cli/laufey_sums.lock` and the switch are tested
+     together** (CLI; `cli/tools/desktop.rs`, `cli/build.rs`).
+     - Where things stood: the laufey `rev` is `4cc60150`, the commit of the
+       Brainwires/laufey `v0.10.0` tag; `cli/laufey_sums.lock` is that release's
+       (`# version: v0.10.0`, `# commit: 4cc60150…`, every digest equal to the
+       release's `SHA256SUMS`, 17 archives: `cef`, `webview`, `winit` for the
+       five `--all-targets` triples plus `webview` / `winit` on
+       `aarch64-pc-windows-msvc`); `cli/build.rs` already fails the build on a
+       lock that names another version or commit (item 581).
+       `RELEASED_LAUFEY_INCOMPATIBLE` was still `true`, so `deno desktop` with a
+       `DENORT_DESKTOP_BIN` but no `LAUFEY_DEV_DIR` refused to package at all.
+     - `RELEASED_LAUFEY_INCOMPATIBLE` is now `false`: the release's hosts are
+       built from the pinned commit and speak the linked crate's C ABI, and
+       their digests are pinned. What a download lacks next to the runtime
+       archive's own hosts is said, not hidden: a Linux target warns on every
+       package that the release has no Hunspell dictionaries (spellcheck stays
+       off), and a backend the release has no archive for (`gpui`) is refused
+       naming `LAUFEY_DEV_DIR` (`no_released_laufey_archive`), instead of the
+       old "may not include backend" message.
+     - The dev path stays `LAUFEY_DEV_DIR` and wins whenever it is set and names
+       a directory: the `laufey/` directory of a denext desktop runtime archive
+       (what denext's desktop commands use: the hosts the runtime was released
+       with, dictionaries included), or a Brainwires/laufey checkout built at
+       the pinned commit (the build-tree paths `locate_dev_backend_binary`
+       knows: the Nix `result*/` outputs, `cef/build/…`, the `.app` bundles). An
+       unreleased laufey commit is tested that way: pin its `rev` on a branch,
+       build its hosts, point `LAUFEY_DEV_DIR` at them; `cli/build.rs` refuses
+       such a pin until it is a release's tag commit, so it can't be released by
+       mistake, and `tools/denext/update_laufey_sums.ts <tag>` then writes the
+       lock from the release.
+     - `cli/build.rs` also exports the pinned commit as `LAUFEY_REV` (empty when
+       laufey isn't pinned by a Brainwires/laufey `rev`). The test
+       `laufey_pin_sums_and_flag_agree` checks the lock's `# version:` against
+       `LAUFEY_VERSION` and its `# commit:` against `LAUFEY_REV`, that every
+       entry is one 64-hex digest of a `laufey-*` archive named once, and, while
+       the switch allows downloads, that the pin is a release commit and the
+       lock has the `webview`, `cef` and `raw` (`winit`) archive of every
+       `--all-targets` triple; `a_backend_the_release_lacks_names_the_way_out`
+       checks the refusal. `--all-targets`' list is the constant
+       `DESKTOP_ALL_TARGETS`, which the test reads.
+     - Needed from laufey for the rest: a release archive with the Linux
+       dictionaries (or the runtime workflow taking the release's archives as
+       its hosts), and a `laufey-gpui-<target>` archive in a release, for a
+       download to equal the runtime archive's hosts everywhere.
+     - Node tests enabled: none; no Node API changes.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

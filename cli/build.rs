@@ -297,6 +297,12 @@ fn emit_laufey_version() {
   // the published tarball.
   if let Some(pin) = laufey_version_from_lock(&workspace_lock) {
     println!("cargo:rustc-env=LAUFEY_VERSION={}", pin.version);
+    // denext (DENEXT.md item 619): the pinned commit, for the test that
+    // holds the pin, the sums lock and RELEASED_LAUFEY_INCOMPATIBLE together
+    println!(
+      "cargo:rustc-env=LAUFEY_REV={}",
+      pin.brainwires_rev.as_deref().unwrap_or("")
+    );
     check_laufey_pinned_sums_version(&manifest_dir, &pin.version);
     if let Some(rev) = &pin.brainwires_rev {
       check_laufey_pinned_sums_commit(&manifest_dir, &pin.version, rev);
@@ -307,6 +313,7 @@ fn emit_laufey_version() {
   if let Some(version) = laufey_version_from_sums(&manifest_dir) {
     println!("cargo:rustc-env=LAUFEY_VERSION={version}");
   }
+  println!("cargo:rustc-env=LAUFEY_REV=");
 }
 
 /// Where the fork takes the `laufey` crate from: a commit of this repository.

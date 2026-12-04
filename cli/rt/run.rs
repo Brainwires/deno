@@ -80,6 +80,8 @@ use deno_runtime::deno_node::ops::module_hooks::LoaderHookRegistry;
 use deno_runtime::deno_permissions::CheckSpecifierKind;
 use deno_runtime::deno_permissions::Permissions;
 use deno_runtime::deno_permissions::PermissionsContainer;
+use deno_runtime::deno_permissions::desktop_ipc;
+use deno_runtime::deno_permissions::desktop_ipc::DesktopIpcNamespace;
 use deno_runtime::deno_tls::RootCertStoreProvider;
 use deno_runtime::deno_tls::rustls::RootCertStore;
 use deno_runtime::deno_web::Blob;
@@ -1810,6 +1812,16 @@ pub async fn run_with_options(
       // SHA-256 runs only those bytes, from the copy embedded in this binary.
       let embedded = take_desktop_embedded_programs(&mut permissions, &dirs);
       expand_desktop_path_tokens(&mut permissions, &dirs);
+      // denext (DENEXT.md item 618): `unix:$DENO_DESKTOP_IPC` names this
+      // app's local IPC namespace (its sockets' folder, or its pipe prefix)
+      if let Some(namespace) = apply_desktop_ipc_token(&mut permissions, &dirs)
+        && let Err(registered) =
+          desktop_ipc::register_desktop_ipc_namespace(namespace.clone())
+      {
+        return Err(AnyError::msg(format!(
+          "the desktop IPC namespace {namespace:?} differs from the one already registered in this process ({registered:?})"
+        )));
+      }
       register_desktop_embedded_programs(
         embedded,
         &vfs,
@@ -2459,6 +2471,9 @@ pub(crate) struct DesktopTokenDirs {
   pub cache: Option<PathBuf>,
   /// [`DESKTOP_DATA_TOKEN`]: [`desktop_app_data_dir`].
   pub data: Option<PathBuf>,
+  /// `unix:$DENO_DESKTOP_IPC` (DENEXT.md item 618):
+  /// [`desktop_app_ipc_namespace`].
+  pub ipc: Option<DesktopIpcNamespace>,
 }
 
 impl DesktopTokenDirs {
@@ -2467,6 +2482,7 @@ impl DesktopTokenDirs {
     Self {
       cache: app_id.and_then(desktop_app_cache_dir),
       data: app_id.and_then(desktop_app_data_dir),
+      ipc: app_id.and_then(desktop_app_ipc_namespace),
     }
   }
 
@@ -2594,6 +2610,89 @@ fn desktop_app_data_dir_for(
       .or_else(|| home.map(|h| h.join(".local").join("share")))?,
   };
   Some(base.join(app_id))
+}
+
+/// denext (DENEXT.md item 618): the local IPC namespace of the app with the
+/// identifier `app_id`, where denext's `localIpcPath(name)` puts its channels
+/// for this user:
+///
+/// - macOS / Linux: the folder `ipc` in [`desktop_app_data_dir`] of the
+///   sanitized identifier ([`desktop_ipc::sanitize_app_id`]; the same folder
+///   as `$DENO_DESKTOP_DATA/ipc` for an identifier it leaves alone);
+/// - Windows: the pipe prefix `\\.\pipe\<sanitized id>.<user token>.`
+///   ([`desktop_ipc::user_token`] of `USERPROFILE` / `HOME` / `USERNAME`).
+///
+/// `None` when the identifier sanitizes to nothing or the folder is unknown.
+fn desktop_app_ipc_namespace(app_id: &str) -> Option<DesktopIpcNamespace> {
+  desktop_app_ipc_namespace_for(
+    std::env::consts::OS,
+    app_id,
+    |name| std::env::var_os(name),
+    desktop_real_home(),
+  )
+}
+
+/// [`desktop_app_ipc_namespace`] for `os` (`std::env::consts::OS`
+/// spelling), reading the environment through `env`.
+fn desktop_app_ipc_namespace_for(
+  os: &str,
+  app_id: &str,
+  env: impl Fn(&str) -> Option<std::ffi::OsString>,
+  home: Option<PathBuf>,
+) -> Option<DesktopIpcNamespace> {
+  let app_id = desktop_ipc::sanitize_app_id(app_id)?;
+  if os == "windows" {
+    let user = desktop_ipc::user_token_from_env(&env);
+    return Some(DesktopIpcNamespace::windows(&app_id, &user));
+  }
+  desktop_app_data_dir_for(os, &app_id, env, home)
+    .map(|data| DesktopIpcNamespace::unix(&data))
+}
+
+/// denext (DENEXT.md item 618): readies the app's local IPC namespace when
+/// one of its net, net-connect or net-listen grants holds
+/// `unix:$DENO_DESKTOP_IPC`, and returns it for
+/// [`desktop_ipc::register_desktop_ipc_namespace`] (the descriptor parser
+/// then reads the entry as that namespace). On macOS and Linux a socket is a
+/// file the socket check also needs read and write access to, so the
+/// namespace's folder is added to the read and write grants (an unscoped
+/// grant stays unscoped). `None` (nothing to register) when no grant holds
+/// the entry, or when the namespace can't be known (no identifier): the
+/// entry is then refused when the grants are parsed, with the reason, and
+/// the app doesn't start.
+pub(crate) fn apply_desktop_ipc_token(
+  permissions: &mut deno_runtime::deno_permissions::PermissionsOptions,
+  dirs: &DesktopTokenDirs,
+) -> Option<DesktopIpcNamespace> {
+  let granted = [
+    &permissions.allow_net,
+    &permissions.allow_net_connect,
+    &permissions.allow_net_listen,
+  ]
+  .into_iter()
+  .flatten()
+  .flatten()
+  .any(|entry| entry == desktop_ipc::DESKTOP_IPC_NET_ENTRY);
+  if !granted {
+    return None;
+  }
+  let namespace = dirs.ipc.clone()?;
+  if let DesktopIpcNamespace::Folder(dir) = &namespace {
+    let dir = dir.to_string_lossy().into_owned();
+    for slot in [&mut permissions.allow_read, &mut permissions.allow_write] {
+      match slot {
+        // unscoped already
+        Some(list) if list.is_empty() => {}
+        Some(list) => {
+          if !list.contains(&dir) {
+            list.push(dir.clone());
+          }
+        }
+        None => *slot = Some(vec![dir.clone()]),
+      }
+    }
+  }
+  Some(namespace)
 }
 
 /// `entry` with a leading path token ([`DESKTOP_CACHE_TOKEN`],
@@ -2919,6 +3018,7 @@ mod tests {
     let dirs = DesktopTokenDirs {
       cache: cache.map(|c| c.to_path_buf()),
       data: None,
+      ipc: None,
     };
     expand_desktop_path_tokens(p, &dirs);
   }
@@ -2943,6 +3043,7 @@ mod tests {
     let dirs = DesktopTokenDirs {
       cache: Some(std::path::PathBuf::from("/c")),
       data: None,
+      ipc: None,
     };
     let programs = super::take_desktop_embedded_programs(&mut p, &dirs);
     let path = std::path::Path::new("/c")
@@ -2973,6 +3074,7 @@ mod tests {
     let dirs = DesktopTokenDirs {
       cache: Some(std::path::PathBuf::from("/c")),
       data: None,
+      ipc: None,
     };
     for value in [
       // A hash too short, in capitals, no source, an empty source, no token.
@@ -3009,6 +3111,7 @@ mod tests {
     let none = DesktopTokenDirs {
       cache: None,
       data: None,
+      ipc: None,
     };
     assert!(super::take_desktop_embedded_programs(&mut p, &none).is_empty());
     assert_eq!(p.allow_run, None);
@@ -3261,6 +3364,7 @@ mod tests {
     let dirs = DesktopTokenDirs {
       cache: Some(cache.to_path_buf()),
       data: Some(data.to_path_buf()),
+      ipc: None,
     };
     let s = |p: &Path| p.to_string_lossy().into_owned();
     let mut p = PermissionsOptions {
@@ -3291,6 +3395,7 @@ mod tests {
     let dirs = DesktopTokenDirs {
       cache: Some(Path::new("/c").to_path_buf()),
       data: None,
+      ipc: None,
     };
     let mut p = PermissionsOptions {
       allow_read: Some(strs(&["$DENO_DESKTOP_DATA"])),
@@ -3309,6 +3414,7 @@ mod tests {
     let dirs = DesktopTokenDirs {
       cache: None,
       data: Some(data.to_path_buf()),
+      ipc: None,
     };
     let mut p = PermissionsOptions {
       allow_read: Some(strs(&[
@@ -3348,6 +3454,7 @@ mod tests {
     let dirs = DesktopTokenDirs {
       cache: Some(cache.to_path_buf()),
       data: Some(data.to_path_buf()),
+      ipc: None,
     };
     for (raw, want) in [
       (
@@ -3391,6 +3498,7 @@ mod tests {
     let dirs = DesktopTokenDirs {
       cache: Some(cache.to_path_buf()),
       data: Some(data.to_path_buf()),
+      ipc: None,
     };
     let unix = |p: &Path| format!("unix:{}", p.to_string_lossy());
     let mut p = PermissionsOptions {
@@ -3449,6 +3557,7 @@ mod tests {
     let dirs = DesktopTokenDirs {
       cache: Some(Path::new("/c").to_path_buf()),
       data: None,
+      ipc: None,
     };
     let mut p = PermissionsOptions {
       allow_net: Some(strs(&["unix:$DENO_DESKTOP_DATA/ipc.sock"])),
@@ -3498,6 +3607,7 @@ mod tests {
     let dirs = DesktopTokenDirs {
       cache: None,
       data: Some(data.to_path_buf()),
+      ipc: None,
     };
     let unix = |p: &Path| format!("unix:{}", p.to_string_lossy());
     let mut p = PermissionsOptions {
@@ -3533,6 +3643,7 @@ mod tests {
     let dirs = DesktopTokenDirs {
       cache: Some(PathBuf::from(r"C:\Users\u\AppData\Local\com.acme\Cache")),
       data: Some(PathBuf::from(r"C:\Users\u\AppData\Roaming\com.acme")),
+      ipc: None,
     };
     let mut p = PermissionsOptions {
       allow_read: Some(strs(&["$DENO_DESKTOP_DATA/logs/a.log"])),
@@ -3656,6 +3767,151 @@ mod tests {
     let after_once = p.clone();
     apply_desktop_permission_defaults(&mut p);
     assert_eq!(p, after_once);
+  }
+
+  // --- unix:$DENO_DESKTOP_IPC (DENEXT.md item 618) ---
+
+  #[test]
+  fn desktop_app_ipc_namespace_per_os() {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    use super::DesktopIpcNamespace;
+    use super::desktop_app_ipc_namespace_for;
+    let home = || Some(PathBuf::from("/home/u"));
+    let no_env = |_: &str| None::<OsString>;
+    assert_eq!(
+      desktop_app_ipc_namespace_for("macos", "com.acme.notes", no_env, home()),
+      Some(DesktopIpcNamespace::Folder(PathBuf::from(
+        "/home/u/Library/Application Support/com.acme.notes/ipc"
+      )))
+    );
+    assert_eq!(
+      desktop_app_ipc_namespace_for("linux", "com.acme.notes", no_env, home()),
+      Some(DesktopIpcNamespace::Folder(PathBuf::from(
+        "/home/u/.local/share/com.acme.notes/ipc"
+      )))
+    );
+    // the folder of the sanitized identifier, as denext's localIpcPath
+    assert_eq!(
+      desktop_app_ipc_namespace_for("linux", "Acme Notes", no_env, home()),
+      Some(DesktopIpcNamespace::Folder(PathBuf::from(
+        "/home/u/.local/share/Acme-Notes/ipc"
+      )))
+    );
+    // Windows: the pipe prefix, the user token from USERPROFILE (the
+    // vector `user_token_matches_denext_vectors` pins)
+    let win_env = |name: &str| match name {
+      "USERPROFILE" => Some(OsString::from(r"C:\Users\Alice")),
+      "USERNAME" => Some(OsString::from("bob")),
+      _ => None,
+    };
+    assert_eq!(
+      desktop_app_ipc_namespace_for("windows", "com.acme.notes", win_env, None),
+      Some(DesktopIpcNamespace::PipePrefix(
+        r"\\.\pipe\com.acme.notes.9a57d239a892.".to_string()
+      ))
+    );
+    // nothing to name: an identifier with no letter or digit, no home
+    assert_eq!(
+      desktop_app_ipc_namespace_for("linux", "...", no_env, home()),
+      None
+    );
+    assert_eq!(
+      desktop_app_ipc_namespace_for("linux", "com.acme.notes", no_env, None),
+      None
+    );
+  }
+
+  #[test]
+  fn desktop_ipc_token_adds_the_folder_grants_on_unix() {
+    use std::path::PathBuf;
+
+    use super::DesktopIpcNamespace;
+    use super::apply_desktop_ipc_token;
+    let folder = DesktopIpcNamespace::Folder(PathBuf::from("/d/app/ipc"));
+    let dirs = DesktopTokenDirs {
+      ipc: Some(folder.clone()),
+      ..Default::default()
+    };
+    // no entry: nothing changes, nothing to register
+    let mut p = PermissionsOptions {
+      allow_net_listen: Some(strs(&["unix:/x.sock"])),
+      ..Default::default()
+    };
+    assert_eq!(apply_desktop_ipc_token(&mut p, &dirs), None);
+    assert_eq!(p.allow_read, None);
+    assert_eq!(p.allow_write, None);
+
+    let mut p = PermissionsOptions {
+      allow_net_connect: Some(strs(&["unix:$DENO_DESKTOP_IPC"])),
+      allow_read: Some(strs(&["/etc"])),
+      ..Default::default()
+    };
+    assert_eq!(apply_desktop_ipc_token(&mut p, &dirs), Some(folder.clone()));
+    assert_eq!(p.allow_read, Some(strs(&["/etc", "/d/app/ipc"])));
+    assert_eq!(p.allow_write, Some(strs(&["/d/app/ipc"])));
+    // the net entry stays: the parser reads it as the registered namespace
+    assert_eq!(p.allow_net_connect, Some(strs(&["unix:$DENO_DESKTOP_IPC"])));
+    // idempotent, and an unscoped grant stays unscoped
+    assert_eq!(apply_desktop_ipc_token(&mut p, &dirs), Some(folder.clone()));
+    assert_eq!(p.allow_read, Some(strs(&["/etc", "/d/app/ipc"])));
+    let mut p = PermissionsOptions {
+      allow_net: Some(strs(&["unix:$DENO_DESKTOP_IPC"])),
+      allow_read: Some(vec![]),
+      allow_write: Some(vec![]),
+      ..Default::default()
+    };
+    apply_desktop_ipc_token(&mut p, &dirs);
+    assert_eq!(p.allow_read, Some(vec![]));
+    assert_eq!(p.allow_write, Some(vec![]));
+    // a denial alone registers nothing
+    let mut p = PermissionsOptions {
+      deny_net: Some(strs(&["unix:$DENO_DESKTOP_IPC"])),
+      ..Default::default()
+    };
+    assert_eq!(apply_desktop_ipc_token(&mut p, &dirs), None);
+  }
+
+  #[test]
+  fn desktop_ipc_token_on_windows_and_without_an_identifier() {
+    use super::DesktopIpcNamespace;
+    use super::apply_desktop_ipc_token;
+    // Windows: no file grant (a pipe is no file)
+    let pipe = DesktopIpcNamespace::PipePrefix(r"\\.\pipe\a.b.".to_string());
+    let dirs = DesktopTokenDirs {
+      ipc: Some(pipe.clone()),
+      ..Default::default()
+    };
+    let mut p = PermissionsOptions {
+      allow_net_listen: Some(strs(&["unix:$DENO_DESKTOP_IPC"])),
+      ..Default::default()
+    };
+    assert_eq!(apply_desktop_ipc_token(&mut p, &dirs), Some(pipe));
+    assert_eq!(p.allow_read, None);
+    assert_eq!(p.allow_write, None);
+    // no identifier: nothing registered, so the parser refuses the entry
+    // and the app doesn't start
+    let mut p = PermissionsOptions {
+      allow_net_listen: Some(strs(&["unix:$DENO_DESKTOP_IPC"])),
+      ..Default::default()
+    };
+    assert_eq!(
+      apply_desktop_ipc_token(&mut p, &DesktopTokenDirs::default()),
+      None
+    );
+    assert!(
+      deno_runtime::deno_permissions::NetDescriptor::parse_for_list(
+        "unix:$DENO_DESKTOP_IPC"
+      )
+      .is_err()
+    );
+    // the folder tokens leave it alone
+    expand_desktop_path_tokens(
+      &mut p,
+      &DesktopTokenDirs::for_app(Some("com.acme.notes")),
+    );
+    assert_eq!(p.allow_net_listen, Some(strs(&["unix:$DENO_DESKTOP_IPC"])));
   }
 
   // --- grant_vfs_read_access ---

@@ -77,14 +77,7 @@ pub async fn desktop(
   );
 
   if all_targets {
-    let targets = [
-      "x86_64-apple-darwin",
-      "aarch64-apple-darwin",
-      "x86_64-unknown-linux-gnu",
-      "aarch64-unknown-linux-gnu",
-      "x86_64-pc-windows-msvc",
-    ];
-    for target in targets {
+    for target in DESKTOP_ALL_TARGETS {
       log::info!("Building for target: {}", target);
       let mut desktop_flags = desktop_flags.clone();
       desktop_flags.target = Some(target.to_string());
@@ -2258,6 +2251,15 @@ async fn package_linux_app_dir(
   Ok(app_dir)
 }
 
+/// The targets `deno desktop --all-targets` packages for.
+const DESKTOP_ALL_TARGETS: [&str; 5] = [
+  "x86_64-apple-darwin",
+  "aarch64-apple-darwin",
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-pc-windows-msvc",
+];
+
 /// Environment variable pointing at a local laufey checkout, used to bypass the
 /// download path during development. Build-tree subpaths under this directory
 /// are searched the same way the old sibling-checkout heuristic searched.
@@ -2296,6 +2298,17 @@ impl LaufeyBackendResolver {
     if RELEASED_LAUFEY_INCOMPATIBLE {
       return Err(released_laufey_refusal(backend, target));
     }
+    if target.contains("linux") {
+      // denext (DENEXT.md item 619): the runtime archive's hosts carry the
+      // Hunspell dictionaries; a release download has none
+      log::warn!(
+        "{} the laufey v{LAUFEY_VERSION} release has no Linux spellcheck \
+         dictionaries: spellcheck stays off in this app. Set \
+         {LAUFEY_DEV_DIR_ENV} to the `laufey` directory of the matching denext \
+         desktop runtime archive to ship them.",
+        colors::yellow("Warning")
+      );
+    }
     let dir = self.backend_cache_dir(backend, target);
     let marker = dir.join(".downloaded");
     if marker.exists() {
@@ -2311,13 +2324,8 @@ impl LaufeyBackendResolver {
     // together (TOFU). The lock file is reviewed in PRs when LAUFEY_VERSION
     // bumps, so this is the trust anchor. That the lock file's pinned version
     // matches LAUFEY_VERSION is asserted at build time (see cli/build.rs).
-    let expected = parse_sha256sum(LAUFEY_PINNED_SUMS, &archive).ok_or_else(|| {
-      deno_core::anyhow::anyhow!(
-        "no pinned SHA-256 for {archive} in cli/laufey_sums.lock \
-         (regenerate when bumping LAUFEY_VERSION to v{LAUFEY_VERSION}; \
-         laufey v{LAUFEY_VERSION} release may not include backend '{backend}' for target '{target}')"
-      )
-    })?;
+    let expected = parse_sha256sum(LAUFEY_PINNED_SUMS, &archive)
+      .ok_or_else(|| no_released_laufey_archive(backend, target, &archive))?;
 
     log::info!(
       "{} laufey {} backend for {} (v{})",
@@ -2524,19 +2532,36 @@ impl LaufeyBackendResolver {
   }
 }
 
-/// This build's desktop runtime is the Brainwires fork's, and its hosts are the
-/// ones its runtime archive ships (the `laufey/` directory, which
-/// `LAUFEY_DEV_DIR` points at): built by the runtime workflow from the same
-/// laufey commit as the linked crate, plus what the archive adds on Linux (the
-/// Hunspell spellcheck dictionaries, fetch_dictionaries.py). Since the pin is a
-/// Brainwires/laufey release tag commit, the `v{LAUFEY_VERSION}` release hosts
-/// speak the same C ABI (laufey's `init_api` refuses any mismatch), and
-/// `cli/laufey_sums.lock` pins that release's digests, but they are a separate
-/// build without the dictionaries, and not every backend the runtime
-/// ships (`gpui`) has a release archive. So the CLI still refuses up front
-/// instead of downloading; flip this once the runtime archives' hosts are the
-/// release's own archives.
-const RELEASED_LAUFEY_INCOMPATIBLE: bool = true;
+/// Whether the `v{LAUFEY_VERSION}` Brainwires/laufey release hosts must not
+/// be downloaded (DENEXT.md items 581, 619). `false`: the pin is that
+/// release's tag commit (cli/build.rs fails the build otherwise), so its
+/// hosts are built from the same commit as the linked crate and speak its C
+/// ABI (laufey's `init_api` refuses any mismatch), and `cli/laufey_sums.lock`
+/// pins every archive of the release (`tools/denext/update_laufey_sums.ts`;
+/// the test `laufey_pin_sums_and_flag_agree` holds the three together).
+/// What a download lacks next to the runtime archive's hosts (`LAUFEY_DEV_DIR`
+/// at its `laufey/` directory, which wins whenever it is set): the Linux
+/// Hunspell dictionaries (a warning says so) and a `gpui` host (the release
+/// has no archive: refused, naming `LAUFEY_DEV_DIR`). Set it back to `true`
+/// only for a pin that is no release's tag commit.
+const RELEASED_LAUFEY_INCOMPATIBLE: bool = false;
+
+/// The release has no archive for `backend` on `target` (`gpui`, or a target
+/// it doesn't build): the way out is the runtime archive's hosts.
+fn no_released_laufey_archive(
+  backend: &str,
+  target: &str,
+  archive: &str,
+) -> AnyError {
+  deno_core::anyhow::anyhow!(
+    "the laufey v{LAUFEY_VERSION} release has no {archive} (no pinned SHA-256 \
+     in cli/laufey_sums.lock), so the '{backend}' backend for '{target}' can't \
+     be downloaded. Set {LAUFEY_DEV_DIR_ENV} to the `laufey` directory of the \
+     matching denext desktop runtime archive \
+     (https://github.com/Brainwires/deno/releases) or of a Brainwires/laufey \
+     build of the pinned commit"
+  )
+}
 
 fn released_laufey_refusal(backend: &str, target: &str) -> AnyError {
   deno_core::anyhow::anyhow!(
@@ -8440,6 +8465,74 @@ mod tests {
     assert!(msg.contains(LAUFEY_DEV_DIR_ENV), "{msg}");
     assert!(msg.contains("Brainwires/deno/releases"), "{msg}");
     assert!(msg.contains("'cef'") && msg.contains("x86_64-pc-windows-msvc"));
+  }
+
+  // DENEXT.md item 619: the laufey pin, cli/laufey_sums.lock and
+  // RELEASED_LAUFEY_INCOMPATIBLE agree.
+  #[test]
+  fn laufey_pin_sums_and_flag_agree() {
+    let directive = |key: &str| {
+      LAUFEY_PINNED_SUMS.lines().find_map(|line| {
+        line
+          .strip_prefix("# ")
+          .and_then(|l| l.strip_prefix(key))
+          .and_then(|l| l.strip_prefix(':'))
+          .map(|v| v.trim().to_string())
+      })
+    };
+    // the lock describes the pinned release (cli/build.rs fails the build
+    // otherwise; checked again here, where a test run reports it)
+    assert_eq!(
+      directive("version").as_deref(),
+      Some(format!("v{LAUFEY_VERSION}").as_str())
+    );
+    let rev = env!("LAUFEY_REV");
+    if !rev.is_empty() {
+      assert_eq!(directive("commit").as_deref(), Some(rev));
+    }
+    // every entry is a digest of a laufey archive, each named once
+    let mut names = std::collections::HashSet::new();
+    for line in LAUFEY_PINNED_SUMS.lines() {
+      if line.starts_with('#') || line.trim().is_empty() {
+        continue;
+      }
+      let (hex, name) = line.split_once("  ").expect(line);
+      assert!(
+        hex.len() == 64
+          && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "{line}"
+      );
+      assert!(name.starts_with("laufey-"), "{line}");
+      assert!(names.insert(name.to_string()), "twice: {name}");
+    }
+    if !RELEASED_LAUFEY_INCOMPATIBLE {
+      // downloads are allowed only from a release tag commit, and only when
+      // the lock pins every archive `--all-targets` asks for
+      assert!(
+        !rev.is_empty(),
+        "RELEASED_LAUFEY_INCOMPATIBLE is false but laufey is not pinned to a \
+         Brainwires/laufey release tag commit"
+      );
+      for target in DESKTOP_ALL_TARGETS {
+        for backend in ["webview", "cef", "raw"] {
+          let archive = laufey_archive_name(backend, target);
+          assert!(
+            parse_sha256sum(LAUFEY_PINNED_SUMS, &archive).is_some(),
+            "RELEASED_LAUFEY_INCOMPATIBLE is false but the lock has no {archive}"
+          );
+        }
+      }
+    }
+  }
+
+  #[test]
+  fn a_backend_the_release_lacks_names_the_way_out() {
+    let archive = laufey_archive_name("gpui", "aarch64-apple-darwin");
+    let msg =
+      no_released_laufey_archive("gpui", "aarch64-apple-darwin", &archive)
+        .to_string();
+    assert!(msg.contains(LAUFEY_DEV_DIR_ENV), "{msg}");
+    assert!(msg.contains(&archive), "{msg}");
   }
 
   #[test]
