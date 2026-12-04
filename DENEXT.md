@@ -24889,6 +24889,103 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `parallel/test-worker-terminate-*` (microtask loop, nested, timers,
        unrefed, …) exercise the new interrupt.
 
+614. **`fix(process)`: on Windows an extra stdio pipe reaches the Deno API as
+     the pipe** (`ext/process/lib.rs`). `create_command` wrapped the parent's
+     end of each extra stdio pipe (`stdio` slots past 2) in a CRT fd for
+     node:child_process's `Pipe.open(fd)`, and `spawn_child`, the Deno API's
+     path (`Deno.Command` with the internal `kExtraStdio`, read back with
+     `getExtraPipeRids`), passed that CRT fd number to
+     `BiPipeResource::from_raw_handle`, which takes a Win32 HANDLE: the spawn
+     failed with "The handle is invalid", or the resource named another
+     handle. `create_command` now hands out the HANDLE; `spawn_child` opens it
+     as the `BiPipeResource`, and `spawn_child_node` wraps it in the CRT fd
+     before it spawns (`extra_pipe_handles_to_crt_fds`, which closes every
+     HANDLE and fd of the list on a failure). The IPC channel was already
+     right (a HANDLE on both sides, `NODE_CHANNEL_FD` included), and so was
+     node:child_process's own extra stdio.
+     - Tests: `commandExtraStdioPipeIsReadable` (unit, every OS: a child
+       writes to fd 3 where a shell can, the parent reads it and the pipe's
+       end); `extra_pipe_handles_become_crt_fds_for_node` and
+       `extra_pipe_handle_is_a_bi_pipe_resource_for_deno` (`deno_process`,
+       Windows).
+     - Node tests enabled: none. node:child_process took the CRT fd before
+       and after, so no Node test failed for this; the Windows-disabled
+       `parallel/test-http2-pipe-named-pipe.js` uses a named-pipe server and
+       client, no child process, so its time-out has another cause.
+
+615. **`fix(node)`: on Windows a server listening with no host is dual-stack,
+     as in Node** (`ext/node/polyfills/net.ts`). node:net (and node:http,
+     node:https, node:http2, which listen through it) kept Windows off the
+     `::` bind that a `listen()` with no host makes elsewhere and bound
+     0.0.0.0 only, so a client to `[::1]` or `localhost` resolved to `::1`
+     was refused. The exclusion dated from before `uv_tcp_bind` set
+     IPV6_V6ONLY from the `ipv6Only` flag on every IPv6 socket (on by default
+     on Windows), when a `::` server refused IPv4 clients there; with the
+     option cleared, Windows binds `::` dual-stack like the other systems and
+     like Node (libuv clears it too). `server.address()` reports `::` /
+     `IPv6` there now. A system without IPv6 still falls back to 0.0.0.0.
+     `Deno.listen` and `Deno.serve` keep their documented `0.0.0.0` default.
+     - Tests: `[node/net] listen with no host accepts IPv4 and IPv6 clients`
+       (unit_node, every OS: the address is `::`, and clients over
+       127.0.0.1 and ::1 both get through).
+     - Node tests enabled on Windows:
+       `client-proxy/test-http-proxy-request-ipv6.mjs`,
+       `client-proxy/test-https-proxy-request-ipv6.mjs`,
+       `async-hooks/test-graph.http.js`, `async-hooks/test-graph.tcp.js`,
+       `parallel/test-http2-ip-address-host.js`,
+       `sequential/test-net-server-address.js`: each listens with no host and
+       connects to `::1`, or expects `::` from `server.address()`.
+
+616. **`fix(desktop)`: the Linux `.desktop` `Name=` is `desktop.app.name`, an
+     output path or not** (denoland/deno#36776; `cli/tools/desktop.rs`,
+     `libs/cli_parser/src/flags.rs`, `cli/schemas/config-file.v1.json`).
+     `desktop.app.name` only filled the output path when none was given, and
+     every `.desktop` entry took its `Name=` from the output's stem, so
+     `"output": "dist/aiuse"` with `"name": "AI Usage"` showed "aiuse" in the
+     menu. The configured name now rides in `DesktopFlags::display_name`
+     (set from `desktop.app.name` whether or not an output is given) and is
+     the `Name=` of the app dir's, the AppImage's and the `.deb` / `.rpm`'s
+     installed entries (`app_dir_desktop_entry`, `appimage_desktop_entry`,
+     `system_desktop_entry` through `LinuxPackageMeta::display_name`), each
+     escaped as a Desktop Entry string (`desktop_entry_string`: `\\`, `\n`,
+     `\t`, `\r`, and a leading space as `\s`), so a name can't add a key of
+     its own. The package name, `Exec=`, the icon names, the launch
+     environment, deep links, the single-instance flag and the validated
+     identifier stay as they were, on the output path. Upstream's fix (Ende
+     647ef613ad, denoland/deno#36920) is rewritten here rather than picked:
+     the fork's three writers take the launch env, deep links, single
+     instance and the validated identifier upstream's don't.
+     - Tests: `app_name_stays_the_display_name_with_an_explicit_output`,
+       `app_name_fills_output_and_display_name_without_an_output`,
+       `desktop_entry_string_escapes_per_the_spec`,
+       `app_dir_desktop_entry_names_the_display_name_only`,
+       `appimage_desktop_entry_names_the_display_name_only`,
+       `system_desktop_entry_names_the_display_name_only`,
+       `appimage_desktop_entry_carries_the_display_name` (reads the AppImage)
+       and `deb_and_rpm_desktop_entries_carry_the_display_name` (reads both
+       packages), in `deno`'s `tools::desktop` tests.
+     - Node tests enabled: none.
+
+617. **`test(node)`: the self-signal profile tests run on Windows** (item 373;
+     `tests/node_compat/config.jsonc`). `sequential/test-cpu-prof-kill.js` and
+     `parallel/test-heap-prof-sigint.js` were left `"windows": false` with the
+     reason item 373 removed (the process ended at once, so no profile was
+     written) until a Windows run confirmed it. The spec
+     `node/process_kill_self_flush` (the same flush, every OS) has been in the
+     release gate's Windows spec runs since, and both tests skip their
+     exit-signal check there (`common.isWindows`), so they run on Windows now. What still differs from Node there, by design of
+     item 373 and only under `--cpu-prof`, `--heap-prof`, coverage or
+     `--trace-sigint` (a hook is registered): Node writes the profile inside
+     `process.kill` (`RunAtExit`) and never returns, while here the call
+     returns, the rest of the current task runs, and the main thread writes
+     the profile at its next turn (a synchronous loop after the call holds it
+     until `FLUSH_TIMEOUT`); a program whose last statement is the call can end
+     on its own (exit code 0) before the flush thread ends it with 1. Without
+     a hook the process ends inside the call, exit code 1, as in Node.
+     - Tests: the two Node tests above, on Windows.
+     - Node tests enabled: `sequential/test-cpu-prof-kill.js`,
+       `parallel/test-heap-prof-sigint.js` (Windows).
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

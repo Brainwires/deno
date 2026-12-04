@@ -2634,16 +2634,11 @@ function _createServerHandle(
       // IPv6 wildcard (which accepts IPv4 connections via dual-stack) and
       // fall back to IPv4 if the IPv6 bind fails.
       //
-      // Windows is kept on the IPv4-only path because the dual-stack
-      // socket option doesn't reliably accept IPv4 connections there in
-      // our environment (verified via CI: server listening on `::` rejects
-      // `127.0.0.1` clients with ECONNREFUSED).
+      // Windows too: `bind6` clears IPV6_V6ONLY (on by default there)
+      // unless `ipv6Only` is set, as libuv does (denext, DENEXT.md item
+      // 615).
       //
       // REF: https://github.com/denoland/deno/issues/10762
-      if (isWindows) {
-        return _createServerHandle(DEFAULT_IPV4_ADDR, port, 4, null, flags);
-      }
-
       err = (handle as TCP).bind6(DEFAULT_IPV6_ADDR, port ?? 0, flags ?? 0);
       if (err) {
         handle.close();
@@ -2780,26 +2775,20 @@ function _setupListenHandle(
 
     // Try to bind to the unspecified IPv6 address, see if IPv6 is available.
     // A wildcard IPv6 socket also accepts IPv4 traffic via dual-stack,
-    // matching Node's default. Windows is kept on the IPv4-only path because
-    // the dual-stack socket option doesn't reliably accept IPv4 connections
-    // there in our environment.
+    // matching Node's default, on Windows too (denext, DENEXT.md item 615).
+    // Without IPv6 the server falls back to 0.0.0.0.
     //
     // REF: https://github.com/denoland/deno/issues/10762
     if (!address && typeof fd !== "number") {
-      if (isWindows) {
+      rval = _createServerHandle(DEFAULT_IPV6_ADDR, port, 6, fd, flags);
+
+      if (typeof rval === "number") {
+        rval = null;
         address = DEFAULT_IPV4_ADDR;
         addressType = 4;
       } else {
-        rval = _createServerHandle(DEFAULT_IPV6_ADDR, port, 6, fd, flags);
-
-        if (typeof rval === "number") {
-          rval = null;
-          address = DEFAULT_IPV4_ADDR;
-          addressType = 4;
-        } else {
-          address = DEFAULT_IPV6_ADDR;
-          addressType = 6;
-        }
+        address = DEFAULT_IPV6_ADDR;
+        addressType = 6;
       }
     }
 

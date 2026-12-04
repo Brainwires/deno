@@ -427,6 +427,35 @@ Deno.test("[node/net] listen on :: with ipv6Only: true leaves the IPv4 port free
   }
 });
 
+// A server listening with no host binds `::` dual-stack on every OS, as in
+// Node, so clients reach it over IPv4 and IPv6 (DENEXT.md item 615). Windows
+// used to bind 0.0.0.0 only, and a client to [::1] was refused.
+Deno.test("[node/net] listen with no host accepts IPv4 and IPv6 clients", async () => {
+  const server = net.createServer((socket) => socket.end("ok"));
+  const listening = Promise.withResolvers<void>();
+  server.once("error", listening.reject);
+  server.listen(0, listening.resolve);
+  await listening.promise;
+  const { address, family, port } = server.address() as net.AddressInfo;
+  assertEquals(address, "::");
+  assertEquals(family, "IPv6");
+
+  try {
+    for (const host of ["127.0.0.1", "::1"]) {
+      const received = Promise.withResolvers<string>();
+      const client = net.connect({ host, port });
+      let data = "";
+      client.setEncoding("utf8");
+      client.on("data", (chunk) => data += chunk);
+      client.on("end", () => received.resolve(data));
+      client.on("error", received.reject);
+      assertEquals(await received.promise, "ok", `connect via ${host}`);
+    }
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 // A local IPC path: a named pipe on Windows, a Unix socket elsewhere
 // (DENEXT.md item 464). More clients than libuv's four pending instances
 // stay connected at once, and the server still accepts the next one: the
