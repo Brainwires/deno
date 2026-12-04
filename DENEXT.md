@@ -24389,6 +24389,33 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        (`ext/web/blob.rs`, item 491) now covers crates.io url 2.5.9.
      - Node tests enabled: none.
 
+604. **`chore(deps)`: V8 15.6.75.97 from Brainwires/rusty_v8
+     `v156.0.0-denext.7`** (`v8` crate `156.0.0+denext.7`; runtime and CI;
+     `Cargo.toml`, `Cargo.lock`, `.github/denext-runtime/rusty_v8.sha256`;
+     runtime 3.0.0-denext.37). V8 moves from 15.6.75.63 to 15.6.75.97, the head
+     of `branch-heads/15.6` (Chrome Extended Stable 156) on 2026-12-03: 34
+     [M156] merges, almost all security fixes in the compilers, the regexp
+     engine, the runtime and the debugger (each with its crbug ids in rusty_v8's
+     `denext/release-notes/v156.0.0-denext.7.md`). V8's `DEPS` did not change;
+     the public API only gains `v8::Object::TryGetWithNoSideEffects`; the
+     read-only heap guard of `v156.0.0-denext.3` (item 218) is kept.
+     - One merge changes behaviour: "[wasm][streaming] Always defer
+       WasmStreaming::Finish" (crbug 590127500) completes a streaming wasm
+       compile in a foreground task instead of inside `finish()`, so an embedder
+       can't finish one while JavaScript is forbidden.
+       `WebAssembly.compileStreaming` / `instantiateStreaming` still resolve
+       their promises as before, one task later. rusty_v8's own
+       `wasm_streaming_callback` test now runs that task.
+     - `Cargo.toml`'s rev is `3bf89ca6`, the `crate` commit the release names.
+       `rusty_v8.sha256` holds the release's `SHA256SUMS`; all 12 files were
+       checked against it and against their build-provenance attestations
+       (`gh attestation verify -R Brainwires/rusty_v8`). The release run is
+       Brainwires/rusty_v8 run 47282886139.
+     - User-facing note: the runtime carries V8 15.6.75.97, with 34 V8 fixes
+       from Chrome 156's branch, most of them security fixes.
+     - Node tests enabled: none, because this is the JavaScript engine's patch
+       level, not a Node API.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
