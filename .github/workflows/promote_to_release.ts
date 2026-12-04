@@ -22,7 +22,7 @@ const windowsJob = job("promote-to-release-windows", {
   steps: [
     step({
       name: "Clone repository",
-      uses: "actions/checkout@v6",
+      uses: "actions/checkout@v7.0.1",
       with: {
         token: "${{ secrets.DENOBOT_PAT }}",
         submodules: false,
@@ -58,7 +58,7 @@ const windowsJob = job("promote-to-release-windows", {
     }),
     step({
       name: "Authenticate with Azure",
-      uses: "azure/login@v1",
+      uses: "azure/login@v3.1.0",
       with: {
         "client-id": "${{ secrets.AZURE_CLIENT_ID }}",
         "tenant-id": "${{ secrets.AZURE_TENANT_ID }}",
@@ -68,12 +68,12 @@ const windowsJob = job("promote-to-release-windows", {
     }),
     step({
       name: "Code sign deno.exe",
-      uses: "Azure/artifact-signing-action@v0",
+      uses: "Azure/artifact-signing-action@v2.0.0",
       with: {
         "cache-dependencies": false,
         trace: true,
         endpoint: "https://eus.codesigning.azure.net/",
-        "trusted-signing-account-name": "deno-cli-code-signing",
+        "signing-account-name": "deno-cli-code-signing",
         "certificate-profile-name": "deno-cli-code-signing-cert",
         "files-folder": ".",
         "files-folder-filter": "deno.exe",
@@ -107,7 +107,7 @@ const windowsJob = job("promote-to-release-windows", {
     }),
     step({
       name: "Upload Windows archives",
-      uses: "actions/upload-artifact@v6",
+      uses: "actions/upload-artifact@v7.0.2",
       with: {
         name: "windows-binaries-${{ matrix.target }}",
         path: "deno-${{ matrix.target }}.zip\ndenort-${{ matrix.target }}.zip",
@@ -146,7 +146,7 @@ const workflow = createWorkflow({
       steps: [
         step({
           name: "Clone repository",
-          uses: "actions/checkout@v6",
+          uses: "actions/checkout@v7.0.1",
           with: {
             token: "${{ secrets.DENOBOT_PAT }}",
             submodules: "recursive",
@@ -190,7 +190,7 @@ const workflow = createWorkflow({
         }),
         step({
           name: "Download Windows binaries",
-          uses: "actions/download-artifact@v7",
+          uses: "actions/download-artifact@v8.0.2",
           with: {
             pattern: "windows-binaries-*",
             "merge-multiple": true,

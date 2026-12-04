@@ -185,7 +185,7 @@ runs:
     # still restores what an image run saved, and a restore gives up after
     # SEGMENT_DOWNLOAD_TIMEOUT_MINS (the job then builds without it).
     # setup_cache_test.py checks both.
-    - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       env:
         SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
       with:
