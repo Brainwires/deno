@@ -24461,6 +24461,24 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        (`deno_core`, upstream's, on `tokio::test`).
      - Node tests enabled: none.
 
+654. **`fix(ext/napi)`: environment cleanup hooks run in a handle scope**
+     (port of denoland/deno#37283, issue #37275; `ext/napi/lib.rs`).
+     - `NapiState`'s drop runs the Node-API environment cleanup hooks after the
+       main realm has been destroyed, with no `HandleScope` open, so a hook
+       that called back into Node-API (`napi_async_destroy`, whose
+       `env.context()` needs one) aborted the process at exit. The hooks now
+       run with a `HandleScope` and the first Env's context entered; the
+       isolate is still alive then.
+     - Review note, not changed: a JS function a hook calls runs while the op
+       state is being cleared (`op_state.borrow_mut().clear()` drops
+       `NapiState`), so a hook whose JS reaches an op would still panic.
+       `napi_async_destroy`'s destroy emit is pure JS, so it is not affected.
+     - Tests: napi `cleanup_hook_test.js` ("napi cleanup hook can destroy an
+       async context", `installAsyncDestroyCleanupHook` in
+       `tests/napi/src/lib.rs`), upstream's, run by
+       `tests/integration/napi_tests.rs` (`napi_tests`).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
