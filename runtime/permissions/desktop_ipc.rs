@@ -355,24 +355,34 @@ mod tests {
     ));
   }
 
+  /// An absolute path on this OS for a Unix-style test path: Windows needs a
+  /// drive (`/home/u` alone is relative there), so it gets `C:` in front.
+  fn abs(path: &str) -> String {
+    if cfg!(windows) && path.starts_with('/') {
+      format!("C:{path}")
+    } else {
+      path.to_string()
+    }
+  }
+
   #[test]
   fn unix_namespace_covers_sockets_directly_in_the_folder() {
-    let ns = DesktopIpcNamespace::unix(Path::new(
+    let ns = DesktopIpcNamespace::unix(Path::new(&abs(
       "/home/u/.local/share/com.example.app",
-    ));
+    )));
     assert_eq!(
       ns,
-      DesktopIpcNamespace::Folder(PathBuf::from(
+      DesktopIpcNamespace::Folder(PathBuf::from(abs(
         "/home/u/.local/share/com.example.app/ipc"
-      ))
+      )))
     );
     assert_eq!(ns.pipe_prefix(), None);
-    assert!(
-      ns.covers(Path::new("/home/u/.local/share/com.example.app/ipc/a.sock"))
-    );
-    assert!(ns.covers(Path::new(
+    assert!(ns.covers(Path::new(&abs(
+      "/home/u/.local/share/com.example.app/ipc/a.sock"
+    ))));
+    assert!(ns.covers(Path::new(&abs(
       "/home/u/.local/share/com.example.app/ipc/hub-1-2.sock"
-    )));
+    ))));
     for no in [
       "/home/u/.local/share/com.example.app/ipc",
       "/home/u/.local/share/com.example.app/ipc/sub/a.sock",
@@ -384,14 +394,14 @@ mod tests {
       "/home/u/.local/share/com.example.app/IPC/a.sock",
       "home/u/.local/share/com.example.app/ipc/a.sock",
     ] {
-      assert!(!ns.covers(Path::new(no)), "{no}");
+      assert!(!ns.covers(Path::new(&abs(no))), "{no}");
     }
     assert!(ns.covers_for_deny(
-      Path::new("/HOME/u/.local/share/com.example.app/IPC/a.sock"),
+      Path::new(&abs("/HOME/u/.local/share/com.example.app/IPC/a.sock")),
       lower
     ));
     assert!(!ns.covers_for_deny(
-      Path::new("/home/u/.local/share/com.example.app/IPC/a.sock"),
+      Path::new(&abs("/home/u/.local/share/com.example.app/IPC/a.sock")),
       identity
     ));
   }
