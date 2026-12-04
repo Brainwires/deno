@@ -24412,6 +24412,27 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `deno_test_suite_rejection`, `deno_run`).
      - Node tests enabled: none.
 
+661. **`fix(ext/node)`: `buf.write(s, offset, 0)` writes nothing** (port of
+     denoland/deno#37145, fixes denoland/deno#37140;
+     `ext/node/polyfills/internal/buffer.mjs`).
+     - `Buffer.prototype.utf8Write` capped the write at `length || Infinity`, so
+       an explicit length of 0 meant "no limit" and `buf.write("ab", 0, 0)`
+       (UTF-8 is the default encoding) wrote the whole string. It now takes
+       `length ?? Infinity`, as upstream's patch.
+     - Audit of the falsy-zero pattern across `buffer.mjs`: no other site is
+       affected. `offset || 0` (`utf8Write`, `blitBuffer`) and
+       `MathTrunc(Number(x)) || 0` (`hexSlice`) only turn `undefined` / `NaN`
+       into 0, which 0 already is; `buffer.length || buffer.byteLength`
+       (`bidirectionalIndexOf`) falls back to a byte length that is also 0; the
+       other writers (`asciiWrite`, `latin1Write`, `ucs2Write`, `base64Write`,
+       `base64urlWrite`, `hexWrite`) test `length === undefined` or use a
+       default parameter, so 0 is kept.
+     - Tests: `tests/unit_node/buffer_test.ts` (`utf8 write with length 0 writes
+       nothing`, upstream's with `@ts-expect-error` on the untyped `utf8Write`
+       calls, and `write with length 0 writes nothing in every encoding`, every
+       encoding at offsets 0, 1 and the end).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

@@ -866,6 +866,60 @@ Deno.test({
 });
 
 Deno.test({
+  name: "[node/buffer] utf8 write with length 0 writes nothing",
+  fn() {
+    // denoland/deno#37140 (port of denoland/deno#37145).
+    const buf = Buffer.alloc(4);
+    assertEquals(buf.write("ab", 0, 0), 0);
+    assertEquals(buf, Buffer.alloc(4));
+
+    const bufExplicit = Buffer.alloc(4);
+    assertEquals(bufExplicit.write("ab", 0, 0, "utf8"), 0);
+    assertEquals(bufExplicit, Buffer.alloc(4));
+
+    const bufDirect = Buffer.alloc(4);
+    // @ts-expect-error Buffer.prototype.utf8Write is an undocumented API
+    assertEquals(bufDirect.utf8Write("ab", 0, 0), 0);
+    assertEquals(bufDirect, Buffer.alloc(4));
+
+    const bufSanity = Buffer.alloc(4);
+    assertEquals(bufSanity.write("ab", 0, 1), 1);
+    assertEquals(bufSanity[0], 0x61);
+  },
+});
+
+Deno.test({
+  name: "[node/buffer] write with length 0 writes nothing in every encoding",
+  fn() {
+    const inputs = [
+      ["ab", "utf8"],
+      ["ab", "utf-8"],
+      ["ab", "ascii"],
+      ["ab", "latin1"],
+      ["ab", "binary"],
+      ["ab", "ucs2"],
+      ["ab", "utf16le"],
+      ["6162", "hex"],
+      ["YWI=", "base64"],
+      ["YWI", "base64url"],
+    ] as const;
+    for (const [string, encoding] of inputs) {
+      for (const offset of [0, 1, 4]) {
+        const buf = Buffer.alloc(4);
+        assertEquals(buf.write(string, offset, 0, encoding), 0, encoding);
+        assertEquals(buf, Buffer.alloc(4), encoding);
+      }
+    }
+    // A write at the end of the buffer with the length left out.
+    const full = Buffer.alloc(2);
+    assertEquals(full.write("ab", 2), 0);
+    // @ts-expect-error Buffer.prototype.utf8Write is an undocumented API
+    assertEquals(full.utf8Write("ab", 2), 0);
+    assertEquals(full, Buffer.alloc(2));
+  },
+});
+
+Deno.test({
   name: "[node/buffer] base64 operations use the actual buffer length",
   fn() {
     const buf = Buffer.from("abcdef");
