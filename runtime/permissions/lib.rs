@@ -14747,11 +14747,21 @@ mod tests {
     assert!(perm.check(&other_app, None).is_ok());
   }
 
+  /// An absolute path on this OS for a Unix-style test path: Windows needs a
+  /// drive (`/home/u` alone is relative there), so it gets `C:` in front.
+  fn abs(path: &str) -> String {
+    if cfg!(windows) && path.starts_with('/') {
+      format!("C:{path}")
+    } else {
+      path.to_string()
+    }
+  }
+
   #[test]
   fn desktop_ipc_namespace_grants_sockets_in_its_folder_only() {
-    let ns = desktop_ipc::DesktopIpcNamespace::unix(Path::new(
+    let ns = desktop_ipc::DesktopIpcNamespace::unix(Path::new(&abs(
       "/home/u/.local/share/com.example.app",
-    ));
+    )));
     let allow =
       parse_desktop_ipc_entry("unix:$DENO_DESKTOP_IPC", Some(&ns)).unwrap();
     let mut perm =
@@ -14759,7 +14769,9 @@ mod tests {
     assert!(
       perm
         .check(
-          &unix_socket("/home/u/.local/share/com.example.app/ipc/hub-1-2.sock"),
+          &unix_socket(&abs(
+            "/home/u/.local/share/com.example.app/ipc/hub-1-2.sock"
+          )),
           None
         )
         .is_ok()
@@ -14770,7 +14782,7 @@ mod tests {
       "/home/u/.local/share/com.example.app/ipc/sub/hub.sock",
       "/var/run/docker.sock",
     ] {
-      assert!(perm.check(&unix_socket(no), None).is_err(), "{no}");
+      assert!(perm.check(&unix_socket(&abs(no)), None).is_err(), "{no}");
     }
   }
 
