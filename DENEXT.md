@@ -24312,6 +24312,17 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        the re-check then passes.
      - Node tests enabled: none.
 
+604. **`test(permission)`: upstream's `fchmod` / `fchown` write re-check
+     tests** (tests only; port of denoland/deno#37271).
+     - Upstream adds the write re-check to `node:fs` `fchmod` / `fchown` (and
+       `op_fs_fchmod_*` / `op_fs_fchown_*`). The fork has had it since item 75
+       (#36442) and item 224 (`deno_fs::check_fd_metadata_write`, `WriteNoFollow`
+       on the descriptor's path plus the strict deny half for a folder holding a
+       deny scope, stronger than upstream's), so no code was ported.
+     - Tests: spec `permission::node_fd_ops_fchmod_fchown` (upstream's,
+       unchanged; Unix only).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
