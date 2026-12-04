@@ -163,14 +163,19 @@ interface FileSystemDirectoryHandle extends FileSystemHandle {
   /** The names from this directory to `possibleDescendant`, or `null` when it
    * isn't beneath this directory. */
   resolve(possibleDescendant: FileSystemHandle): Promise<string[] | null>;
+  // The entries are typed as TypeScript's DOM library types them: a program that
+  // also loads the DOM library merges both declarations, and these overloads,
+  // checked first, must not widen what the DOM library promises.
   [Symbol.asyncIterator](): FileSystemDirectoryHandleAsyncIterator<
-    [string, FileSystemHandle]
+    [string, FileSystemDirectoryHandle | FileSystemFileHandle]
   >;
   entries(): FileSystemDirectoryHandleAsyncIterator<
-    [string, FileSystemHandle]
+    [string, FileSystemDirectoryHandle | FileSystemFileHandle]
   >;
   keys(): FileSystemDirectoryHandleAsyncIterator<string>;
-  values(): FileSystemDirectoryHandleAsyncIterator<FileSystemHandle>;
+  values(): FileSystemDirectoryHandleAsyncIterator<
+    FileSystemDirectoryHandle | FileSystemFileHandle
+  >;
 }
 
 /** @category File System */

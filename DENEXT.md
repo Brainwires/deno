@@ -25733,6 +25733,23 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Tests: unit `webrtc_test.ts` `webrtcStatsReferencesResolve`.
      - Node tests enabled: none.
 
+643. **`fix(types)`: an OPFS directory's entries are typed as the DOM library
+     types them** (`cli/tsc/dts/lib.deno_opfs.d.ts`).
+     - The File System types added in 3.0.0-denext.37 declared
+       `FileSystemDirectoryHandle`'s `entries()`, `values()` and async iterator
+       as yielding `FileSystemHandle`. TypeScript's DOM library declares
+       `FileSystemDirectoryHandle | FileSystemFileHandle`. A program that loads
+       both (denext's own configuration does) merges the two declarations, and
+       the runtime's overloads, checked first, widened the type: denext's
+       `useDirectory` stopped type-checking under 3.0.0-denext.37, so the
+       runtime channel's compatibility run refused that release
+       (`runtime-compat.yml` run 47380359715, denext 4.23.0 and 4.24.1). The
+       entries are now the DOM library's union.
+     - Tests: specs `check::opfs_directory_entries` (the runtime's libraries
+       alone) and `check::opfs_directory_entries_dom_lib` (with the DOM
+       libraries, as denext loads them).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
