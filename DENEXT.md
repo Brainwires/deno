@@ -24570,6 +24570,27 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        gone).
      - Node tests enabled: none.
 
+667. **`test(runtime)`: `worker.terminate()` stops a TurboFan-optimized loop**
+     (tests only; denoland/rusty_v8#2088, suspected V8 bug;
+     `tests/specs/run/worker_terminate_optimized_loop`).
+     - rusty_v8#2088: on V8 15.0, `terminate_execution()` never interrupted a
+       TurboFan-optimized loop calling `Array.prototype.fill` (`for (;;) x = new
+       Array(64).fill(1)`), even re-requested every 10 ms for 10 s;
+       `--no-turbofan` and `--jitless` avoid it. The optimized loop seems to
+       lose its interrupt check. A worker in such a loop would ignore
+       `terminate()` and keep a core busy until the process exits.
+     - The test runs three loops in a worker (no calls; `new Array(64).fill(1)`,
+       the issue's; `push` of objects), each warmed up with bounded runs so
+       TurboFan optimizes it, then unbounded, writing its iteration count to a
+       `SharedArrayBuffer`. The parent checks the counter moves, calls
+       `terminate()`, and requires it to hold still for 500 ms within 5 s;
+       otherwise it prints which loop kept running and exits 1, and a 90 s
+       parent timer ends any hang the same way.
+     - Tests: spec `run::worker_terminate_optimized_loop`. No fix: a failure
+       means the fork's V8 needs the upstream fix (an interrupt check in the
+       optimized loop), or a mitigation such as `--no-turbofan` for workers.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
