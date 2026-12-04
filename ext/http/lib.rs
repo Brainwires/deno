@@ -106,8 +106,6 @@ mod serve_limits;
 mod service;
 mod v8_util;
 
-pub use serve_limits::ServeLimits;
-
 use fly_accept_encoding::Encoding;
 pub use http_next::HttpNextError;
 pub use request_properties::DefaultHttpPropertyExtractor;
@@ -115,6 +113,7 @@ pub use request_properties::HttpConnectionProperties;
 pub use request_properties::HttpListenProperties;
 pub use request_properties::HttpPropertyExtractor;
 pub use request_properties::HttpRequestProperties;
+pub use serve_limits::ServeLimits;
 pub use service::UpgradeUnavailableError;
 
 fn preferred_supported_encoding(

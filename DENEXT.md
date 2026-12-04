@@ -24584,59 +24584,60 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
 609. **`chore(deps)`: V8 15.8.62.91, Chrome Stable 158, from Brainwires/rusty_v8
      `v158.0.0-denext.1`** (`v8` crate `158.0.0+denext.1`; runtime and CI;
      `feat/v8-15.8`; `Cargo.toml`, `Cargo.lock`, `libs/deno_v8/Cargo.toml`,
-     `.github/denext-runtime/rusty_v8.sha256`, `libs/core`, `ext/node/ops/vm.rs`,
-     `.github/workflows/denext_runtime.yml`, WPT expectations). V8 moves from
-     15.6.75.63 (Chrome Extended Stable 156's branch, items 218 and 447) to
-     **15.8.62.91** (`87d7094b57`), the V8 of Chrome Stable 158.0.8127.107, as
-     upstream Deno did in denoland/deno#37269 (`83291dd2ed`, V8 15.8.62.23).
-     The crate is Brainwires/rusty_v8's `v8-15.8-denext` line: upstream rusty_v8
-     `v158.0.0` with the 15.6 line's patches ported onto it (rusty_v8's
-     DENEXT.md, "`v158.0.0-denext.1`", lists each as ported, adapted or
-     dropped). Kept: an embedder data slot past a context's data reads as null,
-     V8 built without the JavaScript-in-interrupt check (item 218), and the
-     read-only heap guard of `v156.0.0-denext.3` (now tracking the default
-     isolate group, the only one in this build).
+     `.github/denext-runtime/rusty_v8.sha256`, `libs/core`,
+     `ext/node/ops/vm.rs`, `.github/workflows/denext_runtime.yml`, WPT
+     expectations). V8 moves from 15.6.75.63 (Chrome Extended Stable 156's
+     branch, items 218 and 447) to **15.8.62.91** (`87d7094b57`), the V8 of
+     Chrome Stable 158.0.8127.107, as upstream Deno did in denoland/deno#37269
+     (`83291dd2ed`, V8 15.8.62.23). The crate is Brainwires/rusty_v8's
+     `v8-15.8-denext` line: upstream rusty_v8 `v158.0.0` with the 15.6 line's
+     patches ported onto it (rusty_v8's DENEXT.md, "`v158.0.0-denext.1`", lists
+     each as ported, adapted or dropped). Kept: an embedder data slot past a
+     context's data reads as null, V8 built without the JavaScript-in-interrupt
+     check (item 218), and the read-only heap guard of `v156.0.0-denext.3` (now
+     tracking the default isolate group, the only one in this build).
      - From #37269, ported: `deno_core` reserves embedder data slots 3 and 4 on
        every context it creates (`MAX_EMBEDDER_DATA_SLOT_INDEX`,
        `reserve_embedder_data_slots`, both exported), and `node:vm`'s vanilla
        contexts use it, with a compile-time check that `CONTEXTIFY_TAG_SLOT` and
        `CONTEXTIFY_CTX_SLOT` stay within it. V8 15.8 still aborts on a read past
        a context's embedder data; rusty_v8 already returns null there (item
-       218), so this is the upstream way of not reaching that read at all.
-       WPT: `code-cache-base-url.html` passes in full, and
+       218), so this is the upstream way of not reaching that read at all. WPT:
+       `code-cache-base-url.html` passes in full, and
        `cyclic-tla-defer-eval.tentative.html` /
        `cyclic-tla-fn-defer-eval.tentative.html` now fail, as upstream records.
      - From #37269, already in the fork since item 218: the flags V8 dropped
        (`--inspector-live-edit`, `--no-validate-asm`, `--js-float16array`,
        `--js-explicit-resource-management`), `--watch-hmr` restarting when
        `Debugger.setScriptSource` fails (no live edit), `v8::Local::new` for
-       `Global::open`, `PropertyInterceptorReturnValue` /
-       `OwnedMicrotaskQueue` and `node:vm`'s owned microtask queues, and the
-       20 MiB heap limit tests. Every V8 flag the fork passes still exists in
-       15.8; the ones 15.8 removed (`--harmony-struct`,
-       `--enforce-x64-16byte-alignment`, `--vtune-prof-annotate-wasm`) are
-       passed nowhere.
+       `Global::open`, `PropertyInterceptorReturnValue` / `OwnedMicrotaskQueue`
+       and `node:vm`'s owned microtask queues, and the 20 MiB heap limit tests.
+       Every V8 flag the fork passes still exists in 15.8; the ones 15.8 removed
+       (`--harmony-struct`, `--enforce-x64-16byte-alignment`,
+       `--vtune-prof-annotate-wasm`) are passed nowhere.
      - rusty_v8 API changes the fork sees (upstream's since `v152.2.0`, the 15.6
        line's base): a handle of one isolate used in another now panics (a
        `Local` in a scope of another isolate in debug builds, a
-       `TracedReference` / `Eternal` read in another isolate, a
-       `MicrotaskQueue` used with another isolate); `cppgc::Heap::terminate`
-       is gone; accessor setters take `ReturnValue<()>` again. The fork calls
-       neither of the last two.
+       `TracedReference` / `Eternal` read in another isolate, a `MicrotaskQueue`
+       used with another isolate); `cppgc::Heap::terminate` is gone; accessor
+       setters take `ReturnValue<()>` again. The fork calls neither of the last
+       two.
      - `ENGINE_STALENESS_ENFORCE_V8` is `tag` again: 3.0.0-denext.36 shipped at
        `warn` with V8 15.6.75.63; 15.8.62.91 is Chrome Stable's milestone and
        patch.
      - `Cargo.toml`'s rev is `9ea98a1e`, the `crate` commit release
        `v158.0.0-denext.1` names. `rusty_v8.sha256` holds the release's
        `SHA256SUMS`; all 12 files were checked against it and against their
-       build-provenance attestations (`gh attestation verify -R
-       Brainwires/rusty_v8`). The release run is Brainwires/rusty_v8 run
-       47282265940. Its publish step was refused creating the release (HTTP 403
-       for the workflow token, twice), so the release was published by hand
-       from that run's own artifacts; the attestations are the run's.
+       build-provenance attestations
+       (`gh attestation verify -R
+       Brainwires/rusty_v8`). The release run
+       is Brainwires/rusty_v8 run 47282265940. Its publish step was refused
+       creating the release (HTTP 403 for the workflow token, twice), so the
+       release was published by hand from that run's own artifacts; the
+       attestations are the run's.
      - V8's "[wasm][streaming] Always defer WasmStreaming::Finish" (crbug
-       590127500) is on this branch too: a streaming wasm compile completes in
-       a foreground task (see item 604 for 15.6).
+       590127500) is on this branch too: a streaming wasm compile completes in a
+       foreground task (see item 604 for 15.6).
      - User-facing note: the runtime carries V8 15.8.62.91, Chrome Stable 158's
        V8, up from 15.6.75.63, with the V8 security fixes of Chrome 157 and 158
        and 65 `[M158]` merges after 15.8.62.23.
@@ -24724,18 +24725,17 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Node tests enabled: none; `node:worker_threads`' `resourceLimits` reaches
        the same path.
 
-612. **`feat(ext/http)`: `Deno.serve` has safe default header and idle
-     timeouts, and options for them and for size limits** (denoland/deno#3515;
-     `ext/http/serve_limits.rs`, `ext/http/http_next.rs`,
-     `ext/http/service.rs`, `ext/http/request_body.rs`, `ext/http/lib.rs`,
-     `ext/http/00_serve.ts`, `libs/http_h1/conn.rs`,
-     `cli/tsc/dts/lib.deno.ns.d.ts`). A `Deno.serve` server waited forever for
-     a client: a connection that never sent a byte, never finished its TLS
-     handshake, or sent its request head a byte at a time ("slowloris") held
-     a socket and a task until the client gave up, and an idle keep-alive
-     connection stayed open for good, so one client could exhaust the
-     server's descriptors. What it already had: a fixed 64 KiB cap on an
-     HTTP/1 request head (refused with 400) and at most 128 headers, and
+612. **`feat(ext/http)`: `Deno.serve` has safe default header and idle timeouts,
+     and options for them and for size limits** (denoland/deno#3515;
+     `ext/http/serve_limits.rs`, `ext/http/http_next.rs`, `ext/http/service.rs`,
+     `ext/http/request_body.rs`, `ext/http/lib.rs`, `ext/http/00_serve.ts`,
+     `libs/http_h1/conn.rs`, `cli/tsc/dts/lib.deno.ns.d.ts`). A `Deno.serve`
+     server waited forever for a client: a connection that never sent a byte,
+     never finished its TLS handshake, or sent its request head a byte at a time
+     ("slowloris") held a socket and a task until the client gave up, and an
+     idle keep-alive connection stayed open for good, so one client could
+     exhaust the server's descriptors. What it already had: a fixed 64 KiB cap
+     on an HTTP/1 request head (refused with 400) and at most 128 headers, and
      hyper's HTTP/2 defaults (200 concurrent streams, a 16 KiB header list,
      which also bounds CONTINUATION frames, h2's rapid-reset and
      local-error-reset limits). No timeout of any kind and no body limit.
@@ -24745,66 +24745,69 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      machinery and defaults.
      - New `Deno.ServeOptions` fields; `0` or `null` turns each one off, a
        negative or non-number value is a `TypeError`:
-       - `headersTimeout` (ms, default 60 000, Node's): the first request's
-         head is due that long after the accept, the TLS handshake and the
-         HTTP/2 preface check included; a later request's head that long
-         after its first byte. A client that started a head and did not
-         finish it gets `408 Request Timeout` and the connection closes; one
-         that sent nothing is just closed.
-       - `keepAliveTimeout` (ms, default 75 000): how long a connection with
-         no request in flight stays open. HTTP/1: the time between a response
-         and the next request's first byte, then closed without a response.
-         HTTP/2: no request whose handler is still running for that long,
-         then a graceful `GOAWAY` (a response body still streaming, such as
-         server-sent events, runs to its end; the client opens a new
-         connection for new requests). 75 s is nginx's default and longer than
-         the 60 s idle timeout of common load balancers, so a proxy in front
-         never sends a request on a connection the server is closing (Node's
-         5 s default is the known cause of 502s behind such proxies).
-       - `maxHeaderSize` (bytes, default 65 536, the old fixed cap): the
-         largest HTTP/1 request head, now answered with `431 Request Header
-         Fields Too Large` instead of 400; it also sets the HTTP/2 header list
-         limit unless `http2.maxHeaderListSize` is given.
+       - `headersTimeout` (ms, default 60 000, Node's): the first request's head
+         is due that long after the accept, the TLS handshake and the HTTP/2
+         preface check included; a later request's head that long after its
+         first byte. A client that started a head and did not finish it gets
+         `408 Request Timeout` and the connection closes; one that sent nothing
+         is just closed.
+       - `keepAliveTimeout` (ms, default 75 000): how long a connection with no
+         request in flight stays open. HTTP/1: the time between a response and
+         the next request's first byte, then closed without a response. HTTP/2:
+         no request whose handler is still running for that long, then a
+         graceful `GOAWAY` (a response body still streaming, such as server-sent
+         events, runs to its end; the client opens a new connection for new
+         requests). 75 s is nginx's default and longer than the 60 s idle
+         timeout of common load balancers, so a proxy in front never sends a
+         request on a connection the server is closing (Node's 5 s default is
+         the known cause of 502s behind such proxies).
+       - `maxHeaderSize` (bytes, default 65 536, the old fixed cap): the largest
+         HTTP/1 request head, now answered with
+         `431 Request Header
+         Fields Too Large` instead of 400; it also
+         sets the HTTP/2 header list limit unless `http2.maxHeaderListSize` is
+         given.
        - `maxRequestBodySize` (bytes, default none): a request whose
          `Content-Length` (HTTP/1) or `content-length` (HTTP/2) is longer gets
          `413 Content Too Large` before the handler runs (and before a
          `100 Continue`); a body without a length fails its read with a
          `Deno.errors.Http` error once it passes the limit, and an HTTP/1
-         connection then closes after the response. No default, so uploads
-         and streamed bodies of any size keep working.
+         connection then closes after the response. No default, so uploads and
+         streamed bodies of any size keep working.
        - `http2: { maxConcurrentStreams (200), maxHeaderListSize (16 384),
          maxPendingAcceptResetStreams (20), maxLocalErrorResetStreams
-         (1024) }`: hyper's and h2's values, now stated and changeable. They
-         are applied before an embedder's `http2_builder_hook`, which can still
-         override them.
+         (1024) }`:
+         hyper's and h2's values, now stated and changeable. They are applied
+         before an embedder's `http2_builder_hook`, which can still override
+         them.
      - `ServeLimits` (`deno_http::ServeLimits`, also in `deno_http::Options`)
-       holds the limits; JS passes them to `op_http_serve` /
-       `op_http_serve_on` as a `Float64Array` of 8 slots (`NaN` default, `0`
-       off). `deno_http_h1::SharedConn` gains `set_max_head_bytes` and
+       holds the limits; JS passes them to `op_http_serve` / `op_http_serve_on`
+       as a `Float64Array` of 8 slots (`NaN` default, `0` off).
+       `deno_http_h1::SharedConn` gains `set_max_head_bytes` and
        `has_buffered_input` (idle versus a request in progress).
      - User-facing changes: a client that takes over 60 s to send its request
        head, or a connection idle for 75 s, is now closed (with 408 for an
        unfinished head); an over-long HTTP/1 head gets 431, not 400. Not
-       covered: a slow request *body* (Node's `requestTimeout`) has no default
-       timeout, because it would cut off large uploads; a handler that wants
-       one can race its body read against a timer.
+       covered: a slow request _body_ (Node's `requestTimeout`) has no default
+       timeout, because it would cut off large uploads; a handler that wants one
+       can race its body read against a timer.
      - Tests: unit `serve_limits_test.ts` (408 for a slow head, a silent
-       connection closed, a head in pieces within the time, `null` turning
-       both timeouts off, the keep-alive close and its hand-over to
-       `headersTimeout`, 431 and `maxHeaderSize: null`, 413 for a long
-       `Content-Length` and with `Expect: 100-continue`, a chunked body cut
-       off, no default body limit (8 MiB), invalid options, the advertised
-       HTTP/2 settings and their defaults, `maxHeaderSize` carried to HTTP/2,
-       `GOAWAY` after `keepAliveTimeout`, HTTP/2 413 and streamed cut-off);
-       unit `serve_test.ts` `httpServerRejectsOversizedRequestHead` now
-       expects 431; Rust `deno_http::serve_limits::tests` (slot parsing) and
-       `deno_http_h1` `shared_conn_max_head_bytes_is_configurable`,
+       connection closed, a head in pieces within the time, `null` turning both
+       timeouts off, the keep-alive close and its hand-over to `headersTimeout`,
+       431 and `maxHeaderSize: null`, 413 for a long `Content-Length` and with
+       `Expect: 100-continue`, a chunked body cut off, no default body limit (8
+       MiB), invalid options, the advertised HTTP/2 settings and their defaults,
+       `maxHeaderSize` carried to HTTP/2, `GOAWAY` after `keepAliveTimeout`,
+       HTTP/2 413 and streamed cut-off); unit `serve_test.ts`
+       `httpServerRejectsOversizedRequestHead` now expects 431; Rust
+       `deno_http::serve_limits::tests` (slot parsing) and `deno_http_h1`
+       `shared_conn_max_head_bytes_is_configurable`,
        `shared_conn_reports_buffered_input`.
      - Node tests enabled: none (`node:http` is not on this server).
 
-613. **`fix(runtime)`: `terminate()` interrupts a worker spinning in
-     synchronous code, and `Worker[Symbol.asyncDispose]` waits for it to stop**
-     (carried from the open draft pull request
+613. **`fix(runtime)`: `terminate()` interrupts a worker spinning in synchronous
+     code, and `Worker[Symbol.asyncDispose]` waits for it to stop** (carried
+     from the open draft pull request
      [denoland/deno#36955](https://github.com/denoland/deno/pull/36955), head
      `bd6a0a6`; `runtime/web_worker.rs`, `runtime/ops/worker_host.rs`,
      `runtime/js/11_workers.js`, `runtime/tokio_util.rs`, `libs/core/tasks.rs`,
@@ -24836,55 +24839,55 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Fork adaptations: the host's isolate handle is published by the worker
        thread (item 359), so a `terminate()` before that has nothing to
        interrupt: `run_web_worker` now checks the signal before it runs the
-       worker's code, and a bootstrap cut short by the interrupt ends the
-       worker quietly instead of reporting a bootstrap error. The worker
-       thread's runtime future is still boxed in debug builds.
+       worker's code, and a bootstrap cut short by the interrupt ends the worker
+       quietly instead of reporting a bootstrap error. The worker thread's
+       runtime future is still boxed in debug builds.
      - `Worker[Symbol.asyncDispose]()` (with `await using`): requests the stop,
        re-requesting it every 10 ms, and resolves once the worker's JavaScript
        and the native tasks in its runtime's blocking pool (nonblocking FFI
        calls, N-API async work) have stopped. It is behind
        `--unstable-worker-options` (exit 70 without it, like `deno.memoryMb`)
-       because the upstream pull request is a draft no maintainer has
-       reviewed; the interrupt itself is not gated. To make the barrier
-       meaningful the pull request also changes teardown, carried as is: a
-       stopped worker's thread drops its tokio runtime waiting for blocking
-       tasks (it used `shutdown_background`), keeping only the FFI state a
-       running native call still uses (callback trampolines, libffi `Cif`s,
-       loaded libraries, unloaded before callbacks are freed); cross-thread
-       callbacks are cancelled while the isolate is alive and a late callback
-       returns a zero value without entering V8; an FFI callback that throws or
-       is interrupted with an `isize` / `usize` / struct result no longer
-       panics across the C boundary; and N-API threadsafe-function queue slots
-       are freed and blocked callers woken when shutdown discards queued calls.
+       because the upstream pull request is a draft no maintainer has reviewed;
+       the interrupt itself is not gated. To make the barrier meaningful the
+       pull request also changes teardown, carried as is: a stopped worker's
+       thread drops its tokio runtime waiting for blocking tasks (it used
+       `shutdown_background`), keeping only the FFI state a running native call
+       still uses (callback trampolines, libffi `Cif`s, loaded libraries,
+       unloaded before callbacks are freed); cross-thread callbacks are
+       cancelled while the isolate is alive and a late callback returns a zero
+       value without entering V8; an FFI callback that throws or is interrupted
+       with an `isize` / `usize` / struct result no longer panics across the C
+       boundary; and N-API threadsafe-function queue slots are freed and blocked
+       callers woken when shutdown discards queued calls.
      - Memory limits: a `deno.memoryMb` / `resourceLimits` worker was already
        stopped by its near-heap-limit callback, which interrupts the isolate
        from inside the allocation, so a spinning loop that allocates already
        stopped; one that doesn't allocate never reaches the limit. The process
        limits (`--max-memory`, `--max-cpu-time`, `--max-time`, item 92) end the
        whole process. There is no per-worker time limit to wire up.
-     - Behaviour changes: a terminated worker stops at its next interrupt
-       check, even inside a loop, a lock callback or Wasm; its thread (not the
-       host) now stays alive until blocked native calls in its blocking pool
-       return (a worker blocked in `Deno.stdin.read()` keeps its OS thread).
-       Not covered, as upstream: descendant workers, threads native libraries
-       own, and native code holding a raw pointer into JS memory. A worker in a
-       synchronous `Atomics.wait` is woken and stopped (the HTML spec's
-       terminate), so spec `run/worker_drop_handle_race_terminate` no longer
-       expects worker 2 to finish its 1.8 s sleep; it still checks that the
-       terminate racing worker 1's dropped handle doesn't panic (#11342).
-     - Tests (upstream's, flags added where they dispose): unit
-       `worker_test.ts` (Wasm and shared-memory stops, disposal after
-       `terminate()`, a promise-hook-swallowed stop; `tests/unit/mod.rs` passes
+     - Behaviour changes: a terminated worker stops at its next interrupt check,
+       even inside a loop, a lock callback or Wasm; its thread (not the host)
+       now stays alive until blocked native calls in its blocking pool return (a
+       worker blocked in `Deno.stdin.read()` keeps its OS thread). Not covered,
+       as upstream: descendant workers, threads native libraries own, and native
+       code holding a raw pointer into JS memory. A worker in a synchronous
+       `Atomics.wait` is woken and stopped (the HTML spec's terminate), so spec
+       `run/worker_drop_handle_race_terminate` no longer expects worker 2 to
+       finish its 1.8 s sleep; it still checks that the terminate racing worker
+       1's dropped handle doesn't panic (#11342).
+     - Tests (upstream's, flags added where they dispose): unit `worker_test.ts`
+       (Wasm and shared-memory stops, disposal after `terminate()`, a
+       promise-hook-swallowed stop; `tests/unit/mod.rs` passes
        `--unstable-worker-options` to it); spec
-       `worker/worker_terminate_sync_evaluation`; deno_core
-       `modules::tests` lazy-module interruption cases and `tasks::tests`
+       `worker/worker_terminate_sync_evaluation`; deno_core `modules::tests`
+       lazy-module interruption cases and `tasks::tests`
        `runtime_drop_releases_queued_blocking_callbacks`; deno_node
        `vm::termination_tests`; integration `ffi_tests` (callback disposal,
-       unload in both orders, wide results, release during a native call,
-       return coercion); napi `worker_termination_test.js` (full queue). Fork:
-       spec `worker/worker_terminate_spinning` (a spinning web worker stopped
-       by `terminate()` without any flag, `terminate()` before the worker
-       starts, `asyncDispose` with and without the flag).
+       unload in both orders, wide results, release during a native call, return
+       coercion); napi `worker_termination_test.js` (full queue). Fork: spec
+       `worker/worker_terminate_spinning` (a spinning web worker stopped by
+       `terminate()` without any flag, `terminate()` before the worker starts,
+       `asyncDispose` with and without the flag).
      - Node tests enabled: none known; the enabled
        `parallel/test-worker-terminate-*` (microtask loop, nested, timers,
        unrefed, …) exercise the new interrupt.
@@ -24896,38 +24899,38 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      path (`Deno.Command` with the internal `kExtraStdio`, read back with
      `getExtraPipeRids`), passed that CRT fd number to
      `BiPipeResource::from_raw_handle`, which takes a Win32 HANDLE: the spawn
-     failed with "The handle is invalid", or the resource named another
-     handle. `create_command` now hands out the HANDLE; `spawn_child` opens it
-     as the `BiPipeResource`, and `spawn_child_node` wraps it in the CRT fd
-     before it spawns (`extra_pipe_handles_to_crt_fds`, which closes every
-     HANDLE and fd of the list on a failure). The IPC channel was already
-     right (a HANDLE on both sides, `NODE_CHANNEL_FD` included), and so was
-     node:child_process's own extra stdio.
-     - Tests: `commandExtraStdioPipeIsReadable` (unit, every OS: a child
-       writes to fd 3 where a shell can, the parent reads it and the pipe's
-       end); `extra_pipe_handles_become_crt_fds_for_node` and
+     failed with "The handle is invalid", or the resource named another handle.
+     `create_command` now hands out the HANDLE; `spawn_child` opens it as the
+     `BiPipeResource`, and `spawn_child_node` wraps it in the CRT fd before it
+     spawns (`extra_pipe_handles_to_crt_fds`, which closes every HANDLE and fd
+     of the list on a failure). The IPC channel was already right (a HANDLE on
+     both sides, `NODE_CHANNEL_FD` included), and so was node:child_process's
+     own extra stdio.
+     - Tests: `commandExtraStdioPipeIsReadable` (unit, every OS: a child writes
+       to fd 3 where a shell can, the parent reads it and the pipe's end);
+       `extra_pipe_handles_become_crt_fds_for_node` and
        `extra_pipe_handle_is_a_bi_pipe_resource_for_deno` (`deno_process`,
        Windows).
-     - Node tests enabled: none. node:child_process took the CRT fd before
-       and after, so no Node test failed for this; the Windows-disabled
+     - Node tests enabled: none. node:child_process took the CRT fd before and
+       after, so no Node test failed for this; the Windows-disabled
        `parallel/test-http2-pipe-named-pipe.js` uses a named-pipe server and
        client, no child process, so its time-out has another cause.
 
-615. **`fix(node)`: on Windows a server listening with no host is dual-stack,
-     as in Node** (`ext/node/polyfills/net.ts`). node:net (and node:http,
-     node:https, node:http2, which listen through it) kept Windows off the
-     `::` bind that a `listen()` with no host makes elsewhere and bound
-     0.0.0.0 only, so a client to `[::1]` or `localhost` resolved to `::1`
-     was refused. The exclusion dated from before `uv_tcp_bind` set
-     IPV6_V6ONLY from the `ipv6Only` flag on every IPv6 socket (on by default
-     on Windows), when a `::` server refused IPv4 clients there; with the
-     option cleared, Windows binds `::` dual-stack like the other systems and
-     like Node (libuv clears it too). `server.address()` reports `::` /
-     `IPv6` there now. A system without IPv6 still falls back to 0.0.0.0.
-     `Deno.listen` and `Deno.serve` keep their documented `0.0.0.0` default.
+615. **`fix(node)`: on Windows a server listening with no host is dual-stack, as
+     in Node** (`ext/node/polyfills/net.ts`). node:net (and node:http,
+     node:https, node:http2, which listen through it) kept Windows off the `::`
+     bind that a `listen()` with no host makes elsewhere and bound 0.0.0.0 only,
+     so a client to `[::1]` or `localhost` resolved to `::1` was refused. The
+     exclusion dated from before `uv_tcp_bind` set IPV6_V6ONLY from the
+     `ipv6Only` flag on every IPv6 socket (on by default on Windows), when a
+     `::` server refused IPv4 clients there; with the option cleared, Windows
+     binds `::` dual-stack like the other systems and like Node (libuv clears it
+     too). `server.address()` reports `::` / `IPv6` there now. A system without
+     IPv6 still falls back to 0.0.0.0. `Deno.listen` and `Deno.serve` keep their
+     documented `0.0.0.0` default.
      - Tests: `[node/net] listen with no host accepts IPv4 and IPv6 clients`
-       (unit_node, every OS: the address is `::`, and clients over
-       127.0.0.1 and ::1 both get through).
+       (unit_node, every OS: the address is `::`, and clients over 127.0.0.1 and
+       ::1 both get through).
      - Node tests enabled on Windows:
        `client-proxy/test-http-proxy-request-ipv6.mjs`,
        `client-proxy/test-https-proxy-request-ipv6.mjs`,
@@ -24942,19 +24945,19 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      `desktop.app.name` only filled the output path when none was given, and
      every `.desktop` entry took its `Name=` from the output's stem, so
      `"output": "dist/aiuse"` with `"name": "AI Usage"` showed "aiuse" in the
-     menu. The configured name now rides in `DesktopFlags::display_name`
-     (set from `desktop.app.name` whether or not an output is given) and is
-     the `Name=` of the app dir's, the AppImage's and the `.deb` / `.rpm`'s
+     menu. The configured name now rides in `DesktopFlags::display_name` (set
+     from `desktop.app.name` whether or not an output is given) and is the
+     `Name=` of the app dir's, the AppImage's and the `.deb` / `.rpm`'s
      installed entries (`app_dir_desktop_entry`, `appimage_desktop_entry`,
      `system_desktop_entry` through `LinuxPackageMeta::display_name`), each
      escaped as a Desktop Entry string (`desktop_entry_string`: `\\`, `\n`,
-     `\t`, `\r`, and a leading space as `\s`), so a name can't add a key of
-     its own. The package name, `Exec=`, the icon names, the launch
-     environment, deep links, the single-instance flag and the validated
-     identifier stay as they were, on the output path. Upstream's fix (Ende
-     647ef613ad, denoland/deno#36920) is rewritten here rather than picked:
-     the fork's three writers take the launch env, deep links, single
-     instance and the validated identifier upstream's don't.
+     `\t`, `\r`, and a leading space as `\s`), so a name can't add a key of its
+     own. The package name, `Exec=`, the icon names, the launch environment,
+     deep links, the single-instance flag and the validated identifier stay as
+     they were, on the output path. Upstream's fix (Ende 647ef613ad,
+     denoland/deno#36920) is rewritten here rather than picked: the fork's three
+     writers take the launch env, deep links, single instance and the validated
+     identifier upstream's don't.
      - Tests: `app_name_stays_the_display_name_with_an_explicit_output`,
        `app_name_fills_output_and_display_name_without_an_output`,
        `desktop_entry_string_escapes_per_the_spec`,
@@ -24973,15 +24976,16 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      written) until a Windows run confirmed it. The spec
      `node/process_kill_self_flush` (the same flush, every OS) has been in the
      release gate's Windows spec runs since, and both tests skip their
-     exit-signal check there (`common.isWindows`), so they run on Windows now. What still differs from Node there, by design of
-     item 373 and only under `--cpu-prof`, `--heap-prof`, coverage or
-     `--trace-sigint` (a hook is registered): Node writes the profile inside
-     `process.kill` (`RunAtExit`) and never returns, while here the call
-     returns, the rest of the current task runs, and the main thread writes
-     the profile at its next turn (a synchronous loop after the call holds it
-     until `FLUSH_TIMEOUT`); a program whose last statement is the call can end
-     on its own (exit code 0) before the flush thread ends it with 1. Without
-     a hook the process ends inside the call, exit code 1, as in Node.
+     exit-signal check there (`common.isWindows`), so they run on Windows now.
+     What still differs from Node there, by design of item 373 and only under
+     `--cpu-prof`, `--heap-prof`, coverage or `--trace-sigint` (a hook is
+     registered): Node writes the profile inside `process.kill` (`RunAtExit`)
+     and never returns, while here the call returns, the rest of the current
+     task runs, and the main thread writes the profile at its next turn (a
+     synchronous loop after the call holds it until `FLUSH_TIMEOUT`); a program
+     whose last statement is the call can end on its own (exit code 0) before
+     the flush thread ends it with 1. Without a hook the process ends inside the
+     call, exit code 1, as in Node.
      - Tests: the two Node tests above, on Windows.
      - Node tests enabled: `sequential/test-cpu-prof-kill.js`,
        `parallel/test-heap-prof-sigint.js` (Windows).
@@ -25186,11 +25190,11 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      `libs/core/runtime/bindings.rs`, `libs/core/modules/map/dynamic.rs`,
      `ext/webgpu/shader.rs`, `ext/canvas/canvas.rs`).
      - `wasm_async_resolve_promise_callback` unwrapped `resolve` / `reject`.
-       Resolving reads `then` from the compiled module, so user code runs
-       there; when the isolate is terminated meanwhile (`worker.terminate()`
-       while `WebAssembly.compile` settles) the settle returns `None` and the
-       unwrap aborted the process, the callback being `extern "C"`. The result
-       is now ignored: with the isolate terminating there is nothing to settle.
+       Resolving reads `then` from the compiled module, so user code runs there;
+       when the isolate is terminated meanwhile (`worker.terminate()` while
+       `WebAssembly.compile` settles) the settle returns `None` and the unwrap
+       aborted the process, the callback being `extern "C"`. The result is now
+       ignored: with the isolate terminating there is nothing to settle.
      - Beyond upstream: the same unwrap on a `PromiseResolver` settle in the
        dynamic-import paths (`dynamic.rs`: the already-evaluated, lazy ESM,
        synthetic ESM, deferred and source-phase fast paths, the TLA waiters,
@@ -25204,14 +25208,14 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Node tests enabled: none.
 
 623. **`fix(core)`: an over-long stack trace throws instead of aborting; long
-     error strings are cut to fit** (port of denoland/deno#37236, issue
-     #37232; `libs/core/error.rs`, `libs/core/runtime/bindings.rs`).
+     error strings are cut to fit** (port of denoland/deno#37236, issue #37232;
+     `libs/core/error.rs`, `libs/core/runtime/bindings.rs`).
      - `format_stack_trace` unwrapped `v8::String::new` on the trace it built,
        which is `None` when the trace is longer than a V8 string can be (an
-       error's `name` and `message` together can be). Reading `stack` now
-       throws `RangeError: Invalid string length`. As upstream notes, the limit
-       applies to the UTF-8 length, so a trace V8 could hold as UTF-16 can
-       throw too; kept as upstream has it.
+       error's `name` and `message` together can be). Reading `stack` now throws
+       `RangeError: Invalid string length`. As upstream notes, the limit applies
+       to the UTF-8 length, so a trace V8 could hold as UTF-16 can throw too;
+       kept as upstream has it.
      - Beyond upstream: the other `v8::String::new(..).unwrap()` calls on
        lengths a script controls go through `v8_string_capped`, which cuts the
        string to fit and ends it in `…`: an op error's class, message and
@@ -25223,8 +25227,8 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        in V8 (`String::concat`) and keeps the message alone past the limit,
        instead of round-tripping it through UTF-8.
      - Tests: `runtime::tests::error::stack_trace_longer_than_a_string`,
-       `uncaught_error_with_stack_trace_longer_than_a_string` (upstream's,
-       on `tokio::test`) and `op_error_message_longer_than_a_string` (new).
+       `uncaught_error_with_stack_trace_longer_than_a_string` (upstream's, on
+       `tokio::test`) and `op_error_message_longer_than_a_string` (new).
      - Node tests enabled: none.
 
 624. **`fix(ext/web)`: blob slices no longer nest** (port of
@@ -25233,8 +25237,8 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        depth equalled the number of `slice()` calls, and reading or dropping a
        long chain overflowed the native stack. A slice now refers to the part
        its source was cut from, with the offsets added; `BlobPart` gets a
-       defaulted `slice_source` method that only `SlicedBlobPart` implements,
-       so a custom `BlobStoreTrait`'s parts keep working unchanged.
+       defaulted `slice_source` method that only `SlicedBlobPart` implements, so
+       a custom `BlobStoreTrait`'s parts keep working unchanged.
      - Tests: `deno_web` `blob::tests::slices_of_slices_do_not_nest` and
        `tests/unit/blob_test.ts` (`blobSliceChain`), upstream's.
      - Node tests enabled: none.
@@ -25253,14 +25257,14 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        (`deno_core`, upstream's, on `tokio::test`).
      - Node tests enabled: none.
 
-626. **`fix(ext/napi)`: environment cleanup hooks run in a handle scope**
-     (port of denoland/deno#37283, issue #37275; `ext/napi/lib.rs`).
+626. **`fix(ext/napi)`: environment cleanup hooks run in a handle scope** (port
+     of denoland/deno#37283, issue #37275; `ext/napi/lib.rs`).
      - `NapiState`'s drop runs the Node-API environment cleanup hooks after the
-       main realm has been destroyed, with no `HandleScope` open, so a hook
-       that called back into Node-API (`napi_async_destroy`, whose
-       `env.context()` needs one) aborted the process at exit. The hooks now
-       run with a `HandleScope` and the first Env's context entered; the
-       isolate is still alive then.
+       main realm has been destroyed, with no `HandleScope` open, so a hook that
+       called back into Node-API (`napi_async_destroy`, whose `env.context()`
+       needs one) aborted the process at exit. The hooks now run with a
+       `HandleScope` and the first Env's context entered; the isolate is still
+       alive then.
      - Review note, not changed: a JS function a hook calls runs while the op
        state is being cleared (`op_state.borrow_mut().clear()` drops
        `NapiState`), so a hook whose JS reaches an op would still panic.
@@ -25276,18 +25280,18 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      `ext/webgpu/queue.rs`, `compute_pass.rs`, `render_pass.rs`,
      `render_bundle.rs`).
      - V8 gives a zero-length backing store a null data pointer, and
-       `GPUQueue.writeBuffer()` unwrapped it while building the input slice,
-       so an empty `ArrayBuffer`, typed array or `DataView` panicked inside the
-       op. An empty input is now an empty slice.
+       `GPUQueue.writeBuffer()` unwrapped it while building the input slice, so
+       an empty `ArrayBuffer`, typed array or `DataView` panicked inside the op.
+       An empty input is now an empty slice.
      - Beyond upstream: `setBindGroup`'s `Uint32Array` path on the compute pass,
        render pass and render bundle encoders unwrapped the same pointer (the
        denoland/deno#33956 bounds check passes `new Uint32Array(0), 0, 0`
        through to it); it takes an empty slice too. The render pass case has no
        test of its own.
      - Tests: `tests/unit/webgpu_test.ts` (`webgpuEmptyDataDoesNotPanic`:
-       upstream's three `writeBuffer` cases on the fork's `openGpu`, plus
-       empty `setBindGroup` on a compute pass and a render bundle encoder);
-       skipped where the CI host has no GPU, as the other WebGPU tests are.
+       upstream's three `writeBuffer` cases on the fork's `openGpu`, plus empty
+       `setBindGroup` on a compute pass and a render bundle encoder); skipped
+       where the CI host has no GPU, as the other WebGPU tests are.
      - Node tests enabled: none.
 
 628. **`fix(ext/node)`: a top-level throw after a `node:test` registration fails
@@ -25328,24 +25332,28 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        other writers (`asciiWrite`, `latin1Write`, `ucs2Write`, `base64Write`,
        `base64urlWrite`, `hexWrite`) test `length === undefined` or use a
        default parameter, so 0 is kept.
-     - Tests: `tests/unit_node/buffer_test.ts` (`utf8 write with length 0 writes
-       nothing`, upstream's with `@ts-expect-error` on the untyped `utf8Write`
-       calls, and `write with length 0 writes nothing in every encoding`, every
-       encoding at offsets 0, 1 and the end).
+     - Tests: `tests/unit_node/buffer_test.ts`
+       (`utf8 write with length 0 writes
+       nothing`, upstream's with
+       `@ts-expect-error` on the untyped `utf8Write` calls, and
+       `write with length 0 writes nothing in every encoding`, every encoding at
+       offsets 0, 1 and the end).
      - Node tests enabled: none.
 
 630. **`fix(ext/node)`: `buf.fill(v, undefined, end)` no longer loops 2^32
      times; `fill` follows Node's `_fill`** (port of denoland/deno#37213, fixes
      denoland/deno#37144; `ext/node/polyfills/internal/buffer.mjs`).
-     - With `offset` left `undefined`, `end` was never validated, and `end >>>
-       0` turned `-1` into 4294967295, so `Buffer.alloc(3).fill("ab", undefined,
-       -1)` (a string, `Buffer` or `Uint8Array` value) ran its byte-by-byte copy
-       loop about 4.29 billion times. As Node's `lib/buffer.js` `_fill`, an
-       `undefined` offset now means the whole buffer and `end` is ignored (a
-       string in its place is the encoding only after a string value's offset);
-       a given offset and end are checked with `validateOffset`
-       (`ERR_INVALID_ARG_TYPE` / `ERR_OUT_OF_RANGE` naming `offset` / `end`, was
-       `start`).
+     - With `offset` left `undefined`, `end` was never validated, and
+       `end >>>
+       0` turned `-1` into 4294967295, so
+       `Buffer.alloc(3).fill("ab", undefined,
+       -1)` (a string, `Buffer` or
+       `Uint8Array` value) ran its byte-by-byte copy loop about 4.29 billion
+       times. As Node's `lib/buffer.js` `_fill`, an `undefined` offset now means
+       the whole buffer and `end` is ignored (a string in its place is the
+       encoding only after a string value's offset); a given offset and end are
+       checked with `validateOffset` (`ERR_INVALID_ARG_TYPE` /
+       `ERR_OUT_OF_RANGE` naming `offset` / `end`, was `start`).
      - Also from upstream's patch: the encoding is normalized (`null` and `""`
        are UTF-8; a non-string is `ERR_INVALID_ARG_TYPE`), `""` fills zeros, a
        numeric value fills through `TypedArray.prototype.fill`, a multi-byte
@@ -25356,9 +25364,11 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        explicitly.
      - Reviewed against Node's `_fill`: same argument shifting, encoding checks
        and early `offset >= end` return. Applied as upstream's patch.
-     - Tests: `tests/unit_node/buffer_test.ts` (`fill handles undefined offset
-       and edge cases`, upstream's, with the issue's three repros); node_compat
-       `parallel/test-buffer-fill.js` and `test-buffer-alloc.js` keep running.
+     - Tests: `tests/unit_node/buffer_test.ts`
+       (`fill handles undefined offset
+       and edge cases`, upstream's, with
+       the issue's three repros); node_compat `parallel/test-buffer-fill.js` and
+       `test-buffer-alloc.js` keep running.
      - Node tests enabled: none.
 
 631. **`fix(ext/node)`: zstd decompression decodes every frame**
@@ -25383,11 +25393,16 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `rejectGarbageAfterEnd`, and every later write is ignored. An empty retry
        after a complete frame (the JS loops' full-output retry) starts no frame.
        `reset()` clears the frame state with the decoder session.
-     - Tests: `tests/unit_node/zlib_test.ts` (`zstd decompression decodes every
-       frame`, the issue's repro plus `bytesWritten`; `zstd async decompression
-       decodes every frame`; `... with a small output buffer`, frame ends
-       meeting a full 64-byte output chunk, sync and async; `zstd streaming
-       decompression decodes frames split across writes`, one byte per write;
+     - Tests: `tests/unit_node/zlib_test.ts`
+       (`zstd decompression decodes every
+       frame`, the issue's repro plus
+       `bytesWritten`; `zstd async decompression
+       decodes every frame`;
+       `... with a small output buffer`, frame ends meeting a full 64-byte
+       output chunk, sync and async;
+       `zstd streaming
+       decompression decodes frames split across writes`,
+       one byte per write;
        `zstd decompression stops at trailing input that is not a frame`).
      - Node tests enabled: none.
 
@@ -25416,12 +25431,14 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      `libs/core/modules/tests.rs`, `tests/specs/run`).
      - denoland/deno#37259: a second `import()` of a module still in its
        top-level await, made from code that another dynamic import's settling
-       resumed, got its namespace early (`Cannot access 'default' before
-       initialization`): `evaluate_dyn_imports` takes the whole
-       `pending_dyn_mod_evaluations` list while it resolves settled imports, so
-       the fast path in `load_dynamic_import` saw no pending evaluation.
-       denoland/deno#37261: the module was a static dependency of another
-       dynamic import, which that list never holds.
+       resumed, got its namespace early
+       (`Cannot access 'default' before
+       initialization`):
+       `evaluate_dyn_imports` takes the whole `pending_dyn_mod_evaluations` list
+       while it resolves settled imports, so the fast path in
+       `load_dynamic_import` saw no pending evaluation. denoland/deno#37261: the
+       module was a static dependency of another dynamic import, which that list
+       never holds.
      - Item 393 already covers both: the fast path now runs only for a module
        whose graph is synchronous (`!module.is_graph_async()`), and both modules
        have a top-level await, so `import()` takes the regular load path, whose
@@ -25475,18 +25492,18 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      (tests only; denoland/rusty_v8#2088, suspected V8 bug;
      `tests/specs/run/worker_terminate_optimized_loop`).
      - rusty_v8#2088: on V8 15.0, `terminate_execution()` never interrupted a
-       TurboFan-optimized loop calling `Array.prototype.fill` (`for (;;) x = new
-       Array(64).fill(1)`), even re-requested every 10 ms for 10 s;
-       `--no-turbofan` and `--jitless` avoid it. The optimized loop seems to
-       lose its interrupt check. A worker in such a loop would ignore
+       TurboFan-optimized loop calling `Array.prototype.fill`
+       (`for (;;) x = new
+       Array(64).fill(1)`), even re-requested every 10
+       ms for 10 s; `--no-turbofan` and `--jitless` avoid it. The optimized loop
+       seems to lose its interrupt check. A worker in such a loop would ignore
        `terminate()` and keep a core busy until the process exits.
      - The test runs two loops in a worker (no calls; `push` of objects), each
-       warmed up with bounded runs so
-       TurboFan optimizes it, then unbounded, writing its iteration count to a
-       `SharedArrayBuffer`. The parent checks the counter moves, calls
-       `terminate()`, and requires it to hold still for 500 ms within 5 s;
-       otherwise it prints which loop kept running and exits 1, and a 90 s
-       parent timer ends any hang the same way.
+       warmed up with bounded runs so TurboFan optimizes it, then unbounded,
+       writing its iteration count to a `SharedArrayBuffer`. The parent checks
+       the counter moves, calls `terminate()`, and requires it to hold still for
+       500 ms within 5 s; otherwise it prints which loop kept running and exits
+       1, and a 90 s parent timer ends any hang the same way.
      - Tests: spec `run::worker_terminate_optimized_loop`. No fix: a failure
        means the fork's V8 needs the upstream fix (an interrupt check in the
        optimized loop), or a mitigation such as `--no-turbofan` for workers.
