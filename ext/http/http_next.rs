@@ -3129,8 +3129,8 @@ pub fn op_http_new_response_native_headers<'s>(
 
 #[op2(fast)]
 pub fn op_http_drop_response_native(response: *const c_void) {
-  // SAFETY: this drops the JS-owned NativeResponseCell strong reference.
-  unsafe { NativeResponseCell::drop(response) };
+  // A pointer that is not a live NativeResponseCell is ignored.
+  NativeResponseCell::drop(response);
 }
 
 #[op2(fast)]
@@ -3138,9 +3138,8 @@ pub fn op_http_set_response_native(
   external: *const c_void,
   response: *const c_void,
 ) -> bool {
-  // SAFETY: response is a NativeResponseCell pointer created by
-  // op_http_new_response_native_*.
-  let Some(response) = (unsafe { NativeResponseCell::take(response) }) else {
+  // A pointer that is not a live NativeResponseCell is ignored.
+  let Some(response) = NativeResponseCell::take(response) else {
     return false;
   };
   let http =

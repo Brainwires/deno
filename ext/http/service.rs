@@ -341,39 +341,63 @@ pub struct DirectResponse {
 
 pub struct NativeResponseCell(RefCell<Option<DirectResponse>>);
 
+thread_local! {
+  /// denext: the addresses of this thread's live [`NativeResponseCell`]s.
+  ///
+  /// A native response reaches JS as a raw pointer in a `v8::External` stored
+  /// under a plain symbol on the `Response`, where user code can read it
+  /// (`Object.getOwnPropertySymbols`) and copy it onto another `Response`.
+  /// Trusting the pointer then let untrusted JS make the runtime take from or
+  /// free a cell that was already freed (a use-after-free / double free). Every
+  /// pointer coming back from JS is checked against this set first, so a stale,
+  /// copied or foreign pointer is ignored. A cell never leaves the thread that
+  /// made it (`Rc`), so a thread-local set covers each isolate.
+  static LIVE_NATIVE_RESPONSES: RefCell<std::collections::HashSet<usize>> =
+    RefCell::new(std::collections::HashSet::new());
+}
+
 impl NativeResponseCell {
   #[allow(
     clippy::new_ret_no_self,
     reason = "returns an opaque pointer consumed by JS finalizers"
   )]
   pub fn new(response: DirectResponse) -> *const c_void {
-    Rc::into_raw(Rc::new(Self(RefCell::new(Some(response))))) as *const c_void
+    let ptr = Rc::into_raw(Rc::new(Self(RefCell::new(Some(response)))))
+      as *const c_void;
+    LIVE_NATIVE_RESPONSES.with(|live| live.borrow_mut().insert(ptr as usize));
+    ptr
   }
 
-  /// # Safety
-  ///
-  /// `ptr` must have been returned by [`NativeResponseCell::new`], and the
-  /// associated JS finalizer must still own one `Rc` strong reference.
-  pub unsafe fn take(ptr: *const c_void) -> Option<DirectResponse> {
-    if ptr.is_null() {
+  fn is_live(ptr: *const c_void) -> bool {
+    !ptr.is_null()
+      && LIVE_NATIVE_RESPONSES
+        .with(|live| live.borrow().contains(&(ptr as usize)))
+  }
+
+  /// Take the response out of the cell at `ptr`, or `None` when it was taken
+  /// already or `ptr` is not a live cell made by [`NativeResponseCell::new`]
+  /// (any pointer from JS is accepted; unknown ones are ignored).
+  pub fn take(ptr: *const c_void) -> Option<DirectResponse> {
+    if !Self::is_live(ptr) {
       return None;
     }
-    // SAFETY: caller guarantees this is a valid NativeResponseCell pointer.
-    let rc = unsafe { Rc::from_raw(ptr as *const Self) };
-    let response = rc.0.borrow_mut().take();
-    let _ = Rc::into_raw(rc);
-    response
+    // SAFETY: `ptr` is in the live set, so it came from `new` and its
+    // JS-owned strong reference has not been dropped yet.
+    let cell = unsafe { &*(ptr as *const Self) };
+    cell.0.borrow_mut().take()
   }
 
-  /// # Safety
-  ///
-  /// `ptr` must have been returned by [`NativeResponseCell::new`] and must be
-  /// dropped exactly once for the JS-owned strong reference.
-  pub unsafe fn drop(ptr: *const c_void) {
-    if ptr.is_null() {
+  /// Drop the JS-owned strong reference of the cell at `ptr`. A pointer that
+  /// is not a live cell (dropped already, or never one) is ignored.
+  pub fn drop(ptr: *const c_void) {
+    let removed = !ptr.is_null()
+      && LIVE_NATIVE_RESPONSES
+        .with(|live| live.borrow_mut().remove(&(ptr as usize)));
+    if !removed {
       return;
     }
-    // SAFETY: caller guarantees this is the JS-owned strong reference.
+    // SAFETY: `ptr` was in the live set (now removed, so this runs once per
+    // cell), so it is the JS-owned strong reference made by `new`.
     drop(unsafe { Rc::from_raw(ptr as *const Self) });
   }
 }
@@ -447,8 +471,8 @@ impl ServerCallback {
     let native_key = v8::Local::new(scope, &self.serve_native_response_key);
     let native = response.get(scope, native_key)?;
     if let Ok(native) = v8::Local::<v8::External>::try_from(native) {
-      // SAFETY: this external is created by op_http_new_response_native_*.
-      let response_value = unsafe { NativeResponseCell::take(native.value()) };
+      // `take` ignores a pointer that is not a live native response cell.
+      let response_value = NativeResponseCell::take(native.value());
       let null = v8::null(scope);
       let _ = response.set(scope, native_key, null.into());
       if response_value.is_some() {

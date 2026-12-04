@@ -24222,6 +24222,161 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        laufey's own (the clamping, the LauncherEntry Update on a private bus).
      - Node tests enabled: none; no Node API changes.
 
+600. **`fix(ext/web)`: the stream resource sink is addressed by resource id, not
+     a raw pointer** (security; port of denoland/deno#37272;
+     `ext/web/stream_resource.rs`, `ext/web/06_streams.js`).
+     - The write side ("sink") of a `ReadableStream` resource (a streamed
+       `Deno.serve` response body, a `fetch` upload) reached JS as a raw pointer
+       to a heap box in a `v8::External`. Closing the sink freed the box while
+       the JS handle stayed valid, and the write ops dereferenced it again
+       behind a check whose only guard was a process-constant marker word: a
+       use-after-free. The sink is now its own resource
+       (`ReadableStreamResourceSink`, a clone of the channel) with its own
+       resource id; `op_readable_stream_resource_get_sink` returns that id (or
+       `null`), and the write / error / close ops look it up in the resource
+       table, so a closed or bogus id is a no-op on a closed channel and no
+       `unsafe` dereference is left on the path. The sink stays separate from
+       the read side, which its consumer may take out of the table
+       (`auto_close`) while the producer still writes.
+     - Applied as upstream's patch; the fork's copy of both files matched
+       2.9.8 on these lines.
+     - Tests: spec `serve::stream_body_sink_lifetime` (a 200-chunk body arrives
+       intact; cancelling mid-stream closes the sink while `pull` still runs).
+     - Node tests enabled: none.
+
+601. **`fix(ext/http)`: a native response pointer from JS is checked before
+     use** (security hardening; `ext/http/service.rs`, `ext/http/http_next.rs`).
+     - A `Response` that `Deno.serve` can send natively carries its
+       `NativeResponseCell` as a raw pointer in a `v8::External`, stored under
+       a plain symbol (`Symbol("serve native response")`) that user code can
+       read and write (`Object.getOwnPropertySymbols`).
+       `op_http_set_response_native`, `op_http_drop_response_native` and the
+       native serve callback trusted that pointer, so a pointer copied onto a
+       second `Response`, or a forged one, made the runtime take from or free
+       a cell that was already freed (a use-after-free / double free). Found
+       while auditing raw pointers handed to JS for item 600.
+     - Every cell made by `NativeResponseCell::new` is now recorded in a
+       thread-local set of live cells (a cell is an `Rc`, so it never leaves
+       its isolate's thread); `take` and `drop` ignore a pointer that is not
+       in it, and `drop` removes it, so it runs once per cell. `take` / `drop`
+       are now safe functions. A stale pointer whose address a newer cell
+       reuses names that live cell: still memory-safe (the cell's owner then
+       sends its response the normal way).
+     - Reachability: up to 3.0.0-denext.18 `new Response(body, { headers })`
+       made the native response in the constructor, so any script could copy
+       it and free it twice with no permissions. Since 3.0.0-denext.19
+       (lazy native Response) it exists only between `Deno.serve` making and
+       sending it, out of user code's reach, so the remaining way to put an
+       `External` there is FFI (`Deno.UnsafePointer`), which is full trust
+       anyway. The code came from upstream's Deno-owned HTTP/1.1 serve path
+       (denoland/deno#34446), which still creates it in the constructor.
+     - Tests: spec `serve::native_response_foreign_pointer` (a forged pointer
+       on a served `Response` falls back to the normal path; dropping one is
+       a no-op).
+     - Node tests enabled: none.
+
+602. **`fix(core)`: the fast-op upgrade no longer re-exposes stripped internal
+     ops** (security; port of denoland/deno#37270;
+     `libs/core/runtime/bindings.rs`).
+     - At bootstrap `removeImportedOps()` (`runtime/js/99_main.js`) deletes
+       every op not on `NOT_IMPORTED_OPS` from the `Deno.core.ops` that user
+       code reaches through `Deno[Deno.internal].core`. The deferred fast-call
+       upgrade (`upgrade_snapshotted_ops_with_fast_calls`, run lazily on the
+       first residual ext-module or ext-script load, e.g. the first
+       `node:` import) wrote every op back onto that object, so from then on
+       any internal op was callable from user code. It now only replaces ops
+       still present there and never adds one; the captured-bootstrap clone
+       (`capturedCore.ops`, internal only) is still mirrored for every op.
+     - Applied as upstream's patch. The cppgc class part of the pass already
+       skipped a class missing from the ops object.
+     - Tests: spec `permission::internal_ops_not_reexposed`.
+     - Node tests enabled: none.
+
+603. **`test(permission)`: upstream's fd re-check tests for `fstat` /
+     `futimes`** (tests only; port of denoland/deno#37243).
+     - Upstream re-checks a descriptor's path in `node:fs` `fstat` / `futimes`
+       (and `Deno.FsFile` `stat` / `utime`) with a new
+       `PermissionsContainer::check_opened_file`: the path as given is checked
+       in full and the resolved path against deny rules only, since its deny
+       rules are matched as written and a descriptor stored only the
+       canonical path. The fork already had these checks (`check_fd_stat`,
+       `deno_fs::check_fd_metadata_write`, items 75, 224, 225) and is not
+       weaker, so no code was ported: a deny scope is resolved when it is
+       parsed (`resolve_deny_scope`), so a deny naming the symlink or its
+       target matches the canonical path the descriptor keeps; the open
+       itself required that resolved path to be granted (item 286), and the
+       re-check runs the full `check_open` on it, the path as given matched
+       first, so swapping a link after the open does not move the check
+       out of a deny scope. `futimes` keeps the partial check, as upstream.
+     - Tests: spec `permission::node_fd_ops_recheck_path` (upstream's), one
+       step adapted: upstream's "an allow rule that only names the symlink
+       keeps working" grants `link/secret.txt` alone, which this fork refuses
+       at the open (a link the user owns doesn't carry an allow scope to its
+       target), so the step grants the link and its target and checks that
+       the re-check then passes.
+     - Node tests enabled: none.
+
+604. **`test(permission)`: upstream's `fchmod` / `fchown` write re-check
+     tests** (tests only; port of denoland/deno#37271).
+     - Upstream adds the write re-check to `node:fs` `fchmod` / `fchown` (and
+       `op_fs_fchmod_*` / `op_fs_fchown_*`). The fork has had it since item 75
+       (#36442) and item 224 (`deno_fs::check_fd_metadata_write`,
+       `WriteNoFollow` on the descriptor's path plus the strict deny half for a
+       folder holding a deny scope, stronger than upstream's), so no code was
+       ported.
+     - Tests: spec `permission::node_fd_ops_fchmod_fchown` (upstream's,
+       unchanged; Unix only).
+     - Node tests enabled: none.
+
+605. **`fix(install)`: a global install's skipped-script advice** (port of
+     denoland/deno#37102; `libs/npm_installer`, `libs/cli_parser/src/flags.rs`,
+     `cli/args/mod.rs`, `cli/tools/installer/global.rs`).
+     - When `deno install -g` skipped npm lifecycle scripts, the warning said
+       to run `deno approve-scripts`, which approves scripts in the local
+       project, not the global installation. A global install now says
+       `Re-run this installation with "--allow-scripts --force" to run build
+       scripts.`; a local one keeps the `deno approve-scripts` advice.
+       `InternalFlags::is_global_install` carries the global context through
+       the local install and the compile a global install reuses, and
+       `LifecycleScriptsConfig::is_global_install` reaches the isolated and
+       hoisted linkers' warnings through `scripts_run_hint`.
+     - Adapted: the fork's `LifecycleScriptsConfig` also carries
+       `ignore_scripts` (`.npmrc`), and its `HoistedLifecycleScripts` has its
+       own `sys` / `ran_dir`; the new field sits beside them.
+     - Tests: spec `install::global::scripts_warning` (`isolated`, `hoisted`,
+       `local`).
+     - Node tests enabled: none.
+
+606. **`chore(deps)`: url 2.5.9 from crates.io with deno_semver 0.10.2; the
+     vendored url is gone** (port of denoland/deno#37250; `Cargo.toml`,
+     `Cargo.lock`, `libs/vendor/url` removed, `.cargo/audit.toml`,
+     `.github/denext-runtime/audit_ignores.py`,
+     `cli/tools/publish/unfurl.rs`, `tests/unit/url_test.ts`,
+     `tests/wpt/runner/expectations/url.json`).
+     - Item 491 vendored url 2.5.7 with 2.5.9's RUSTSEC-2026-0592 fix (nested
+       `blob:` origins) backported, because 2.5.9 percent-encodes `^` in
+       hierarchical paths and `npm:/pkg@^1/` / `jsr:/@scope/pkg@^1/` then
+       failed to parse. deno_semver 0.10.2 (denoland/deno_semver#56) decodes
+       the `name@version` part of a package reference, so url 2.5.9 can be
+       taken as released: it carries the advisory's fix itself (the change
+       the vendored `origin.rs` held), so the vendored copy, its
+       `[patch.crates-io]` entry and workspace exclusion, the RUSTSEC-2026-0592
+       ignore in `.cargo/audit.toml` and `audit_ignores.py`'s vendored-copy
+       check (`VENDORED`, `check_vendored` and its `Vendored` tests) are
+       removed. Lockfile: only url (2.5.9, from the registry, now with
+       `serde_derive`), deno_semver (0.10.2, with `percent-encoding`) and
+       form_urlencoded (1.2.3, which url 2.5.9 needs) change.
+     - From upstream: `deno publish` unfurling writes an `npm:/` / `jsr:/`
+       package reference back out unencoded, so published source keeps `^`;
+       `new URL("file://foo/C:")` keeps its host (`url_test.ts`); the WPT
+       expectations drop the cases 2.5.9 now passes (`^` and `` ` `` in paths,
+       a host before a drive letter).
+     - Tests: `tests/unit/url_test.ts` (`urlDriveLetter`), the WPT url run,
+       `audit_ignores_test.py`, and the `npm:` / `jsr:` import map, `deno add`
+       and `deno outdated` specs; `object_url_origin_of_a_nested_blob_location`
+       (`ext/web/blob.rs`, item 491) now covers crates.io url 2.5.9.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
