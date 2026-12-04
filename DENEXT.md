@@ -24389,6 +24389,34 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        (`ext/web/blob.rs`, item 491) now covers crates.io url 2.5.9.
      - Node tests enabled: none.
 
+604. **`fix(ext/node)`: a forked child's IPC channel is close-on-exec** (port of
+     denoland/deno#37219, for denoland/deno#37041; `ext/process/ipc.rs`,
+     `cli/lib/args.rs`, `ext/node/ops/ipc.rs`).
+     - The parent clears close-on-exec on the channel it hands a
+       `child_process.fork()` child (`NODE_CHANNEL_FD`) so it survives the exec;
+       nothing set it back in the child, so every program the child started
+       inherited the parent's channel: the parent saw no end of stream until the
+       last of them exited (a daemon such as esbuild's service kept it open),
+       and any of them could read and write it.
+     - `deno_process::ipc::keep_child_channel_from_children` sets close-on-exec
+       (Unix) or clears `HANDLE_FLAG_INHERIT` (Windows, where a spawn through
+       `std::process::Command` inherits every inheritable handle). The CLI and
+       `denort` call it in `node_ipc_init`, at startup before anything is
+       spawned (an npm lifecycle script during the install included), so a
+       desktop app's forked worker gets it too; `op_node_child_ipc_pipe` calls
+       it again for an embedder that puts `ChildPipeFd` itself (upstream's
+       place). `--watch` already set it (`retain_node_ipc_for_watch`).
+     - Adapted: upstream sets it only in the op and on Unix only.
+     - Checked, no change: the kernel sandbox's broker dial (close-on-exec,
+       pinned only into the children of `Deno.Command` / `node:child_process` by
+       design), the npm resolution state fd (read and closed at startup), the
+       parent's own ends (`SOCK_CLOEXEC`). Extra `stdio` descriptors (fd 3 and
+       up) stay inheritable in the child, as in Node.
+     - Tests: unit_node `child_process_test.ts` (upstream's `/proc/self/fd`
+       listing on Linux; the channel fd closed in a grandchild on every Unix,
+       JSON and advanced serialization).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

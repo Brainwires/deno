@@ -34,6 +34,45 @@ pub fn child_ipc_channel_shared() -> bool {
   CHILD_IPC_CHANNEL_SHARED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Keeps this process's own Node IPC channel (the `NODE_CHANNEL_FD` it
+/// inherited) out of the processes it starts: close-on-exec on Unix, not
+/// inheritable on Windows (denoland/deno#37041).
+///
+/// The parent clears the flag so the descriptor survives the exec into this
+/// process; nothing set it back, so every program this process started (a
+/// `spawn()` with only stdout piped, an npm lifecycle script, a daemon left
+/// running) held the parent's channel: the parent saw no end of stream until
+/// the last of them exited, and any of them could read and write the
+/// channel. Node's libuv opens the channel close-on-exec.
+///
+/// Best-effort: a descriptor that is not open is left alone (opening the
+/// channel reports it).
+pub fn keep_child_channel_from_children(fd: i64) {
+  #[cfg(unix)]
+  {
+    let Ok(fd) = libc::c_int::try_from(fd) else {
+      return;
+    };
+    // SAFETY: fcntl on any number is safe; an invalid descriptor returns -1
+    // and is left as it is.
+    unsafe {
+      let flags = libc::fcntl(fd, libc::F_GETFD);
+      if flags != -1 && flags & libc::FD_CLOEXEC == 0 {
+        libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+      }
+    }
+  }
+  #[cfg(windows)]
+  {
+    use windows_sys::Win32::Foundation::HANDLE_FLAG_INHERIT;
+    use windows_sys::Win32::Foundation::SetHandleInformation;
+    // SAFETY: Win32 call; an invalid handle makes it fail, which is ignored.
+    unsafe {
+      SetHandleInformation(fd as _, HANDLE_FLAG_INHERIT, 0);
+    }
+  }
+}
+
 #[cfg(unix)]
 type ReceivedRawFd = std::os::fd::OwnedFd;
 
