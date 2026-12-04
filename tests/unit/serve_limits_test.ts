@@ -246,6 +246,33 @@ Deno.test(
   },
 );
 
+// A malformed head followed by input the server never reads still gets its
+// 400: the server half-closes and drains instead of closing with the input
+// unread, which makes the kernel reset the connection (and on Windows the
+// reset discards the 400 before the client reads it).
+Deno.test(
+  { permissions: { net: true } },
+  async function serveBadRequestAnswers400WithUnreadInput() {
+    const { server, port } = await startServer({});
+    try {
+      const conn = await Deno.connect({ hostname: "127.0.0.1", port });
+      const request = encoder.encode(
+        `GET / HTTP/1.1\r\nHost: a\r\nNo colon here\r\n\r\n${
+          "x".repeat(32 * 1024)
+        }`,
+      );
+      for (let written = 0; written < request.length;) {
+        written += await conn.write(request.subarray(written));
+      }
+      const { text } = await readUntilClosed(conn);
+      assert(text.startsWith("HTTP/1.1 400 "), text);
+      conn.close();
+    } finally {
+      await server.shutdown();
+    }
+  },
+);
+
 Deno.test(
   { permissions: { net: true } },
   async function serveMaxHeaderSizeNullAllowsALargeHead() {

@@ -4752,10 +4752,16 @@ async fn serve_http11_raw(
           StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
         )
         .await?;
+        // The rest of the head is still unread: a plain close would reset the
+        // connection, and on Windows the reset discards the 431 before the
+        // client reads it.
+        linger_close_raw_h1(conn.into_inner()).await;
         return Ok(());
       }
       Ok(Err(h1::Error::Parse(_))) => {
         write_h1_bad_request(&mut conn, &mut scratch).await?;
+        // As after a 431: input after the bad head may still be unread.
+        linger_close_raw_h1(conn.into_inner()).await;
         return Ok(());
       }
       Ok(Err(error)) => {
@@ -4782,6 +4788,7 @@ async fn serve_http11_raw(
       )
     {
       write_h1_bad_request(&mut conn, &mut scratch).await?;
+      linger_close_raw_h1(conn.into_inner()).await;
       return Ok(());
     }
 

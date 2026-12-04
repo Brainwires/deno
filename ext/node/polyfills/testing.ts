@@ -243,6 +243,7 @@ const {
   validateObject,
   validateString,
   validateStringArray,
+  validateUint32,
 } = core.loadExtScript("ext:deno_node/internal/validators.mjs");
 const nodeErrors = core.loadExtScript("ext:deno_node/internal/errors.ts");
 const {
@@ -4681,6 +4682,30 @@ function prepareTags(tags, argName) {
   return canonical;
 }
 
+// Node's largest test timeout (lib/internal/test_runner/test.js).
+const kMaxTestTimeout = 2 ** 31 - 1;
+
+// Validates `concurrency` and `timeout` as Node's Test constructor does,
+// synchronously in `test()` / `describe()` / `t.test()`: a number concurrency
+// is a positive uint32, a boolean or nullish one is accepted, anything else
+// is ERR_INVALID_ARG_TYPE; a timeout other than nullish or Infinity is a
+// number in [0, 2^31 - 1] (denext, DENEXT.md item 641).
+function validateTestTimingOptions(options) {
+  const { concurrency, timeout } = options;
+  if (typeof concurrency === "number") {
+    validateUint32(concurrency, "options.concurrency", true);
+  } else if (typeof concurrency !== "boolean" && concurrency != null) {
+    throw new ERR_INVALID_ARG_TYPE(
+      "options.concurrency",
+      ["boolean", "number"],
+      concurrency,
+    );
+  }
+  if (timeout != null && timeout !== Infinity) {
+    validateNumber(timeout, "options.timeout", 0, kMaxTestTimeout);
+  }
+}
+
 function prepareOptions(name, options, fn, overrides) {
   if (typeof name === "function") {
     fn = name;
@@ -4697,6 +4722,7 @@ function prepareOptions(name, options, fn, overrides) {
 
   const finalOptions = { ...options, ...overrides };
 
+  validateTestTimingOptions(finalOptions);
   if (finalOptions.signal !== undefined) {
     core.loadExtScript("ext:deno_node/internal/validators.mjs")
       .validateAbortSignal(finalOptions.signal, "options.signal");

@@ -2636,7 +2636,7 @@ function _createServerHandle(
       //
       // Windows too: `bind6` clears IPV6_V6ONLY (on by default there)
       // unless `ipv6Only` is set, as libuv does (denext, DENEXT.md item
-      // 615).
+      // 616).
       //
       // REF: https://github.com/denoland/deno/issues/10762
       err = (handle as TCP).bind6(DEFAULT_IPV6_ADDR, port ?? 0, flags ?? 0);
@@ -3020,7 +3020,19 @@ Server.prototype.listen = function (...args: unknown[]) {
     this._handle = options;
     this[asyncIdSymbol] = this._handle.getAsyncId();
 
-    _listenInCluster(this, null, -1, -1, backlogFromArgs);
+    // A TCP wrap listens exclusively, as in Node: a cluster worker listens
+    // on the handle it was given (`_listen2`) instead of asking the primary
+    // for a server handle with no address, port or type (denext, DENEXT.md
+    // item 616).
+    _listenInCluster(
+      this,
+      null,
+      -1,
+      -1,
+      backlogFromArgs,
+      undefined,
+      ObjectPrototypeIsPrototypeOf(TCP.prototype, options),
+    );
 
     return this;
   }

@@ -938,6 +938,11 @@ function ClientRequest(input, options, cb) {
   this.parser = null;
   this.maxHeadersCount = null;
   this.reusedSocket = false;
+  // Set here, not first in `socketOnData`: a request on a reused socket
+  // records its retry data before its first response byte and a fresh one
+  // after, so adding the field there gave the two different hidden classes
+  // (denext, DENEXT.md item 621).
+  this[kResponseStarted] = false;
   this.host = host;
   this.protocol = protocol;
   this[kPerfStartTime] = performance.now();

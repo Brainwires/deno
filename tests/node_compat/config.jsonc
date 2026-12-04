@@ -5228,7 +5228,10 @@
     "parallel/test-zlib-params.js": {},
     "parallel/test-zlib-premature-end.js": {},
     "parallel/test-zlib-random-byte-pipes.js": {},
-    "parallel/test-zlib-reject-garbage-after-end.js": {},
+    "parallel/test-zlib-reject-garbage-after-end.js": {
+      "ignore": true,
+      "reason": "Node 26.5 expects zstd to stop after the first frame; Deno decodes every concatenated frame as Node >= 26.10 does (nodejs/node#65865, DENEXT.md item 632); the cases run in tests/unit_node/zlib_test.ts"
+    },
     "parallel/test-zlib-reset-before-write.js": {},
     "parallel/test-zlib-reset-during-write.js": {
       "windows": false,

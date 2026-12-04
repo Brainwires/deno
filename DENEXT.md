@@ -24793,7 +24793,13 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
          `431 Request Header
          Fields Too Large` instead of 400; it also
          sets the HTTP/2 header list limit unless `http2.maxHeaderListSize` is
-         given.
+         given. The connection then closes as after a 413: half-closed, the rest
+         of the head discarded until the client closes or 500 ms pass. A plain
+         close with the head's tail unread made the kernel reset the connection,
+         and on Windows the reset discards the 431 before the client reads it. A
+         400 for a malformed head (and for an absolute-form target that claims
+         another transport's scheme) closes the same way; it used to close with
+         the input after the head unread and was lost the same way on Windows.
        - `maxRequestBodySize` (bytes, default none): a request whose
          `Content-Length` (HTTP/1) or `content-length` (HTTP/2) is longer gets
          `413 Content Too Large` before the handler runs (and before a
@@ -24821,13 +24827,14 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Tests: unit `serve_limits_test.ts` (408 for a slow head, a silent
        connection closed, a head in pieces within the time, `null` turning both
        timeouts off, the keep-alive close and its hand-over to `headersTimeout`,
-       431 and `maxHeaderSize: null`, 413 for a long `Content-Length` and with
-       `Expect: 100-continue`, a chunked body cut off, no default body limit (8
-       MiB), invalid options, the advertised HTTP/2 settings and their defaults,
-       `maxHeaderSize` carried to HTTP/2, `GOAWAY` after `keepAliveTimeout`,
-       HTTP/2 413 and streamed cut-off); unit `serve_test.ts`
-       `httpServerRejectsOversizedRequestHead` now expects 431; Rust
-       `deno_http::serve_limits::tests` (slot parsing) and `deno_http_h1`
+       431 and `maxHeaderSize: null`, a 400 read in full with input left unread
+       (`serveBadRequestAnswers400WithUnreadInput`), 413 for a long
+       `Content-Length` and with `Expect: 100-continue`, a chunked body cut off,
+       no default body limit (8 MiB), invalid options, the advertised HTTP/2
+       settings and their defaults, `maxHeaderSize` carried to HTTP/2, `GOAWAY`
+       after `keepAliveTimeout`, HTTP/2 413 and streamed cut-off); unit
+       `serve_test.ts` `httpServerRejectsOversizedRequestHead` now expects 431;
+       Rust `deno_http::serve_limits::tests` (slot parsing) and `deno_http_h1`
        `shared_conn_max_head_bytes_is_configurable`,
        `shared_conn_reports_buffered_input`.
      - Node tests enabled: none (`node:http` is not on this server).
@@ -24955,6 +24962,11 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      too). `server.address()` reports `::` / `IPv6` there now. A system without
      IPv6 still falls back to 0.0.0.0. `Deno.listen` and `Deno.serve` keep their
      documented `0.0.0.0` default.
+     - `server.listen(handle)` with a TCP wrap listens on that handle
+       exclusively, as in Node, also in a cluster worker. It used to ask the
+       primary for a server handle with no address, port or type; on Windows
+       (shared handles) the primary's old 0.0.0.0 path hid that, and with the
+       path gone it called `bind6` on a pipe wrap.
      - Tests: `[node/net] listen with no host accepts IPv4 and IPv6 clients`
        (unit_node, every OS: the address is `::`, and clients over 127.0.0.1 and
        ::1 both get through).
@@ -24965,6 +24977,8 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `parallel/test-http2-ip-address-host.js`,
        `sequential/test-net-server-address.js`: each listens with no host and
        connects to `::1`, or expects `::` from `server.address()`.
+       `parallel/test-net-listen-handle-in-cluster-2.js` covers the exclusive
+       handle listen (a worker binds a TCP wrap and listens on it).
 
 617. **`fix(desktop)`: the Linux `.desktop` `Name=` is `desktop.app.name`, an
      output path or not** (denoland/deno#36776; `cli/tools/desktop.rs`,
@@ -25159,6 +25173,12 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        no body byte written (`kBodyWritten`, set in `write_` for a non-empty
        chunk) and no response byte read on that socket (`kResponseStarted`, set
        in `socketOnData`). Anything else fails as in Node (`ECONNRESET`).
+     - Both fields start `false` in their constructors (`OutgoingMessage`,
+       `ClientRequest`), so every request keeps one hidden class, as
+       `parallel/test-http-same-map.js` requires. Added on first use,
+       `kResponseStarted` followed the retry data on a reused socket (recorded
+       in `onSocket`) but preceded it on a fresh one (recorded at the response
+       headers), and the two kinds of request took different maps.
      - Every client body byte goes through `write_` (`write()` and
        `end(chunk)`), so `kBodyWritten` covers every send path. The direct-send
        paths in `end()` (`tryDirectEnd` / `tryDirectEmptyEnd`) serve only a
@@ -25182,7 +25202,8 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        HTTPS, POST and GET, five ways to cancel, a fresh-socket control) and
        `node::http_client_keepalive_no_resend` (the server takes a request on a
        reused socket and closes it: POST / PATCH / PUT or DELETE with a body
-       fail once, bodiless GET / HEAD / DELETE / PUT are resent).
+       fail once, bodiless GET / HEAD / DELETE / PUT are resent);
+       `parallel/test-http-same-map.js` (node_compat, the hidden classes).
      - Node tests enabled: none.
 
 622. **`fix(ext/http)`: a chunked request body's read limit bounds the payload,
@@ -25430,7 +25451,16 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `zstd streaming
        decompression decodes frames split across writes`,
        one byte per write;
-       `zstd decompression stops at trailing input that is not a frame`).
+       `zstd decompression stops at trailing input that is not a frame`);
+       `tests/unit_node/zlib_test.ts` also runs the cases of Node 26.10's
+       `test-zlib-reject-garbage-after-end.js`: the `rejectGarbageAfterEnd` case
+       of every decoder, its boolean check and the five zstd frame tests.
+     - Node tests ignored: `parallel/test-zlib-reject-garbage-after-end.js`. The
+       vendored copy is Node 26.5's, whose zstd case expects decoding to stop
+       after the first frame; Node 26.10 decodes every frame (nodejs/node#65865)
+       and changed the case to trailing junk. Its cases run in
+       `tests/unit_node/zlib_test.ts` with Node 26.10's expectations until the
+       suite tracks Node 26.10 or later.
      - Node tests enabled: none.
 
 633. **`test(core)`: `JSON.parse` keeps escaped keys of nested sibling objects**
@@ -25652,6 +25682,40 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `run_on_tsc_thread_resumes_a_panic_on_the_caller`; spec
        `check::dynamic_import_type_error_while_running` (the type error of a
        module imported by a non-analyzable specifier is reported, exit 1).
+     - Node tests enabled: none.
+
+641. **`fix(ext/node)`: `node:test` validates `timeout` and `concurrency`, as
+     Node** (`ext/node/polyfills/testing.ts`).
+     - `test()`, `describe()`, `it()` and `t.test()` took any `timeout` and
+       `concurrency`. Node's Test constructor validates both synchronously: a
+       number `concurrency` must be a positive uint32 (else `ERR_OUT_OF_RANGE`),
+       a boolean or nullish one is accepted, anything else is
+       `ERR_INVALID_ARG_TYPE`; a `timeout` other than nullish or `Infinity` must
+       be a number in [0, 2^31 - 1]. `prepareOptions`, which every registration
+       goes through, now does the same.
+     - `parallel/test-runner-option-validation.js` had passed only because the
+       failed `assert.throws` was a top-level throw after a registration, which
+       `node:test` swallowed until item 629 stopped that; it then failed.
+     - Tests: `parallel/test-runner-option-validation.js` (node_compat).
+     - Node tests enabled: none (already enabled; it passes for real now).
+
+642. **`test(ext/webrtc)`: `webrtcStatsReferencesResolve` follows the selected
+     pair, and closes its connections on failure**
+     (`tests/unit/webrtc_test.ts`).
+     - The test looked up the `candidate-pair` stats with `nominated` set right
+       after both peers reported `connected`. rtci connects on the preselected
+       pair (RFC 8445 section 12.1) before the controlling side's nomination
+       completes, and its stats report that pair with `nominated: false` until
+       then, so on the Windows runner no pair was nominated yet and the test
+       threw. It now takes the pair from the transport's
+       `selectedCandidatePairId` (webrtc-stats: the pair in use, set from the
+       selection) and checks that it is a `candidate-pair`.
+     - Its peer connections and track are closed in a `finally`: a failure left
+       both connections open and the next test (`webrtcSendEncodingsRules`)
+       failed with "Leaks detected".
+     - Not a `.38` regression: no WebRTC code, test or rtci version changed from
+       `3.0.0-denext.37`; the race was there before.
+     - Tests: unit `webrtc_test.ts` `webrtcStatsReferencesResolve`.
      - Node tests enabled: none.
 
 ## Permissions: least-privilege guardrails
