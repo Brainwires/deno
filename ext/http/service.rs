@@ -370,7 +370,8 @@ impl NativeResponseCell {
 
   fn is_live(ptr: *const c_void) -> bool {
     !ptr.is_null()
-      && LIVE_NATIVE_RESPONSES.with(|live| live.borrow().contains(&(ptr as usize)))
+      && LIVE_NATIVE_RESPONSES
+        .with(|live| live.borrow().contains(&(ptr as usize)))
   }
 
   /// Take the response out of the cell at `ptr`, or `None` when it was taken
@@ -390,7 +391,8 @@ impl NativeResponseCell {
   /// is not a live cell (dropped already, or never one) is ignored.
   pub fn drop(ptr: *const c_void) {
     let removed = !ptr.is_null()
-      && LIVE_NATIVE_RESPONSES.with(|live| live.borrow_mut().remove(&(ptr as usize)));
+      && LIVE_NATIVE_RESPONSES
+        .with(|live| live.borrow_mut().remove(&(ptr as usize)));
     if !removed {
       return;
     }
