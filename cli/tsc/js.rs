@@ -1014,7 +1014,27 @@ mod tests {
   async fn test_exec_while_another_isolate_scope_is_open() {
     let specifier = ModuleSpecifier::parse("https://deno.land/x/a.ts").unwrap();
     let request = test_request(&specifier).await;
-    let mut outer = JsRuntime::new(RuntimeOptions::default());
+    // The outer runtime boots from the same snapshot image as tsc's isolate.
+    // V8 shares one read-only heap between all the isolates of a process, so
+    // the fork's rusty_v8 makes an isolate from another image wait until
+    // every isolate of the current one is disposed: an outer runtime on
+    // V8's built-in image, kept alive here, would leave tsc's waiting until
+    // it timed out. In the CLI the main worker and tsc share CLI_SNAPSHOT.
+    // Without one (a no-snapshot build) both are on V8's built-in image.
+    let mut outer = if deno_snapshots::CLI_SNAPSHOT.is_some() {
+      JsRuntime::new(RuntimeOptions {
+        extensions: deno_runtime::snapshot_info::get_extensions_in_snapshot(),
+        create_params: create_isolate_create_params(
+          &crate::sys::CliSys::default(),
+        ),
+        startup_snapshot: deno_snapshots::CLI_SNAPSHOT,
+        residual_lazy_esm_sources: deno_snapshots::RESIDUAL_LAZY_ESM,
+        residual_lazy_js_sources: deno_snapshots::RESIDUAL_LAZY_JS,
+        ..Default::default()
+      })
+    } else {
+      JsRuntime::new(RuntimeOptions::default())
+    };
     let actual = {
       deno_core::scope!(scope, &mut outer);
       let value = deno_core::v8::Integer::new(scope, 1);
