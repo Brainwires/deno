@@ -307,7 +307,9 @@ jobs:
             # A C dependency's configure failing ("C compiler cannot create
             # executables") hides its reason in config.log: print the tail.
             for log in $(find target -path '*-sys-*' -name config.log 2>/dev/null); do
-              echo "::group::$log"; tail -n 80 "$log"; echo "::endgroup::"
+              echo "::group::$log"
+              grep -n -A40 'checking whether the C compiler works' "$log" | head -80
+              echo "::endgroup::"
             done
             echo "::error::targeted lib tests failed: ${failed[*]}"
             exit 1
