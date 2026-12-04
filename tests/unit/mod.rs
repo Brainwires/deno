@@ -105,6 +105,12 @@ fn run_test(test: &CollectedTest) -> TestResult {
     deno = deno.arg("--unstable-cron");
   }
 
+  // denext: `Worker[Symbol.asyncDispose]` (denoland/deno#36955) is behind
+  // `--unstable-worker-options`.
+  if test.name.ends_with("::worker_test") {
+    deno = deno.arg("--unstable-worker-options");
+  }
+
   // WebRTC peers gather on loopback only: no wildcard listener for a
   // desktop firewall to ask about (both peers are on this machine).
   if test.name.ends_with("::webrtc_test") {

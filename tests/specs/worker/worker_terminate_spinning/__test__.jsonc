@@ -1,0 +1,28 @@
+// Copyright 2026 the Denext authors. MIT license.
+{
+  "tests": {
+    // terminate() interrupts a web worker spinning in synchronous JavaScript
+    // (denoland/deno#36955), with no flag: the interrupt is not gated.
+    "terminate_spinning": {
+      "args": "run -A main.ts spinning",
+      "output": "stopped\n"
+    },
+    // terminate() called before the worker thread has built its isolate (it
+    // can't be interrupted yet): the worker still never runs its loop for good.
+    "terminate_before_start": {
+      "args": "run -A main.ts before_start",
+      "output": "stopped\n"
+    },
+    // Worker[Symbol.asyncDispose] is behind --unstable-worker-options while
+    // the upstream pull request is an unreviewed draft.
+    "async_dispose_requires_flag": {
+      "args": "run -A main.ts dispose",
+      "output": "requires_flag.out",
+      "exitCode": 70
+    },
+    "async_dispose": {
+      "args": "run -A --unstable-worker-options main.ts dispose",
+      "output": "stopped\n"
+    }
+  }
+}

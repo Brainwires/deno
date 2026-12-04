@@ -286,6 +286,11 @@ pub fn throw_js_error_class(
   scope: &mut v8::PinScope,
   error: &dyn JsErrorClass,
 ) {
+  // V8's ThrowException clears a pending termination, which would turn a
+  // stop into an error JavaScript can catch. Leave the termination in place.
+  if scope.is_execution_terminating() {
+    return;
+  }
   if try_throw_registered_error_class(scope, error) {
     return;
   }
@@ -295,8 +300,13 @@ pub fn throw_js_error_class(
 }
 
 /// Throws an op error through native registered-class construction when
-/// available, falling back to its JavaScript builder otherwise.
+/// available, falling back to its JavaScript builder otherwise. Like
+/// [`throw_js_error_class`], this leaves a pending termination in place
+/// rather than replacing it with a catchable error.
 pub fn throw_op_error(scope: &mut v8::PinScope, error: &dyn JsErrorClass) {
+  if scope.is_execution_terminating() {
+    return;
+  }
   if try_throw_registered_error_class(scope, error) {
     return;
   }

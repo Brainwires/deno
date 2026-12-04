@@ -24376,6 +24376,89 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `shared_conn_reports_buffered_input`.
      - Node tests enabled: none (`node:http` is not on this server).
 
+616. **`fix(runtime)`: `terminate()` interrupts a worker spinning in
+     synchronous code, and `Worker[Symbol.asyncDispose]` waits for it to stop**
+     (carried from the open draft pull request
+     [denoland/deno#36955](https://github.com/denoland/deno/pull/36955), head
+     `bd6a0a6`; `runtime/web_worker.rs`, `runtime/ops/worker_host.rs`,
+     `runtime/js/11_workers.js`, `runtime/tokio_util.rs`, `libs/core/tasks.rs`,
+     `libs/core/error.rs`, `libs/core/modules/map.rs`,
+     `libs/core/modules/map/{dynamic,evaluation,ext_script}.rs`,
+     `libs/core/runtime/{bindings,jsruntime}.rs`, `ext/ffi/{callback,lib}.rs`,
+     `ext/napi/node_api.rs`, `ext/node/ops/vm.rs`,
+     `cli/tsc/dts/lib.deno.unstable.d.ts`). `Worker.terminate()` (and
+     `node:worker_threads`' `worker.terminate()`, the same op) only set a flag
+     and woke the worker's event loop, so a worker in a `while (true)` loop or a
+     long WebAssembly call never returned to that loop and kept running, and
+     kept writing any `SharedArrayBuffer` it shared, for the life of the
+     process. The fork interrupted it only when the worker held a Web Lock
+     (`client_holds_lock`), because an interrupt during boot could panic in
+     deno_core's lazy and synthetic module loading.
+     - `terminate()` now calls V8's `TerminateExecution` on the worker's
+       isolate. The host's stop is kept in an isolate slot
+       (`deno_core::ExternalExecutionTermination`, the worker's termination
+       signal), so paths that clear a thrown termination can't lose it: a
+       promise hook V8 runs while C++ creates a promise (module evaluation
+       re-raises the stop), a `node:vm` timeout
+       (`cancel_local_execution_termination` cancels only its own), and an op
+       failing because its isolate is terminating (`throw_op_error` /
+       `throw_js_error_class` leave the termination pending instead of a
+       catchable error). Lazy and synthetic module loading, `require(esm)` and a
+       dynamic `import()` of a lazy module return `ExecutionTerminated` instead
+       of panicking on `unwrap()`. Dropping a worker re-requests the stop, so
+       the Web Locks gate is gone.
+     - Fork adaptations: the host's isolate handle is published by the worker
+       thread (item 359), so a `terminate()` before that has nothing to
+       interrupt: `run_web_worker` now checks the signal before it runs the
+       worker's code, and a bootstrap cut short by the interrupt ends the
+       worker quietly instead of reporting a bootstrap error. The worker
+       thread's runtime future is still boxed in debug builds.
+     - `Worker[Symbol.asyncDispose]()` (with `await using`): requests the stop,
+       re-requesting it every 10 ms, and resolves once the worker's JavaScript
+       and the native tasks in its runtime's blocking pool (nonblocking FFI
+       calls, N-API async work) have stopped. It is behind
+       `--unstable-worker-options` (exit 70 without it, like `deno.memoryMb`)
+       because the upstream pull request is a draft no maintainer has
+       reviewed; the interrupt itself is not gated. To make the barrier
+       meaningful the pull request also changes teardown, carried as is: a
+       stopped worker's thread drops its tokio runtime waiting for blocking
+       tasks (it used `shutdown_background`), keeping only the FFI state a
+       running native call still uses (callback trampolines, libffi `Cif`s,
+       loaded libraries, unloaded before callbacks are freed); cross-thread
+       callbacks are cancelled while the isolate is alive and a late callback
+       returns a zero value without entering V8; an FFI callback that throws or
+       is interrupted with an `isize` / `usize` / struct result no longer
+       panics across the C boundary; and N-API threadsafe-function queue slots
+       are freed and blocked callers woken when shutdown discards queued calls.
+     - Memory limits: a `deno.memoryMb` / `resourceLimits` worker was already
+       stopped by its near-heap-limit callback, which interrupts the isolate
+       from inside the allocation, so a spinning loop that allocates already
+       stopped; one that doesn't allocate never reaches the limit. The process
+       limits (`--max-memory`, `--max-cpu-time`, `--max-time`, item 92) end the
+       whole process. There is no per-worker time limit to wire up.
+     - Behaviour changes: a terminated worker stops at its next interrupt
+       check, even inside a loop, a lock callback or Wasm; its thread (not the
+       host) now stays alive until blocked native calls in its blocking pool
+       return (a worker blocked in `Deno.stdin.read()` keeps its OS thread).
+       Not covered, as upstream: descendant workers, threads native libraries
+       own, and native code holding a raw pointer into JS memory.
+     - Tests (upstream's, flags added where they dispose): unit
+       `worker_test.ts` (Wasm and shared-memory stops, disposal after
+       `terminate()`, a promise-hook-swallowed stop; `tests/unit/mod.rs` passes
+       `--unstable-worker-options` to it); spec
+       `worker/worker_terminate_sync_evaluation`; deno_core
+       `modules::tests` lazy-module interruption cases and `tasks::tests`
+       `runtime_drop_releases_queued_blocking_callbacks`; deno_node
+       `vm::termination_tests`; integration `ffi_tests` (callback disposal,
+       unload in both orders, wide results, release during a native call,
+       return coercion); napi `worker_termination_test.js` (full queue). Fork:
+       spec `worker/worker_terminate_spinning` (a spinning web worker stopped
+       by `terminate()` without any flag, `terminate()` before the worker
+       starts, `asyncDispose` with and without the flag).
+     - Node tests enabled: none known; the enabled
+       `parallel/test-worker-terminate-*` (microtask loop, nested, timers,
+       unrefed, …) exercise the new interrupt.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

@@ -332,6 +332,13 @@ impl WebWorkerHandle {
     self.isolate_handle.terminate_execution();
   }
 
+  pub fn stop_requester(&self) -> WebWorkerStopRequester {
+    WebWorkerStopRequester {
+      termination_signal: self.termination_signal.clone(),
+      isolate_handle: self.isolate_handle.clone(),
+    }
+  }
+
   /// Terminate the worker
   /// This function will set the termination signal, close the message channel,
   /// and wake the worker's event loop so it can terminate.
@@ -342,8 +349,34 @@ impl WebWorkerHandle {
     self.port.disentangle();
 
     if schedule_termination {
+      // A running script or Wasm function may never yield to the event loop.
+      // Interrupt execution from the caller before waking the loop for cleanup.
+      // Before the worker has published its isolate there is nothing to
+      // interrupt: `run_web_worker` sees the signal before it runs any of the
+      // worker's code.
+      self.isolate_handle.terminate_execution();
       // Wake up the worker's event loop so it can terminate.
       self.terminate_waker.wake();
+    }
+  }
+}
+
+/// Repeats a worker's pending stop request from any thread. V8 reports and
+/// clears a termination thrown by a promise hook that runs while C++ creates a
+/// promise, so a caller awaiting an execution-stop acknowledgment re-requests
+/// the stop until it arrives instead of trusting a single interrupt.
+#[derive(Clone)]
+pub struct WebWorkerStopRequester {
+  termination_signal: Arc<AtomicBool>,
+  isolate_handle: IsolateHandleSlot,
+}
+
+impl WebWorkerStopRequester {
+  /// Interrupt the worker again if its stop has been requested. A no-op before
+  /// the isolate exists and once it is gone.
+  pub fn rerequest(&self) {
+    if self.termination_signal.load(Ordering::SeqCst) {
+      self.isolate_handle.terminate_execution();
     }
   }
 }
@@ -802,6 +835,15 @@ impl WebWorker {
       internal_handle
     };
 
+    // The host's stop request, kept where V8 paths that clear a thrown
+    // termination (a promise hook run while C++ creates a promise, a
+    // `node:vm` timeout) can still see it.
+    js_runtime
+      .v8_isolate()
+      .set_slot(deno_core::ExternalExecutionTermination(
+        internal_handle.termination_signal.clone(),
+      ));
+
     let bootstrap_fn_global = {
       let context = js_runtime.main_context();
       deno_core::scope!(scope, &mut js_runtime);
@@ -1232,7 +1274,7 @@ fn print_worker_error(
 // TODO(bartlomieju): run following block using "select!"
 // with terminate
 pub async fn run_web_worker(
-  mut worker: WebWorker,
+  worker: &mut WebWorker,
   specifier: ModuleSpecifier,
   mut maybe_source_code: Option<String>,
   format_js_error_fn: Option<Arc<FormatJsErrorFn>>,
@@ -1254,6 +1296,12 @@ pub async fn run_web_worker(
 
   let name = worker.name.to_string();
   let mut internal_handle = worker.internal_handle.clone();
+
+  // denext: `terminate()` interrupts the isolate (denoland/deno#36955), so a
+  // bootstrap it cut short is a termination, not an error to report.
+  if worker.bootstrap_error.is_some() && internal_handle.terminate_if_needed() {
+    return Ok(());
+  }
 
   // If the bootstrap failed, report it as a terminal error.
   if let Some(error) = worker.bootstrap_error.take() {
@@ -1281,7 +1329,13 @@ pub async fn run_web_worker(
   // when the code doesn't contain ESM syntax (import/export), matching
   // Node.js behavior where such eval workers run as CJS (sloppy mode).
   // See: https://github.com/denoland/deno/issues/26739
-  let result = if let Some(source_code) = maybe_source_code.take() {
+  //
+  // denext: a `terminate()` that came before this thread published its
+  // isolate could not interrupt it; the signal it set stops the worker here,
+  // before any of its code runs (one after it interrupts the isolate).
+  let result = if internal_handle.termination_signal.load(Ordering::SeqCst) {
+    Ok(())
+  } else if let Some(source_code) = maybe_source_code.take() {
     let r = worker.execute_script(located_script_name!(), source_code.into());
     worker.start_polling_for_messages();
     r
@@ -1299,7 +1353,7 @@ pub async fn run_web_worker(
 
   // If sender is closed it means that worker has already been closed from
   // within using "globalThis.close()"
-  if internal_handle.is_terminated() {
+  if internal_handle.terminate_if_needed() {
     if let Some(coverage_collector) = maybe_coverage_collector.as_mut() {
       coverage_collector.stop_collecting()?;
     }

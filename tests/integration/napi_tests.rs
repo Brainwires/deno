@@ -86,6 +86,8 @@ fn napi_tests() {
     .arg("--allow-ffi")
     .arg("--allow-run")
     .arg("--v8-flags=--expose-gc")
+    // denext: `Worker[Symbol.asyncDispose]` (worker_termination_test.js).
+    .arg("--unstable-worker-options")
     .arg("--config")
     .arg(deno_config_path())
     .arg("--no-lock")

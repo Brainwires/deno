@@ -1,0 +1,12 @@
+{
+  "tests": {
+    "web": {
+      "args": "run -A --unstable-worker-options main.ts web",
+      "output": "stopped\n"
+    },
+    "node": {
+      "args": "run -A --unstable-worker-options main.ts node",
+      "output": "stopped\n"
+    }
+  }
+}
