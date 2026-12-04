@@ -1376,23 +1376,12 @@ fn create_command(
           // intermittently fails a concurrent spawn with
           // `ERROR_INVALID_HANDLE` (os error 6). See issue #35994.
           command.extra_handle(Some(fd2));
-          // `fd1` is a raw Windows HANDLE, but the JS side treats the
-          // value it receives as a CRT file descriptor (it calls
-          // `Pipe.open(fd)` which ultimately passes the value to
-          // `_get_osfhandle`). Wrap the HANDLE in a CRT fd so the
-          // pipe can be read/written from JS. Ownership of the
-          // HANDLE transfers to the CRT fd; closing the fd closes
-          // the HANDLE.
-          // SAFETY: fd1 is a valid pipe HANDLE from bi_pipe_pair_raw.
-          let crt_fd = unsafe { libc::open_osfhandle(fd1 as isize, 0) };
-          if crt_fd == -1 {
-            // SAFETY: fd1 is a valid HANDLE we just failed to wrap.
-            unsafe {
-              windows_sys::Win32::Foundation::CloseHandle(fd1 as _);
-            }
-            return Err(ProcessError::Io(crt_error()));
-          }
-          extra_pipe_fds.push(Some(crt_fd as i64));
+          // `fd1`, the parent's end, stays a raw Windows HANDLE here: the
+          // Deno API (`spawn_child`) wraps it in a `BiPipeResource`, which
+          // takes a HANDLE, and node:child_process (`spawn_child_node`)
+          // turns it into a CRT fd for `Pipe.open(fd)` (denext, DENEXT.md
+          // item 610).
+          extra_pipe_fds.push(Some(fd1 as i64));
         }
         StdioOrFd::Fd(fd) => {
           // SAFETY: fd is a valid CRT file descriptor passed from the JS stdio array
@@ -1664,6 +1653,46 @@ fn spawn_child(
   })
 }
 
+/// denext (DENEXT.md item 610): the parent ends of the extra stdio pipes
+/// `create_command` made on Windows are raw HANDLEs; node:child_process
+/// opens them with `Pipe.open(fd)`, which takes a CRT fd, so wrap each one
+/// (the CRT fd then owns the HANDLE). On a failure every HANDLE and CRT fd
+/// in the list is closed, none leaks.
+#[cfg(windows)]
+fn extra_pipe_handles_to_crt_fds(
+  handles: Vec<Option<i64>>,
+) -> Result<Vec<Option<i64>>, ProcessError> {
+  let mut fds = Vec::with_capacity(handles.len());
+  let mut rest = handles.into_iter();
+  while let Some(handle) = rest.next() {
+    let Some(handle) = handle else {
+      fds.push(None);
+      continue;
+    };
+    // SAFETY: `handle` is a pipe HANDLE from `bi_pipe_pair_raw` that this
+    // list owns; on success the CRT fd takes it over.
+    let crt_fd = unsafe { libc::open_osfhandle(handle as isize, 0) };
+    if crt_fd == -1 {
+      let err = crt_error();
+      for handle in std::iter::once(handle).chain(rest.flatten()) {
+        // SAFETY: each HANDLE is owned by this list and not wrapped yet.
+        unsafe {
+          windows_sys::Win32::Foundation::CloseHandle(handle as _);
+        }
+      }
+      for fd in fds.into_iter().flatten() {
+        // SAFETY: each fd was opened above and is owned by this list.
+        unsafe {
+          libc::close(fd as i32);
+        }
+      }
+      return Err(ProcessError::Io(err));
+    }
+    fds.push(Some(crt_fd as i64));
+  }
+  Ok(fds)
+}
+
 /// Extract a raw OS file descriptor from a tokio child stdio handle.
 /// On Unix, uses `into_owned_fd()`. On Windows, uses `into_owned_handle()`
 /// + `open_osfhandle` to produce a CRT fd.
@@ -1712,6 +1741,10 @@ fn spawn_child_node(
   extra_pipe_fds: Vec<Option<i64>>,
   detached: bool,
 ) -> Result<NodeChild, ProcessError> {
+  // node:child_process opens each extra pipe with `Pipe.open(fd)`, which
+  // takes a CRT fd on Windows; `create_command` hands out the HANDLE.
+  #[cfg(windows)]
+  let extra_pipe_fds = extra_pipe_handles_to_crt_fds(extra_pipe_fds)?;
   let (mut child, pid) = spawn_command(command, verified.as_ref())?;
   refuse_if_changed_since_check(verified, &mut child)?;
 
@@ -4145,5 +4178,49 @@ mod clean_run_env_tests {
     assert!(envs.iter().any(|e| e == "LANG"), "{envs:?}");
     // ... unless passed through.
     assert!(all(&spawn_envs(Some(vec![inherited.to_string()]), true)));
+  }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+  /// denext (DENEXT.md item 610): an extra stdio pipe's parent end reaches
+  /// node:child_process as a CRT fd that refers to the pipe's HANDLE, and
+  /// reaches the Deno API as the HANDLE itself (a `BiPipeResource`).
+  #[test]
+  fn extra_pipe_handles_become_crt_fds_for_node() {
+    let (ours, theirs) = deno_io::bi_pipe_pair_raw().unwrap();
+    let fds =
+      super::extra_pipe_handles_to_crt_fds(vec![None, Some(ours as i64), None])
+        .unwrap();
+    assert_eq!(fds.len(), 3);
+    assert!(fds[0].is_none() && fds[2].is_none());
+    let fd = fds[1].unwrap() as i32;
+    // SAFETY: `fd` is the CRT fd just opened.
+    let handle = unsafe { libc::get_osfhandle(fd) };
+    assert_eq!(handle, ours as isize);
+    // SAFETY: the CRT fd owns `ours`; `theirs` is still ours to close.
+    unsafe {
+      libc::close(fd);
+      windows_sys::Win32::Foundation::CloseHandle(theirs as _);
+    }
+  }
+
+  #[test]
+  fn extra_pipe_handle_is_a_bi_pipe_resource_for_deno() {
+    let (ours, theirs) = deno_io::bi_pipe_pair_raw().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+      .enable_all()
+      .build()
+      .unwrap();
+    runtime.block_on(async {
+      // The HANDLE `create_command` hands out must open as a named pipe;
+      // a CRT fd number in its place fails here with "The handle is
+      // invalid".
+      let resource =
+        deno_io::BiPipeResource::from_raw_handle(ours as _).unwrap();
+      drop(resource);
+    });
+    // SAFETY: `theirs` is ours to close.
+    unsafe { windows_sys::Win32::Foundation::CloseHandle(theirs as _) };
   }
 }

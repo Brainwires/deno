@@ -24218,6 +24218,30 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        laufey's own (the clamping, the LauncherEntry Update on a private bus).
      - Node tests enabled: none; no Node API changes.
 
+610. **`fix(process)`: on Windows an extra stdio pipe reaches the Deno API as
+     the pipe** (`ext/process/lib.rs`). `create_command` wrapped the parent's
+     end of each extra stdio pipe (`stdio` slots past 2) in a CRT fd for
+     node:child_process's `Pipe.open(fd)`, and `spawn_child`, the Deno API's
+     path (`Deno.Command` with the internal `kExtraStdio`, read back with
+     `getExtraPipeRids`), passed that CRT fd number to
+     `BiPipeResource::from_raw_handle`, which takes a Win32 HANDLE: the spawn
+     failed with "The handle is invalid", or the resource named another
+     handle. `create_command` now hands out the HANDLE; `spawn_child` opens it
+     as the `BiPipeResource`, and `spawn_child_node` wraps it in the CRT fd
+     before it spawns (`extra_pipe_handles_to_crt_fds`, which closes every
+     HANDLE and fd of the list on a failure). The IPC channel was already
+     right (a HANDLE on both sides, `NODE_CHANNEL_FD` included), and so was
+     node:child_process's own extra stdio.
+     - Tests: `commandExtraStdioPipeIsReadable` (unit, every OS: a child
+       writes to fd 3 where a shell can, the parent reads it and the pipe's
+       end); `extra_pipe_handles_become_crt_fds_for_node` and
+       `extra_pipe_handle_is_a_bi_pipe_resource_for_deno` (`deno_process`,
+       Windows).
+     - Node tests enabled: none. node:child_process took the CRT fd before
+       and after, so no Node test failed for this; the Windows-disabled
+       `parallel/test-http2-pipe-named-pipe.js` uses a named-pipe server and
+       client, no child process, so its time-out has another cause.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

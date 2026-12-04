@@ -1798,3 +1798,35 @@ async function assertConcurrentSpawnsSeeEof(
     for (const w of [...long, ...short]) w.worker.terminate();
   }
 }
+
+// denext (DENEXT.md item 610): an extra stdio pipe the Deno API hands back
+// (`getExtraPipeRids`) opens on the pipe itself. On Windows the parent's end
+// used to reach it as a CRT fd number in place of the pipe's HANDLE, so the
+// spawn failed ("The handle is invalid") or the resource named some other
+// handle. The child writes to fd 3 where a shell can (Unix) and exits; the
+// parent reads what it wrote, then the end of the pipe.
+Deno.test(
+  { permissions: { run: true, read: true } },
+  async function commandExtraStdioPipeIsReadable() {
+    const {
+      kExtraStdio,
+      getExtraPipeRids,
+      readableStreamForRid,
+      // @ts-ignore: Deno[Deno.internal] allowed
+    } = Deno[Deno.internal];
+    const isWindows = Deno.build.os === "windows";
+    const command = new Deno.Command(isWindows ? "cmd.exe" : "/bin/sh", {
+      args: isWindows ? ["/d", "/c", "exit 0"] : ["-c", "printf hi >&3"],
+      stdin: "null",
+      stdout: "null",
+      stderr: "null",
+      [kExtraStdio]: ["piped"],
+    });
+    const child = command.spawn();
+    const [rid] = getExtraPipeRids(child);
+    assert(typeof rid === "number", "the extra pipe has a resource");
+    const text = await new Response(readableStreamForRid(rid)).text();
+    assertEquals(text, isWindows ? "" : "hi");
+    assertEquals((await child.status).code, 0);
+  },
+);
