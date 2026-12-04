@@ -24411,6 +24411,30 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        (`deno_core`, upstream's).
      - Node tests enabled: none.
 
+651. **`fix(core)`: an over-long stack trace throws instead of aborting; long
+     error strings are cut to fit** (port of denoland/deno#37236, issue
+     #37232; `libs/core/error.rs`, `libs/core/runtime/bindings.rs`).
+     - `format_stack_trace` unwrapped `v8::String::new` on the trace it built,
+       which is `None` when the trace is longer than a V8 string can be (an
+       error's `name` and `message` together can be). Reading `stack` now
+       throws `RangeError: Invalid string length`. As upstream notes, the limit
+       applies to the UTF-8 length, so a trace V8 could hold as UTF-16 can
+       throw too; kept as upstream has it.
+     - Beyond upstream: the other `v8::String::new(..).unwrap()` calls on
+       lengths a script controls go through `v8_string_capped`, which cuts the
+       string to fit and ends it in `…`: an op error's class, message and
+       additional properties (`build_js_error_class_exception`, the custom error
+       builder call, `js_class_and_message_to_exception`, the `code` copy in
+       `CoreErrorKind::to_v8_error`) and a dynamic import's attributes in
+       `host_import_module_with_vm_dynamic_import_callback`.
+       `catch_dynamic_import_promise_error` joins the message and its location
+       in V8 (`String::concat`) and keeps the message alone past the limit,
+       instead of round-tripping it through UTF-8.
+     - Tests: `runtime::tests::error::stack_trace_longer_than_a_string`,
+       `uncaught_error_with_stack_trace_longer_than_a_string` (upstream's,
+       on `tokio::test`) and `op_error_message_longer_than_a_string` (new).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

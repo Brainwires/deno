@@ -1361,8 +1361,9 @@ fn host_import_module_with_vm_dynamic_import_callback<'s, 'i>(
   );
   let attributes_obj = v8::Object::new(scope);
   for (key, value) in assertions {
-    let key = v8::String::new(scope, &key).unwrap();
-    let value = v8::String::new(scope, &value).unwrap();
+    // An attribute is a JS string, whose UTF-8 can be longer than a V8 string.
+    let key = crate::error::v8_string_capped(scope, &key);
+    let value = crate::error::v8_string_capped(scope, &value);
     attributes_obj.create_data_property(scope, key.into(), value.into());
   }
 
@@ -1685,9 +1686,13 @@ fn catch_dynamic_import_promise_error<'s, 'i>(
       if let Some(stack_frame) = JsStackFrame::from_v8_message(scope, msg)
         && let Some(location) = stack_frame.maybe_format_location()
       {
-        let str =
-          format!("{} at {location}", message.to_rust_string_lossy(scope));
-        message = v8::String::new(scope, &str).unwrap();
+        // Joined in V8: the message can be as long as a V8 string, and its
+        // UTF-8 longer. Past the limit the message stays as it is.
+        let suffix =
+          crate::error::v8_string_capped(scope, &format!(" at {location}"));
+        if let Some(joined) = v8::String::concat(scope, message, suffix) {
+          message = joined;
+        }
       }
       let exception = match name.as_str() {
         deno_error::builtin_classes::RANGE_ERROR => {

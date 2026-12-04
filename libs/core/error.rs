@@ -256,8 +256,8 @@ impl CoreErrorKind {
           continue;
         }
         if let PropertyValue::String(value) = value {
-          let key = v8::String::new(scope, &key).unwrap();
-          let value = v8::String::new(scope, &value).unwrap();
+          let key = v8_string_capped(scope, &key);
+          let value = v8_string_capped(scope, &value);
           exception_obj.set(scope, key.into(), value.into());
         }
       }
@@ -270,6 +270,31 @@ impl From<v8::DataError> for CoreError {
   fn from(err: v8::DataError) -> Self {
     CoreErrorKind::Data(DataError(err)).into_box()
   }
+}
+
+/// Makes a V8 string of `value`, cut short (ending in `…`) when its UTF-8 is
+/// longer than a V8 string can be, where `v8::String::new` returns `None`. An
+/// error's message or property can carry input of any length (a path, a
+/// specifier, a JS string that grew threefold as UTF-8), and unwrapping that
+/// `None` aborted the process.
+pub(crate) fn v8_string_capped<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  value: &str,
+) -> v8::Local<'s, v8::String> {
+  if let Some(string) = v8::String::new(scope, value) {
+    return string;
+  }
+  const ELLIPSIS: &str = "\u{2026}";
+  let mut end = (v8::String::MAX_LENGTH - ELLIPSIS.len()).min(value.len());
+  while !value.is_char_boundary(end) {
+    end -= 1;
+  }
+  let head = v8::String::new(scope, &value[..end]);
+  let tail = v8::String::new(scope, ELLIPSIS);
+  head
+    .zip(tail)
+    .and_then(|(head, tail)| v8::String::concat(scope, head, tail))
+    .unwrap_or_else(|| v8::String::empty(scope))
 }
 
 /// Single-pass V8 string → Rust string via `write_utf8_into` (uses ValueView
@@ -445,7 +470,7 @@ fn build_js_error_class_exception<'s, 'i>(
   class: &str,
   prototype: Option<v8::Local<'s, v8::Value>>,
 ) -> v8::Local<'s, v8::Value> {
-  let message = v8::String::new(scope, &js_message(error)).unwrap();
+  let message = v8_string_capped(scope, &js_message(error));
   let exception = v8::Exception::error(scope, message);
 
   // `v8::Exception::error` always produces an object, but be defensive.
@@ -480,16 +505,14 @@ fn build_js_error_class_exception<'s, 'i>(
   // Rust via `JsError::from_v8_exception`.
   let mut added_keys = vec![];
   for (key, value) in error.get_additional_properties() {
-    let key = v8::String::new(scope, &key).unwrap();
+    let key = v8_string_capped(scope, &key);
     // Don't clobber properties already present on the new exception. Checking
     // only the exception itself keeps inherited accessors out of construction.
     if exception_obj.has_own_property(scope, key.into()) == Some(true) {
       continue;
     }
     let value = match value {
-      PropertyValue::String(value) => {
-        v8::String::new(scope, &value).unwrap().into()
-      }
+      PropertyValue::String(value) => v8_string_capped(scope, &value).into(),
       PropertyValue::Number(value) => v8::Number::new(scope, value).into(),
     };
     exception_obj.define_own_property(
@@ -523,7 +546,7 @@ fn js_class_and_message_to_exception<'s, 'i>(
   _class: &str,
   message: &str,
 ) -> v8::Local<'s, v8::Value> {
-  let message = v8::String::new(scope, message).unwrap();
+  let message = v8_string_capped(scope, message);
   /*
   commented out since this was previously only handling type errors, but this
   change is breaking CLI, so visiting on a later date
@@ -591,17 +614,17 @@ pub fn to_v8_error<'s, 'i>(
     .expect("Custom error builder must be set");
   let cb = v8::Local::new(tc_scope, &cb);
   let this = v8::undefined(tc_scope).into();
-  let class = v8::String::new(tc_scope, &error.get_class()).unwrap();
-  let message = v8::String::new(tc_scope, &js_message(error)).unwrap();
+  let class = v8_string_capped(tc_scope, &error.get_class());
+  let message = v8_string_capped(tc_scope, &js_message(error));
   let mut args = vec![class.into(), message.into()];
 
   let additional_properties = error
     .get_additional_properties()
     .map(|(key, value)| {
-      let key = v8::String::new(tc_scope, &key).unwrap().into();
+      let key = v8_string_capped(tc_scope, &key).into();
       let value = match value {
         PropertyValue::String(value) => {
-          v8::String::new(tc_scope, &value).unwrap().into()
+          v8_string_capped(tc_scope, &value).into()
         }
         PropertyValue::Number(value) => v8::Number::new(tc_scope, value).into(),
       };
@@ -2898,7 +2921,17 @@ pub fn format_stack_trace<'s, 'i>(
     );
   }
 
-  let result = v8::String::new(scope, &result).unwrap();
+  let Some(result) = v8::String::new(scope, &result) else {
+    // The trace is too long for a V8 string, as the name and message of an
+    // error can be together (denoland/deno#37232). Throw from the `stack`
+    // access, as V8 does for a string it cannot make.
+    let message =
+      v8::String::new_external_onebyte_static(scope, b"Invalid string length")
+        .unwrap();
+    let exception = v8::Exception::range_error(scope, message);
+    scope.throw_exception(exception);
+    return v8::undefined(scope).into();
+  };
   result.into()
 }
 
