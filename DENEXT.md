@@ -25633,6 +25633,21 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `run::worker_terminate_optimized_loop` gains the `fill` loop.
      - Node tests enabled: none.
 
+641. **`fix(ext/node)`: `node:test` validates `timeout` and `concurrency`, as
+     Node** (`ext/node/polyfills/testing.ts`).
+     - `test()`, `describe()`, `it()` and `t.test()` took any `timeout` and
+       `concurrency`. Node's Test constructor validates both synchronously: a
+       number `concurrency` must be a positive uint32 (else `ERR_OUT_OF_RANGE`),
+       a boolean or nullish one is accepted, anything else is
+       `ERR_INVALID_ARG_TYPE`; a `timeout` other than nullish or `Infinity` must
+       be a number in [0, 2^31 - 1]. `prepareOptions`, which every registration
+       goes through, now does the same.
+     - `parallel/test-runner-option-validation.js` had passed only because the
+       failed `assert.throws` was a top-level throw after a registration, which
+       `node:test` swallowed until item 629 stopped that; it then failed.
+     - Tests: `parallel/test-runner-option-validation.js` (node_compat).
+     - Node tests enabled: none (already enabled; it passes for real now).
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
