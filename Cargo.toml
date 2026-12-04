@@ -762,7 +762,7 @@ opt-level = 3
 # rows had no way to name its columns (Deno.SQL's `result.columns`;
 # DENEXT.md). Drop this once tokio-postgres exposes the stream's columns.
 #
-# v8 158.0.0+denext.1: Brainwires/rusty_v8, V8 15.8.62.84, the V8 of Chrome
+# v8 158.0.0+denext.1: Brainwires/rusty_v8, V8 15.8.62.91, the V8 of Chrome
 # Stable 158 (DENEXT.md items 218, 235, 332, 447, 597). The rev is a commit of that
 # repository's `crate` branch, which holds only the `cargo package` output, so
 # Cargo never clones the V8 submodules. Its build script takes the prebuilt

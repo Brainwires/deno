@@ -24218,13 +24218,13 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        laufey's own (the clamping, the LauncherEntry Update on a private bus).
      - Node tests enabled: none; no Node API changes.
 
-597. **`chore(deps)`: V8 15.8.62.84, Chrome Stable 158, from Brainwires/rusty_v8
+597. **`chore(deps)`: V8 15.8.62.91, Chrome Stable 158, from Brainwires/rusty_v8
      `v158.0.0-denext.1`** (`v8` crate `158.0.0+denext.1`; runtime and CI;
      `feat/v8-15.8`; `Cargo.toml`, `Cargo.lock`, `libs/deno_v8/Cargo.toml`,
      `.github/denext-runtime/rusty_v8.sha256`, `libs/core`, `ext/node/ops/vm.rs`,
      `.github/workflows/denext_runtime.yml`, WPT expectations). V8 moves from
      15.6.75.63 (Chrome Extended Stable 156's branch, items 218 and 447) to
-     **15.8.62.84** (`87d7094b57`), the V8 of Chrome Stable 158.0.8127.107, as
+     **15.8.62.91** (`87d7094b57`), the V8 of Chrome Stable 158.0.8127.107, as
      upstream Deno did in denoland/deno#37269 (`83291dd2ed`, V8 15.8.62.23).
      The crate is Brainwires/rusty_v8's `v8-15.8-denext` line: upstream rusty_v8
      `v158.0.0` with the 15.6 line's patches ported onto it (rusty_v8's
@@ -24261,7 +24261,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        is gone; accessor setters take `ReturnValue<()>` again. The fork calls
        neither of the last two.
      - `ENGINE_STALENESS_ENFORCE_V8` is `tag` again: 3.0.0-denext.36 shipped at
-       `warn` with V8 15.6.75.63; 15.8.62.84 is Chrome Stable's milestone and
+       `warn` with V8 15.6.75.63; 15.8.62.91 is Chrome Stable's milestone and
        patch.
      - **Placeholders until the rusty_v8 release exists:** `Cargo.toml`'s and
        `Cargo.lock`'s `v8` rev is `TODO_V158_CRATE_COMMIT` (the `crate` branch
@@ -24270,7 +24270,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        all 12 files (the release's `SHA256SUMS`, checked with
        `gh attestation verify -R Brainwires/rusty_v8`). Nothing builds until
        both are filled in.
-     - User-facing note: the runtime carries V8 15.8.62.84, Chrome Stable 158's
+     - User-facing note: the runtime carries V8 15.8.62.91, Chrome Stable 158's
        V8, up from 15.6.75.63, with the V8 security fixes of Chrome 157 and 158
        and 65 `[M158]` merges after 15.8.62.23.
      - Node tests enabled: none, because this is the JavaScript engine, not a

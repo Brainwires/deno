@@ -128,7 +128,7 @@ env:
   # a browser engine that misses fixes.
   ENGINE_STALENESS_ENFORCE: tag
   ENGINE_STALENESS_ENFORCE_CEF: tag
-  # Back to `tag` with V8 15.8.62.84 (item 597): 3.0.0-denext.36 shipped at
+  # Back to `tag` with V8 15.8.62.91 (item 597): 3.0.0-denext.36 shipped at
   # `warn` with V8 15.6.75.63, more than 14 days behind its branch.
   ENGINE_STALENESS_ENFORCE_V8: tag
 
