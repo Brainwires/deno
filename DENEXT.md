@@ -24417,6 +24417,35 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        JSON and advanced serialization).
      - Node tests enabled: none.
 
+605. **`fix(ext/node)`: `node:http` never resends a destroyed request, nor a
+     non-idempotent one** (for denoland/deno#36786; `_http_client.js`,
+     `_http_outgoing.ts`).
+     - The client resends a request whose reused keep-alive socket closes before
+       a response (`maybeRetryRequest`, from upstream's node:http rewrite,
+       denoland/deno#33208; Node has no such retry and surfaces the socket error
+       with `reusedSocket` for the caller to decide). It resent any method with
+       its body, and a request the caller had destroyed (`destroy()`, `abort()`,
+       its signal, a timeout handler): the retry reset `req.destroyed` and sent
+       it again, so a POST the server had already taken ran twice.
+     - `canRetryRequest` now resends only a request the caller has not
+       destroyed, with an idempotent method (GET, HEAD, OPTIONS, PUT, DELETE),
+       no body byte written (`kBodyWritten`, set in `write_` for a non-empty
+       chunk) and no response byte read on that socket (`kResponseStarted`, set
+       in `socketOnData`). Anything else fails as in Node (`ECONNRESET`).
+     - Not a port: upstream's denoland/deno#36801 (closed by its author
+       unmerged, no review) added only the `!req.destroyed` check; its test is
+       ported with a GET variant, the method the retry still serves.
+     - Tests changed: specs `node::http_agent_keepalive_stale_post` and
+       `node::http_agent_keepalive_stale_streaming_post` expected a POST on a
+       stale socket to be resent with its body (denoland/deno#32006); they now
+       check it settles (no hang) and reaches the server at most once.
+     - Tests: specs `node::http_client_cancelled_no_retry` (upstream's, HTTP and
+       HTTPS, POST and GET, five ways to cancel, a fresh-socket control) and
+       `node::http_client_keepalive_no_resend` (the server takes a request on a
+       reused socket and closes it: POST / PATCH / PUT or DELETE with a body
+       fail once, bodiless GET / HEAD / DELETE / PUT are resent).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

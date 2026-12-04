@@ -1,7 +1,8 @@
 // Test that streaming POST requests (using pipeline) on stale keepAlive
-// connections are transparently retried with the request body intact.
-// Streaming writes bypass outputData and go directly to _bodyWriter,
-// so they need separate handling in the retry logic.
+// connections settle and are never resent (denoland/deno#36786): as in Node,
+// a POST whose reused socket goes away fails with the socket error, and the
+// server takes its body at most once. Streaming writes bypass outputData and
+// go directly to _bodyWriter, so they take a path of their own.
 import http from "node:http";
 import net from "node:net";
 import { Readable } from "node:stream";
@@ -19,6 +20,7 @@ const LARGE_BODY_SECOND_CHUNK = Buffer.from("b");
 const LARGE_BODY_LENGTH = LARGE_BODY_FIRST_CHUNK.length +
   LARGE_BODY_SECOND_CHUNK.length;
 
+let bodiesReceived = 0;
 let destroyedDirectWriteAttempt = false;
 let destroyedLargeDirectWriteAttempt = false;
 
@@ -67,6 +69,7 @@ const server = net.createServer((socket) => {
     }
 
     if (body.length < contentLength) return;
+    bodiesReceived++;
 
     const responseBody = JSON.stringify({ received: body });
     const response = [
@@ -87,10 +90,15 @@ const server = net.createServer((socket) => {
   });
 });
 
-const agent = new http.Agent({
+let agent = new http.Agent({
   keepAlive: true,
   maxSockets: 1,
 });
+
+function isSocketError(e: unknown) {
+  const code = (e as Error & { code?: string }).code;
+  return code === "ECONNRESET" || code === "EPIPE";
+}
 
 async function waitForFreeSocket() {
   const deadline = Date.now() + 1000;
@@ -225,18 +233,41 @@ server.listen(0, async () => {
     // Reset the idle close promise for the next connection
     idleSocketClosed = new Promise((r) => (resolveIdleSocketClosed = r));
 
-    // Second request on stale socket - should retry with body intact
-    const second = await postStreaming(port);
-    console.log("Request 2: OK", second);
+    // Second request on the stale socket: never resent
+    const before = bodiesReceived;
+    let failed = false;
+    try {
+      await postStreaming(port);
+    } catch (e) {
+      if (!isSocketError(e)) throw e;
+      failed = true;
+    }
+    // a resend would reach the server after the outcome
+    await new Promise((r) => setTimeout(r, 100));
+    const taken = bodiesReceived - before;
+    if (taken > 1) throw new Error(`the server took the body ${taken} times`);
+    if (!failed && taken !== 1) throw new Error("answered without the body");
+    console.log("Request 2: settled, body taken at most once");
 
+    // A new pool, so the next requests reuse a live socket of known age.
+    agent.destroy();
+    agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+    await postStreaming(port);
     await waitForFreeSocket();
 
     // Third request writes body chunks directly to a reused socket. The server
-    // drops that socket after the first chunk, so retry must replay both the
-    // header write and the direct body write.
-    const third = await postDelayedStreaming(port);
-    console.log("Request 3: OK", third);
+    // drops that socket after the first chunk: part of the body may have been
+    // taken, so the request fails instead of being resent (a resend would get
+    // the server's answer).
+    try {
+      await postDelayedStreaming(port);
+      throw new Error("Request 3 was resent");
+    } catch (e) {
+      if (!isSocketError(e)) throw e;
+    }
+    console.log("Request 3: failed, not resent");
 
+    await postStreaming(port);
     await waitForFreeSocket();
 
     // Larger direct-write bodies exceed the bounded retry buffer. They should
