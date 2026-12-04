@@ -29,7 +29,7 @@
   "RTCDataChannel-GC.html": true,
   "RTCDataChannel-binaryType.window.html": true,
   "RTCDataChannel-bufferedAmount.html": true,
-  "RTCDataChannel-close.html": false,
+  "RTCDataChannel-close.html": true,
   "RTCDataChannel-iceRestart.html": true,
   "RTCDataChannel-id.html": true,
   "RTCDataChannel-send-blob-order.html": true,

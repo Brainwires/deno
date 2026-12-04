@@ -24187,6 +24187,18 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        messages no longer count in `bufferedAmount`); VP8 frames are packed
        without regard to partitions; SCTP asks for an immediate SACK before a
        stream reset. On AArch64, SRTP and DTLS use the CPU's AES instructions.
+     - The runtime takes rtci 0.6.4 (2026-12-04). 0.6.2 fixes more security
+       issues 0.6.0 and 0.6.1 have: unbounded DTLS handshake reassembly (about
+       2 MB per association from anyone sending from a peer's address), a forged
+       DTLS 1.3 fragment or repeated hello stalling a handshake, per-stream work
+       for an SCTP peer's resets of every stream, and constant-time SCTP cookie
+       and nonce checks. 0.6.3 fixes closing a data channel (WPT
+       `RTCDataChannel-close.html` now passes) and a TURN answerer's re-key.
+       0.6.4 answers the latest receiver reference time in every sender report
+       (RTCP XR DLRR, RFC 3611 4.5), so `remote-outbound-rtp`'s
+       `roundTripTime` stays present once measured instead of coming and going
+       between reads (WPT `webrtc-stats/supported-stats.https.html` failed on
+       about every other run).
      - Tests: the WebRTC unit tests (webrtc, datachannel, media, transform, ice,
        codecs, hdrext, identity, stats) on a build with this rtci-host, and the
        WPT webrtc run of the train.
