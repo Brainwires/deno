@@ -24295,6 +24295,26 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        packages), in `deno`'s `tools::desktop` tests.
      - Node tests enabled: none.
 
+613. **`test(node)`: the self-signal profile tests run on Windows** (item 373;
+     `tests/node_compat/config.jsonc`). `sequential/test-cpu-prof-kill.js` and
+     `parallel/test-heap-prof-sigint.js` were left `"windows": false` with the
+     reason item 373 removed (the process ended at once, so no profile was
+     written) until a Windows run confirmed it. The spec
+     `node/process_kill_self_flush` (the same flush, every OS) has been in the
+     release gate's Windows spec runs since, and both tests skip their
+     exit-signal check there (`common.isWindows`), so they run on Windows now. What still differs from Node there, by design of
+     item 373 and only under `--cpu-prof`, `--heap-prof`, coverage or
+     `--trace-sigint` (a hook is registered): Node writes the profile inside
+     `process.kill` (`RunAtExit`) and never returns, while here the call
+     returns, the rest of the current task runs, and the main thread writes
+     the profile at its next turn (a synchronous loop after the call holds it
+     until `FLUSH_TIMEOUT`); a program whose last statement is the call can end
+     on its own (exit code 0) before the flush thread ends it with 1. Without
+     a hook the process ends inside the call, exit code 1, as in Node.
+     - Tests: the two Node tests above, on Windows.
+     - Node tests enabled: `sequential/test-cpu-prof-kill.js`,
+       `parallel/test-heap-prof-sigint.js` (Windows).
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
