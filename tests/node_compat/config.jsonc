@@ -25,10 +25,7 @@
     "client-proxy/test-https-proxy-request-proxy-failure-404.mjs": {},
     "client-proxy/test-https-proxy-request-no-proxy.mjs": {},
     "client-proxy/test-https-proxy-request-malformed-response.mjs": {},
-    "client-proxy/test-https-proxy-request-ipv6.mjs": {
-      "windows": false,
-      "reason": "Windows: a server listening without a host binds 0.0.0.0 only (net.ts keeps Windows off the dual-stack :: bind), so the proxy at [::1] refuses the connection"
-    },
+    "client-proxy/test-https-proxy-request-ipv6.mjs": {},
     "client-proxy/test-https-proxy-request-invalid-char-in-url.mjs": {},
     "client-proxy/test-https-proxy-request-incomplete-headers.mjs": {},
     "client-proxy/test-https-proxy-request-https-proxy.mjs": {},
@@ -92,18 +89,12 @@
     "async-hooks/test-getaddrinforeqwrap.js": {},
     "async-hooks/test-getnameinforeqwrap.js": {},
     "async-hooks/test-graph.fsreq-readFile.js": {},
-    "async-hooks/test-graph.http.js": {
-      "windows": false,
-      "reason": "Windows: a server listening without a host binds 0.0.0.0 only (net.ts keeps Windows off the dual-stack :: bind), so the test's connection to [::1] is refused"
-    },
+    "async-hooks/test-graph.http.js": {},
     "async-hooks/test-graph.pipe.js": {},
     "async-hooks/test-graph.pipeconnect.js": {},
     "async-hooks/test-graph.shutdown.js": {},
     "async-hooks/test-graph.statwatcher.js": {},
-    "async-hooks/test-graph.tcp.js": {
-      "windows": false,
-      "reason": "Windows: a server listening without a host binds 0.0.0.0 only (net.ts keeps Windows off the dual-stack :: bind), so the test's connection to [::1] is refused"
-    },
+    "async-hooks/test-graph.tcp.js": {},
     "async-hooks/test-http-agent-handle-reuse-serial.js": {},
     "async-hooks/test-httpparser-reuse.js": {},
     "async-hooks/test-httpparser.request.js": {},
@@ -2646,10 +2637,7 @@
     "parallel/test-http2-invalidargtypes-errors.js": {},
     "parallel/test-http2-invalidheaderfield.js": {},
     "parallel/test-http2-invalidheaderfields-client.js": {},
-    "parallel/test-http2-ip-address-host.js": {
-      "windows": false,
-      "reason": "Windows binds Server.listen() to IPv4 only, so the IPv6 portion of the test cannot connect"
-    },
+    "parallel/test-http2-ip-address-host.js": {},
     "parallel/test-http2-large-write-close.js": {},
     "parallel/test-http2-large-write-destroy.js": {},
     "parallel/test-http2-large-write-multiple-requests.js": {},
@@ -5676,10 +5664,7 @@
     "client-proxy/test-http-proxy-request-invalid-credentials.mjs": {},
     "client-proxy/test-http-proxy-request-invalid-proxy.mjs": {},
     "client-proxy/test-http-proxy-request-invalid-url.mjs": {},
-    "client-proxy/test-http-proxy-request-ipv6.mjs": {
-      "windows": false,
-      "reason": "Windows CI runner reports hasIPv6=true but rejects connections to the IPv6 proxy listener with ECONNREFUSED; unrelated to proxy logic"
-    },
+    "client-proxy/test-http-proxy-request-ipv6.mjs": {},
     "client-proxy/test-http-proxy-request-no-proxy-port-specific.mjs": {},
     "client-proxy/test-http-proxy-request-proxy-failure-500.mjs": {},
     "client-proxy/test-http-proxy-request-proxy-failure-hang-up.mjs": {},
@@ -7141,10 +7126,7 @@
       "windows": false,
       "reason": "times out"
     },
-    "sequential/test-net-server-address.js": {
-      "windows": false,
-      "reason": "Expected values to be strictly equal"
-    },
+    "sequential/test-net-server-address.js": {},
     "sequential/test-stream2-stderr-sync.js": {},
     "sequential/test-timers-block-eventloop.js": {},
     "sequential/test-timers-set-interval-excludes-callback-duration.js": {},

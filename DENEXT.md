@@ -24242,6 +24242,29 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `parallel/test-http2-pipe-named-pipe.js` uses a named-pipe server and
        client, no child process, so its time-out has another cause.
 
+611. **`fix(node)`: on Windows a server listening with no host is dual-stack,
+     as in Node** (`ext/node/polyfills/net.ts`). node:net (and node:http,
+     node:https, node:http2, which listen through it) kept Windows off the
+     `::` bind that a `listen()` with no host makes elsewhere and bound
+     0.0.0.0 only, so a client to `[::1]` or `localhost` resolved to `::1`
+     was refused. The exclusion dated from before `uv_tcp_bind` set
+     IPV6_V6ONLY from the `ipv6Only` flag on every IPv6 socket (on by default
+     on Windows), when a `::` server refused IPv4 clients there; with the
+     option cleared, Windows binds `::` dual-stack like the other systems and
+     like Node (libuv clears it too). `server.address()` reports `::` /
+     `IPv6` there now. A system without IPv6 still falls back to 0.0.0.0.
+     `Deno.listen` and `Deno.serve` keep their documented `0.0.0.0` default.
+     - Tests: `[node/net] listen with no host accepts IPv4 and IPv6 clients`
+       (unit_node, every OS: the address is `::`, and clients over
+       127.0.0.1 and ::1 both get through).
+     - Node tests enabled on Windows:
+       `client-proxy/test-http-proxy-request-ipv6.mjs`,
+       `client-proxy/test-https-proxy-request-ipv6.mjs`,
+       `async-hooks/test-graph.http.js`, `async-hooks/test-graph.tcp.js`,
+       `parallel/test-http2-ip-address-host.js`,
+       `sequential/test-net-server-address.js`: each listens with no host and
+       connects to `::1`, or expects `::` from `server.address()`.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
