@@ -3020,7 +3020,19 @@ Server.prototype.listen = function (...args: unknown[]) {
     this._handle = options;
     this[asyncIdSymbol] = this._handle.getAsyncId();
 
-    _listenInCluster(this, null, -1, -1, backlogFromArgs);
+    // A TCP wrap listens exclusively, as in Node: a cluster worker listens
+    // on the handle it was given (`_listen2`) instead of asking the primary
+    // for a server handle with no address, port or type (denext, DENEXT.md
+    // item 616).
+    _listenInCluster(
+      this,
+      null,
+      -1,
+      -1,
+      backlogFromArgs,
+      undefined,
+      ObjectPrototypeIsPrototypeOf(TCP.prototype, options),
+    );
 
     return this;
   }

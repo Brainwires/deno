@@ -24955,6 +24955,11 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      too). `server.address()` reports `::` / `IPv6` there now. A system without
      IPv6 still falls back to 0.0.0.0. `Deno.listen` and `Deno.serve` keep their
      documented `0.0.0.0` default.
+     - `server.listen(handle)` with a TCP wrap listens on that handle
+       exclusively, as in Node, also in a cluster worker. It used to ask the
+       primary for a server handle with no address, port or type; on Windows
+       (shared handles) the primary's old 0.0.0.0 path hid that, and with the
+       path gone it called `bind6` on a pipe wrap.
      - Tests: `[node/net] listen with no host accepts IPv4 and IPv6 clients`
        (unit_node, every OS: the address is `::`, and clients over 127.0.0.1 and
        ::1 both get through).
@@ -24965,6 +24970,8 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `parallel/test-http2-ip-address-host.js`,
        `sequential/test-net-server-address.js`: each listens with no host and
        connects to `::1`, or expects `::` from `server.address()`.
+       `parallel/test-net-listen-handle-in-cluster-2.js` covers the exclusive
+       handle listen (a worker binds a TCP wrap and listens on it).
 
 617. **`fix(desktop)`: the Linux `.desktop` `Name=` is `desktop.app.name`, an
      output path or not** (denoland/deno#36776; `cli/tools/desktop.rs`,
