@@ -17,6 +17,7 @@ mod write;
 
 pub use conn::Conn;
 pub use conn::Error;
+pub use conn::MAX_HEAD_BYTES;
 pub use conn::Request;
 pub use conn::Response;
 pub use conn::ResponseBody;

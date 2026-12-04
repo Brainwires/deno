@@ -5572,7 +5572,10 @@ async function readAtLeast(
   return out;
 }
 
-async function assertRawRequestBadRequest(request: string): Promise<void> {
+async function assertRawRequestBadRequest(
+  request: string,
+  status = 400,
+): Promise<void> {
   const ac = new AbortController();
   const { promise, resolve } = Promise.withResolvers<void>();
 
@@ -5598,7 +5601,7 @@ async function assertRawRequestBadRequest(request: string): Promise<void> {
   const readResult = await conn.read(buf);
   assert(readResult);
   const msg = decoder.decode(buf.subarray(0, readResult));
-  assert(msg.startsWith("HTTP/1.1 400 "), msg);
+  assert(msg.startsWith(`HTTP/1.1 ${status} `), msg);
   conn.close();
 
   ac.abort();
@@ -5612,6 +5615,7 @@ Deno.test(
       `GET / HTTP/1.1\r\nHost: example.domain\r\nX-Fill: ${
         "a".repeat(64 * 1024)
       }\r\n\r\n`,
+      431,
     );
   },
 );

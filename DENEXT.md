@@ -24298,6 +24298,84 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Node tests enabled: none; `node:worker_threads`' `resourceLimits` reaches
        the same path.
 
+615. **`feat(ext/http)`: `Deno.serve` has safe default header and idle
+     timeouts, and options for them and for size limits** (denoland/deno#3515;
+     `ext/http/serve_limits.rs`, `ext/http/http_next.rs`,
+     `ext/http/service.rs`, `ext/http/request_body.rs`, `ext/http/lib.rs`,
+     `ext/http/00_serve.ts`, `libs/http_h1/conn.rs`,
+     `cli/tsc/dts/lib.deno.ns.d.ts`). A `Deno.serve` server waited forever for
+     a client: a connection that never sent a byte, never finished its TLS
+     handshake, or sent its request head a byte at a time ("slowloris") held
+     a socket and a task until the client gave up, and an idle keep-alive
+     connection stayed open for good, so one client could exhaust the
+     server's descriptors. What it already had: a fixed 64 KiB cap on an
+     HTTP/1 request head (refused with 400) and at most 128 headers, and
+     hyper's HTTP/2 defaults (200 concurrent streams, a 16 KiB header list,
+     which also bounds CONTINUATION frames, h2's rapid-reset and
+     local-error-reset limits). No timeout of any kind and no body limit.
+     `node:http` was not affected: it runs Node's own server over `node:net`
+     with Node's `headersTimeout` / `requestTimeout` / `keepAliveTimeout` /
+     `maxHeaderSize`, not on `Deno.serve`'s server, so it keeps its own
+     machinery and defaults.
+     - New `Deno.ServeOptions` fields; `0` or `null` turns each one off, a
+       negative or non-number value is a `TypeError`:
+       - `headersTimeout` (ms, default 60 000, Node's): the first request's
+         head is due that long after the accept, the TLS handshake and the
+         HTTP/2 preface check included; a later request's head that long
+         after its first byte. A client that started a head and did not
+         finish it gets `408 Request Timeout` and the connection closes; one
+         that sent nothing is just closed.
+       - `keepAliveTimeout` (ms, default 75 000): how long a connection with
+         no request in flight stays open. HTTP/1: the time between a response
+         and the next request's first byte, then closed without a response.
+         HTTP/2: no request whose handler is still running for that long,
+         then a graceful `GOAWAY` (a response body still streaming, such as
+         server-sent events, runs to its end; the client opens a new
+         connection for new requests). 75 s is nginx's default and longer than
+         the 60 s idle timeout of common load balancers, so a proxy in front
+         never sends a request on a connection the server is closing (Node's
+         5 s default is the known cause of 502s behind such proxies).
+       - `maxHeaderSize` (bytes, default 65 536, the old fixed cap): the
+         largest HTTP/1 request head, now answered with `431 Request Header
+         Fields Too Large` instead of 400; it also sets the HTTP/2 header list
+         limit unless `http2.maxHeaderListSize` is given.
+       - `maxRequestBodySize` (bytes, default none): a request whose
+         `Content-Length` (HTTP/1) or `content-length` (HTTP/2) is longer gets
+         `413 Content Too Large` before the handler runs (and before a
+         `100 Continue`); a body without a length fails its read with a
+         `Deno.errors.Http` error once it passes the limit, and an HTTP/1
+         connection then closes after the response. No default, so uploads
+         and streamed bodies of any size keep working.
+       - `http2: { maxConcurrentStreams (200), maxHeaderListSize (16 384),
+         maxPendingAcceptResetStreams (20), maxLocalErrorResetStreams
+         (1024) }`: hyper's and h2's values, now stated and changeable. They
+         are applied before an embedder's `http2_builder_hook`, which can still
+         override them.
+     - `ServeLimits` (`deno_http::ServeLimits`, also in `deno_http::Options`)
+       holds the limits; JS passes them to `op_http_serve` /
+       `op_http_serve_on` as a `Float64Array` of 8 slots (`NaN` default, `0`
+       off). `deno_http_h1::SharedConn` gains `set_max_head_bytes` and
+       `has_buffered_input` (idle versus a request in progress).
+     - User-facing changes: a client that takes over 60 s to send its request
+       head, or a connection idle for 75 s, is now closed (with 408 for an
+       unfinished head); an over-long HTTP/1 head gets 431, not 400. Not
+       covered: a slow request *body* (Node's `requestTimeout`) has no default
+       timeout, because it would cut off large uploads; a handler that wants
+       one can race its body read against a timer.
+     - Tests: unit `serve_limits_test.ts` (408 for a slow head, a silent
+       connection closed, a head in pieces within the time, `null` turning
+       both timeouts off, the keep-alive close and its hand-over to
+       `headersTimeout`, 431 and `maxHeaderSize: null`, 413 for a long
+       `Content-Length` and with `Expect: 100-continue`, a chunked body cut
+       off, no default body limit (8 MiB), invalid options, the advertised
+       HTTP/2 settings and their defaults, `maxHeaderSize` carried to HTTP/2,
+       `GOAWAY` after `keepAliveTimeout`, HTTP/2 413 and streamed cut-off);
+       unit `serve_test.ts` `httpServerRejectsOversizedRequestHead` now
+       expects 431; Rust `deno_http::serve_limits::tests` (slot parsing) and
+       `deno_http_h1` `shared_conn_max_head_bytes_is_configurable`,
+       `shared_conn_reports_buffered_input`.
+     - Node tests enabled: none (`node:http` is not on this server).
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

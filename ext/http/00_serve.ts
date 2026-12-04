@@ -50,6 +50,8 @@ const {
   ArrayPrototypeFind,
   ArrayPrototypeMap,
   ArrayPrototypePush,
+  Float64Array,
+  NumberIsNaN,
   ObjectHasOwn,
   ObjectPrototypeIsPrototypeOf,
   PromisePrototype,
@@ -1134,7 +1136,73 @@ type RawServeOptions = {
   onListen?: (params: { hostname: string; port: number }) => void;
   handler?: RawHandler;
   automaticCompression?: boolean;
+  headersTimeout?: number | null;
+  keepAliveTimeout?: number | null;
+  maxHeaderSize?: number | null;
+  maxRequestBodySize?: number | null;
+  http2?: {
+    maxConcurrentStreams?: number | null;
+    maxHeaderListSize?: number | null;
+    maxPendingAcceptResetStreams?: number | null;
+    maxLocalErrorResetStreams?: number | null;
+  };
 };
+
+// The connection limits `Deno.serve` takes, in the slot order
+// `ServeLimits::from_slots` reads (`ext/http/serve_limits.rs`). A slot holds
+// `NaN` for the default, `0` for no limit, or the value.
+const SERVE_LIMIT_OPTIONS = [
+  "headersTimeout",
+  "keepAliveTimeout",
+  "maxHeaderSize",
+  "maxRequestBodySize",
+];
+const SERVE_HTTP2_LIMIT_OPTIONS = [
+  "maxConcurrentStreams",
+  "maxHeaderListSize",
+  "maxPendingAcceptResetStreams",
+  "maxLocalErrorResetStreams",
+];
+
+function serveLimitSlot(name, value) {
+  if (value === undefined) return NaN;
+  // `null` (and `0`) turn the limit off.
+  if (value === null) return 0;
+  if (typeof value !== "number" || NumberIsNaN(value) || value < 0) {
+    throw new TypeError(
+      `Invalid '${name}' option: expected a non-negative number or null, received ${
+        typeof value === "number" ? value : typeof value
+      }`,
+    );
+  }
+  return value;
+}
+
+function serveLimitsFromOptions(options) {
+  const limits = new Float64Array(
+    SERVE_LIMIT_OPTIONS.length + SERVE_HTTP2_LIMIT_OPTIONS.length,
+  );
+  for (let i = 0; i < SERVE_LIMIT_OPTIONS.length; i++) {
+    const name = SERVE_LIMIT_OPTIONS[i];
+    limits[i] = serveLimitSlot(name, options[name]);
+  }
+  const http2 = options.http2;
+  if (http2 !== undefined && (http2 === null || typeof http2 !== "object")) {
+    throw new TypeError(
+      `Invalid 'http2' option: expected an object, received ${
+        http2 === null ? "null" : typeof http2
+      }`,
+    );
+  }
+  for (let i = 0; i < SERVE_HTTP2_LIMIT_OPTIONS.length; i++) {
+    const name = SERVE_HTTP2_LIMIT_OPTIONS[i];
+    limits[SERVE_LIMIT_OPTIONS.length + i] = serveLimitSlot(
+      `http2.${name}`,
+      http2?.[name],
+    );
+  }
+  return limits;
+}
 
 const kLoadBalanced = Symbol("kLoadBalanced");
 
@@ -1209,6 +1277,11 @@ function serve(arg1, arg2) {
         signal: options.signal,
         onError: options.onError,
         automaticCompression: options.automaticCompression,
+        headersTimeout: options.headersTimeout,
+        keepAliveTimeout: options.keepAliveTimeout,
+        maxHeaderSize: options.maxHeaderSize,
+        maxRequestBodySize: options.maxRequestBodySize,
+        http2: options.http2,
       }
       : options;
 
@@ -1317,6 +1390,7 @@ function serveInner(options, handler) {
   const wantsMemory = options[kMemoryServe] !== undefined;
   const automaticCompression = options.automaticCompression ??
     op_http_serve_default_compression();
+  const limits = serveLimitsFromOptions(options);
   const signal = options.signal;
   const onError = options.onError ??
     function (error) {
@@ -1344,6 +1418,7 @@ function serveInner(options, handler) {
         }
       },
       automaticCompression,
+      limits,
     );
   }
 
@@ -1368,6 +1443,7 @@ function serveInner(options, handler) {
         }
       },
       automaticCompression,
+      limits,
     );
   }
 
@@ -1387,6 +1463,7 @@ function serveInner(options, handler) {
         }
       },
       automaticCompression,
+      limits,
     );
   }
 
@@ -1416,6 +1493,7 @@ function serveInner(options, handler) {
         }
       },
       automaticCompression,
+      limits,
     );
   }
 
@@ -1483,6 +1561,7 @@ function serveInner(options, handler) {
     onError,
     onListen,
     automaticCompression,
+    limits,
   );
 }
 
@@ -1496,6 +1575,7 @@ function serveHttpOnListener(
   onError,
   onListen,
   automaticCompression = op_http_serve_default_compression(),
+  limits = serveLimitsFromOptions({ __proto__: null }),
 ) {
   let serverContext = undefined;
   let callback = undefined;
@@ -1535,6 +1615,7 @@ function serveHttpOnListener(
       serveFastHeaderKindKey,
       serveFastContentTypeKey,
       serveFastConsumedKey,
+      limits,
     ),
     listener,
   );
@@ -1589,6 +1670,7 @@ function serveHttpOnConnection(connection, signal, handler, onError, onListen) {
       serveFastHeaderKindKey,
       serveFastContentTypeKey,
       serveFastConsumedKey,
+      serveLimitsFromOptions({ __proto__: null }),
     ),
     null,
   );
