@@ -24323,6 +24323,25 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        unchanged; Unix only).
      - Node tests enabled: none.
 
+605. **`fix(install)`: a global install's skipped-script advice** (port of
+     denoland/deno#37102; `libs/npm_installer`, `libs/cli_parser/src/flags.rs`,
+     `cli/args/mod.rs`, `cli/tools/installer/global.rs`).
+     - When `deno install -g` skipped npm lifecycle scripts, the warning said
+       to run `deno approve-scripts`, which approves scripts in the local
+       project, not the global installation. A global install now says
+       `Re-run this installation with "--allow-scripts --force" to run build
+       scripts.`; a local one keeps the `deno approve-scripts` advice.
+       `InternalFlags::is_global_install` carries the global context through
+       the local install and the compile a global install reuses, and
+       `LifecycleScriptsConfig::is_global_install` reaches the isolated and
+       hoisted linkers' warnings through `scripts_run_hint`.
+     - Adapted: the fork's `LifecycleScriptsConfig` also carries
+       `ignore_scripts` (`.npmrc`), and its `HoistedLifecycleScripts` has its
+       own `sys` / `ran_dir`; the new field sits beside them.
+     - Tests: spec `install::global::scripts_warning` (`isolated`, `hoisted`,
+       `local`).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

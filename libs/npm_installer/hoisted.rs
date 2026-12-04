@@ -513,6 +513,7 @@ impl<
         sys: self.sys.clone(),
         ran_dir: hoisted_ran_dir(&self.root_node_modules_path),
         install_reporter: self.install_reporter.clone(),
+        is_global_install: self.lifecycle_scripts_config.is_global_install,
       },
     )));
     let packages_with_deprecation_warnings = Arc::new(Mutex::new(Vec::new()));
@@ -860,6 +861,7 @@ impl<
           sys: self.sys.clone(),
           ran_dir: hoisted_ran_dir(&self.root_node_modules_path),
           install_reporter: self.install_reporter.clone(),
+          is_global_install: self.lifecycle_scripts_config.is_global_install,
         },
       ),
     );
@@ -1412,6 +1414,7 @@ fn is_installed_at(
 }
 
 struct HoistedLifecycleScripts<TSys: FsMetadata> {
+  is_global_install: bool,
   sys: TSys,
   ran_dir: PathBuf,
   install_reporter: Option<Arc<dyn crate::InstallReporter>>,
@@ -1450,9 +1453,9 @@ impl<TSys: FsMetadata> LifecycleScriptsStrategy
       _ = writeln!(&mut output, "{}", colors::yellow("│"));
       _ = writeln!(
         &mut output,
-        "{}  Run \"{}\" to run build scripts.",
+        "{}  {}",
         colors::yellow("│"),
-        colors::bold("deno approve-scripts")
+        crate::lifecycle_scripts::scripts_run_hint(self.is_global_install)
       );
       _ = write!(&mut output, "{}", colors::yellow("╰─"));
 
