@@ -102,8 +102,11 @@ mod reader_stream;
 mod request_body;
 mod request_properties;
 mod response_body;
+mod serve_limits;
 mod service;
 mod v8_util;
+
+pub use serve_limits::ServeLimits;
 
 use fly_accept_encoding::Encoding;
 pub use http_next::HttpNextError;
@@ -199,6 +202,11 @@ pub struct Options {
 
   /// If `true`, responses may be compressed based on request and response headers.
   pub automatic_compression: bool,
+
+  /// The timeouts and size limits of a server's connections. `Deno.serve`
+  /// replaces them with the ones its options give; the HTTP/2 ones are applied
+  /// before `http2_builder_hook`, which can still change them.
+  pub limits: ServeLimits,
 }
 
 #[cfg(not(feature = "default_property_extractor"))]

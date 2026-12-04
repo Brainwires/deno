@@ -24724,6 +24724,171 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Node tests enabled: none; `node:worker_threads`' `resourceLimits` reaches
        the same path.
 
+612. **`feat(ext/http)`: `Deno.serve` has safe default header and idle
+     timeouts, and options for them and for size limits** (denoland/deno#3515;
+     `ext/http/serve_limits.rs`, `ext/http/http_next.rs`,
+     `ext/http/service.rs`, `ext/http/request_body.rs`, `ext/http/lib.rs`,
+     `ext/http/00_serve.ts`, `libs/http_h1/conn.rs`,
+     `cli/tsc/dts/lib.deno.ns.d.ts`). A `Deno.serve` server waited forever for
+     a client: a connection that never sent a byte, never finished its TLS
+     handshake, or sent its request head a byte at a time ("slowloris") held
+     a socket and a task until the client gave up, and an idle keep-alive
+     connection stayed open for good, so one client could exhaust the
+     server's descriptors. What it already had: a fixed 64 KiB cap on an
+     HTTP/1 request head (refused with 400) and at most 128 headers, and
+     hyper's HTTP/2 defaults (200 concurrent streams, a 16 KiB header list,
+     which also bounds CONTINUATION frames, h2's rapid-reset and
+     local-error-reset limits). No timeout of any kind and no body limit.
+     `node:http` was not affected: it runs Node's own server over `node:net`
+     with Node's `headersTimeout` / `requestTimeout` / `keepAliveTimeout` /
+     `maxHeaderSize`, not on `Deno.serve`'s server, so it keeps its own
+     machinery and defaults.
+     - New `Deno.ServeOptions` fields; `0` or `null` turns each one off, a
+       negative or non-number value is a `TypeError`:
+       - `headersTimeout` (ms, default 60 000, Node's): the first request's
+         head is due that long after the accept, the TLS handshake and the
+         HTTP/2 preface check included; a later request's head that long
+         after its first byte. A client that started a head and did not
+         finish it gets `408 Request Timeout` and the connection closes; one
+         that sent nothing is just closed.
+       - `keepAliveTimeout` (ms, default 75 000): how long a connection with
+         no request in flight stays open. HTTP/1: the time between a response
+         and the next request's first byte, then closed without a response.
+         HTTP/2: no request whose handler is still running for that long,
+         then a graceful `GOAWAY` (a response body still streaming, such as
+         server-sent events, runs to its end; the client opens a new
+         connection for new requests). 75 s is nginx's default and longer than
+         the 60 s idle timeout of common load balancers, so a proxy in front
+         never sends a request on a connection the server is closing (Node's
+         5 s default is the known cause of 502s behind such proxies).
+       - `maxHeaderSize` (bytes, default 65 536, the old fixed cap): the
+         largest HTTP/1 request head, now answered with `431 Request Header
+         Fields Too Large` instead of 400; it also sets the HTTP/2 header list
+         limit unless `http2.maxHeaderListSize` is given.
+       - `maxRequestBodySize` (bytes, default none): a request whose
+         `Content-Length` (HTTP/1) or `content-length` (HTTP/2) is longer gets
+         `413 Content Too Large` before the handler runs (and before a
+         `100 Continue`); a body without a length fails its read with a
+         `Deno.errors.Http` error once it passes the limit, and an HTTP/1
+         connection then closes after the response. No default, so uploads
+         and streamed bodies of any size keep working.
+       - `http2: { maxConcurrentStreams (200), maxHeaderListSize (16 384),
+         maxPendingAcceptResetStreams (20), maxLocalErrorResetStreams
+         (1024) }`: hyper's and h2's values, now stated and changeable. They
+         are applied before an embedder's `http2_builder_hook`, which can still
+         override them.
+     - `ServeLimits` (`deno_http::ServeLimits`, also in `deno_http::Options`)
+       holds the limits; JS passes them to `op_http_serve` /
+       `op_http_serve_on` as a `Float64Array` of 8 slots (`NaN` default, `0`
+       off). `deno_http_h1::SharedConn` gains `set_max_head_bytes` and
+       `has_buffered_input` (idle versus a request in progress).
+     - User-facing changes: a client that takes over 60 s to send its request
+       head, or a connection idle for 75 s, is now closed (with 408 for an
+       unfinished head); an over-long HTTP/1 head gets 431, not 400. Not
+       covered: a slow request *body* (Node's `requestTimeout`) has no default
+       timeout, because it would cut off large uploads; a handler that wants
+       one can race its body read against a timer.
+     - Tests: unit `serve_limits_test.ts` (408 for a slow head, a silent
+       connection closed, a head in pieces within the time, `null` turning
+       both timeouts off, the keep-alive close and its hand-over to
+       `headersTimeout`, 431 and `maxHeaderSize: null`, 413 for a long
+       `Content-Length` and with `Expect: 100-continue`, a chunked body cut
+       off, no default body limit (8 MiB), invalid options, the advertised
+       HTTP/2 settings and their defaults, `maxHeaderSize` carried to HTTP/2,
+       `GOAWAY` after `keepAliveTimeout`, HTTP/2 413 and streamed cut-off);
+       unit `serve_test.ts` `httpServerRejectsOversizedRequestHead` now
+       expects 431; Rust `deno_http::serve_limits::tests` (slot parsing) and
+       `deno_http_h1` `shared_conn_max_head_bytes_is_configurable`,
+       `shared_conn_reports_buffered_input`.
+     - Node tests enabled: none (`node:http` is not on this server).
+
+613. **`fix(runtime)`: `terminate()` interrupts a worker spinning in
+     synchronous code, and `Worker[Symbol.asyncDispose]` waits for it to stop**
+     (carried from the open draft pull request
+     [denoland/deno#36955](https://github.com/denoland/deno/pull/36955), head
+     `bd6a0a6`; `runtime/web_worker.rs`, `runtime/ops/worker_host.rs`,
+     `runtime/js/11_workers.js`, `runtime/tokio_util.rs`, `libs/core/tasks.rs`,
+     `libs/core/error.rs`, `libs/core/modules/map.rs`,
+     `libs/core/modules/map/{dynamic,evaluation,ext_script}.rs`,
+     `libs/core/runtime/{bindings,jsruntime}.rs`, `ext/ffi/{callback,lib}.rs`,
+     `ext/napi/node_api.rs`, `ext/node/ops/vm.rs`,
+     `cli/tsc/dts/lib.deno.unstable.d.ts`). `Worker.terminate()` (and
+     `node:worker_threads`' `worker.terminate()`, the same op) only set a flag
+     and woke the worker's event loop, so a worker in a `while (true)` loop or a
+     long WebAssembly call never returned to that loop and kept running, and
+     kept writing any `SharedArrayBuffer` it shared, for the life of the
+     process. The fork interrupted it only when the worker held a Web Lock
+     (`client_holds_lock`), because an interrupt during boot could panic in
+     deno_core's lazy and synthetic module loading.
+     - `terminate()` now calls V8's `TerminateExecution` on the worker's
+       isolate. The host's stop is kept in an isolate slot
+       (`deno_core::ExternalExecutionTermination`, the worker's termination
+       signal), so paths that clear a thrown termination can't lose it: a
+       promise hook V8 runs while C++ creates a promise (module evaluation
+       re-raises the stop), a `node:vm` timeout
+       (`cancel_local_execution_termination` cancels only its own), and an op
+       failing because its isolate is terminating (`throw_op_error` /
+       `throw_js_error_class` leave the termination pending instead of a
+       catchable error). Lazy and synthetic module loading, `require(esm)` and a
+       dynamic `import()` of a lazy module return `ExecutionTerminated` instead
+       of panicking on `unwrap()`. Dropping a worker re-requests the stop, so
+       the Web Locks gate is gone.
+     - Fork adaptations: the host's isolate handle is published by the worker
+       thread (item 359), so a `terminate()` before that has nothing to
+       interrupt: `run_web_worker` now checks the signal before it runs the
+       worker's code, and a bootstrap cut short by the interrupt ends the
+       worker quietly instead of reporting a bootstrap error. The worker
+       thread's runtime future is still boxed in debug builds.
+     - `Worker[Symbol.asyncDispose]()` (with `await using`): requests the stop,
+       re-requesting it every 10 ms, and resolves once the worker's JavaScript
+       and the native tasks in its runtime's blocking pool (nonblocking FFI
+       calls, N-API async work) have stopped. It is behind
+       `--unstable-worker-options` (exit 70 without it, like `deno.memoryMb`)
+       because the upstream pull request is a draft no maintainer has
+       reviewed; the interrupt itself is not gated. To make the barrier
+       meaningful the pull request also changes teardown, carried as is: a
+       stopped worker's thread drops its tokio runtime waiting for blocking
+       tasks (it used `shutdown_background`), keeping only the FFI state a
+       running native call still uses (callback trampolines, libffi `Cif`s,
+       loaded libraries, unloaded before callbacks are freed); cross-thread
+       callbacks are cancelled while the isolate is alive and a late callback
+       returns a zero value without entering V8; an FFI callback that throws or
+       is interrupted with an `isize` / `usize` / struct result no longer
+       panics across the C boundary; and N-API threadsafe-function queue slots
+       are freed and blocked callers woken when shutdown discards queued calls.
+     - Memory limits: a `deno.memoryMb` / `resourceLimits` worker was already
+       stopped by its near-heap-limit callback, which interrupts the isolate
+       from inside the allocation, so a spinning loop that allocates already
+       stopped; one that doesn't allocate never reaches the limit. The process
+       limits (`--max-memory`, `--max-cpu-time`, `--max-time`, item 92) end the
+       whole process. There is no per-worker time limit to wire up.
+     - Behaviour changes: a terminated worker stops at its next interrupt
+       check, even inside a loop, a lock callback or Wasm; its thread (not the
+       host) now stays alive until blocked native calls in its blocking pool
+       return (a worker blocked in `Deno.stdin.read()` keeps its OS thread).
+       Not covered, as upstream: descendant workers, threads native libraries
+       own, and native code holding a raw pointer into JS memory. A worker in a
+       synchronous `Atomics.wait` is woken and stopped (the HTML spec's
+       terminate), so spec `run/worker_drop_handle_race_terminate` no longer
+       expects worker 2 to finish its 1.8 s sleep; it still checks that the
+       terminate racing worker 1's dropped handle doesn't panic (#11342).
+     - Tests (upstream's, flags added where they dispose): unit
+       `worker_test.ts` (Wasm and shared-memory stops, disposal after
+       `terminate()`, a promise-hook-swallowed stop; `tests/unit/mod.rs` passes
+       `--unstable-worker-options` to it); spec
+       `worker/worker_terminate_sync_evaluation`; deno_core
+       `modules::tests` lazy-module interruption cases and `tasks::tests`
+       `runtime_drop_releases_queued_blocking_callbacks`; deno_node
+       `vm::termination_tests`; integration `ffi_tests` (callback disposal,
+       unload in both orders, wide results, release during a native call,
+       return coercion); napi `worker_termination_test.js` (full queue). Fork:
+       spec `worker/worker_terminate_spinning` (a spinning web worker stopped
+       by `terminate()` without any flag, `terminate()` before the worker
+       starts, `asyncDispose` with and without the flag).
+     - Node tests enabled: none known; the enabled
+       `parallel/test-worker-terminate-*` (microtask loop, nested, timers,
+       unrefed, …) exercise the new interrupt.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

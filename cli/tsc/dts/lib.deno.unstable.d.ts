@@ -4961,6 +4961,34 @@ interface WorkerOptions {
 
 /** **UNSTABLE**: New API, yet to be vetted.
  *
+ * @category Workers
+ * @experimental
+ */
+interface Worker {
+  /** **UNSTABLE**: New API, yet to be vetted.
+   *
+   * Requests termination and waits until this worker's JavaScript and the
+   * native operations running in its runtime's blocking pool (such as
+   * nonblocking FFI calls, N-API async work and `Deno.stdin` reads) have
+   * stopped. Unlike `terminate()`, which requests termination once, disposal
+   * keeps requesting it until execution stops. This also works after calling
+   * `terminate()`, and lets `await using worker = new Worker(...)` wait for
+   * the worker at the end of a block.
+   *
+   * Disposal can wait indefinitely for a blocked native operation. It does not
+   * cover workers created by this worker, or threads started by native
+   * libraries or detached from the runtime. However a worker stops, its
+   * thread stays alive until such operations return, even when nothing
+   * awaits disposal.
+   *
+   * Requires `--unstable-worker-options`; without it, calling this exits the
+   * program with an error.
+   */
+  [Symbol.asyncDispose](): Promise<void>;
+}
+
+/** **UNSTABLE**: New API, yet to be vetted.
+ *
  * @category WebSockets
  * @experimental
  */

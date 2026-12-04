@@ -10,6 +10,8 @@ const {
   op_host_recv_message,
   op_host_recv_message_sync,
   op_host_terminate_worker,
+  op_host_worker_execution_completion,
+  op_host_worker_execution_stopped,
   op_void_async_deferred,
 } = core.ops;
 const {
@@ -25,6 +27,7 @@ const {
   String,
   StringPrototypeStartsWith,
   Symbol,
+  SymbolAsyncDispose,
   SymbolFor,
   SymbolIterator,
   SymbolToStringTag,
@@ -121,6 +124,8 @@ class Worker extends EventTarget {
   // indicating that the worker is no longer running, but there might
   // still be messages left to receive.
   #status = "RUNNING";
+  #executionStopped;
+  #executionCompletion;
 
   constructor(specifier, options = EMPTY_OPTIONS) {
     super();
@@ -205,6 +210,7 @@ class Worker extends EventTarget {
       internal?.noPermissions === true,
     );
     this.#id = id;
+    this.#executionCompletion = op_host_worker_execution_completion(id);
     this.#pollControl();
     this.#pollMessages();
   }
@@ -405,6 +411,16 @@ class Worker extends EventTarget {
       this.#status = "TERMINATED";
       hostTerminateWorker(this.#id);
     }
+  }
+
+  async [SymbolAsyncDispose]() {
+    // denext: the op checks `--unstable-worker-options` before the worker is
+    // asked to stop.
+    this.#executionStopped ??= op_host_worker_execution_stopped(
+      this.#executionCompletion,
+    );
+    this.terminate();
+    await this.#executionStopped;
   }
 
   [SymbolFor("Deno.privateCustomInspect")](inspect, inspectOptions) {

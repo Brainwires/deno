@@ -147,6 +147,34 @@ where
 }
 
 #[inline(always)]
+pub(crate) fn create_and_run_worker_thread<F, R>(future: F)
+where
+  F: std::future::Future<Output = R> + 'static,
+  R: 'static,
+{
+  let rt = create_basic_runtime();
+  // denext: boxed in debug builds, as `create_and_run_current_thread_inner`
+  // does, so the large worker future isn't copied on the thread's stack.
+  // SAFETY: The future and its retained state are polled and dropped on this
+  // thread; the executor is current-thread, just as for the main runtime.
+  #[cfg(debug_assertions)]
+  let future = Box::pin(unsafe { MaskFutureAsSend::new(future) });
+  // SAFETY: as above.
+  #[cfg(not(debug_assertions))]
+  let future = unsafe { MaskFutureAsSend::new(future) };
+  let retained = rt.block_on(rt.spawn(future)).unwrap().into_inner();
+  let handle = rt.handle().clone();
+  // The future has dropped its JsRuntime after closing callback admission, and
+  // returns only what native calls may still use (callback allocations and
+  // libraries). Dropping the runtime waits for every blocking task, so that
+  // state outlives each managed native call, including libffi's return path.
+  drop(rt);
+  // Resource destructors may need a Tokio context even after its tasks stopped.
+  let _guard = handle.enter();
+  drop(retained);
+}
+
+#[inline(always)]
 pub fn create_and_run_current_thread_with_maybe_metrics<F, R>(future: F) -> R
 where
   F: std::future::Future<Output = R> + 'static,

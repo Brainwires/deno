@@ -705,6 +705,7 @@ pub(crate) async fn handle_request<F>(
   dispatch: F,
   legacy_abort: bool,
   automatic_compression: bool,
+  max_request_body_size: Option<u64>,
 ) -> Result<Response, hyper::Error>
 where
   F: FnOnce(Rc<HttpRecord>),
@@ -720,6 +721,17 @@ where
     let mut response = Response::new(HttpRecordResponse::empty());
     *response.version_mut() = request.version();
     *response.status_mut() = http::StatusCode::BAD_REQUEST;
+    return Ok(response);
+  }
+
+  // A body the request declares longer than `maxRequestBodySize` is refused
+  // before the handler runs. One without a length is cut off by its reader.
+  if let Some(limit) = max_request_body_size
+    && request.size_hint().lower() > limit
+  {
+    let mut response = Response::new(HttpRecordResponse::empty());
+    *response.version_mut() = request.version();
+    *response.status_mut() = http::StatusCode::PAYLOAD_TOO_LARGE;
     return Ok(response);
   }
 
@@ -766,6 +778,7 @@ where
       otel_info,
       legacy_abort,
       automatic_compression,
+      max_request_body_size,
     ),
     HttpRecord::cancel,
   );
@@ -846,6 +859,7 @@ impl HttpRecord {
     otel_info: Option<OtelInfo>,
     legacy_abort: bool,
     automatic_compression: bool,
+    max_request_body_size: Option<u64>,
   ) -> Rc<Self> {
     let (mut request_parts, request_body) = request.into_parts();
     let client_addr = if trust_proxy_headers() {
@@ -853,7 +867,11 @@ impl HttpRecord {
     } else {
       None
     };
-    let request_body = Some(BufferedIncoming::new(request_body).into());
+    let request_body = Some(
+      BufferedIncoming::new(request_body)
+        .with_limit(max_request_body_size)
+        .into(),
+    );
 
     let (mut response_parts, _) = http::Response::new(()).into_parts();
     let record = match server_state.borrow_mut().pool.pop() {
@@ -1447,6 +1465,7 @@ mod tests {
         },
         true,
         true,
+        None,
       )
     });
 
@@ -1522,6 +1541,7 @@ mod tests {
         },
         true,
         false,
+        None,
       )
     });
     let (mut client, server) = tokio::io::duplex(16 * 1024);

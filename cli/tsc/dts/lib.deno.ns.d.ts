@@ -6214,6 +6214,98 @@ declare namespace Deno {
      * @default {false}
      */
     automaticCompression?: boolean;
+
+    /**
+     * How long, in milliseconds, a client may take to send a request head
+     * (the request line and headers). The first request on a connection has
+     * this long from the moment the connection is accepted, its TLS handshake
+     * included; a later request on a keep-alive connection has it from its
+     * first byte. A client too slow gets `408 Request Timeout` (or, if it sent
+     * nothing, a closed connection), which stops "slowloris" clients from
+     * holding connections open.
+     *
+     * `0` or `null` turns the timeout off.
+     *
+     * @default {60000}
+     */
+    headersTimeout?: number | null;
+
+    /**
+     * How long, in milliseconds, a connection with no request in flight stays
+     * open before the server closes it. On HTTP/1.1 this is the time between
+     * a response and the next request; on HTTP/2 the server sends `GOAWAY`
+     * (letting responses still streaming finish). The default is longer than
+     * the 60 second idle timeout of common load balancers, so that a proxy in
+     * front of the server never sends a request on a connection the server is
+     * closing.
+     *
+     * `0` or `null` turns the timeout off.
+     *
+     * @default {75000}
+     */
+    keepAliveTimeout?: number | null;
+
+    /**
+     * The largest HTTP/1.1 request head (request line and headers), in bytes.
+     * A longer one gets `431 Request Header Fields Too Large`. Unless
+     * `http2.maxHeaderListSize` is given, it also sets that limit.
+     *
+     * `0` or `null` removes the limit.
+     *
+     * @default {65536}
+     */
+    maxHeaderSize?: number | null;
+
+    /**
+     * The largest request body, in bytes. A request whose `Content-Length` is
+     * larger gets `413 Content Too Large` before the handler runs; reading a
+     * body without a length (chunked, or HTTP/2 without `content-length`)
+     * fails with a `Deno.errors.Http` error once it passes the limit, and the
+     * connection closes after the response.
+     *
+     * There is no limit by default, so uploads and streamed request bodies of
+     * any size keep working; set one when a handler buffers bodies it did not
+     * check.
+     *
+     * @default {null}
+     */
+    maxRequestBodySize?: number | null;
+
+    /**
+     * Limits of HTTP/2 connections. `0` or `null` removes a limit.
+     */
+    http2?: {
+      /**
+       * `SETTINGS_MAX_CONCURRENT_STREAMS`: how many requests a client may have
+       * open on one connection at once.
+       *
+       * @default {200}
+       */
+      maxConcurrentStreams?: number | null;
+      /**
+       * `SETTINGS_MAX_HEADER_LIST_SIZE`, in bytes: the largest header list of
+       * one request, which also bounds a header block sent in CONTINUATION
+       * frames. Follows `maxHeaderSize` when only that is given.
+       *
+       * @default {16384}
+       */
+      maxHeaderListSize?: number | null;
+      /**
+       * How many streams a client may open and reset before the server has
+       * accepted them; past it the connection is closed (the "rapid reset"
+       * attack, CVE-2023-44487).
+       *
+       * @default {20}
+       */
+      maxPendingAcceptResetStreams?: number | null;
+      /**
+       * How many streams the server may reset because the client broke the
+       * protocol before it closes the connection.
+       *
+       * @default {1024}
+       */
+      maxLocalErrorResetStreams?: number | null;
+    };
   }
 
   /**

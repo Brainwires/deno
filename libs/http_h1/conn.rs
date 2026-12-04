@@ -38,7 +38,9 @@ use crate::write_response_head;
 
 const DEFAULT_READ_CAPACITY: usize = 1024;
 const DEFAULT_WRITE_CAPACITY: usize = 512;
-const MAX_HEAD_BYTES: usize = 64 * 1024;
+/// The default limit on a request head (request line and headers), in bytes.
+/// `SharedConn::set_max_head_bytes` changes it for one connection.
+pub const MAX_HEAD_BYTES: usize = 64 * 1024;
 // How far `SharedConn::poll_peer_closed_with` reads ahead into `buffered` while
 // a response is pending. Past this it waits for `buffered` to drain.
 const MAX_READ_AHEAD_BYTES: usize = 64 * 1024;
@@ -303,6 +305,8 @@ pub struct SharedConn<I> {
   // a body read stops waiting on the socket, as the reader may have displaced
   // the writer's socket waker, so the writer can poll for a disconnect again.
   peer_closed_waker: Option<Waker>,
+  // The largest request head `poll_next_request_with` accepts, in bytes.
+  max_head_bytes: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -341,11 +345,27 @@ impl<I> SharedConn<I> {
       response_state: ResponseState::Idle,
       body_read_waker: None,
       peer_closed_waker: None,
+      max_head_bytes: MAX_HEAD_BYTES,
     }
   }
 
   pub fn set_allow_missing_host(&mut self, allow: bool) {
     self.protocol.set_allow_missing_host(allow);
+  }
+
+  /// Sets the largest request head (request line and headers) that
+  /// `poll_next_request_with` accepts, in bytes; a longer one fails with
+  /// `Error::HeadTooLarge`. `usize::MAX` removes the limit. The default is
+  /// `MAX_HEAD_BYTES`.
+  pub fn set_max_head_bytes(&mut self, max: usize) {
+    self.max_head_bytes = max;
+  }
+
+  /// Whether bytes of a next request have already arrived: a partly read
+  /// request head, or a pipelined request. A server uses it to tell an idle
+  /// keep-alive connection from one that is sending a request.
+  pub fn has_buffered_input(&self) -> bool {
+    !self.buffered.is_empty()
   }
 
   pub fn into_inner(self) -> I {
@@ -838,7 +858,7 @@ where
   {
     loop {
       if let Some(head_end) = find_double_crlf(&self.buffered) {
-        if head_end > MAX_HEAD_BYTES {
+        if head_end > self.max_head_bytes {
           return Poll::Ready(Err(Error::HeadTooLarge));
         }
         let mut headers =
@@ -862,7 +882,7 @@ where
         return Poll::Ready(Ok(Some(result)));
       }
 
-      if self.buffered.len() >= MAX_HEAD_BYTES {
+      if self.buffered.len() >= self.max_head_bytes {
         return Poll::Ready(Err(Error::HeadTooLarge));
       }
 
@@ -874,7 +894,7 @@ where
       if self.buffered.is_empty() {
         let scratch_head_end = find_double_crlf(&scratch.read_buf[..read]);
         if let Some(head_end) = scratch_head_end
-          && head_end > MAX_HEAD_BYTES
+          && head_end > self.max_head_bytes
         {
           return Poll::Ready(Err(Error::HeadTooLarge));
         }
@@ -2004,6 +2024,112 @@ mod tests {
     .await?
     .unwrap();
     assert_eq!(method, b"GET");
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn shared_conn_max_head_bytes_is_configurable() -> TestResult<()> {
+    let head = format!(
+      "GET / HTTP/1.1\r\nHost: example.com\r\nX-Long: {}\r\n\r\n",
+      "a".repeat(200)
+    );
+
+    // Under the default limit the head parses.
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let mut conn = SharedConn::new(server);
+    let mut scratch = SharedScratch::default();
+    client.write_all(head.as_bytes()).await?;
+    let method = std::future::poll_fn(|cx| {
+      conn.poll_next_request_with(cx, &mut scratch, |request| {
+        request.method.to_vec()
+      })
+    })
+    .await?
+    .unwrap();
+    assert_eq!(method, b"GET");
+
+    // A lower limit refuses the same head, whether it arrives in one read or
+    // in pieces.
+    for split in [None, Some(40)] {
+      let (mut client, server) = tokio::io::duplex(64 * 1024);
+      let mut conn = SharedConn::new(server);
+      conn.set_max_head_bytes(128);
+      let mut scratch = SharedScratch::default();
+      let bytes = head.as_bytes().to_vec();
+      let writer = tokio::spawn(async move {
+        match split {
+          None => client.write_all(&bytes).await?,
+          Some(at) => {
+            client.write_all(&bytes[..at]).await?;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            client.write_all(&bytes[at..]).await?;
+          }
+        }
+        Ok::<_, io::Error>(client)
+      });
+      let result = std::future::poll_fn(|cx| {
+        conn.poll_next_request_with(cx, &mut scratch, |_| ())
+      })
+      .await;
+      assert!(
+        matches!(result, Err(Error::HeadTooLarge)),
+        "split {split:?}: {result:?}"
+      );
+      let _client = writer.await??;
+    }
+
+    // A limit at least the head's length accepts it.
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let mut conn = SharedConn::new(server);
+    conn.set_max_head_bytes(head.len());
+    let mut scratch = SharedScratch::default();
+    client.write_all(head.as_bytes()).await?;
+    let parsed = std::future::poll_fn(|cx| {
+      conn.poll_next_request_with(cx, &mut scratch, |_| ())
+    })
+    .await?;
+    assert!(parsed.is_some());
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn shared_conn_reports_buffered_input() -> TestResult<()> {
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let mut conn = SharedConn::new(server);
+    let mut scratch = SharedScratch::default();
+    assert!(!conn.has_buffered_input());
+
+    // A partial head is buffered input.
+    client.write_all(b"GET / HTTP/1.1\r\nHost: exa").await?;
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    assert!(
+      conn
+        .poll_next_request_with(&mut cx, &mut scratch, |_| ())
+        .is_pending()
+    );
+    assert!(conn.has_buffered_input());
+
+    // Once the head completes and nothing follows, there is none.
+    client.write_all(b"mple.com\r\n\r\n").await?;
+    let parsed = std::future::poll_fn(|cx| {
+      conn.poll_next_request_with(cx, &mut scratch, |_| ())
+    })
+    .await?;
+    assert!(parsed.is_some());
+    assert!(!conn.has_buffered_input());
+
+    // A pipelined request after a complete one is buffered input.
+    client
+      .write_all(
+        b"GET /a HTTP/1.1\r\nHost: example.com\r\n\r\nGET /b HTTP/1.1\r\n",
+      )
+      .await?;
+    let parsed = std::future::poll_fn(|cx| {
+      conn.poll_next_request_with(cx, &mut scratch, |_| ())
+    })
+    .await?;
+    assert!(parsed.is_some());
+    assert!(conn.has_buffered_input());
     Ok(())
   }
 

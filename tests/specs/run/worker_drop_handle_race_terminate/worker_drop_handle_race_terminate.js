@@ -13,9 +13,10 @@ const WORKER2 = getCodeBlobUrl(`
   console.log("Worker 2");
   self.postMessage(undefined);
 
-  // We sleep synchronously for slightly under 2 seconds in order to make sure
-  // that worker 1 has closed, and that this worker's thread finishes normally
-  // rather than being killed (which happens 2 seconds after calling terminate).
+  // Worker 1 terminates this worker while it sleeps synchronously, then
+  // closes itself, so the terminate races worker 1's handle being dropped.
+  // terminate() interrupts the wait (DENEXT.md item 613), as in browsers, so
+  // the line below never prints; the test checks the race doesn't panic.
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1800);
   console.log("Finished sleeping in worker 2");
 `);

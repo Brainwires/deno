@@ -15,7 +15,6 @@ use deno_core::RcRef;
 use deno_core::Resource;
 use deno_core::futures::Stream;
 use deno_core::futures::StreamExt;
-use deno_core::futures::TryFutureExt;
 use deno_core::futures::stream::Peekable;
 use deno_core::futures::task::noop_waker;
 use deno_error::JsErrorBox;
@@ -45,6 +44,9 @@ pub struct BufferedIncoming {
   /// via `poll_frame`. Replayed before further polls.
   pending: BytesMut,
   done: bool,
+  /// The server's `maxRequestBodySize`, enforced by [`HttpRequestBody`] and
+  /// [`Self::try_take_full`].
+  limit: Option<u64>,
 }
 
 impl BufferedIncoming {
@@ -53,7 +55,18 @@ impl BufferedIncoming {
       inner,
       pending: BytesMut::new(),
       done: false,
+      limit: None,
     }
+  }
+
+  /// Sets the largest body a reader may take, in bytes.
+  pub fn with_limit(mut self, limit: Option<u64>) -> Self {
+    self.limit = limit;
+    self
+  }
+
+  fn over_limit(&self, len: usize) -> bool {
+    self.limit.is_some_and(|limit| len as u64 > limit)
   }
 
   /// Try to drain the entire body without ever returning
@@ -69,6 +82,11 @@ impl BufferedIncoming {
       if self.done {
         return Some(std::mem::take(&mut self.pending).to_vec());
       }
+      // A body over the limit is left to the streaming path, whose read fails
+      // once the limit is passed.
+      if self.over_limit(self.pending.len()) {
+        return None;
+      }
       match Pin::new(&mut self.inner).poll_frame(&mut cx) {
         Poll::Ready(Some(Ok(frame))) => {
           if let Ok(data) = frame.into_data() {
@@ -80,6 +98,9 @@ impl BufferedIncoming {
         Poll::Ready(Some(Err(_))) => return None,
         Poll::Ready(None) => {
           self.done = true;
+          if self.over_limit(self.pending.len()) {
+            return None;
+          }
           return Some(std::mem::take(&mut self.pending).to_vec());
         }
         Poll::Pending => return None,
@@ -168,29 +189,75 @@ impl Stream for ReadFuture {
   }
 }
 
-pub struct HttpRequestBody(AsyncRefCell<Peekable<ReadFuture>>, SizeHint);
+pub struct HttpRequestBody {
+  body: AsyncRefCell<Peekable<ReadFuture>>,
+  size_hint: SizeHint,
+  /// The server's `maxRequestBodySize`, and the bytes read so far.
+  limit: Option<u64>,
+  read: std::cell::Cell<u64>,
+}
+
+/// The error a request body read fails with once the body is longer than the
+/// server's `maxRequestBodySize`.
+pub fn request_body_too_large(limit: u64) -> JsErrorBox {
+  JsErrorBox::new(
+    "Http",
+    format!(
+      "Request body is larger than the server's maxRequestBodySize ({limit} bytes)"
+    ),
+  )
+}
 
 impl HttpRequestBody {
   pub fn new(body: BufferedIncoming) -> Self {
     let size_hint = body.size_hint();
-    Self(AsyncRefCell::new(ReadFuture(body).peekable()), size_hint)
+    let limit = body.limit;
+    Self {
+      body: AsyncRefCell::new(ReadFuture(body).peekable()),
+      size_hint,
+      limit,
+      read: std::cell::Cell::new(0),
+    }
   }
 
-  async fn read(self: Rc<Self>, limit: usize) -> Result<BufView, hyper::Error> {
-    let peekable = RcRef::map(self, |this| &this.0);
+  async fn read(self: Rc<Self>, limit: usize) -> Result<BufView, JsErrorBox> {
+    if let Some(max) = self.limit
+      && self.read.get() > max
+    {
+      return Err(request_body_too_large(max));
+    }
+    let this = self.clone();
+    let peekable = RcRef::map(self, |this| &this.body);
     let mut peekable = peekable.borrow_mut().await;
-    match Pin::new(&mut *peekable).peek_mut().await {
-      None => Ok(BufView::empty()),
-      Some(Err(_)) => Err(peekable.next().await.unwrap().err().unwrap()),
+    let buf = match Pin::new(&mut *peekable).peek_mut().await {
+      None => BufView::empty(),
+      Some(Err(_)) => {
+        let error = peekable.next().await.unwrap().err().unwrap();
+        return Err(JsErrorBox::new("Http", error.to_string()));
+      }
       Some(Ok(bytes)) => {
         if bytes.len() <= limit {
           // We can safely take the next item since we peeked it
-          return Ok(BufView::from(peekable.next().await.unwrap()?));
+          BufView::from(
+            peekable
+              .next()
+              .await
+              .unwrap()
+              .map_err(|e| JsErrorBox::new("Http", e.to_string()))?,
+          )
+        } else {
+          BufView::from(bytes.split_to(limit))
         }
-        let ret = bytes.split_to(limit);
-        Ok(BufView::from(ret))
       }
+    };
+    let read = this.read.get().saturating_add(buf.len() as u64);
+    this.read.set(read);
+    if let Some(max) = this.limit
+      && read > max
+    {
+      return Err(request_body_too_large(max));
     }
+    Ok(buf)
   }
 }
 
@@ -200,13 +267,10 @@ impl Resource for HttpRequestBody {
   }
 
   fn read(self: Rc<Self>, limit: usize) -> AsyncResult<BufView> {
-    Box::pin(
-      HttpRequestBody::read(self, limit)
-        .map_err(|e| JsErrorBox::new("Http", e.to_string())),
-    )
+    Box::pin(HttpRequestBody::read(self, limit))
   }
 
   fn size_hint(&self) -> (u64, Option<u64>) {
-    (self.1.lower(), self.1.upper())
+    (self.size_hint.lower(), self.size_hint.upper())
   }
 }

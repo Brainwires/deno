@@ -70,6 +70,7 @@ use crate::LocalExecutor;
 use crate::Options;
 use crate::OtelInfo;
 use crate::OtelInfoAttributes;
+use crate::ServeLimits;
 use crate::compressible::is_content_compressible;
 use crate::extract_network_stream;
 use crate::network_buffered_stream::NetworkBufferedStream;
@@ -1599,6 +1600,9 @@ struct RawH1RequestBody<I> {
   // outlived its response is only bounded by the client, so it has to be
   // cancellable or the server can never go away.
   cancel_handle: Rc<CancelHandle>,
+  // The server's `maxRequestBodySize`, and the bytes read so far.
+  max_size: Option<u64>,
+  received: Cell<u64>,
 }
 
 impl<I> RawH1RequestBody<I> {
@@ -1606,6 +1610,7 @@ impl<I> RawH1RequestBody<I> {
     conn: RawH1ConnectionCell<I>,
     length: Option<u64>,
     cancel_handle: Rc<CancelHandle>,
+    max_size: Option<u64>,
   ) -> Self {
     Self {
       conn,
@@ -1614,7 +1619,34 @@ impl<I> RawH1RequestBody<I> {
       taken: Cell::new(false),
       reader_done: Cell::new(false),
       cancel_handle,
+      max_size,
+      received: Cell::new(0),
     }
+  }
+
+  /// Counts `len` more bytes read. Past `maxRequestBodySize` the read fails
+  /// and the body is cancelled, so the connection closes after the response
+  /// instead of reading the rest of the body.
+  fn count_received(&self, len: usize) -> Result<(), HttpNextError> {
+    let received = self.received.get().saturating_add(len as u64);
+    self.received.set(received);
+    match self.max_size {
+      Some(max) if received > max => {
+        self.cancel();
+        Err(HttpNextError::Other(
+          crate::request_body::request_body_too_large(max),
+        ))
+      }
+      _ => Ok(()),
+    }
+  }
+
+  /// The error of a body cut off at `maxRequestBodySize`.
+  fn body_too_large(&self) -> Option<HttpNextError> {
+    let max = self.max_size?;
+    (self.received.get() > max).then(|| {
+      HttpNextError::Other(crate::request_body::request_body_too_large(max))
+    })
   }
 
   fn cancel(&self) {
@@ -1651,7 +1683,15 @@ impl<I> RawH1RequestBody<I> {
     }
     let mut conn = self.conn.borrow_mut();
     let conn = conn.as_mut()?;
-    conn.conn.try_take_full_body().ok().flatten()
+    let body = conn.conn.try_take_full_body().ok().flatten()?;
+    if self.max_size.is_some_and(|max| body.len() as u64 > max) {
+      // The body is consumed: the reader that falls back to streaming fails
+      // with `body_too_large`.
+      self.received.set(body.len() as u64);
+      self.cancel();
+      return None;
+    }
+    Some(body)
   }
 }
 
@@ -1696,6 +1736,9 @@ where
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
     if this.body.canceled.get() {
+      if let Some(error) = this.body.body_too_large() {
+        return Poll::Ready(Err(error));
+      }
       return Poll::Ready(Err(HttpNextError::Other(
         raw_h1_request_body_unavailable(),
       )));
@@ -1719,7 +1762,7 @@ where
         // An empty read is end-of-stream: the reader is finished with the body.
         Ok(buf) if buf.is_empty() => this.body.mark_reader_done(),
         Err(_) => this.body.cancel(),
-        Ok(_) => {}
+        Ok(buf) => this.body.count_received(buf.len())?,
       }
     }
     result
@@ -1735,6 +1778,9 @@ where
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
     if this.body.canceled.get() {
+      if let Some(error) = this.body.body_too_large() {
+        return Poll::Ready(Err(error));
+      }
       return Poll::Ready(Err(HttpNextError::Other(
         raw_h1_request_body_unavailable(),
       )));
@@ -1764,6 +1810,8 @@ where
     // A zero-length read is end-of-stream: the reader is finished with the body.
     if read == 0 {
       this.body.mark_reader_done();
+    } else {
+      this.body.count_received(read)?;
     }
     let buf = this.buf.take().unwrap();
     Poll::Ready(Ok((read, buf)))
@@ -3733,6 +3781,19 @@ async fn write_h1_bad_request<I>(
 where
   I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
+  write_h1_error_status(conn, scratch, StatusCode::BAD_REQUEST).await
+}
+
+/// Writes an empty response with `status` that closes the connection, for a
+/// request the server refuses before its handler runs.
+async fn write_h1_error_status<I>(
+  conn: &mut h1::SharedConn<I>,
+  scratch: &mut h1::SharedScratch,
+  status: StatusCode,
+) -> Result<(), h1::Error>
+where
+  I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
   let date = raw_h1_date();
   let headers = [h1::Header {
     name: b"date",
@@ -3743,8 +3804,8 @@ where
       scratch,
       h1::Response {
         version: h1::Version::Http11,
-        status: StatusCode::BAD_REQUEST.as_u16(),
-        reason: h1_reason_for(StatusCode::BAD_REQUEST.as_u16()),
+        status: status.as_u16(),
+        reason: h1_reason_for(status.as_u16()),
         headers: &headers,
         body: h1::ResponseBody::Empty,
         keep_alive: false,
@@ -4602,6 +4663,10 @@ where
   }
 }
 
+#[allow(
+  clippy::too_many_arguments,
+  reason = "the connection's state, passed down from serve_http_on"
+)]
 async fn serve_http11_raw(
   io: RawH1Io,
   request_info: HttpConnectionProperties,
@@ -4610,22 +4675,86 @@ async fn serve_http11_raw(
   connection_cancel: Rc<CancelHandle>,
   server_state: SignallingRc<HttpServerState>,
   automatic_compression: bool,
+  limits: ServeLimits,
+  first_request_deadline: Option<tokio::time::Instant>,
 ) -> Result<(), HttpNextError> {
   let mut conn = h1::SharedConn::new(io);
   conn.set_allow_missing_host(true);
+  conn.set_max_head_bytes(limits.max_header_size.unwrap_or(usize::MAX));
   let mut scratch = h1::SharedScratch::default();
   let store_request = !callback.raw_no_request();
+  let max_request_body_size = limits.max_request_body_size;
+  let mut first_request = true;
   loop {
+    // The first request's head is due `headersTimeout` after the connection
+    // was accepted. Between requests the connection may stay idle for
+    // `keepAliveTimeout`; once a byte of the next request arrives (or one is
+    // already buffered), its head is due `headersTimeout` later.
+    let mut idle = !first_request && !conn.has_buffered_input();
+    let mut timer: Option<Pin<Box<tokio::time::Sleep>>> = if first_request {
+      first_request_deadline.map(|at| Box::pin(tokio::time::sleep_until(at)))
+    } else if idle {
+      limits
+        .keep_alive_timeout
+        .map(|d| Box::pin(tokio::time::sleep(d)))
+    } else {
+      limits
+        .headers_timeout
+        .map(|d| Box::pin(tokio::time::sleep(d)))
+    };
+    first_request = false;
+    let mut timed_out = false;
     let next_request = poll_fn(|cx| {
-      conn.poll_next_request_with(cx, &mut scratch, |request| {
+      let result = conn.poll_next_request_with(cx, &mut scratch, |request| {
         raw_request_from_h1(request, store_request, automatic_compression)
-      })
+      });
+      if result.is_ready() {
+        return result;
+      }
+      if idle && conn.has_buffered_input() {
+        idle = false;
+        timer = limits
+          .headers_timeout
+          .map(|d| Box::pin(tokio::time::sleep(d)));
+      }
+      if let Some(timer) = timer.as_mut()
+        && timer.as_mut().poll(cx).is_ready()
+      {
+        timed_out = true;
+        return Poll::Ready(Ok(None));
+      }
+      Poll::Pending
     })
     .or_cancel(cancel.clone())
     .await;
+    if timed_out {
+      // A client that started a request and did not finish its head in time
+      // is told so (Node sends the same 408); an idle connection, or one that
+      // never sent a byte, is just closed.
+      if conn.has_buffered_input() {
+        let _ = write_h1_error_status(
+          &mut conn,
+          &mut scratch,
+          StatusCode::REQUEST_TIMEOUT,
+        )
+        .await;
+      }
+      let mut io = conn.into_inner();
+      let _ = io.shutdown().await;
+      return Ok(());
+    }
     let Some(parsed) = (match next_request {
       Ok(Ok(result)) => result,
-      Ok(Err(h1::Error::Parse(_) | h1::Error::HeadTooLarge)) => {
+      Ok(Err(h1::Error::HeadTooLarge)) => {
+        write_h1_error_status(
+          &mut conn,
+          &mut scratch,
+          StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+        )
+        .await?;
+        return Ok(());
+      }
+      Ok(Err(h1::Error::Parse(_))) => {
         write_h1_bad_request(&mut conn, &mut scratch).await?;
         return Ok(());
       }
@@ -4656,6 +4785,22 @@ async fn serve_http11_raw(
       return Ok(());
     }
 
+    // A body the request declares longer than `maxRequestBodySize` is refused
+    // before the handler runs (and before a `100 Continue` asks for it). One
+    // without a length is cut off by its reader.
+    if let Some(limit) = max_request_body_size
+      && parsed.request_body_len.is_some_and(|len| len > limit)
+    {
+      write_h1_error_status(
+        &mut conn,
+        &mut scratch,
+        StatusCode::PAYLOAD_TOO_LARGE,
+      )
+      .await?;
+      linger_close_raw_h1(conn.into_inner()).await;
+      return Ok(());
+    }
+
     let mut keep_alive = parsed.keep_alive;
     let expect_continue = parsed.expect_continue;
     let has_body = parsed.has_body;
@@ -4678,6 +4823,18 @@ async fn serve_http11_raw(
       && upgrade.is_none()
       && let Some(body) = conn.try_take_full_body()?
     {
+      if let Some(limit) = max_request_body_size
+        && body.len() as u64 > limit
+      {
+        write_h1_error_status(
+          &mut conn,
+          &mut scratch,
+          StatusCode::PAYLOAD_TOO_LARGE,
+        )
+        .await?;
+        linger_close_raw_h1(conn.into_inner()).await;
+        return Ok(());
+      }
       let record = RawHttpRecord::new(
         request_info.clone(),
         parsed.method,
@@ -4804,6 +4961,7 @@ async fn serve_http11_raw(
           body_conn.clone(),
           parsed.request_body_len,
           connection_cancel.clone(),
+          max_request_body_size,
         ))
       });
       let request_body_for_cancel = request_body_resource.clone();
@@ -5172,53 +5330,136 @@ async fn serve_http11_raw(
   }
 }
 
-fn serve_http2_unconditional(
-  io: impl HttpServeStream,
-  svc: impl HttpService<Incoming, ResBody = HttpRecordResponse> + 'static,
-  cancel: Rc<CancelHandle>,
-  http2_builder_hook: Option<
-    fn(http2::Builder<LocalExecutor>) -> http2::Builder<LocalExecutor>,
-  >,
-) -> impl Future<Output = Result<(), hyper::Error>> + 'static {
-  let mut builder = http2::Builder::new(LocalExecutor);
+/// The requests in flight on an HTTP/2 connection, so that one left without
+/// any for `keepAliveTimeout` can be closed. A request counts from the moment
+/// its headers arrive until its handler returns a response; a response body
+/// still streaming then (server-sent events, say) is not cut off by the close,
+/// which is a graceful GOAWAY: it only stops new streams on the connection.
+struct Http2Activity {
+  in_flight: Cell<usize>,
+  last_active: Cell<tokio::time::Instant>,
+}
 
-  if let Some(http2_builder_hook) = http2_builder_hook {
-    builder = http2_builder_hook(builder);
+struct Http2ActivityGuard(Rc<Http2Activity>);
+
+impl Http2Activity {
+  fn new() -> Rc<Self> {
+    Rc::new(Self {
+      in_flight: Cell::new(0),
+      last_active: Cell::new(tokio::time::Instant::now()),
+    })
   }
 
-  let conn = builder.serve_connection(TokioIo::new(io), svc);
-  async {
-    match conn.or_abort(cancel).await {
-      Err(mut conn) => {
-        Pin::new(&mut conn).graceful_shutdown();
-        conn.await
+  fn start(self: &Rc<Self>) -> Http2ActivityGuard {
+    self.in_flight.set(self.in_flight.get() + 1);
+    self.last_active.set(tokio::time::Instant::now());
+    Http2ActivityGuard(self.clone())
+  }
+
+  /// Resolves once no request has been in flight for `timeout`.
+  async fn idle_for(&self, timeout: Duration) {
+    loop {
+      let now = tokio::time::Instant::now();
+      let due = self.last_active.get() + timeout;
+      if self.in_flight.get() == 0 && due <= now {
+        return;
       }
-      Ok(res) => res,
+      let next = if self.in_flight.get() > 0 {
+        now + timeout
+      } else {
+        due
+      };
+      tokio::time::sleep_until(next).await;
     }
   }
 }
 
+impl Drop for Http2ActivityGuard {
+  fn drop(&mut self) {
+    self.0.in_flight.set(self.0.in_flight.get() - 1);
+    self.0.last_active.set(tokio::time::Instant::now());
+  }
+}
+
+fn serve_http2_unconditional(
+  io: impl HttpServeStream,
+  svc: impl HttpService<Incoming, ResBody = HttpRecordResponse> + 'static,
+  cancel: Rc<CancelHandle>,
+  options: Options,
+  activity: Rc<Http2Activity>,
+) -> impl Future<Output = Result<(), hyper::Error>> + 'static {
+  let mut builder = http2::Builder::new(LocalExecutor);
+  options.limits.apply_http2(&mut builder);
+
+  if let Some(http2_builder_hook) = options.http2_builder_hook {
+    builder = http2_builder_hook(builder);
+  }
+
+  let conn = builder.serve_connection(TokioIo::new(io), svc);
+  let keep_alive_timeout = options.limits.keep_alive_timeout;
+  async move {
+    let mut conn = std::pin::pin!(conn);
+    let canceled = std::future::pending::<()>().or_cancel(cancel);
+    let idle = async {
+      match keep_alive_timeout {
+        Some(timeout) => activity.idle_for(timeout).await,
+        None => std::future::pending().await,
+      }
+    };
+    tokio::select! {
+      res = conn.as_mut() => return res,
+      _ = canceled => {}
+      _ = idle => {}
+    }
+    conn.as_mut().graceful_shutdown();
+    conn.await
+  }
+}
+
+/// Resolves when `cancel` is cancelled or `deadline` passes.
+async fn cancel_or_deadline(
+  cancel: Rc<CancelHandle>,
+  deadline: Option<tokio::time::Instant>,
+) {
+  let canceled = std::future::pending::<()>().or_cancel(cancel);
+  match deadline {
+    Some(deadline) => {
+      tokio::select! {
+        _ = canceled => {}
+        _ = tokio::time::sleep_until(deadline) => {}
+      }
+    }
+    None => {
+      let _ = canceled.await;
+    }
+  }
+}
+
+#[allow(
+  clippy::too_many_arguments,
+  reason = "the connection's state, passed down from serve_https"
+)]
 async fn serve_http2_autodetect(
   io: NetworkStream,
   svc: impl HttpService<Incoming, ResBody = HttpRecordResponse> + 'static,
+  activity: Rc<Http2Activity>,
   request_info: HttpConnectionProperties,
   callback: Rc<ServerCallback>,
   cancel_handles: (Rc<CancelHandle>, Rc<CancelHandle>),
   server_state: SignallingRc<HttpServerState>,
   options: Options,
+  head_deadline: Option<tokio::time::Instant>,
 ) -> Result<(), HttpNextError> {
   let (cancel, connection_cancel) = cancel_handles;
   let prefix = NetworkStreamPrefixCheck::new(io, HTTP2_PREFIX);
   let Some((matches, io)) = prefix
-    .match_prefix_or_shutdown(
-      std::future::pending::<()>().or_cancel(cancel.clone()),
-    )
+    .match_prefix_or_shutdown(cancel_or_deadline(cancel.clone(), head_deadline))
     .await?
   else {
     return Ok(());
   };
   if matches {
-    serve_http2_unconditional(io, svc, cancel, options.http2_builder_hook)
+    serve_http2_unconditional(io, svc, cancel, options, activity)
       .await
       .map_err(HttpNextError::Hyper)
   } else {
@@ -5230,6 +5471,8 @@ async fn serve_http2_autodetect(
       connection_cancel,
       server_state,
       options.automatic_compression,
+      options.limits,
+      head_deadline,
     )
     .await
   }
@@ -5299,11 +5542,16 @@ fn serve_https(
   let raw_callback = callback.clone();
   let raw_server_state = server_state.clone();
   let raw_connection_cancel = connection_cancel_handle.clone();
+  let max_request_body_size = options.limits.max_request_body_size;
+  let activity = Http2Activity::new();
+  let svc_activity = activity.clone();
   let svc = service_fn(move |req: Request| {
     let callback = callback.clone();
     let request_info = request_info.clone();
     let server_state = server_state.clone();
+    let active = svc_activity.start();
     async move {
+      let _active = active;
       handle_request(
         req,
         request_info,
@@ -5311,13 +5559,29 @@ fn serve_https(
         move |record| dispatch_to_js(&callback, record),
         legacy_abort,
         automatic_compression,
+        max_request_body_size,
       )
       .await
     }
   });
+  // A client has `headersTimeout` from the accept to finish its first request
+  // head: the TLS handshake and the HTTP/2 preface check count against it.
+  let head_deadline = options
+    .limits
+    .headers_timeout
+    .map(|timeout| tokio::time::Instant::now() + timeout);
   spawn(
     async move {
-      let handshake = io.handshake().await?;
+      let handshake = match head_deadline {
+        Some(deadline) => {
+          match tokio::time::timeout_at(deadline, io.handshake()).await {
+            Ok(handshake) => handshake?,
+            // A client that does not finish the handshake in time is dropped.
+            Err(_) => return Ok(()),
+          }
+        }
+        None => io.handshake().await?,
+      };
       // If the client specifically negotiates a protocol, we will use it. If not, we'll auto-detect
       // based on the prefix bytes
       let handshake = handshake.alpn;
@@ -5327,7 +5591,8 @@ fn serve_https(
           io,
           svc,
           listen_cancel_handle,
-          options.http2_builder_hook,
+          options,
+          activity,
         )
         .await
         .map_err(HttpNextError::Hyper)
@@ -5340,17 +5605,21 @@ fn serve_https(
           raw_connection_cancel.clone(),
           raw_server_state,
           options.automatic_compression,
+          options.limits,
+          head_deadline,
         )
         .await
       } else {
         Box::pin(serve_http2_autodetect(
           io,
           svc,
+          activity,
           raw_request_info,
           raw_callback,
           (listen_cancel_handle, raw_connection_cancel.clone()),
           raw_server_state,
           options,
+          head_deadline,
         ))
         .await
       }
@@ -5378,11 +5647,16 @@ fn serve_http(
   let raw_request_info = request_info.clone();
   let raw_callback = callback.clone();
   let raw_server_state = server_state.clone();
+  let max_request_body_size = options.limits.max_request_body_size;
+  let activity = Http2Activity::new();
+  let svc_activity = activity.clone();
   let svc = service_fn(move |req: Request| {
     let callback = callback.clone();
     let request_info = request_info.clone();
     let server_state = server_state.clone();
+    let active = svc_activity.start();
     async move {
+      let _active = active;
       handle_request(
         req,
         request_info,
@@ -5390,18 +5664,26 @@ fn serve_http(
         move |record| dispatch_to_js(&callback, record),
         legacy_abort,
         automatic_compression,
+        max_request_body_size,
       )
       .await
     }
   });
+  // A client has `headersTimeout` from the accept to finish its first request
+  // head: the TLS handshake and the HTTP/2 preface check count against it.
+  let head_deadline = options
+    .limits
+    .headers_timeout
+    .map(|timeout| tokio::time::Instant::now() + timeout);
   let connection_cancel_handle_for_outer = connection_cancel_handle.clone();
   spawn(
     async move {
       let prefix = NetworkStreamPrefixCheck::new(io, HTTP2_PREFIX);
       let Some((matches, io)) = prefix
-        .match_prefix_or_shutdown(
-          std::future::pending::<()>().or_cancel(listen_cancel_handle.clone()),
-        )
+        .match_prefix_or_shutdown(cancel_or_deadline(
+          listen_cancel_handle.clone(),
+          head_deadline,
+        ))
         .await?
       else {
         return Ok(());
@@ -5413,7 +5695,8 @@ fn serve_http(
               io,
               svc,
               listen_cancel_handle,
-              options.http2_builder_hook,
+              options,
+              activity,
             )
             .await
             .map_err(HttpNextError::Hyper)
@@ -5432,6 +5715,8 @@ fn serve_http(
               connection_cancel_handle_for_raw,
               raw_server_state,
               options.automatic_compression,
+              options.limits,
+              head_deadline,
             )
             .await
           }
@@ -5560,6 +5845,7 @@ pub fn op_http_serve<'scope, HTTP>(
   serve_fast_header_kind_key: v8::Local<'scope, v8::Value>,
   serve_fast_content_type_key: v8::Local<'scope, v8::Value>,
   serve_fast_consumed_key: v8::Local<'scope, v8::Value>,
+  #[buffer] limits: &[f64],
 ) -> Result<(ResourceId, &'static str, String, bool), HttpNextError>
 where
   HTTP: HttpPropertyExtractor,
@@ -5594,6 +5880,7 @@ where
     let state = state.borrow();
     let mut options = *state.borrow::<Options>();
     options.automatic_compression = automatic_compression;
+    options.limits = ServeLimits::from_slots(options.limits, limits);
     options
   };
 
@@ -5645,6 +5932,7 @@ pub fn op_http_serve_on<'scope, HTTP>(
   serve_fast_header_kind_key: v8::Local<'scope, v8::Value>,
   serve_fast_content_type_key: v8::Local<'scope, v8::Value>,
   serve_fast_consumed_key: v8::Local<'scope, v8::Value>,
+  #[buffer] limits: &[f64],
 ) -> Result<(ResourceId, &'static str, String, bool), HttpNextError>
 where
   HTTP: HttpPropertyExtractor,
@@ -5676,6 +5964,7 @@ where
     let state = state.borrow();
     let mut options = *state.borrow::<Options>();
     options.automatic_compression = automatic_compression;
+    options.limits = ServeLimits::from_slots(options.limits, limits);
     options
   };
 
