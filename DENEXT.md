@@ -24582,6 +24582,68 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        new rules and add Stable's newest tag in the hint.
      - Node tests enabled: none.
 
+609. **`chore(deps)`: V8 15.8.62.91, Chrome Stable 158, from Brainwires/rusty_v8
+     `v158.0.0-denext.1`** (`v8` crate `158.0.0+denext.1`; runtime and CI;
+     `feat/v8-15.8`; `Cargo.toml`, `Cargo.lock`, `libs/deno_v8/Cargo.toml`,
+     `.github/denext-runtime/rusty_v8.sha256`, `libs/core`, `ext/node/ops/vm.rs`,
+     `.github/workflows/denext_runtime.yml`, WPT expectations). V8 moves from
+     15.6.75.63 (Chrome Extended Stable 156's branch, items 218 and 447) to
+     **15.8.62.91** (`87d7094b57`), the V8 of Chrome Stable 158.0.8127.107, as
+     upstream Deno did in denoland/deno#37269 (`83291dd2ed`, V8 15.8.62.23).
+     The crate is Brainwires/rusty_v8's `v8-15.8-denext` line: upstream rusty_v8
+     `v158.0.0` with the 15.6 line's patches ported onto it (rusty_v8's
+     DENEXT.md, "`v158.0.0-denext.1`", lists each as ported, adapted or
+     dropped). Kept: an embedder data slot past a context's data reads as null,
+     V8 built without the JavaScript-in-interrupt check (item 218), and the
+     read-only heap guard of `v156.0.0-denext.3` (now tracking the default
+     isolate group, the only one in this build).
+     - From #37269, ported: `deno_core` reserves embedder data slots 3 and 4 on
+       every context it creates (`MAX_EMBEDDER_DATA_SLOT_INDEX`,
+       `reserve_embedder_data_slots`, both exported), and `node:vm`'s vanilla
+       contexts use it, with a compile-time check that `CONTEXTIFY_TAG_SLOT` and
+       `CONTEXTIFY_CTX_SLOT` stay within it. V8 15.8 still aborts on a read past
+       a context's embedder data; rusty_v8 already returns null there (item
+       218), so this is the upstream way of not reaching that read at all.
+       WPT: `code-cache-base-url.html` passes in full, and
+       `cyclic-tla-defer-eval.tentative.html` /
+       `cyclic-tla-fn-defer-eval.tentative.html` now fail, as upstream records.
+     - From #37269, already in the fork since item 218: the flags V8 dropped
+       (`--inspector-live-edit`, `--no-validate-asm`, `--js-float16array`,
+       `--js-explicit-resource-management`), `--watch-hmr` restarting when
+       `Debugger.setScriptSource` fails (no live edit), `v8::Local::new` for
+       `Global::open`, `PropertyInterceptorReturnValue` /
+       `OwnedMicrotaskQueue` and `node:vm`'s owned microtask queues, and the
+       20 MiB heap limit tests. Every V8 flag the fork passes still exists in
+       15.8; the ones 15.8 removed (`--harmony-struct`,
+       `--enforce-x64-16byte-alignment`, `--vtune-prof-annotate-wasm`) are
+       passed nowhere.
+     - rusty_v8 API changes the fork sees (upstream's since `v152.2.0`, the 15.6
+       line's base): a handle of one isolate used in another now panics (a
+       `Local` in a scope of another isolate in debug builds, a
+       `TracedReference` / `Eternal` read in another isolate, a
+       `MicrotaskQueue` used with another isolate); `cppgc::Heap::terminate`
+       is gone; accessor setters take `ReturnValue<()>` again. The fork calls
+       neither of the last two.
+     - `ENGINE_STALENESS_ENFORCE_V8` is `tag` again: 3.0.0-denext.36 shipped at
+       `warn` with V8 15.6.75.63; 15.8.62.91 is Chrome Stable's milestone and
+       patch.
+     - `Cargo.toml`'s rev is `9ea98a1e`, the `crate` commit release
+       `v158.0.0-denext.1` names. `rusty_v8.sha256` holds the release's
+       `SHA256SUMS`; all 12 files were checked against it and against their
+       build-provenance attestations (`gh attestation verify -R
+       Brainwires/rusty_v8`). The release run is Brainwires/rusty_v8 run
+       47282265940. Its publish step was refused creating the release (HTTP 403
+       for the workflow token, twice), so the release was published by hand
+       from that run's own artifacts; the attestations are the run's.
+     - V8's "[wasm][streaming] Always defer WasmStreaming::Finish" (crbug
+       590127500) is on this branch too: a streaming wasm compile completes in
+       a foreground task (see item 604 for 15.6).
+     - User-facing note: the runtime carries V8 15.8.62.91, Chrome Stable 158's
+       V8, up from 15.6.75.63, with the V8 security fixes of Chrome 157 and 158
+       and 65 `[M158]` merges after 15.8.62.23.
+     - Node tests enabled: none, because this is the JavaScript engine, not a
+       Node API.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
