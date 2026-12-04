@@ -24444,7 +24444,6 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        JSON and advanced serialization).
      - Node tests enabled: none.
 
-
 606. **`fix(ext/node)`: `node:sqlite` reads TEXT to its length, not to a NUL**
      (port of denoland/deno#36935, for denoland/deno#36923;
      `ext/node_sqlite/statement.rs`).
