@@ -24271,6 +24271,23 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        a no-op).
      - Node tests enabled: none.
 
+602. **`fix(core)`: the fast-op upgrade no longer re-exposes stripped internal
+     ops** (security; port of denoland/deno#37270;
+     `libs/core/runtime/bindings.rs`).
+     - At bootstrap `removeImportedOps()` (`runtime/js/99_main.js`) deletes
+       every op not on `NOT_IMPORTED_OPS` from the `Deno.core.ops` that user
+       code reaches through `Deno[Deno.internal].core`. The deferred fast-call
+       upgrade (`upgrade_snapshotted_ops_with_fast_calls`, run lazily on the
+       first residual ext-module or ext-script load, e.g. the first
+       `node:` import) wrote every op back onto that object, so from then on
+       any internal op was callable from user code. It now only replaces ops
+       still present there and never adds one; the captured-bootstrap clone
+       (`capturedCore.ops`, internal only) is still mirrored for every op.
+     - Applied as upstream's patch. The cppgc class part of the pass already
+       skipped a class missing from the ops object.
+     - Tests: spec `permission::internal_ops_not_reexposed`.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
