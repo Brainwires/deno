@@ -24297,6 +24297,52 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `desktop_ipc_token_on_windows_and_without_an_identifier` (`cli/rt`);
        `the_kernel_never_sees_the_desktop_ipc_entry` (`kernel_desktop`).
      - Node tests enabled: none (`node:net`'s pipe paths run the same check).
+621. **`feat(desktop)`: `deno desktop` downloads the pinned laufey release's
+     hosts again; the pin, `cli/laufey_sums.lock` and the switch are tested
+     together** (CLI; `cli/tools/desktop.rs`, `cli/build.rs`).
+     - Where things stood: the laufey `rev` is `4cc60150`, the commit of the
+       Brainwires/laufey `v0.10.0` tag; `cli/laufey_sums.lock` is that release's
+       (`# version: v0.10.0`, `# commit: 4cc60150…`, every digest equal to the
+       release's `SHA256SUMS`, 17 archives: `cef`, `webview`, `winit` for the
+       five `--all-targets` triples plus `webview` / `winit` on
+       `aarch64-pc-windows-msvc`); `cli/build.rs` already fails the build on a
+       lock that names another version or commit (item 581).
+       `RELEASED_LAUFEY_INCOMPATIBLE` was still `true`, so `deno desktop` with a
+       `DENORT_DESKTOP_BIN` but no `LAUFEY_DEV_DIR` refused to package at all.
+     - `RELEASED_LAUFEY_INCOMPATIBLE` is now `false`: the release's hosts are
+       built from the pinned commit and speak the linked crate's C ABI, and
+       their digests are pinned. What a download lacks next to the runtime
+       archive's own hosts is said, not hidden: a Linux target warns on every
+       package that the release has no Hunspell dictionaries (spellcheck stays
+       off), and a backend the release has no archive for (`gpui`) is refused
+       naming `LAUFEY_DEV_DIR` (`no_released_laufey_archive`), instead of the
+       old "may not include backend" message.
+     - The dev path stays `LAUFEY_DEV_DIR` and wins whenever it is set and names
+       a directory: the `laufey/` directory of a denext desktop runtime archive
+       (what denext's desktop commands use: the hosts the runtime was released
+       with, dictionaries included), or a Brainwires/laufey checkout built at
+       the pinned commit (the build-tree paths `locate_dev_backend_binary`
+       knows: the Nix `result*/` outputs, `cef/build/…`, the `.app` bundles). An
+       unreleased laufey commit is tested that way: pin its `rev` on a branch,
+       build its hosts, point `LAUFEY_DEV_DIR` at them; `cli/build.rs` refuses
+       such a pin until it is a release's tag commit, so it can't be released by
+       mistake, and `tools/denext/update_laufey_sums.ts <tag>` then writes the
+       lock from the release.
+     - `cli/build.rs` also exports the pinned commit as `LAUFEY_REV` (empty when
+       laufey isn't pinned by a Brainwires/laufey `rev`). The test
+       `laufey_pin_sums_and_flag_agree` checks the lock's `# version:` against
+       `LAUFEY_VERSION` and its `# commit:` against `LAUFEY_REV`, that every
+       entry is one 64-hex digest of a `laufey-*` archive named once, and, while
+       the switch allows downloads, that the pin is a release commit and the
+       lock has the `webview`, `cef` and `raw` (`winit`) archive of every
+       `--all-targets` triple; `a_backend_the_release_lacks_names_the_way_out`
+       checks the refusal. `--all-targets`' list is the constant
+       `DESKTOP_ALL_TARGETS`, which the test reads.
+     - Needed from laufey for the rest: a release archive with the Linux
+       dictionaries (or the runtime workflow taking the release's archives as
+       its hosts), and a `laufey-gpui-<target>` archive in a release, for a
+       download to equal the runtime archive's hosts everywhere.
+     - Node tests enabled: none; no Node API changes.
 
 ## Permissions: least-privilege guardrails
 
