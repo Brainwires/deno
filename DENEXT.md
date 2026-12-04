@@ -24188,17 +24188,17 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        without regard to partitions; SCTP asks for an immediate SACK before a
        stream reset. On AArch64, SRTP and DTLS use the CPU's AES instructions.
      - The runtime takes rtci 0.6.4 (2026-12-04). 0.6.2 fixes more security
-       issues 0.6.0 and 0.6.1 have: unbounded DTLS handshake reassembly (about
-       2 MB per association from anyone sending from a peer's address), a forged
+       issues 0.6.0 and 0.6.1 have: unbounded DTLS handshake reassembly (about 2
+       MB per association from anyone sending from a peer's address), a forged
        DTLS 1.3 fragment or repeated hello stalling a handshake, per-stream work
        for an SCTP peer's resets of every stream, and constant-time SCTP cookie
        and nonce checks. 0.6.3 fixes closing a data channel (WPT
        `RTCDataChannel-close.html` now passes) and a TURN answerer's re-key.
        0.6.4 answers the latest receiver reference time in every sender report
-       (RTCP XR DLRR, RFC 3611 4.5), so `remote-outbound-rtp`'s
-       `roundTripTime` stays present once measured instead of coming and going
-       between reads (WPT `webrtc-stats/supported-stats.https.html` failed on
-       about every other run).
+       (RTCP XR DLRR, RFC 3611 4.5), so `remote-outbound-rtp`'s `roundTripTime`
+       stays present once measured instead of coming and going between reads
+       (WPT `webrtc-stats/supported-stats.https.html` failed on about every
+       other run).
      - Tests: the WebRTC unit tests (webrtc, datachannel, media, transform, ice,
        codecs, hdrext, identity, stats) on a build with this rtci-host, and the
        WPT webrtc run of the train.
@@ -24250,8 +24250,8 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `unsafe` dereference is left on the path. The sink stays separate from
        the read side, which its consumer may take out of the table
        (`auto_close`) while the producer still writes.
-     - Applied as upstream's patch; the fork's copy of both files matched
-       2.9.8 on these lines.
+     - Applied as upstream's patch; the fork's copy of both files matched 2.9.8
+       on these lines.
      - Tests: spec `serve::stream_body_sink_lifetime` (a 200-chunk body arrives
        intact; cancelling mid-stream closes the sink while `pull` still runs).
      - Node tests enabled: none.
@@ -24259,32 +24259,32 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
 598. **`fix(ext/http)`: a native response pointer from JS is checked before
      use** (security hardening; `ext/http/service.rs`, `ext/http/http_next.rs`).
      - A `Response` that `Deno.serve` can send natively carries its
-       `NativeResponseCell` as a raw pointer in a `v8::External`, stored under
-       a plain symbol (`Symbol("serve native response")`) that user code can
-       read and write (`Object.getOwnPropertySymbols`).
+       `NativeResponseCell` as a raw pointer in a `v8::External`, stored under a
+       plain symbol (`Symbol("serve native response")`) that user code can read
+       and write (`Object.getOwnPropertySymbols`).
        `op_http_set_response_native`, `op_http_drop_response_native` and the
        native serve callback trusted that pointer, so a pointer copied onto a
-       second `Response`, or a forged one, made the runtime take from or free
-       a cell that was already freed (a use-after-free / double free). Found
-       while auditing raw pointers handed to JS for item 597.
+       second `Response`, or a forged one, made the runtime take from or free a
+       cell that was already freed (a use-after-free / double free). Found while
+       auditing raw pointers handed to JS for item 597.
      - Every cell made by `NativeResponseCell::new` is now recorded in a
-       thread-local set of live cells (a cell is an `Rc`, so it never leaves
-       its isolate's thread); `take` and `drop` ignore a pointer that is not
-       in it, and `drop` removes it, so it runs once per cell. `take` / `drop`
-       are now safe functions. A stale pointer whose address a newer cell
-       reuses names that live cell: still memory-safe (the cell's owner then
-       sends its response the normal way).
+       thread-local set of live cells (a cell is an `Rc`, so it never leaves its
+       isolate's thread); `take` and `drop` ignore a pointer that is not in it,
+       and `drop` removes it, so it runs once per cell. `take` / `drop` are now
+       safe functions. A stale pointer whose address a newer cell reuses names
+       that live cell: still memory-safe (the cell's owner then sends its
+       response the normal way).
      - Reachability: up to 3.0.0-denext.18 `new Response(body, { headers })`
-       made the native response in the constructor, so any script could copy
-       it and free it twice with no permissions. Since 3.0.0-denext.19
-       (lazy native Response) it exists only between `Deno.serve` making and
-       sending it, out of user code's reach, so the remaining way to put an
-       `External` there is FFI (`Deno.UnsafePointer`), which is full trust
-       anyway. The code came from upstream's Deno-owned HTTP/1.1 serve path
-       (denoland/deno#34446), which still creates it in the constructor.
-     - Tests: spec `serve::native_response_foreign_pointer` (a forged pointer
-       on a served `Response` falls back to the normal path; dropping one is
-       a no-op).
+       made the native response in the constructor, so any script could copy it
+       and free it twice with no permissions. Since 3.0.0-denext.19 (lazy native
+       Response) it exists only between `Deno.serve` making and sending it, out
+       of user code's reach, so the remaining way to put an `External` there is
+       FFI (`Deno.UnsafePointer`), which is full trust anyway. The code came
+       from upstream's Deno-owned HTTP/1.1 serve path (denoland/deno#34446),
+       which still creates it in the constructor.
+     - Tests: spec `serve::native_response_foreign_pointer` (a forged pointer on
+       a served `Response` falls back to the normal path; dropping one is a
+       no-op).
      - Node tests enabled: none.
 
 599. **`fix(core)`: the fast-op upgrade no longer re-exposes stripped internal
@@ -24294,10 +24294,10 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        every op not on `NOT_IMPORTED_OPS` from the `Deno.core.ops` that user
        code reaches through `Deno[Deno.internal].core`. The deferred fast-call
        upgrade (`upgrade_snapshotted_ops_with_fast_calls`, run lazily on the
-       first residual ext-module or ext-script load, e.g. the first
-       `node:` import) wrote every op back onto that object, so from then on
-       any internal op was callable from user code. It now only replaces ops
-       still present there and never adds one; the captured-bootstrap clone
+       first residual ext-module or ext-script load, e.g. the first `node:`
+       import) wrote every op back onto that object, so from then on any
+       internal op was callable from user code. It now only replaces ops still
+       present there and never adds one; the captured-bootstrap clone
        (`capturedCore.ops`, internal only) is still mirrored for every op.
      - Applied as upstream's patch. The cppgc class part of the pass already
        skipped a class missing from the ops object.
@@ -24310,26 +24310,26 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        (and `Deno.FsFile` `stat` / `utime`) with a new
        `PermissionsContainer::check_opened_file`: the path as given is checked
        in full and the resolved path against deny rules only, since its deny
-       rules are matched as written and a descriptor stored only the
-       canonical path. The fork already had these checks (`check_fd_stat`,
+       rules are matched as written and a descriptor stored only the canonical
+       path. The fork already had these checks (`check_fd_stat`,
        `deno_fs::check_fd_metadata_write`, items 75, 224, 225) and is not
-       weaker, so no code was ported: a deny scope is resolved when it is
-       parsed (`resolve_deny_scope`), so a deny naming the symlink or its
-       target matches the canonical path the descriptor keeps; the open
-       itself required that resolved path to be granted (item 286), and the
-       re-check runs the full `check_open` on it, the path as given matched
-       first, so swapping a link after the open does not move the check
-       out of a deny scope. `futimes` keeps the partial check, as upstream.
-     - Tests: spec `permission::node_fd_ops_recheck_path` (upstream's), one
-       step adapted: upstream's "an allow rule that only names the symlink
-       keeps working" grants `link/secret.txt` alone, which this fork refuses
-       at the open (a link the user owns doesn't carry an allow scope to its
-       target), so the step grants the link and its target and checks that
-       the re-check then passes.
+       weaker, so no code was ported: a deny scope is resolved when it is parsed
+       (`resolve_deny_scope`), so a deny naming the symlink or its target
+       matches the canonical path the descriptor keeps; the open itself required
+       that resolved path to be granted (item 286), and the re-check runs the
+       full `check_open` on it, the path as given matched first, so swapping a
+       link after the open does not move the check out of a deny scope.
+       `futimes` keeps the partial check, as upstream.
+     - Tests: spec `permission::node_fd_ops_recheck_path` (upstream's), one step
+       adapted: upstream's "an allow rule that only names the symlink keeps
+       working" grants `link/secret.txt` alone, which this fork refuses at the
+       open (a link the user owns doesn't carry an allow scope to its target),
+       so the step grants the link and its target and checks that the re-check
+       then passes.
      - Node tests enabled: none.
 
-601. **`test(permission)`: upstream's `fchmod` / `fchown` write re-check
-     tests** (tests only; port of denoland/deno#37271).
+601. **`test(permission)`: upstream's `fchmod` / `fchown` write re-check tests**
+     (tests only; port of denoland/deno#37271).
      - Upstream adds the write re-check to `node:fs` `fchmod` / `fchown` (and
        `op_fs_fchmod_*` / `op_fs_fchown_*`). The fork has had it since item 75
        (#36442) and item 224 (`deno_fs::check_fd_metadata_write`,
@@ -24343,13 +24343,14 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
 602. **`fix(install)`: a global install's skipped-script advice** (port of
      denoland/deno#37102; `libs/npm_installer`, `libs/cli_parser/src/flags.rs`,
      `cli/args/mod.rs`, `cli/tools/installer/global.rs`).
-     - When `deno install -g` skipped npm lifecycle scripts, the warning said
-       to run `deno approve-scripts`, which approves scripts in the local
-       project, not the global installation. A global install now says
+     - When `deno install -g` skipped npm lifecycle scripts, the warning said to
+       run `deno approve-scripts`, which approves scripts in the local project,
+       not the global installation. A global install now says
        `Re-run this installation with "--allow-scripts --force" to run build
-       scripts.`; a local one keeps the `deno approve-scripts` advice.
-       `InternalFlags::is_global_install` carries the global context through
-       the local install and the compile a global install reuses, and
+       scripts.`;
+       a local one keeps the `deno approve-scripts` advice.
+       `InternalFlags::is_global_install` carries the global context through the
+       local install and the compile a global install reuses, and
        `LifecycleScriptsConfig::is_global_install` reaches the isolated and
        hoisted linkers' warnings through `scripts_run_hint`.
      - Adapted: the fork's `LifecycleScriptsConfig` also carries
@@ -24362,27 +24363,26 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
 603. **`chore(deps)`: url 2.5.9 from crates.io with deno_semver 0.10.2; the
      vendored url is gone** (port of denoland/deno#37250; `Cargo.toml`,
      `Cargo.lock`, `libs/vendor/url` removed, `.cargo/audit.toml`,
-     `.github/denext-runtime/audit_ignores.py`,
-     `cli/tools/publish/unfurl.rs`, `tests/unit/url_test.ts`,
-     `tests/wpt/runner/expectations/url.json`).
+     `.github/denext-runtime/audit_ignores.py`, `cli/tools/publish/unfurl.rs`,
+     `tests/unit/url_test.ts`, `tests/wpt/runner/expectations/url.json`).
      - Item 491 vendored url 2.5.7 with 2.5.9's RUSTSEC-2026-0592 fix (nested
        `blob:` origins) backported, because 2.5.9 percent-encodes `^` in
-       hierarchical paths and `npm:/pkg@^1/` / `jsr:/@scope/pkg@^1/` then
-       failed to parse. deno_semver 0.10.2 (denoland/deno_semver#56) decodes
-       the `name@version` part of a package reference, so url 2.5.9 can be
-       taken as released: it carries the advisory's fix itself (the change
-       the vendored `origin.rs` held), so the vendored copy, its
-       `[patch.crates-io]` entry and workspace exclusion, the RUSTSEC-2026-0592
-       ignore in `.cargo/audit.toml` and `audit_ignores.py`'s vendored-copy
-       check (`VENDORED`, `check_vendored` and its `Vendored` tests) are
-       removed. Lockfile: only url (2.5.9, from the registry, now with
-       `serde_derive`), deno_semver (0.10.2, with `percent-encoding`) and
-       form_urlencoded (1.2.3, which url 2.5.9 needs) change.
+       hierarchical paths and `npm:/pkg@^1/` / `jsr:/@scope/pkg@^1/` then failed
+       to parse. deno_semver 0.10.2 (denoland/deno_semver#56) decodes the
+       `name@version` part of a package reference, so url 2.5.9 can be taken as
+       released: it carries the advisory's fix itself (the change the vendored
+       `origin.rs` held), so the vendored copy, its `[patch.crates-io]` entry
+       and workspace exclusion, the RUSTSEC-2026-0592 ignore in
+       `.cargo/audit.toml` and `audit_ignores.py`'s vendored-copy check
+       (`VENDORED`, `check_vendored` and its `Vendored` tests) are removed.
+       Lockfile: only url (2.5.9, from the registry, now with `serde_derive`),
+       deno_semver (0.10.2, with `percent-encoding`) and form_urlencoded (1.2.3,
+       which url 2.5.9 needs) change.
      - From upstream: `deno publish` unfurling writes an `npm:/` / `jsr:/`
        package reference back out unencoded, so published source keeps `^`;
        `new URL("file://foo/C:")` keeps its host (`url_test.ts`); the WPT
-       expectations drop the cases 2.5.9 now passes (`^` and `` ` `` in paths,
-       a host before a drive letter).
+       expectations drop the cases 2.5.9 now passes (`^` and `` ` `` in paths, a
+       host before a drive letter).
      - Tests: `tests/unit/url_test.ts` (`urlDriveLetter`), the WPT url run,
        `audit_ignores_test.py`, and the `npm:` / `jsr:` import map, `deno add`
        and `deno outdated` specs; `object_url_origin_of_a_nested_blob_location`
