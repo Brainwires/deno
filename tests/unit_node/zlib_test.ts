@@ -512,6 +512,111 @@ Deno.test("zstd exact-fill compression does not append an empty frame", async ()
   }
 });
 
+// denoland/deno#37146: a zstd stream is one or more frames, and skippable
+// frames are skipped (RFC 8878 section 3.1); every frame is decoded, as Node.
+// 8-byte skippable frame header (magic 0x184D2A50, length 3) + 3-byte payload.
+const zstdSkippableFrame = Buffer.concat([
+  Buffer.from([0x50, 0x2a, 0x4d, 0x18, 3, 0, 0, 0]),
+  Buffer.from("xyz"),
+]);
+
+Deno.test("zstd decompression decodes every frame", () => {
+  const a = zstdCompressSync(Buffer.from("hello "));
+  const b = zstdCompressSync(Buffer.from("world"));
+  const skip = zstdSkippableFrame;
+
+  assertEquals(
+    zstdDecompressSync(Buffer.concat([a, b])).toString(),
+    "hello world",
+  );
+  assertEquals(
+    zstdDecompressSync(Buffer.concat([skip, a])).toString(),
+    "hello ",
+  );
+  assertEquals(
+    zstdDecompressSync(Buffer.concat([a, skip])).toString(),
+    "hello ",
+  );
+  assertEquals(
+    zstdDecompressSync(Buffer.concat([a, skip, b, skip])).toString(),
+    "hello world",
+  );
+  // Every input byte is consumed.
+  const twoFrames = Buffer.concat([a, skip, b]);
+  assertZstdRoundTrip(twoFrames, Buffer.from("hello world"));
+});
+
+Deno.test("zstd async decompression decodes every frame", async () => {
+  const a = zstdCompressSync(Buffer.from("hello "));
+  const b = zstdCompressSync(Buffer.from("world"));
+  const result = await new Promise<Buffer>((resolve, reject) => {
+    zstdDecompress(Buffer.concat([a, zstdSkippableFrame, b]), (err, out) => {
+      if (err) reject(err);
+      else resolve(out);
+    });
+  });
+  assertEquals(result.toString(), "hello world");
+});
+
+Deno.test("zstd decompression decodes every frame with a small output buffer", async () => {
+  // Incompressible frames larger than the output chunk, so frame ends meet a
+  // full output buffer and the retry loops.
+  const first = deterministicZstdInput(300);
+  const second = deterministicZstdInput(500).subarray(200);
+  const input = Buffer.concat([first, second]);
+  const compressed = Buffer.concat([
+    zstdCompressSync(first),
+    zstdSkippableFrame,
+    zstdCompressSync(second),
+  ]);
+  const chunkSize = constants.Z_MIN_CHUNK;
+  assertEquals(zstdDecompressSync(compressed, { chunkSize }), input);
+  const asyncResult = await new Promise<Buffer>((resolve, reject) => {
+    zstdDecompress(compressed, { chunkSize }, (err, out) => {
+      if (err) reject(err);
+      else resolve(out);
+    });
+  });
+  assertEquals(asyncResult, input);
+});
+
+Deno.test("zstd streaming decompression decodes frames split across writes", async () => {
+  const a = zstdCompressSync(Buffer.from("hello "));
+  const b = zstdCompressSync(Buffer.from("world"));
+  const compressed = Buffer.concat([a, zstdSkippableFrame, b]);
+  // One byte per write: every frame boundary and magic number is split.
+  const decompressor = createZstdDecompress();
+  const output = buffer(decompressor);
+  for (let i = 0; i < compressed.length; i++) {
+    decompressor.write(compressed.subarray(i, i + 1));
+  }
+  decompressor.end();
+  assertEquals((await output).toString(), "hello world");
+});
+
+Deno.test("zstd decompression stops at trailing input that is not a frame", () => {
+  const a = zstdCompressSync(Buffer.from("hello "));
+  const b = zstdCompressSync(Buffer.from("world"));
+  const junk = Buffer.from("not a zstd frame");
+  // As Node: input after the last frame that starts no frame is ignored...
+  assertEquals(
+    zstdDecompressSync(Buffer.concat([a, b, junk])).toString(),
+    "hello world",
+  );
+  // ...or refused with rejectGarbageAfterEnd.
+  const err = assertThrows(() =>
+    zstdDecompressSync(
+      Buffer.concat([a, b, junk]),
+      {
+        rejectGarbageAfterEnd: true,
+      } as Parameters<typeof zstdDecompressSync>[1],
+    )
+  ) as { code?: string };
+  assertEquals(err.code, "ERR_TRAILING_JUNK_AFTER_STREAM_END");
+  // Junk before the first frame is still a decode error.
+  assertThrows(() => zstdDecompressSync(Buffer.concat([junk, a])));
+});
+
 // Every compression/decompression backend whose native handle writes the
 // post-write avail_out/avail_in pair back into `_writeState`. Decoders are
 // paired with valid compressed input so the write reaches the result buffer

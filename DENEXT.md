@@ -24460,6 +24460,36 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `parallel/test-buffer-fill.js` and `test-buffer-alloc.js` keep running.
      - Node tests enabled: none.
 
+663. **`fix(ext/node)`: zstd decompression decodes every frame**
+     (denoland/deno#37146, no upstream PR; `ext/node/ops/zlib/mod.rs`).
+     - A zstd stream is one or more frames, and decoders skip skippable frames
+       (RFC 8878 section 3.1). `ZstdDecompress::write` / `write_sync` called
+       `ZSTD_decompressStream` once per write, which returns at the end of a
+       frame, and the JS loops only call again when the output buffer is full,
+       so input after the first frame was dropped:
+       `zstdDecompressSync(concat([a, b]))` returned only `a`, and input
+       starting with a skippable frame decoded to an empty buffer. This covers
+       `zstdDecompressSync`, `zstdDecompress` and `createZstdDecompress` (one
+       native path).
+     - Both writes now go through `ZstdDecompressCtx::decompress`, after Node's
+       `ZstdDecompressContext::DoThreadPoolWork` (`src/node_zlib.cc`): it keeps
+       decoding while a frame completed, input remains and output space remains.
+       After a complete frame it peeks at the next four bytes (followed across
+       writes, so a magic number split between two writes is handled): a zstd
+       frame (`28 b5 2f fd`) or a skippable one (`5? 2a 4d 18`) is decoded or
+       skipped; anything else is trailing input, left unconsumed so the JS side
+       drops it, or refuses it with `ERR_TRAILING_JUNK_AFTER_STREAM_END` under
+       `rejectGarbageAfterEnd`, and every later write is ignored. An empty retry
+       after a complete frame (the JS loops' full-output retry) starts no frame.
+       `reset()` clears the frame state with the decoder session.
+     - Tests: `tests/unit_node/zlib_test.ts` (`zstd decompression decodes every
+       frame`, the issue's repro plus `bytesWritten`; `zstd async decompression
+       decodes every frame`; `... with a small output buffer`, frame ends
+       meeting a full 64-byte output chunk, sync and async; `zstd streaming
+       decompression decodes frames split across writes`, one byte per write;
+       `zstd decompression stops at trailing input that is not a frame`).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

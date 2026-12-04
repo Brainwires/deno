@@ -1398,6 +1398,118 @@ impl ZstdCompress {
 struct ZstdDecompressCtx {
   decoder: zstd_safe::DCtx<'static>,
   callback: v8::Global<v8::Function>,
+  frames: ZstdFrameState,
+}
+
+/// Where a zstd decompression stands between frames, as Node's
+/// `ZstdDecompressContext` (`src/node_zlib.cc`). A zstd stream is one or more
+/// frames (RFC 8878 section 3.1), and `ZSTD_decompressStream` returns at the
+/// end of each one, so a write keeps decoding while input and output space
+/// remain. After a complete frame the next bytes must start a zstd frame
+/// (`28 b5 2f fd`) or a skippable one (`5? 2a 4d 18`); anything else is
+/// trailing input, left unconsumed (`avail_in > 0`) for the JS side to drop,
+/// or to refuse with `rejectGarbageAfterEnd`, and every later write is
+/// ignored.
+#[derive(Default)]
+struct ZstdFrameState {
+  frame_complete: bool,
+  decoding_frame_after_complete: bool,
+  ignoring_trailing_input: bool,
+  frame_prefix_size: usize,
+  possible_frame_types: u8,
+}
+
+const ZSTD_FRAME_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+const ZSTD_SKIPPABLE_MAGIC: [u8; 4] = [0x50, 0x2a, 0x4d, 0x18];
+
+impl ZstdDecompressCtx {
+  fn reset_frames(&mut self) {
+    self.frames = ZstdFrameState::default();
+  }
+
+  /// Decompresses `input` into `output`, across frame boundaries. Returns
+  /// `(avail_out, avail_in)`.
+  fn decompress(
+    &mut self,
+    input: &[u8],
+    output: &mut [u8],
+  ) -> Result<(usize, usize), JsErrorBox> {
+    use zstd_safe::InBuffer;
+    use zstd_safe::OutBuffer;
+
+    let input_len = input.len();
+    let output_len = output.len();
+    let state = &mut self.frames;
+    if state.ignoring_trailing_input {
+      return Ok((output_len, input_len));
+    }
+    // The JS processing loop retries with no input when the previous call
+    // filled the output buffer; that retry must not start a new frame.
+    if state.frame_complete && input.is_empty() {
+      return Ok((output_len, input_len));
+    }
+
+    let mut in_buffer = InBuffer::around(input);
+    let mut out_buffer = OutBuffer::around(output);
+    loop {
+      if state.frame_complete {
+        state.decoding_frame_after_complete = true;
+        state.frame_prefix_size = 0;
+        state.possible_frame_types = 0b11;
+      }
+
+      if state.decoding_frame_after_complete && state.frame_prefix_size < 4 {
+        // Peek at the next frame's magic number; the bytes stay in the input
+        // for the decoder (a prefix split across writes is followed on).
+        let mut offset = 0;
+        while state.frame_prefix_size < 4
+          && in_buffer.pos() + offset < input_len
+        {
+          let index = state.frame_prefix_size;
+          let byte = input[in_buffer.pos() + offset];
+          if byte != ZSTD_FRAME_MAGIC[index] {
+            state.possible_frame_types &= !0b01;
+          }
+          if (index == 0 && (byte & 0xf0) != ZSTD_SKIPPABLE_MAGIC[0])
+            || (index != 0 && byte != ZSTD_SKIPPABLE_MAGIC[index])
+          {
+            state.possible_frame_types &= !0b10;
+          }
+          state.frame_prefix_size += 1;
+          offset += 1;
+        }
+        if state.possible_frame_types == 0 {
+          state.frame_complete = true;
+          state.decoding_frame_after_complete = false;
+          state.ignoring_trailing_input = true;
+          break;
+        }
+      }
+
+      let result = self
+        .decoder
+        .decompress_stream(&mut out_buffer, &mut in_buffer);
+      let remaining = match result {
+        Ok(remaining) => remaining,
+        Err(code) => {
+          state.frame_complete = false;
+          return Err(ZstdError::from_code(code));
+        }
+      };
+      state.frame_complete = remaining == 0;
+      if state.frame_complete {
+        state.decoding_frame_after_complete = false;
+      }
+      if !(state.frame_complete
+        && in_buffer.pos() < input_len
+        && out_buffer.pos() < output_len)
+      {
+        break;
+      }
+    }
+
+    Ok((output_len - out_buffer.pos(), input_len - in_buffer.pos()))
+  }
 }
 
 pub struct ZstdDecompress {
@@ -1450,10 +1562,11 @@ impl ZstdDecompress {
       }
     }
 
-    self
-      .ctx
-      .borrow_mut()
-      .replace(ZstdDecompressCtx { decoder, callback });
+    self.ctx.borrow_mut().replace(ZstdDecompressCtx {
+      decoder,
+      callback,
+      frames: ZstdFrameState::default(),
+    });
     true
   }
 
@@ -1467,6 +1580,7 @@ impl ZstdDecompress {
     let mut ctx = self.ctx.borrow_mut();
     if let Some(ctx) = ctx.as_mut() {
       let _ = ctx.decoder.reset(zstd_safe::ResetDirective::SessionOnly);
+      ctx.reset_frames();
     }
   }
 
@@ -1485,9 +1599,6 @@ impl ZstdDecompress {
     #[smi] out_len: u32,
     #[buffer] write_result: &mut [u32],
   ) -> Result<(), JsErrorBox> {
-    use zstd_safe::InBuffer;
-    use zstd_safe::OutBuffer;
-
     let callback = {
       let mut ctx = self.ctx.borrow_mut();
       let ctx = ctx.as_mut().expect("ZstdDecompress not initialized");
@@ -1495,16 +1606,7 @@ impl ZstdDecompress {
       let input_slice = slice_input(input, in_off, in_len)?;
       let output_slice = slice_output(out, out_off, out_len)?;
 
-      let mut in_buffer = InBuffer::around(input_slice);
-      let mut out_buffer = OutBuffer::around(output_slice);
-
-      ctx
-        .decoder
-        .decompress_stream(&mut out_buffer, &mut in_buffer)
-        .map_err(ZstdError::from_code)?;
-
-      let avail_in = in_len as usize - in_buffer.pos();
-      let avail_out = out_len as usize - out_buffer.pos();
+      let (avail_out, avail_in) = ctx.decompress(input_slice, output_slice)?;
 
       if write_result.len() >= 2 {
         write_result[0] = avail_out as u32;
@@ -1532,25 +1634,13 @@ impl ZstdDecompress {
     #[smi] out_len: u32,
     #[buffer] write_result: &mut [u32],
   ) -> Result<(), JsErrorBox> {
-    use zstd_safe::InBuffer;
-    use zstd_safe::OutBuffer;
-
     let mut ctx = self.ctx.borrow_mut();
     let ctx = ctx.as_mut().expect("ZstdDecompress not initialized");
 
     let input_slice = slice_input(input, in_off, in_len)?;
     let output_slice = slice_output(out, out_off, out_len)?;
 
-    let mut in_buffer = InBuffer::around(input_slice);
-    let mut out_buffer = OutBuffer::around(output_slice);
-
-    ctx
-      .decoder
-      .decompress_stream(&mut out_buffer, &mut in_buffer)
-      .map_err(ZstdError::from_code)?;
-
-    let avail_in = in_len as usize - in_buffer.pos();
-    let avail_out = out_len as usize - out_buffer.pos();
+    let (avail_out, avail_in) = ctx.decompress(input_slice, output_slice)?;
 
     if write_result.len() >= 2 {
       write_result[0] = avail_out as u32;
