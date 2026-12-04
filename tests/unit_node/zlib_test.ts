@@ -1090,8 +1090,8 @@ Deno.test("zstd decompresses concatenated frames regardless of chunking", async 
     for (const rejectGarbageAfterEnd of [false, true]) {
       const options = { rejectGarbageAfterEnd };
       assertEquals(
-        // deno-lint-ignore no-explicit-any
-        zlib.zstdDecompressSync(input, options as any).toString(),
+        zlib.zstdDecompressSync(input, options as unknown as zlib.ZstdOptions)
+          .toString(),
         "ab",
       );
       assertEquals(
@@ -1103,8 +1103,7 @@ Deno.test("zstd decompresses concatenated frames regardless of chunking", async 
       for (let split = 0; split <= input.length; split++) {
         assertEquals(
           (await rejectGarbageCollect(
-            // deno-lint-ignore no-explicit-any
-            zlib.createZstdDecompress(options as any),
+            zlib.createZstdDecompress(options as unknown as zlib.ZstdOptions),
             input.subarray(0, split),
             input.subarray(split),
           )).toString(),
@@ -1132,8 +1131,9 @@ Deno.test("zstd trailing junk handling is independent of chunking", async () => 
   );
   await assertRejectsTrailingJunk(
     rejectGarbageCollect(
-      // deno-lint-ignore no-explicit-any
-      zlib.createZstdDecompress({ rejectGarbageAfterEnd: true } as any),
+      zlib.createZstdDecompress(
+        { rejectGarbageAfterEnd: true } as unknown as zlib.ZstdOptions,
+      ),
       compressed,
       junk,
     ),
@@ -1153,8 +1153,7 @@ Deno.test("zstd handles incomplete trailing frame identifiers as junk", async ()
     assertThrowsTrailingJunk(() =>
       zlib.zstdDecompressSync(
         Buffer.concat([compressed, trailing]),
-        // deno-lint-ignore no-explicit-any
-        { rejectGarbageAfterEnd: true } as any,
+        { rejectGarbageAfterEnd: true } as unknown as zlib.ZstdOptions,
       )
     );
     assertEquals(
@@ -1209,5 +1208,64 @@ Deno.test("zstd decompresses multiple frames across output buffers", async () =>
   assertEquals(
     await rejectGarbageCollect(zlib.createZstdDecompress(options), input),
     expected,
+  );
+});
+
+// Node >= 26.10 (nodejs/node#65865): input that ends inside a frame is
+// "unexpected end of file" (Z_BUF_ERROR); one that ends in part of another
+// frame's magic number after a complete frame is trailing junk, dropped or
+// refused under rejectGarbageAfterEnd (DENEXT.md item 632).
+Deno.test("zstd input that ends inside a frame is an unexpected end of file", async () => {
+  const compressed = zlib.zstdCompressSync(Buffer.from("hello world"));
+  const truncated = compressed.subarray(0, compressed.length - 2);
+  const err = assertThrows(() => zlib.zstdDecompressSync(truncated)) as {
+    code?: string;
+    errno?: number;
+    message?: string;
+  };
+  assertEquals(
+    [err.code, err.errno, err.message],
+    ["Z_BUF_ERROR", zlib.constants.Z_BUF_ERROR, "unexpected end of file"],
+  );
+  let streamError: { code?: string } | undefined;
+  try {
+    await rejectGarbageCollect(zlib.createZstdDecompress(), truncated);
+  } catch (e) {
+    streamError = e as { code?: string };
+  }
+  assertEquals(streamError?.code, "Z_BUF_ERROR");
+  // A complete frame followed by a whole magic number and nothing else is a
+  // truncated second frame, not junk.
+  const magic = compressed.subarray(0, 4);
+  assertEquals(
+    (assertThrows(() =>
+      zlib.zstdDecompressSync(Buffer.concat([compressed, magic]))
+    ) as { code?: string }).code,
+    "Z_BUF_ERROR",
+  );
+});
+
+Deno.test("zstd trailing partial magic across writes is junk at the end", async () => {
+  const compressed = zlib.zstdCompressSync(Buffer.from("a"));
+  const prefix = zlib.zstdCompressSync(Buffer.from("b")).subarray(0, 2);
+  // The prefix arrives in a write of its own, before the end.
+  assertEquals(
+    (await rejectGarbageCollect(
+      zlib.createZstdDecompress(),
+      compressed,
+      prefix.subarray(0, 1),
+      prefix.subarray(1),
+    )).toString(),
+    "a",
+  );
+  await assertRejectsTrailingJunk(
+    rejectGarbageCollect(
+      zlib.createZstdDecompress(
+        { rejectGarbageAfterEnd: true } as unknown as zlib.ZstdOptions,
+      ),
+      compressed,
+      prefix.subarray(0, 1),
+      prefix.subarray(1),
+    ),
   );
 });

@@ -1399,7 +1399,23 @@ struct ZstdDecompressCtx {
   decoder: zstd_safe::DCtx<'static>,
   callback: v8::Global<v8::Function>,
   frames: ZstdFrameState,
+  /// `rejectGarbageAfterEnd`: input that ends in the first bytes of what
+  /// could be another frame's magic number is trailing junk, not a pass.
+  reject_garbage_after_end: bool,
 }
+
+/// Input after the last complete frame that is not a frame, found by the
+/// decoder itself (Node's `ZstdDecompressContext::GetErrorInfo`): only the
+/// first bytes of a magic number were left when the input ended. The JS side
+/// turns it into `ERR_TRAILING_JUNK_AFTER_STREAM_END`.
+#[derive(Debug, thiserror::Error, deno_error::JsError)]
+#[class(type)]
+#[error("Trailing garbage found after the compressed stream")]
+#[property("code" = "ERR_TRAILING_JUNK_AFTER_STREAM_END")]
+struct ZstdTrailingJunkError;
+
+/// `ZSTD_e_end`, the finish flush of a zstd stream.
+const ZSTD_FLUSH_END: i32 = 2;
 
 /// Where a zstd decompression stands between frames, as Node's
 /// `ZstdDecompressContext` (`src/node_zlib.cc`). A zstd stream is one or more
@@ -1431,6 +1447,7 @@ impl ZstdDecompressCtx {
   /// `(avail_out, avail_in)`.
   fn decompress(
     &mut self,
+    flush: i32,
     input: &[u8],
     output: &mut [u8],
   ) -> Result<(usize, usize), JsErrorBox> {
@@ -1508,6 +1525,30 @@ impl ZstdDecompressCtx {
       }
     }
 
+    // The input ended (the finish flush, all of it consumed, output space
+    // left) inside a frame. After a complete frame with fewer than four bytes
+    // of the next magic number, those bytes are trailing junk: refused under
+    // `rejectGarbageAfterEnd`, else dropped. Anything else is a truncated
+    // frame. As Node's `ZstdDecompressContext::GetErrorInfo`
+    // (nodejs/node#65865).
+    if flush == ZSTD_FLUSH_END
+      && !state.frame_complete
+      && in_buffer.pos() == input_len
+      && out_buffer.pos() < output_len
+    {
+      if state.decoding_frame_after_complete && state.frame_prefix_size < 4 {
+        if self.reject_garbage_after_end {
+          return Err(JsErrorBox::from_err(ZstdTrailingJunkError));
+        }
+      } else {
+        return Err(JsErrorBox::from_err(ZstdError {
+          message: "unexpected end of file".to_string(),
+          errno: Z_BUF_ERROR,
+          code: "Z_BUF_ERROR".to_string(),
+        }));
+      }
+    }
+
     Ok((output_len - out_buffer.pos(), input_len - in_buffer.pos()))
   }
 }
@@ -1540,6 +1581,7 @@ impl ZstdDecompress {
     #[buffer] params: &[u32],
     #[scoped] callback: v8::Global<v8::Function>,
     _pledged_src_size: f64, // Unused for decompression, but needed for API consistency
+    reject_garbage_after_end: bool,
   ) -> bool {
     use zstd::zstd_safe::DParameter;
 
@@ -1566,6 +1608,7 @@ impl ZstdDecompress {
       decoder,
       callback,
       frames: ZstdFrameState::default(),
+      reject_garbage_after_end,
     });
     true
   }
@@ -1590,7 +1633,7 @@ impl ZstdDecompress {
     &self,
     #[this] this: v8::Global<v8::Object>,
     scope: &mut v8::PinScope<'_, '_>,
-    #[smi] _flush: i32,
+    #[smi] flush: i32,
     #[buffer] input: &[u8],
     #[smi] in_off: u32,
     #[smi] in_len: u32,
@@ -1606,7 +1649,8 @@ impl ZstdDecompress {
       let input_slice = slice_input(input, in_off, in_len)?;
       let output_slice = slice_output(out, out_off, out_len)?;
 
-      let (avail_out, avail_in) = ctx.decompress(input_slice, output_slice)?;
+      let (avail_out, avail_in) =
+        ctx.decompress(flush, input_slice, output_slice)?;
 
       if write_result.len() >= 2 {
         write_result[0] = avail_out as u32;
@@ -1625,7 +1669,7 @@ impl ZstdDecompress {
   #[fast]
   pub fn write_sync(
     &self,
-    #[smi] _flush: i32,
+    #[smi] flush: i32,
     #[buffer] input: &[u8],
     #[smi] in_off: u32,
     #[smi] in_len: u32,
@@ -1640,7 +1684,8 @@ impl ZstdDecompress {
     let input_slice = slice_input(input, in_off, in_len)?;
     let output_slice = slice_output(out, out_off, out_len)?;
 
-    let (avail_out, avail_in) = ctx.decompress(input_slice, output_slice)?;
+    let (avail_out, avail_in) =
+      ctx.decompress(flush, input_slice, output_slice)?;
 
     if write_result.len() >= 2 {
       write_result[0] = avail_out as u32;
