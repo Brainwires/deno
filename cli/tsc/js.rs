@@ -359,6 +359,59 @@ pub fn exec_request(
   });
   let exec_source = format!("globalThis.exec({request_value})");
 
+  // denext: the checker's isolate runs on its own thread. A type check can
+  // start while another isolate's scope is open on the calling thread (a
+  // dynamic import's prepare step type-checks from inside the main runtime's
+  // event loop), and since rusty_v8 158 (denoland/rusty_v8#2090) opening a
+  // scope of a second isolate there panics.
+  // The checker's `JsRuntime` is created in the caller's tokio runtime, as it
+  // was on the caller's thread: deno_core schedules V8's delayed foreground
+  // tasks there and refuses to create an isolate outside of one.
+  let tokio_handle = tokio::runtime::Handle::try_current().ok();
+  run_on_tsc_thread(move || {
+    let _tokio_guard = tokio_handle.as_ref().map(|handle| handle.enter());
+    exec_request_on_this_thread(
+      request,
+      exec_source,
+      root_map,
+      remapped_specifiers,
+      code_cache,
+    )
+  })
+}
+
+/// Stack size of the thread the TypeScript checker's isolate runs on: what the
+/// main isolate gets from the OS main thread on macOS and Linux (8MB; Windows
+/// reserves 4MB, `.cargo/config.toml`), the same 8MB the desktop runtime's
+/// thread takes (`cli/rt_desktop/lib.rs`, `RUNTIME_THREAD_STACK_SIZE`). The
+/// compiler recurses deeply on large programs, so it gets no less than it had
+/// on the main thread. Address space only; pages are committed on demand.
+const TSC_THREAD_STACK_SIZE: usize = 8 * 1024 * 1024;
+
+/// Runs `f` on a dedicated "tsc" thread and returns its result, so a V8
+/// isolate `f` creates never shares a thread with a scope of another isolate
+/// the caller may have open. A panic in `f` resumes on the calling thread.
+fn run_on_tsc_thread<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+  std::thread::scope(|scope| {
+    let handle = std::thread::Builder::new()
+      .name("tsc".to_string())
+      .stack_size(TSC_THREAD_STACK_SIZE)
+      .spawn_scoped(scope, f)
+      .expect("failed to spawn the TypeScript checker thread");
+    match handle.join() {
+      Ok(result) => result,
+      Err(panic) => std::panic::resume_unwind(panic),
+    }
+  })
+}
+
+fn exec_request_on_this_thread(
+  request: Request,
+  exec_source: String,
+  root_map: HashMap<String, ModuleSpecifier>,
+  remapped_specifiers: HashMap<String, ModuleSpecifier>,
+  code_cache: Option<Arc<dyn deno_runtime::code_cache::CodeCache>>,
+) -> Result<Response, ExecError> {
   let mut extensions =
     deno_runtime::snapshot_info::get_extensions_in_snapshot();
   extensions.push(deno_cli_tsc::init(request, root_map, remapped_specifiers));
@@ -649,6 +702,11 @@ mod tests {
     specifier: &ModuleSpecifier,
     code_cache: Option<Arc<dyn deno_runtime::code_cache::CodeCache>>,
   ) -> Result<Response, ExecError> {
+    let request = test_request(specifier).await;
+    crate::tsc::exec(request, code_cache)
+  }
+
+  async fn test_request(specifier: &ModuleSpecifier) -> Request {
     let hash_data = 123; // something random
     let fixtures = test_util::testdata_path().join("tsc2");
     let loader = MockLoader { fixtures };
@@ -677,7 +735,7 @@ mod tests {
       "target": "esnext",
       "tsBuildInfoFile": "internal:///.tsbuildinfo",
     })));
-    let request = Request {
+    Request {
       config,
       debug: false,
       graph: Arc::new(graph),
@@ -689,8 +747,7 @@ mod tests {
       check_mode: TypeCheckMode::All,
       initial_cwd: resolve_cwd(None).unwrap().into_owned(),
       capture_emitted_files: false,
-    };
-    crate::tsc::exec(request, code_cache)
+    }
   }
 
   // denext: a build without a startup snapshot (`--features hmr`) evaluates
@@ -946,6 +1003,55 @@ mod tests {
     let _actual = test_exec(&specifier)
       .await
       .expect("exec should not have errored");
+  }
+
+  // denext: a type check that starts while a scope of another isolate is
+  // open on the thread (a dynamic import's prepare step, inside the main
+  // runtime's event loop) panicked under rusty_v8 158's one-isolate-per-thread
+  // scope rule (denoland/rusty_v8#2090); the checker's isolate now runs on its
+  // own thread
+  #[tokio::test]
+  async fn test_exec_while_another_isolate_scope_is_open() {
+    let specifier = ModuleSpecifier::parse("https://deno.land/x/a.ts").unwrap();
+    let request = test_request(&specifier).await;
+    let mut outer = JsRuntime::new(RuntimeOptions::default());
+    let actual = {
+      deno_core::scope!(scope, &mut outer);
+      let value = deno_core::v8::Integer::new(scope, 1);
+      let actual = crate::tsc::exec(request, None);
+      // the outer scope is still usable after the check
+      assert_eq!(value.value(), 1);
+      actual
+    }
+    .expect("exec should not have errored");
+    assert!(
+      !actual.diagnostics.has_diagnostic(),
+      "unexpected diagnostics: {actual_diagnostics}",
+      actual_diagnostics = actual.diagnostics
+    );
+    assert!(actual.maybe_tsbuildinfo.is_some());
+  }
+
+  #[test]
+  fn run_on_tsc_thread_runs_on_its_own_named_thread() {
+    let caller = std::thread::current().id();
+    let input = String::from("borrowed");
+    let (name, id, len) = run_on_tsc_thread(|| {
+      let thread = std::thread::current();
+      (thread.name().map(str::to_string), thread.id(), input.len())
+    });
+    assert_eq!(name.as_deref(), Some("tsc"));
+    assert_ne!(id, caller);
+    assert_eq!(len, input.len());
+  }
+
+  #[test]
+  fn run_on_tsc_thread_resumes_a_panic_on_the_caller() {
+    let result: std::thread::Result<()> = std::panic::catch_unwind(|| {
+      run_on_tsc_thread(|| panic!("tsc thread panic"))
+    });
+    let panic = result.expect_err("the panic should reach the caller");
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"tsc thread panic"));
   }
 
   pub type SpecifierWithType = (ModuleSpecifier, CodeCacheType);

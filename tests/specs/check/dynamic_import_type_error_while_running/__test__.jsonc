@@ -1,0 +1,11 @@
+{
+  // denext: a module a running program imports dynamically, by a specifier
+  // the module graph can't see ahead, is type-checked from inside the main
+  // runtime's event loop. The checker's isolate opened a scope there while
+  // the main isolate's was open, which panics under rusty_v8 158
+  // (denoland/rusty_v8#2090); it now runs on its own thread, and the type
+  // error is reported.
+  "args": "run --check --allow-read main.ts",
+  "output": "main.out",
+  "exitCode": 1
+}

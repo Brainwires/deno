@@ -25625,6 +25625,34 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        rusty_v8 `terminate_execution_optimized_array_fill_loop`; spec
        `run::worker_terminate_optimized_loop` gains the `fill` loop.
      - Node tests enabled: none.
+640. **`fix(check)`: the TypeScript checker's isolate runs on its own thread**
+     (`cli/tsc/js.rs`).
+     - Since rusty_v8 158 (denoland/rusty_v8#2090) every scope open on a thread
+       must belong to one isolate: opening a `HandleScope` of a second isolate
+       while one of another is open panics ("cannot open a scope on an Isolate
+       while a scope of another Isolate is open on the same thread"). A type
+       check can start inside the main runtime's event loop, whose scope is
+       open: a dynamic import's prepare step type-checks the modules it adds (a
+       Vitest / Jest config project's test modules, which this fork checks while
+       loading them; `run --check` importing a module by a specifier the graph
+       could not see ahead). `tsc::exec` then created the checker's `JsRuntime`
+       on that thread and panicked (spec `test::vitest::types_globals`).
+     - `exec_request` now creates the checker's `JsRuntime` and does all its
+       work (snapshot, op state, the request, the response) on a dedicated "tsc"
+       thread (`std::thread::scope`, joined at once; a panic there is resumed on
+       the caller). The thread enters the caller's tokio runtime, where
+       deno_core schedules V8's delayed tasks, as before. Its stack is 8MB, what
+       the main isolate has on the OS main thread on macOS and Linux and what
+       the desktop runtime's thread takes. Nothing in deno_core's event loop or
+       rusty_v8's check changes. The LSP's checker already runs on a thread of
+       its own.
+     - Tests: `tsc::js::tests::test_exec_while_another_isolate_scope_is_open` (a
+       check while another `JsRuntime`'s scope is open),
+       `run_on_tsc_thread_runs_on_its_own_named_thread`,
+       `run_on_tsc_thread_resumes_a_panic_on_the_caller`; spec
+       `check::dynamic_import_type_error_while_running` (the type error of a
+       module imported by a non-analyzable specifier is reported, exit 1).
+     - Node tests enabled: none.
 
 ## Permissions: least-privilege guardrails
 
