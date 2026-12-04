@@ -4,13 +4,13 @@
   // isolate exits must not crash the teardown.
   "tests": {
     "default": {
-      "args": "run main.mjs",
+      "args": "run --allow-read main.mjs",
       "output": "main.out",
       "exitCode": 0
     },
     // Keeps incremental marking in progress at teardown, the issue's trigger.
     "stress_marking": {
-      "args": "run --v8-flags=--stress-compaction,--stress-marking=1 main.mjs",
+      "args": "run --allow-read --v8-flags=--stress-compaction,--stress-marking=1 main.mjs",
       "output": "main.out",
       "exitCode": 0
     }

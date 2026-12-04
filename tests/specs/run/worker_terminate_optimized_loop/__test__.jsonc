@@ -2,7 +2,7 @@
   // denoland/rusty_v8#2088: terminate() must stop a worker in a
   // TurboFan-optimized loop. main.mjs fails on its own if a loop keeps
   // running, and a parent-side timer ends a hang with exit code 1.
-  "args": "run main.mjs",
+  "args": "run --allow-read main.mjs",
   "output": "main.out",
   "exitCode": 0
 }
