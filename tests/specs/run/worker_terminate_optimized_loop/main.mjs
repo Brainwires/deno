@@ -50,7 +50,7 @@ async function check(variant) {
   console.log(`${variant}: stopped`);
 }
 
-for (const variant of ["numeric", "push"]) {
+for (const variant of ["numeric", "fill", "push"]) {
   await check(variant);
 }
 clearTimeout(guard);

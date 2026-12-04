@@ -2775,7 +2775,7 @@ function _setupListenHandle(
 
     // Try to bind to the unspecified IPv6 address, see if IPv6 is available.
     // A wildcard IPv6 socket also accepts IPv4 traffic via dual-stack,
-    // matching Node's default, on Windows too (denext, DENEXT.md item 615).
+    // matching Node's default, on Windows too (denext, DENEXT.md item 616).
     // Without IPv6 the server falls back to 0.0.0.0.
     //
     // REF: https://github.com/denoland/deno/issues/10762

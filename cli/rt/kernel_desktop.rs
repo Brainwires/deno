@@ -51,7 +51,7 @@ pub fn baked_options(data: &StandaloneData) -> PermissionsOptions {
   // effect on the grant counts
   let _ = crate::run::take_desktop_embedded_programs(&mut options, &dirs);
   crate::run::expand_desktop_path_tokens(&mut options, &dirs);
-  // denext (DENEXT.md item 618): the namespace's folder grants count; the
+  // denext (DENEXT.md item 619): the namespace's folder grants count; the
   // namespace itself is no rule the kernel layers can hold, so they never
   // see it and refuse its sockets (fail closed; the runtime's own check
   // still grants them where no kernel sandbox applies)
@@ -208,7 +208,7 @@ mod tests {
     assert_eq!(install_root(Path::new("/")), None);
   }
 
-  // DENEXT.md item 618
+  // DENEXT.md item 619
   #[test]
   fn the_kernel_never_sees_the_desktop_ipc_entry() {
     let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();

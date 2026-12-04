@@ -8,7 +8,7 @@ whose patch level trails its branch's patches by more than 14 days (V8's
 `Version` commits on its branch-heads, CEF's builds on its milestone) is
 stale the same way; a patch level it cannot learn warns and passes.
 
-V8 is held to Chrome Stable (DENEXT.md item 608): its major.minor must be
+V8 is held to Chrome Stable (DENEXT.md item 609): its major.minor must be
 Chrome Stable's (no lag, no Extended Stable exemption), a newer tag on its
 branch-heads may exist for at most 14 days, every stale V8 line says what to
 bump and to which tag, and at a release tag in `tag` mode a Chrome Stable or
@@ -310,7 +310,7 @@ class Patch(unittest.TestCase):
 
 
 class V8Policy(unittest.TestCase):
-    """V8 against Chrome Stable (DENEXT.md item 608), with fixed data."""
+    """V8 against Chrome Stable (DENEXT.md item 609), with fixed data."""
 
     def hint(self, stable):
         return gate.v8_major_hint(stable, "15.8.62.91")

@@ -4999,7 +4999,7 @@ mod tests {
       "return op_desktop_webview_capabilities();",
       "BrowserWindowPrototype.setBackgroundMaterial",
       "BrowserWindowPrototype.setVibrancy",
-      // laufey API 62 (DENEXT.md item 636).
+      // laufey API 62 (DENEXT.md item 637).
       "return applyBackdrop(this, BACKDROP_VIBRANCY, raw, options);",
       "return applyBackdrop(this, raw, 0, options);",
       "return win[privateBackdropOptions](backdrop, material, state, radius);",

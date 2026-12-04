@@ -31,7 +31,7 @@ tag. When Extended Stable cannot be learned, a pin is judged against stable
 alone.
 
 V8 is held to Chrome STABLE, not Extended Stable (the fork's policy since
-2026-12-03, DENEXT.md item 608): the fork's V8 must be on the V8 major.minor
+2026-12-03, DENEXT.md item 609): the fork's V8 must be on the V8 major.minor
 Chrome Stable ships, and take each patch on that branch promptly. So the V8
 pin is STALE when its major.minor is older than Chrome Stable's (V8 x.y ships
 in Chrome 10x+y, the same mapping as the crate's major): no lag, and no
@@ -56,7 +56,7 @@ For CEF, the plan's "no more than 14 days behind that branch head's newest
 Version commit" is read strictly: a pin is patch-stale when EITHER the
 branch's newest patch is more than 14 days newer than the pin, OR the oldest
 patch the pin lacks has been out for more than 14 days (now - its date). For
-V8 the rule is the second alone (DENEXT.md item 608): the pin is
+V8 the rule is the second alone (DENEXT.md item 609): the pin is
 patch-stale once a newer tag on its `branch-heads` has existed for more than
 14 days, so every patch gets 14 days to be taken, however long the branch
 sat still before it. A patch-stale pin is treated like a milestone-stale
@@ -122,7 +122,7 @@ FORK_PIN_FILES = (
     "Cargo.toml's v8 git rev, Cargo.lock and "
     ".github/denext-runtime/rusty_v8.sha256"
 )
-# The V8 policy (DENEXT.md item 608): Chrome Stable's V8 major.minor, no
+# The V8 policy (DENEXT.md item 609): Chrome Stable's V8 major.minor, no
 # Extended Stable exemption, each newer tag taken within PATCH_LAG_DAYS, and
 # no silent pass at a tag when a source cannot be reached.
 V8_POLICY = {

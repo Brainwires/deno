@@ -1380,7 +1380,7 @@ fn create_command(
           // Deno API (`spawn_child`) wraps it in a `BiPipeResource`, which
           // takes a HANDLE, and node:child_process (`spawn_child_node`)
           // turns it into a CRT fd for `Pipe.open(fd)` (denext, DENEXT.md
-          // item 614).
+          // item 615).
           extra_pipe_fds.push(Some(fd1 as i64));
         }
         StdioOrFd::Fd(fd) => {
@@ -1653,7 +1653,7 @@ fn spawn_child(
   })
 }
 
-/// denext (DENEXT.md item 614): the parent ends of the extra stdio pipes
+/// denext (DENEXT.md item 615): the parent ends of the extra stdio pipes
 /// `create_command` made on Windows are raw HANDLEs; node:child_process
 /// opens them with `Pipe.open(fd)`, which takes a CRT fd, so wrap each one
 /// (the CRT fd then owns the HANDLE). On a failure every HANDLE and CRT fd
@@ -4183,7 +4183,7 @@ mod clean_run_env_tests {
 
 #[cfg(all(test, windows))]
 mod windows_tests {
-  /// denext (DENEXT.md item 614): an extra stdio pipe's parent end reaches
+  /// denext (DENEXT.md item 615): an extra stdio pipe's parent end reaches
   /// node:child_process as a CRT fd that refers to the pipe's HANDLE, and
   /// reaches the Deno API as the HANDLE itself (a `BiPipeResource`).
   #[test]

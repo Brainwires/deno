@@ -2299,7 +2299,7 @@ impl LaufeyBackendResolver {
       return Err(released_laufey_refusal(backend, target));
     }
     if target.contains("linux") {
-      // denext (DENEXT.md item 619): the runtime archive's hosts carry the
+      // denext (DENEXT.md item 620): the runtime archive's hosts carry the
       // Hunspell dictionaries; a release download has none
       log::warn!(
         "{} the laufey v{LAUFEY_VERSION} release has no Linux spellcheck \
@@ -2533,7 +2533,7 @@ impl LaufeyBackendResolver {
 }
 
 /// Whether the `v{LAUFEY_VERSION}` Brainwires/laufey release hosts must not
-/// be downloaded (DENEXT.md items 581, 619). `false`: the pin is that
+/// be downloaded (DENEXT.md items 581, 620). `false`: the pin is that
 /// release's tag commit (cli/build.rs fails the build otherwise), so its
 /// hosts are built from the same commit as the linked crate and speak its C
 /// ABI (laufey's `init_api` refuses any mismatch), and `cli/laufey_sums.lock`
@@ -3169,7 +3169,7 @@ fn desktop_entry_string(value: &str) -> String {
 
 /// The `Name=` of the app's `.desktop` entries: `desktop.app.name` when it is
 /// configured, else `app_name` (the output path's stem) (denext, DENEXT.md
-/// item 616).
+/// item 617).
 fn linux_display_name<'a>(
   desktop_flags: &'a DesktopFlags,
   app_name: &'a str,
@@ -5656,7 +5656,7 @@ struct LinuxPackageMeta {
   /// package summary and maintainer.
   app_name: String,
   /// The `.desktop` entry's `Name=`: `desktop.app.name`, else `app_name`
-  /// (denext, DENEXT.md item 616).
+  /// (denext, DENEXT.md item 617).
   display_name: String,
   version: String,
   maintainer: String,
@@ -8467,7 +8467,7 @@ mod tests {
     assert!(msg.contains("'cef'") && msg.contains("x86_64-pc-windows-msvc"));
   }
 
-  // DENEXT.md item 619: the laufey pin, cli/laufey_sums.lock and
+  // DENEXT.md item 620: the laufey pin, cli/laufey_sums.lock and
   // RELEASED_LAUFEY_INCOMPATIBLE agree.
   #[test]
   fn laufey_pin_sums_and_flag_agree() {
@@ -13380,7 +13380,7 @@ def456  other.zip
   }
 
   // --- desktop.app.name as the Linux `.desktop` `Name=` (denoland/deno#36776,
-  // DENEXT.md item 616) ---
+  // DENEXT.md item 617) ---
 
   fn app_name_config(name: &str) -> DesktopConfig {
     DesktopConfig {

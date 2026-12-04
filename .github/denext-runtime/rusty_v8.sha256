@@ -5,13 +5,13 @@
 # again with `gh attestation verify <file> -R Brainwires/rusty_v8`; a V8 bump
 # changes the tag and every line in the same commit as Cargo.toml's rev.
 # repo: Brainwires/rusty_v8
-# tag: v158.0.0-denext.1
-5d7771ca5ea7ecd81cffe95493a9be1baee78c35e6d9e7cefb9e73da35b35d90  librusty_v8_release_aarch64-apple-darwin.a.gz
-64d9eb4647486c35badad8e4352959490ec7665611a795395eed541934748f20  librusty_v8_release_aarch64-unknown-linux-gnu.a.gz
-0d3ddab350e4b667c95c696a2220018d968db43d45cf5cbcb32a25eff8b16b6c  librusty_v8_release_x86_64-apple-darwin.a.gz
-ddf899e64cd115e5c575121e1c1b3b9271b1002c98567300e91eeb9b75d1e066  librusty_v8_release_x86_64-unknown-linux-gnu.a.gz
-c90cb8fe09478f44f6396d6fc0a741edada2782be2bfbf41a67e8659e0a5bb6e  rusty_v8_release_aarch64-pc-windows-msvc.lib.gz
-07ac52974c69e48138449525cde6826c8cce9ddc800cb3437230826c4b6e6583  rusty_v8_release_x86_64-pc-windows-msvc.lib.gz
+# tag: v158.0.0-denext.2
+daeeabffe74ae57fded1fdc2c3ad0c949bcab1158bacbd5574520b258c166605  librusty_v8_release_aarch64-apple-darwin.a.gz
+1c0727efff4e69fa028b1c7cdc818d5cc068570fac665b4ccd84773783b8f140  librusty_v8_release_aarch64-unknown-linux-gnu.a.gz
+2ec73ec85d49dbc247146126ee20c6284c888a534d052457229c6612fb561e35  librusty_v8_release_x86_64-apple-darwin.a.gz
+1b51e06b6438b77f28ba0914fa7a3b90ecfdafa34842c0a54e39a7e8961a2de1  librusty_v8_release_x86_64-unknown-linux-gnu.a.gz
+487d84869837de6325c5e22498fdc65b37f1289598e5fb398070c683e8c1fbdd  rusty_v8_release_aarch64-pc-windows-msvc.lib.gz
+90ef7ce9c76a4ea0cf7c4feff2bdf90f690b13511f1bf85742fe93b1285ff04a  rusty_v8_release_x86_64-pc-windows-msvc.lib.gz
 bff5132b3f6e2d02ec954d690ed19f8f88b33f9d3bdc706d67a93aef2bc9f76d  src_binding_release_aarch64-apple-darwin.rs
 da66ad5cf6356015bef6c411755fdd445cfbd4889b61222d69ff88b8bfeca7a7  src_binding_release_aarch64-pc-windows-msvc.rs
 51035e61dfd8ebe8ba3732687422b6aac63b5d582db316a9bc06b9c51081c06a  src_binding_release_aarch64-unknown-linux-gnu.rs

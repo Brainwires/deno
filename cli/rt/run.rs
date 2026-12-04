@@ -1812,7 +1812,7 @@ pub async fn run_with_options(
       // SHA-256 runs only those bytes, from the copy embedded in this binary.
       let embedded = take_desktop_embedded_programs(&mut permissions, &dirs);
       expand_desktop_path_tokens(&mut permissions, &dirs);
-      // denext (DENEXT.md item 618): `unix:$DENO_DESKTOP_IPC` names this
+      // denext (DENEXT.md item 619): `unix:$DENO_DESKTOP_IPC` names this
       // app's local IPC namespace (its sockets' folder, or its pipe prefix)
       if let Some(namespace) = apply_desktop_ipc_token(&mut permissions, &dirs)
         && let Err(registered) =
@@ -2471,7 +2471,7 @@ pub(crate) struct DesktopTokenDirs {
   pub cache: Option<PathBuf>,
   /// [`DESKTOP_DATA_TOKEN`]: [`desktop_app_data_dir`].
   pub data: Option<PathBuf>,
-  /// `unix:$DENO_DESKTOP_IPC` (DENEXT.md item 618):
+  /// `unix:$DENO_DESKTOP_IPC` (DENEXT.md item 619):
   /// [`desktop_app_ipc_namespace`].
   pub ipc: Option<DesktopIpcNamespace>,
 }
@@ -2612,7 +2612,7 @@ fn desktop_app_data_dir_for(
   Some(base.join(app_id))
 }
 
-/// denext (DENEXT.md item 618): the local IPC namespace of the app with the
+/// denext (DENEXT.md item 619): the local IPC namespace of the app with the
 /// identifier `app_id`, where denext's `localIpcPath(name)` puts its channels
 /// for this user:
 ///
@@ -2649,7 +2649,7 @@ fn desktop_app_ipc_namespace_for(
     .map(|data| DesktopIpcNamespace::unix(&data))
 }
 
-/// denext (DENEXT.md item 618): readies the app's local IPC namespace when
+/// denext (DENEXT.md item 619): readies the app's local IPC namespace when
 /// one of its net, net-connect or net-listen grants holds
 /// `unix:$DENO_DESKTOP_IPC`, and returns it for
 /// [`desktop_ipc::register_desktop_ipc_namespace`] (the descriptor parser
@@ -3769,7 +3769,7 @@ mod tests {
     assert_eq!(p, after_once);
   }
 
-  // --- unix:$DENO_DESKTOP_IPC (DENEXT.md item 618) ---
+  // --- unix:$DENO_DESKTOP_IPC (DENEXT.md item 619) ---
 
   #[test]
   fn desktop_app_ipc_namespace_per_os() {

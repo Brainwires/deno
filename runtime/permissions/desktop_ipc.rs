@@ -1,6 +1,6 @@
 // Copyright 2026 the Denext authors. MIT license.
 
-//! denext (DENEXT.md item 618): the local IPC namespace of a packaged desktop
+//! denext (DENEXT.md item 619): the local IPC namespace of a packaged desktop
 //! app, granted as one network entry, `unix:$DENO_DESKTOP_IPC`.
 //!
 //! denext's `localIpcPath(name)` (`src/desktop/local-ipc.ts` in the denext
@@ -229,7 +229,7 @@ mod tests {
   // The vectors denext's `localIpcUserToken` gives (the first 12 hex digits
   // of the SHA-256 of `user:alice`, `profile:c:\users\alice`, `user:`).
   // denext's `tests/desktop-local-ipc.test.ts` is to pin the same pairs
-  // (DENEXT.md item 618), so the two definitions can't drift apart.
+  // (DENEXT.md item 619), so the two definitions can't drift apart.
   #[test]
   fn user_token_matches_denext_vectors() {
     assert_eq!(user_token(None, Some("alice")), "dabd1db8d35a");

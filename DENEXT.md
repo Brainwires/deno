@@ -25534,7 +25534,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        means the fork's V8 needs the upstream fix (an interrupt check in the
        optimized loop), or a mitigation such as `--no-turbofan` for workers.
        Both loops stop since item 614's port of denoland/deno#36955; the fill
-       case lands with the V8 fix for rusty_v8#2088.
+       loop is the third case since item 639's V8 fix.
      - Node tests enabled: none.
 
 637. **`feat(desktop)`: vibrancy that blurs in a never-key window, and rounded
@@ -25599,6 +25599,28 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `abort/test-abort-uncaught-exception.js` stays off there: it wants V8's
        breakpoint exit code (0x80000003) for a top-level throw under
        `--abort-on-uncaught-exception`.
+639. **`fix(v8)`: `worker.terminate()` stops a TurboFan loop that allocates an
+     array longer than 16 elements** (Brainwires/rusty_v8 `v158.0.0-denext.2`,
+     V8 patch `0005-turboshaft-Remove-only-a-small-loop-s-own-stack-checks`;
+     denoland/rusty_v8#2088; `Cargo.toml`,
+     `.github/denext-runtime/rusty_v8.sha256`).
+     - `for (;;) x = new Array(64).fill(1)`, once optimized, ignored
+       `TerminateExecution`: the worker kept a core busy until the process
+       exited. V8 initialises a constant-length array longer than 16 elements
+       (`kElementLoopUnrollLimit`, `js-create-lowering.cc`) with a counted loop
+       of its own that has no stack check. Turboshaft's
+       `LoopStackCheckElisionReducer` arms itself on that small inner loop's
+       header and removes the next loop stack check it meets: the enclosing
+       JavaScript loop's, its only interrupt check. `fill` matters only
+       because its call keeps the array from being optimized away.
+     - The patch records the stack-check operations of the small loops
+       themselves and removes exactly those, in both phases that run the
+       reducer. No upstream fix exists yet (V8 main, 2026-12-04).
+     - Tests: V8 unittests (a small loop inside an unknown-count loop, with and
+       without its own stack check) and an mjsunit regression test in the
+       patch; rusty_v8 `terminate_execution_optimized_array_fill_loop`; spec
+       `run::worker_terminate_optimized_loop` gains the `fill` loop.
+     - Node tests enabled: none.
 
 ## Permissions: least-privilege guardrails
 

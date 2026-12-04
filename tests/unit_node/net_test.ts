@@ -428,7 +428,7 @@ Deno.test("[node/net] listen on :: with ipv6Only: true leaves the IPv4 port free
 });
 
 // A server listening with no host binds `::` dual-stack on every OS, as in
-// Node, so clients reach it over IPv4 and IPv6 (DENEXT.md item 615). Windows
+// Node, so clients reach it over IPv4 and IPv6 (DENEXT.md item 616). Windows
 // used to bind 0.0.0.0 only, and a client to [::1] was refused.
 Deno.test("[node/net] listen with no host accepts IPv4 and IPv6 clients", async () => {
   const server = net.createServer((socket) => socket.end("ok"));

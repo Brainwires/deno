@@ -86,7 +86,7 @@ async function platformFeatures() {
   console.log(mode, sandboxReason, fileChooser, fileChooserReason, cookies);
 }
 
-// DENEXT.md item 636: the vibrancy state and rounded corners.
+// DENEXT.md item 637: the vibrancy state and rounded corners.
 function backdrop(win: Deno.BrowserWindow) {
   const caps = d.windowCapabilities();
   const exact: boolean = caps.vibrancyState && caps.vibrancyCornerRadius;

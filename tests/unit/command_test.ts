@@ -1799,7 +1799,7 @@ async function assertConcurrentSpawnsSeeEof(
   }
 }
 
-// denext (DENEXT.md item 614): an extra stdio pipe the Deno API hands back
+// denext (DENEXT.md item 615): an extra stdio pipe the Deno API hands back
 // (`getExtraPipeRids`) opens on the pipe itself. On Windows the parent's end
 // used to reach it as a CRT fd number in place of the pipe's HANDLE, so the
 // spawn failed ("The handle is invalid") or the resource named some other

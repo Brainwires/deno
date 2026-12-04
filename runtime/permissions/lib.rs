@@ -2465,7 +2465,7 @@ pub enum Host {
   Vsock(u32),
   IpSubnet(IpNet),
   UnixSocket(PathBuf),
-  /// denext (DENEXT.md item 618): `unix:$DENO_DESKTOP_IPC`, a packaged
+  /// denext (DENEXT.md item 619): `unix:$DENO_DESKTOP_IPC`, a packaged
   /// desktop app's whole local IPC namespace (see [`desktop_ipc`]).
   UnixSocketNamespace(desktop_ipc::DesktopIpcNamespace),
 }
@@ -2534,7 +2534,7 @@ fn parse_unix_socket_allow_path(
   ))
 }
 
-/// denext (DENEXT.md item 618): `hostname`, a `unix:` value that starts
+/// denext (DENEXT.md item 619): `hostname`, a `unix:` value that starts
 /// with `$DENO_DESKTOP_IPC`, as the namespace `namespace` (what the desktop
 /// runtime registered): refused when it is anything but the whole entry
 /// `unix:$DENO_DESKTOP_IPC`, or when no namespace was registered (not a
@@ -2716,7 +2716,7 @@ impl QueryDescriptor for NetDescriptor {
       // case-sensitive or case-insensitive, and folding here would broaden an
       // allow rule on a case-sensitive volume.
       (Host::UnixSocket(a), Host::UnixSocket(b)) => a == b,
-      // denext (DENEXT.md item 618): a socket or pipe of the app's IPC
+      // denext (DENEXT.md item 619): a socket or pipe of the app's IPC
       // namespace, by its exact spelling
       (Host::UnixSocketNamespace(ns), Host::UnixSocket(b)) => ns.covers(b),
       (Host::UnixSocketNamespace(a), Host::UnixSocketNamespace(b)) => a == b,
@@ -2740,7 +2740,7 @@ impl QueryDescriptor for NetDescriptor {
       (Host::UnixSocket(a), Host::UnixSocket(b)) => {
         comparison_key(a) == comparison_key(b)
       }
-      // denext (DENEXT.md item 618): a denied namespace holds for every
+      // denext (DENEXT.md item 619): a denied namespace holds for every
       // spelling of its sockets and pipes
       (Host::UnixSocketNamespace(ns), Host::UnixSocket(b)) => {
         ns.covers_for_deny(b, comparison_key)
@@ -3041,7 +3041,7 @@ pub enum NetDescriptorParseError {
     "invalid unix socket: '{0}' (on Windows a leading '\\' is not an absolute path; use a drive letter, \\\\.\\pipe\\name, or a POSIX /path)"
   )]
   InvalidUnixSocketWindowsSlash(String),
-  /// denext (DENEXT.md item 618).
+  /// denext (DENEXT.md item 619).
   #[error(
     "invalid unix socket: '{0}' ({reason})",
     reason = desktop_ipc_token_reason(.0)
@@ -14641,7 +14641,7 @@ mod tests {
     assert!(!query_miss.matches_allow(&allow));
   }
 
-  // --- unix:$DENO_DESKTOP_IPC (denext, DENEXT.md item 618) ---
+  // --- unix:$DENO_DESKTOP_IPC (denext, DENEXT.md item 619) ---
 
   fn unix_socket(path: &str) -> NetDescriptor {
     NetDescriptor(Host::UnixSocket(PathBuf::from(path)), None)

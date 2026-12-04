@@ -297,7 +297,7 @@ fn emit_laufey_version() {
   // the published tarball.
   if let Some(pin) = laufey_version_from_lock(&workspace_lock) {
     println!("cargo:rustc-env=LAUFEY_VERSION={}", pin.version);
-    // denext (DENEXT.md item 619): the pinned commit, for the test that
+    // denext (DENEXT.md item 620): the pinned commit, for the test that
     // holds the pin, the sums lock and RELEASED_LAUFEY_INCOMPATIBLE together
     println!(
       "cargo:rustc-env=LAUFEY_REV={}",

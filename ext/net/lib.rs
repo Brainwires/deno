@@ -41,7 +41,7 @@ pub const UNSTABLE_FEATURE_NAME: &str = "net";
 /// Abstract socket paths (Linux, leading NUL) have no filesystem entry, so
 /// they skip the filesystem check and rely on the network check alone. So
 /// does a Windows named pipe in a packaged desktop app's IPC namespace
-/// (denext, DENEXT.md item 618: `unix:$DENO_DESKTOP_IPC`): a pipe is no file,
+/// (denext, DENEXT.md item 619: `unix:$DENO_DESKTOP_IPC`): a pipe is no file,
 /// and the file check of a device path asks for every permission; its
 /// network check (the namespace grant, any denial) still applies.
 pub fn check_unix_socket_path<'a>(

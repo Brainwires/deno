@@ -1,6 +1,6 @@
 // Copyright 2026 the Denext authors. MIT license.
 
-// Deno.serve's connection limits (DENEXT.md item 612): headersTimeout,
+// Deno.serve's connection limits (DENEXT.md item 613): headersTimeout,
 // keepAliveTimeout, maxHeaderSize, maxRequestBodySize and the HTTP/2 limits.
 
 import * as http2 from "node:http2";

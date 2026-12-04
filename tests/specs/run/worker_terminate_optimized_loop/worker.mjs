@@ -12,6 +12,17 @@ const loops = {
     }
     return x;
   },
+  // The issue's script: a fresh array longer than 16 elements, filled. V8
+  // initialises it with a loop of its own, whose stack check elision took the
+  // enclosing loop's interrupt check with it (DENEXT.md item 639).
+  fill(counter, limit) {
+    let x;
+    for (let i = 0; i !== limit; i++) {
+      x = new Array(64).fill(1);
+      counter[0] = i;
+    }
+    return x;
+  },
   // The issue's script (d): a growing array of objects.
   push(counter, limit) {
     let a = [];
