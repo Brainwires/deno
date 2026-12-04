@@ -24265,6 +24265,36 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `sequential/test-net-server-address.js`: each listens with no host and
        connects to `::1`, or expects `::` from `server.address()`.
 
+612. **`fix(desktop)`: the Linux `.desktop` `Name=` is `desktop.app.name`, an
+     output path or not** (denoland/deno#36776; `cli/tools/desktop.rs`,
+     `libs/cli_parser/src/flags.rs`, `cli/schemas/config-file.v1.json`).
+     `desktop.app.name` only filled the output path when none was given, and
+     every `.desktop` entry took its `Name=` from the output's stem, so
+     `"output": "dist/aiuse"` with `"name": "AI Usage"` showed "aiuse" in the
+     menu. The configured name now rides in `DesktopFlags::display_name`
+     (set from `desktop.app.name` whether or not an output is given) and is
+     the `Name=` of the app dir's, the AppImage's and the `.deb` / `.rpm`'s
+     installed entries (`app_dir_desktop_entry`, `appimage_desktop_entry`,
+     `system_desktop_entry` through `LinuxPackageMeta::display_name`), each
+     escaped as a Desktop Entry string (`desktop_entry_string`: `\\`, `\n`,
+     `\t`, `\r`, and a leading space as `\s`), so a name can't add a key of
+     its own. The package name, `Exec=`, the icon names, the launch
+     environment, deep links, the single-instance flag and the validated
+     identifier stay as they were, on the output path. Upstream's fix (Ende
+     647ef613ad, denoland/deno#36920) is rewritten here rather than picked:
+     the fork's three writers take the launch env, deep links, single
+     instance and the validated identifier upstream's don't.
+     - Tests: `app_name_stays_the_display_name_with_an_explicit_output`,
+       `app_name_fills_output_and_display_name_without_an_output`,
+       `desktop_entry_string_escapes_per_the_spec`,
+       `app_dir_desktop_entry_names_the_display_name_only`,
+       `appimage_desktop_entry_names_the_display_name_only`,
+       `system_desktop_entry_names_the_display_name_only`,
+       `appimage_desktop_entry_carries_the_display_name` (reads the AppImage)
+       and `deb_and_rpm_desktop_entries_carry_the_display_name` (reads both
+       packages), in `deno`'s `tools::desktop` tests.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

@@ -285,7 +285,7 @@
           "properties": {
             "name": {
               "type": "string",
-              "description": "The application name."
+              "description": "The application name. The output file's name when no output path is given, and on Linux the `Name=` of the app's .desktop entries (app dir, AppImage, .deb, .rpm) even when one is; the package name, `Exec=` and icon names follow the output path."
             },
             "identifier": {
               "type": "string",

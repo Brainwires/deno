@@ -273,6 +273,11 @@ pub struct DesktopFlags {
   /// identifier, and (eventually) the Windows AppUserModelID. When unset
   /// a synthetic `com.deno.desktop.<app-slug>` is generated.
   pub identifier: Option<String>,
+  /// The app's display name, `desktop.app.name` in `deno.json`: the Linux
+  /// `.desktop` entries' `Name=`. Kept apart from `output`, which takes this
+  /// name only when no output path is given; the package name, `Exec=` and
+  /// the icon names stay on the output path (denext, DENEXT.md item 612).
+  pub display_name: Option<String>,
   /// Custom URL schemes (deep links) to register with the OS, e.g. `["acme"]`
   /// for `acme://...` links. Sourced from `desktop.app.deepLinks` in
   /// `deno.json`. Each entry is a bare scheme with no `://`.

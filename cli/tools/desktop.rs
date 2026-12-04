@@ -156,10 +156,15 @@ fn apply_desktop_config_to_flags(
       });
     }
 
-    if let Some(name) = app_config.name
-      && desktop_flags.output.is_none()
-    {
-      desktop_flags.output = Some(name);
+    if let Some(name) = app_config.name {
+      // The display name stays the configured one when an output path is
+      // given too (denoland/deno#36776): only the output path falls back.
+      if desktop_flags.output.is_none() {
+        desktop_flags.output = Some(name.clone());
+      }
+      if desktop_flags.display_name.is_none() {
+        desktop_flags.display_name = Some(name);
+      }
     }
 
     if let Some(identifier) = app_config.identifier
@@ -726,6 +731,7 @@ async fn compile_desktop(
       create_linux_appimage(
         &bundle_path,
         &appimage_abs,
+        desktop_flags.display_name.as_deref(),
         desktop_flags.target.as_deref(),
         desktop_id.as_deref(),
         &normalized_deep_links(&desktop_flags)?,
@@ -2207,6 +2213,7 @@ async fn package_linux_app_dir(
     std::fs::write(
       app_dir.join(format!("{desktop_id}.desktop")),
       app_dir_desktop_entry(
+        linux_display_name(desktop_flags, &app_name),
         &app_name,
         desktop_id,
         desktop_flags.single_instance,
@@ -3092,21 +3099,61 @@ fn bundle_linux_app_id(
 /// macOS bundles have them); an unquoted `My Cool App` would exec `My` with
 /// args `Cool App`. The name charset is `[A-Za-z0-9 ._-]`, so there's nothing to
 /// escape inside the quotes.
+///
+/// `Name=` is `display_name` (`desktop.app.name`, else `app_name`), escaped
+/// with [`desktop_entry_string`]; `Exec=` stays on `app_name`, the launcher's
+/// file name.
 fn app_dir_desktop_entry(
+  display_name: &str,
   app_name: &str,
   desktop_id: &str,
   single_instance: bool,
 ) -> String {
   let env = linux_launch_env(desktop_id, single_instance);
+  let name = desktop_entry_string(display_name);
   format!(
     "[Desktop Entry]\n\
      Type=Application\n\
-     Name={app_name}\n\
+     Name={name}\n\
      Exec=env {env} \"{app_name}\"\n\
      Icon=AppIcon\n\
      StartupWMClass={desktop_id}\n\
      Categories=Utility;\n",
   )
+}
+
+/// A value of type string for a Desktop Entry key (the Desktop Entry
+/// Specification, "Possible value types"): a backslash, newline, tab and
+/// carriage return are written `\\`, `\n`, `\t` and `\r`, and a leading space
+/// `\s` (whitespace after `=` is otherwise dropped), so a display name such
+/// as `desktop.app.name` stays one value and can't add a key of its own.
+fn desktop_entry_string(value: &str) -> String {
+  let mut out = String::with_capacity(value.len());
+  for (i, c) in value.chars().enumerate() {
+    match c {
+      '\\' => out.push_str("\\\\"),
+      '\n' => out.push_str("\\n"),
+      '\t' => out.push_str("\\t"),
+      '\r' => out.push_str("\\r"),
+      ' ' if i == 0 => out.push_str("\\s"),
+      c => out.push(c),
+    }
+  }
+  out
+}
+
+/// The `Name=` of the app's `.desktop` entries: `desktop.app.name` when it is
+/// configured, else `app_name` (the output path's stem) (denext, DENEXT.md
+/// item 612).
+fn linux_display_name<'a>(
+  desktop_flags: &'a DesktopFlags,
+  app_name: &'a str,
+) -> &'a str {
+  desktop_flags
+    .display_name
+    .as_deref()
+    .filter(|name| !name.is_empty())
+    .unwrap_or(app_name)
 }
 
 /// Walk every `.app` under `Contents/Frameworks/` and rewrite its
@@ -5090,7 +5137,11 @@ fn appimage_apprun(
 /// With deep links configured, `MimeType` claims each `x-scheme-handler/…`
 /// and `Exec` takes the URL with `%u`, so an integrated AppImage receives the
 /// links it registers.
+///
+/// `Name=` is `display_name` (`desktop.app.name`, else `app_name`), escaped
+/// with [`desktop_entry_string`]; `Exec=` stays on `app_name`.
 fn appimage_desktop_entry(
+  display_name: &str,
   app_name: &str,
   desktop_id: Option<&str>,
   deep_links: &[String],
@@ -5100,10 +5151,11 @@ fn appimage_desktop_entry(
     Some(mime) => (" %u", format!("MimeType={mime}\n")),
     None => ("", String::new()),
   };
+  let name = desktop_entry_string(display_name);
   format!(
     "[Desktop Entry]\n\
      Type=Application\n\
-     Name={app_name}\n\
+     Name={name}\n\
      Exec={app_name}{exec_arg}\n\
      Icon={startup_wm_class}\n\
      StartupWMClass={startup_wm_class}\n\
@@ -5121,6 +5173,7 @@ fn appimage_desktop_entry(
 fn create_linux_appimage(
   app_dir: &Path,
   appimage_path: &Path,
+  display_name: Option<&str>,
   target: Option<&str>,
   desktop_id: Option<&str>,
   deep_links: &[String],
@@ -5162,7 +5215,14 @@ fn create_linux_appimage(
   )?;
 
   // .desktop entry at the AppDir root.
-  let desktop_entry = appimage_desktop_entry(&app_name, desktop_id, deep_links);
+  let desktop_entry = appimage_desktop_entry(
+    display_name
+      .filter(|name| !name.is_empty())
+      .unwrap_or(&app_name),
+    &app_name,
+    desktop_id,
+    deep_links,
+  );
   writer.push_file(
     Cursor::new(desktop_entry.into_bytes()),
     format!("/{app_name}.desktop"),
@@ -5567,9 +5627,12 @@ struct LinuxPackageMeta {
   /// Used as the package name, the `/usr/bin` symlink, and the icon/`.desktop`
   /// basenames.
   package: String,
-  /// Human display name (the staged app dir's name), used for `Name=` in the
-  /// `.desktop` entry and the package summary.
+  /// The staged app dir's name (the output path's stem), used for the
+  /// package summary and maintainer.
   app_name: String,
+  /// The `.desktop` entry's `Name=`: `desktop.app.name`, else `app_name`
+  /// (denext, DENEXT.md item 612).
+  display_name: String,
   version: String,
   maintainer: String,
   summary: String,
@@ -5646,12 +5709,14 @@ fn linux_package_meta(
   let identifier =
     resolve_linux_app_id(desktop_flags.identifier.as_deref(), &app_name)
       .unwrap_or_else(|| format!("com.deno.desktop.{package}"));
+  let display_name = linux_display_name(desktop_flags, &app_name).to_string();
   Ok(LinuxPackageMeta {
     summary: format!("{app_name} desktop application"),
     maintainer: format!("{app_name} <noreply@deno.com>"),
     version: linux_package_version(config_version)?,
     package,
     app_name,
+    display_name,
     identifier,
     deep_links: normalized_deep_links(desktop_flags)?,
     single_instance: desktop_flags.single_instance,
@@ -5731,7 +5796,8 @@ fn rpm_arch_for_target(target: Option<&str>) -> Result<&'static str, AnyError> {
 /// named by the reverse-DNS identifier: the desktop file id the window's app
 /// id, the notification portal, D-Bus activation and the launcher badge
 /// (`application://<id>.desktop`) all name the app by. `Name=` is the app's
-/// display name.
+/// display name (`desktop.app.name`, else the app dir's name), escaped with
+/// [`desktop_entry_string`].
 ///
 /// Unlike the in-app-dir `.desktop` (whose `Exec`/`Icon` are relative), this
 /// one points `Exec` at the package name (resolved via PATH from the
@@ -5762,13 +5828,13 @@ fn system_desktop_entry(meta: &LinuxPackageMeta, icon: bool) -> String {
   format!(
     "[Desktop Entry]\n\
      Type=Application\n\
-     Name={app_name}\n\
+     Name={name}\n\
      Exec=env {env} {package}{exec_arg}\n\
      {icon}\
      StartupWMClass={identifier}\n\
      Categories=Utility;\n\
      {mime}",
-    app_name = meta.app_name,
+    name = desktop_entry_string(&meta.display_name),
     package = meta.package,
     identifier = meta.identifier,
     env = linux_launch_env(&meta.identifier, meta.single_instance),
@@ -8659,18 +8725,23 @@ def456  other.zip
   fn appimage_desktop_entry_sets_startup_wm_class() {
     // StartupWMClass mirrors the exported app id so an integrated AppImage's
     // icon resolves; without an id it falls back to the binary name.
-    let with =
-      appimage_desktop_entry("MyApp", Some("com.deno.desktop.myapp"), &[]);
+    let with = appimage_desktop_entry(
+      "MyApp",
+      "MyApp",
+      Some("com.deno.desktop.myapp"),
+      &[],
+    );
     assert!(with.contains("StartupWMClass=com.deno.desktop.myapp\n"));
     assert!(with.contains("Exec=MyApp\n"), "{with}");
     assert!(!with.contains("MimeType"), "{with}");
-    let without = appimage_desktop_entry("MyApp", None, &[]);
+    let without = appimage_desktop_entry("MyApp", "MyApp", None, &[]);
     assert!(without.contains("StartupWMClass=MyApp\n"));
   }
 
   #[test]
   fn appimage_desktop_entry_registers_deep_links() {
     let entry = appimage_desktop_entry(
+      "MyApp",
       "MyApp",
       Some("com.deno.desktop.myapp"),
       &["acme".to_string(), "myapp".to_string()],
@@ -8712,6 +8783,7 @@ def456  other.zip
     let meta = LinuxPackageMeta {
       package: "myapp".to_string(),
       app_name: "MyApp".to_string(),
+      display_name: "MyApp".to_string(),
       version: "1.0.0".to_string(),
       maintainer: "MyApp <noreply@deno.com>".to_string(),
       summary: "MyApp desktop application".to_string(),
@@ -8752,7 +8824,8 @@ def456  other.zip
 
   #[test]
   fn app_dir_desktop_entry_sets_app_id_via_exec() {
-    let entry = app_dir_desktop_entry("MyApp", "com.deno.desktop.myapp", false);
+    let entry =
+      app_dir_desktop_entry("MyApp", "MyApp", "com.deno.desktop.myapp", false);
     // Exec launches through `env` so the window's app_id matches
     // StartupWMClass (the reverse-DNS id), letting the compositor resolve
     // the configured icon.
@@ -8762,7 +8835,8 @@ def456  other.zip
       "unexpected Exec line:\n{entry}"
     );
     assert!(entry.contains("StartupWMClass=com.deno.desktop.myapp\n"));
-    let entry = app_dir_desktop_entry("MyApp", "com.deno.desktop.myapp", true);
+    let entry =
+      app_dir_desktop_entry("MyApp", "MyApp", "com.deno.desktop.myapp", true);
     assert!(
       entry.contains(
         "Exec=env LAUFEY_APP_ID=com.deno.desktop.myapp \
@@ -8778,6 +8852,7 @@ def456  other.zip
     // the binary name must be quoted or `env` would exec `My` with args
     // `Cool App` instead of the `My Cool App` launcher.
     let entry = app_dir_desktop_entry(
+      "My Cool App",
       "My Cool App",
       "com.deno.desktop.my-cool-app",
       false,
@@ -10561,6 +10636,7 @@ def456  other.zip
       engine: Default::default(),
       all_targets: false,
       identifier: None,
+      display_name: None,
       deep_links: Vec::new(),
       single_instance: false,
       activation_policy: None,
@@ -10586,8 +10662,16 @@ def456  other.zip
     let app_dir = fake_linux_app_dir(tmp.path(), "MyApp");
     let appimage_path = tmp.path().join("MyApp.AppImage");
     let target = Some("x86_64-unknown-linux-gnu");
-    create_linux_appimage(&app_dir, &appimage_path, target, None, &[], false)
-      .unwrap();
+    create_linux_appimage(
+      &app_dir,
+      &appimage_path,
+      None,
+      target,
+      None,
+      &[],
+      false,
+    )
+    .unwrap();
 
     let runtime_offset =
       appimage_runtime_for_target(target).unwrap().len() as u64;
@@ -10627,8 +10711,16 @@ def456  other.zip
     std::fs::write(app_dir.join("resources/small.js"), &small).unwrap();
     let appimage_path = tmp.path().join("MyApp.AppImage");
     let target = Some("x86_64-unknown-linux-gnu");
-    create_linux_appimage(&app_dir, &appimage_path, target, None, &[], false)
-      .unwrap();
+    create_linux_appimage(
+      &app_dir,
+      &appimage_path,
+      None,
+      target,
+      None,
+      &[],
+      false,
+    )
+    .unwrap();
 
     let runtime_offset =
       appimage_runtime_for_target(target).unwrap().len() as u64;
@@ -11054,6 +11146,7 @@ def456  other.zip
     let mut meta = LinuxPackageMeta {
       package: "myapp".to_string(),
       app_name: "MyApp".to_string(),
+      display_name: "MyApp".to_string(),
       version: "1.0.0".to_string(),
       maintainer: "MyApp <noreply@deno.com>".to_string(),
       summary: "MyApp desktop application".to_string(),
@@ -11438,6 +11531,7 @@ def456  other.zip
     create_linux_appimage(
       &app_dir,
       &appimage_path,
+      None,
       target,
       Some("com.acme.tool"),
       &[],
@@ -11462,10 +11556,11 @@ def456  other.zip
     assert!(names.iter().any(|n| n == "/com.acme.tool.png"), "{names:?}");
     assert!(names.iter().any(|n| n == "/.DirIcon"), "{names:?}");
     assert!(!names.iter().any(|n| n == "/MyApp.png"), "{names:?}");
-    let entry = appimage_desktop_entry("MyApp", Some("com.acme.tool"), &[]);
+    let entry =
+      appimage_desktop_entry("MyApp", "MyApp", Some("com.acme.tool"), &[]);
     assert!(entry.contains("Icon=com.acme.tool\n"), "{entry}");
     // Without an id, the icon (and StartupWMClass) is the app name.
-    let entry = appimage_desktop_entry("MyApp", None, &[]);
+    let entry = appimage_desktop_entry("MyApp", "MyApp", None, &[]);
     assert!(entry.contains("Icon=MyApp\n"), "{entry}");
   }
 
@@ -11479,6 +11574,7 @@ def456  other.zip
     create_linux_appimage(
       &app_dir,
       &appimage_path,
+      None,
       target,
       Some("com.acme.tool"),
       &[],
@@ -13188,5 +13284,237 @@ def456  other.zip
     apply_desktop_config_to_flags(&mut flags, config);
     // Left unset; callers fall back to "webview" via unwrap_or("webview").
     assert_eq!(flags.backend.as_deref(), None);
+  }
+
+  // --- desktop.app.name as the Linux `.desktop` `Name=` (denoland/deno#36776,
+  // DENEXT.md item 612) ---
+
+  fn app_name_config(name: &str) -> DesktopConfig {
+    DesktopConfig {
+      app: Some(deno_config::deno_json::DesktopAppConfig {
+        name: Some(name.to_string()),
+        ..Default::default()
+      }),
+      ..Default::default()
+    }
+  }
+
+  #[test]
+  fn app_name_stays_the_display_name_with_an_explicit_output() {
+    let mut flags = DesktopFlags {
+      source_file: "main.ts".to_string(),
+      output: Some("./dist/aiuse".to_string()),
+      ..Default::default()
+    };
+    apply_desktop_config_to_flags(&mut flags, app_name_config("AI Usage"));
+    assert_eq!(flags.output.as_deref(), Some("./dist/aiuse"));
+    assert_eq!(flags.display_name.as_deref(), Some("AI Usage"));
+  }
+
+  #[test]
+  fn app_name_fills_output_and_display_name_without_an_output() {
+    let mut flags = DesktopFlags {
+      source_file: "main.ts".to_string(),
+      ..Default::default()
+    };
+    apply_desktop_config_to_flags(&mut flags, app_name_config("AI Usage"));
+    assert_eq!(flags.output.as_deref(), Some("AI Usage"));
+    assert_eq!(flags.display_name.as_deref(), Some("AI Usage"));
+  }
+
+  #[test]
+  fn desktop_entry_string_escapes_per_the_spec() {
+    assert_eq!(desktop_entry_string("AI Usage"), "AI Usage");
+    assert_eq!(
+      desktop_entry_string("a\\b\nExec=x\tc\rd"),
+      "a\\\\b\\nExec=x\\tc\\rd"
+    );
+    // Whitespace after `=` is dropped by readers: a leading space is `\s`.
+    assert_eq!(desktop_entry_string(" App "), "\\sApp ");
+  }
+
+  #[test]
+  fn app_dir_desktop_entry_names_the_display_name_only() {
+    let entry = app_dir_desktop_entry(
+      "AI Usage",
+      "aiuse",
+      "io.github.sigmasd.aiuse",
+      false,
+    );
+    assert_eq!(
+      entry,
+      "[Desktop Entry]\n\
+       Type=Application\n\
+       Name=AI Usage\n\
+       Exec=env LAUFEY_APP_ID=io.github.sigmasd.aiuse \"aiuse\"\n\
+       Icon=AppIcon\n\
+       StartupWMClass=io.github.sigmasd.aiuse\n\
+       Categories=Utility;\n",
+    );
+    // A newline can't start a key of its own.
+    let entry = app_dir_desktop_entry(
+      "AI\nExec=evil",
+      "aiuse",
+      "io.github.sigmasd.aiuse",
+      false,
+    );
+    assert!(entry.contains("\nName=AI\\nExec=evil\n"), "{entry}");
+    assert!(!entry.contains("\nExec=evil"), "{entry}");
+  }
+
+  #[test]
+  fn appimage_desktop_entry_names_the_display_name_only() {
+    let entry =
+      appimage_desktop_entry("AI Usage", "aiuse", Some("com.acme.aiuse"), &[]);
+    assert!(
+      entry.contains("\nName=AI Usage\nExec=aiuse\nIcon=com.acme.aiuse\n"),
+      "{entry}"
+    );
+  }
+
+  #[test]
+  fn system_desktop_entry_names_the_display_name_only() {
+    let mut flags = empty_desktop_flags();
+    flags.display_name = Some("AI Usage".to_string());
+    flags.identifier = Some("io.github.sigmasd.aiuse".to_string());
+    let meta =
+      linux_package_meta(Path::new("/tmp/dist/aiuse"), &flags, None).unwrap();
+    assert_eq!(meta.package, "aiuse");
+    assert_eq!(meta.summary, "aiuse desktop application");
+    assert_eq!(
+      system_desktop_entry(&meta, true),
+      "[Desktop Entry]\n\
+       Type=Application\n\
+       Name=AI Usage\n\
+       Exec=env LAUFEY_APP_ID=io.github.sigmasd.aiuse aiuse\n\
+       Icon=io.github.sigmasd.aiuse\n\
+       StartupWMClass=io.github.sigmasd.aiuse\n\
+       Categories=Utility;\n",
+    );
+    // Without `desktop.app.name`, `Name=` is the app dir's name.
+    let meta = linux_package_meta(
+      Path::new("/tmp/dist/aiuse"),
+      &empty_desktop_flags(),
+      None,
+    )
+    .unwrap();
+    assert!(system_desktop_entry(&meta, true).contains("\nName=aiuse\n"));
+  }
+
+  #[test]
+  fn appimage_desktop_entry_carries_the_display_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app_dir = fake_linux_app_dir(tmp.path(), "aiuse");
+    let appimage_path = tmp.path().join("aiuse.AppImage");
+    let target = Some("x86_64-unknown-linux-gnu");
+    create_linux_appimage(
+      &app_dir,
+      &appimage_path,
+      Some("AI Usage"),
+      target,
+      None,
+      &[],
+      false,
+    )
+    .unwrap();
+    let runtime_offset =
+      appimage_runtime_for_target(target).unwrap().len() as u64;
+    let appimage =
+      std::io::BufReader::new(std::fs::File::open(&appimage_path).unwrap());
+    let filesystem =
+      backhand::FilesystemReader::from_reader_with_offset_and_kind(
+        appimage,
+        runtime_offset,
+        appimage_squashfs_kind(),
+      )
+      .unwrap();
+    let node = filesystem
+      .files()
+      .find(|n| n.fullpath == Path::new("/aiuse.desktop"))
+      .expect("the AppDir's .desktop entry");
+    let backhand::InnerNode::File(file) = &node.inner else {
+      panic!("the .desktop entry is not a file");
+    };
+    let mut entry = String::new();
+    filesystem
+      .file(file)
+      .reader()
+      .read_to_string(&mut entry)
+      .unwrap();
+    assert!(
+      entry.contains("\nName=AI Usage\nExec=aiuse\nIcon=aiuse\n"),
+      "{entry}"
+    );
+  }
+
+  #[test]
+  fn deb_and_rpm_desktop_entries_carry_the_display_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app_dir = fake_linux_app_dir(tmp.path(), "aiuse");
+    let mut flags = empty_desktop_flags();
+    flags.display_name = Some("AI Usage".to_string());
+    flags.identifier = Some("com.acme.aiuse".to_string());
+    let installed = "usr/share/applications/com.acme.aiuse.desktop";
+    let expected =
+      "\nName=AI Usage\nExec=env LAUFEY_APP_ID=com.acme.aiuse aiuse\n";
+
+    let deb = tmp.path().join("aiuse.deb");
+    create_linux_deb(
+      &app_dir,
+      &deb,
+      &flags,
+      Some("x86_64-unknown-linux-gnu"),
+      None,
+      false,
+    )
+    .unwrap();
+    let bytes = std::fs::read(&deb).unwrap();
+    // The last ar member is data.tar.gz.
+    let mut data_tar_gz = Vec::new();
+    let mut pos = 8;
+    while pos + 60 <= bytes.len() {
+      let header = &bytes[pos..pos + 60];
+      let size: usize = String::from_utf8_lossy(&header[48..58])
+        .trim()
+        .parse()
+        .unwrap();
+      data_tar_gz = bytes[pos + 60..pos + 60 + size].to_vec();
+      pos += 60 + size + (size % 2);
+    }
+    let data_tar = gunzip(&data_tar_gz);
+    let mut archive = tar::Archive::new(&data_tar[..]);
+    let mut entry = String::new();
+    for file in archive.entries().unwrap() {
+      let mut file = file.unwrap();
+      if file.path().unwrap().to_string_lossy() == installed {
+        file.read_to_string(&mut entry).unwrap();
+      }
+    }
+    assert!(entry.contains(expected), "deb entry:\n{entry}");
+
+    let rpm_path = tmp.path().join("aiuse.rpm");
+    create_linux_rpm(
+      &app_dir,
+      &rpm_path,
+      &flags,
+      Some("x86_64-unknown-linux-gnu"),
+      None,
+      None,
+      false,
+    )
+    .unwrap();
+    let bytes = std::fs::read(&rpm_path).unwrap();
+    let pkg = rpm::Package::parse(&mut &bytes[..]).unwrap();
+    let mut entry = String::new();
+    for file in pkg.files().unwrap() {
+      let file = file.unwrap();
+      let path = file.metadata.path().to_string_lossy().replace('\\', "/");
+      if path == format!("/{installed}") {
+        entry = String::from_utf8(file.content().unwrap().to_vec()).unwrap();
+      }
+    }
+    assert!(entry.contains(expected), "rpm entry:\n{entry}");
+    // The package keeps the output path's name.
+    assert_eq!(pkg.metadata.get_name().unwrap(), "aiuse");
   }
 }
