@@ -25540,10 +25540,9 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
 
 637. **`feat(desktop)`: vibrancy that blurs in a never-key window, and rounded
      corners** (runtime; laufey v0.11.0, API 62; `runtime/ops/desktop.rs`,
-     `cli/rt/desktop.rs`, `cli/rt_desktop/lib.rs`,
-     `cli/rt_desktop/Cargo.toml`, `cli/laufey_sums.lock`,
-     `cli/tsc/dts/lib.deno.desktop.d.ts`). laufey always set the
-     `NSVisualEffectView`'s state to `FollowsWindowActiveState`, so a
+     `cli/rt/desktop.rs`, `cli/rt_desktop/lib.rs`, `cli/rt_desktop/Cargo.toml`,
+     `cli/laufey_sums.lock`, `cli/tsc/dts/lib.deno.desktop.d.ts`). laufey always
+     set the `NSVisualEffectView`'s state to `FollowsWindowActiveState`, so a
      transparent `noActivate: true` overlay (never key, so always "inactive")
      showed a flat dark panel instead of a blur, with square corners.
      `BrowserWindow.setVibrancy(material, options?)` and
@@ -25573,9 +25572,8 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        backends that can't honour them do); `rt_desktop` forwards them to
        laufey's `set_backdrop_with_options` and reports laufey's
        `vibrancy_state()` / `backdrop_corner_radius()` capabilities. The cppgc
-       method
-       `Deno_privateDesktopBackdropOptions` refuses values DESKTOP_JS never
-       sends (`BackdropOptions::from_js`).
+       method `Deno_privateDesktopBackdropOptions` refuses values DESKTOP_JS
+       never sends (`BackdropOptions::from_js`).
      - The laufey pin is the Brainwires/laufey `v0.11.0` release (`adc7bed5`,
        API 62): the `rev` in `cli/rt_desktop/Cargo.toml`, `LAUFEY_SHA` in
        `.github/workflows/denext_runtime.yml`, `Cargo.lock` and
@@ -25617,14 +25615,14 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        of its own that has no stack check. Turboshaft's
        `LoopStackCheckElisionReducer` arms itself on that small inner loop's
        header and removes the next loop stack check it meets: the enclosing
-       JavaScript loop's, its only interrupt check. `fill` matters only
-       because its call keeps the array from being optimized away.
+       JavaScript loop's, its only interrupt check. `fill` matters only because
+       its call keeps the array from being optimized away.
      - The patch records the stack-check operations of the small loops
        themselves and removes exactly those, in both phases that run the
        reducer. No upstream fix exists yet (V8 main, 2026-12-04).
      - Tests: V8 unittests (a small loop inside an unknown-count loop, with and
-       without its own stack check) and an mjsunit regression test in the
-       patch; rusty_v8 `terminate_execution_optimized_array_fill_loop`; spec
+       without its own stack check) and an mjsunit regression test in the patch;
+       rusty_v8 `terminate_execution_optimized_array_fill_loop`; spec
        `run::worker_terminate_optimized_loop` gains the `fill` loop.
      - Node tests enabled: none.
 
