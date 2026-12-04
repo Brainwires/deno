@@ -24490,6 +24490,25 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `zstd decompression stops at trailing input that is not a frame`).
      - Node tests enabled: none.
 
+664. **`test(core)`: `JSON.parse` keeps escaped keys of nested sibling objects**
+     (tests only; denoland/deno#37267, a suspected V8 15.0 bug;
+     `tests/unit/json_test.ts`).
+     - Reported on V8 15.0: in `{"a":{"\r":0,"\\":0},"b":{"\r":0,"\"":0}}` the
+       second object's value was stored under the first object's second key
+       (`"\\"` instead of `"\""`), silently, only once the objects are nested
+       one level deep (the same objects at the top level of an array parse
+       correctly). It points at the JSON parser's key lookup or map-transition
+       reuse for escaped keys, not at Deno.
+     - Tests: unit `json_test` (`jsonParseEscapedKeysInNestedObjects`, the
+       issue's repro; `jsonParseEscapedKeysInNestedArray`;
+       `jsonParseEscapedKeysAtTopLevelArray`, the control;
+       `jsonParseEscapedKeyPairs`, every pair of different one-character escapes
+       as the second keys after the same escaped first key, nested in an object,
+       an array and an array of arrays, with and without a reviver, listing
+       every mismatch). No fix: a failure means the fork's V8 carries the bug
+       and needs V8's parser fix.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
