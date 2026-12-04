@@ -24433,6 +24433,33 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        encoding at offsets 0, 1 and the end).
      - Node tests enabled: none.
 
+662. **`fix(ext/node)`: `buf.fill(v, undefined, end)` no longer loops 2^32
+     times; `fill` follows Node's `_fill`** (port of denoland/deno#37213, fixes
+     denoland/deno#37144; `ext/node/polyfills/internal/buffer.mjs`).
+     - With `offset` left `undefined`, `end` was never validated, and `end >>>
+       0` turned `-1` into 4294967295, so `Buffer.alloc(3).fill("ab", undefined,
+       -1)` (a string, `Buffer` or `Uint8Array` value) ran its byte-by-byte copy
+       loop about 4.29 billion times. As Node's `lib/buffer.js` `_fill`, an
+       `undefined` offset now means the whole buffer and `end` is ignored (a
+       string in its place is the encoding only after a string value's offset);
+       a given offset and end are checked with `validateOffset`
+       (`ERR_INVALID_ARG_TYPE` / `ERR_OUT_OF_RANGE` naming `offset` / `end`, was
+       `start`).
+     - Also from upstream's patch: the encoding is normalized (`null` and `""`
+       are UTF-8; a non-string is `ERR_INVALID_ARG_TYPE`), `""` fills zeros, a
+       numeric value fills through `TypedArray.prototype.fill`, a multi-byte
+       value is copied once and doubled with `copyWithin` instead of per byte (a
+       `DataView` value is accepted and an empty one is
+       `ERR_INVALID_ARG_VALUE`), the byte length is re-read after coercing an
+       object value, and `Buffer.alloc(size, fill, encoding)` passes `0, size`
+       explicitly.
+     - Reviewed against Node's `_fill`: same argument shifting, encoding checks
+       and early `offset >= end` return. Applied as upstream's patch.
+     - Tests: `tests/unit_node/buffer_test.ts` (`fill handles undefined offset
+       and edge cases`, upstream's, with the issue's three repros); node_compat
+       `parallel/test-buffer-fill.js` and `test-buffer-alloc.js` keep running.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
