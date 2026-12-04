@@ -10088,9 +10088,9 @@ dependencies = [
 
 [[package]]
 name = "rtci"
-version = "0.6.1"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e4b234d6b637a3c1f969ff949088ccde7348cf4f7b9f16230083c485e5616dc"
+checksum = "97e4edf2ee5c33bbd1f9b804c13f5be6ad9167fdf2dde7f1cf1146f7bebe1bd4"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -11242,7 +11242,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "52d1cfed4120b4d927bf7c0f86d2087a4a7d6027c906d9f9d525a80573b9be51"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -11355,7 +11355,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "psm",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -12834,7 +12834,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
