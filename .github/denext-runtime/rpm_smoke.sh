@@ -30,6 +30,16 @@ deno run -q -A --no-config --no-lock "$here/rpm_smoke_build.ts" \
 echo "--- the package's requirements"
 rpm -qp --requires "$work/rpm/smoke.rpm" | grep -v '^rpmlib('
 
+# Pull first, with retries: a registry that times out once (run 47312414613,
+# "request canceled while awaiting headers") is not a packaging failure.
+pulled=0
+for attempt in 1 2 3 4; do
+  if docker pull -q "$image"; then pulled=1; break; fi
+  echo "docker pull $image failed (attempt $attempt of 4)" >&2
+  [ "$attempt" -lt 4 ] && sleep $((attempt * 15))
+done
+[ "$pulled" = 1 ] || { echo "could not pull $image" >&2; exit 1; }
+
 # CEF's setuid sandbox helper and WebKit's bubblewrap make namespaces, which
 # docker's default seccomp profile and capability set refuse.
 docker run --rm -i \
