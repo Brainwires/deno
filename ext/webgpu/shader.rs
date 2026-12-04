@@ -62,7 +62,8 @@ impl GPUShaderModule {
   ) -> v8::Local<'a, v8::Promise> {
     let resolver = v8::PromiseResolver::new(scope).unwrap();
     let info = v8::Local::new(scope, self.compilation_info.clone());
-    resolver.resolve(scope, info.into()).unwrap();
+    // `None` means the isolate is terminating: nothing is left to settle.
+    let _ = resolver.resolve(scope, info.into());
     resolver.get_promise(scope)
   }
 }

@@ -24389,6 +24389,28 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        (`ext/web/blob.rs`, item 491) now covers crates.io url 2.5.9.
      - Node tests enabled: none.
 
+650. **`fix(core)`: a promise settled while the isolate terminates no longer
+     aborts the process** (port of denoland/deno#37235, issue #37233;
+     `libs/core/runtime/bindings.rs`, `libs/core/modules/map/dynamic.rs`,
+     `ext/webgpu/shader.rs`, `ext/canvas/canvas.rs`).
+     - `wasm_async_resolve_promise_callback` unwrapped `resolve` / `reject`.
+       Resolving reads `then` from the compiled module, so user code runs
+       there; when the isolate is terminated meanwhile (`worker.terminate()`
+       while `WebAssembly.compile` settles) the settle returns `None` and the
+       unwrap aborted the process, the callback being `extern "C"`. The result
+       is now ignored: with the isolate terminating there is nothing to settle.
+     - Beyond upstream: the same unwrap on a `PromiseResolver` settle in the
+       dynamic-import paths (`dynamic.rs`: the already-evaluated, lazy ESM,
+       synthetic ESM, deferred and source-phase fast paths, the TLA waiters,
+       `dynamic_import_resolve` / `dynamic_import_reject`), in
+       `GPUShaderModule.getCompilationInfo()` and in
+       `OffscreenCanvas.convertToBlob()` is dropped too; each can run after
+       another thread terminated the isolate.
+     - Tests:
+       `runtime::tests::misc::terminate_execution_while_wasm_compile_settles`
+       (`deno_core`, upstream's).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
