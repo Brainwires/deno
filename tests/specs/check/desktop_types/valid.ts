@@ -86,4 +86,21 @@ async function platformFeatures() {
   console.log(mode, sandboxReason, fileChooser, fileChooserReason, cookies);
 }
 
-export { authSession, platformFeatures, runOnMainThread, system, updater };
+// DENEXT.md item 636: the vibrancy state and rounded corners.
+function backdrop(win: Deno.BrowserWindow) {
+  const caps = d.windowCapabilities();
+  const exact: boolean = caps.vibrancyState && caps.vibrancyCornerRadius;
+  const state: Deno.VibrancyState = "active";
+  const applied: boolean = win.setVibrancy("hud", { state, cornerRadius: 12 });
+  const options: Deno.BackdropOptions = { cornerRadius: 8 };
+  console.log(exact, applied, win.setBackgroundMaterial("mica", options));
+}
+
+export {
+  authSession,
+  backdrop,
+  platformFeatures,
+  runOnMainThread,
+  system,
+  updater,
+};

@@ -903,6 +903,35 @@ fn native_tree_capability<T>(
   None
 }
 
+/// `windowCapabilities().vibrancyState` / `vibrancyCornerRadius` (laufey API
+/// 62; false while the `backdrop-options` feature is off).
+#[cfg(feature = "backdrop-options")]
+fn backdrop_option_capabilities(
+  c: &laufey::WindowCapabilities,
+) -> (bool, bool) {
+  (c.vibrancy_state(), c.backdrop_corner_radius())
+}
+
+#[cfg(not(feature = "backdrop-options"))]
+fn backdrop_option_capabilities<T>(_c: &T) -> (bool, bool) {
+  (false, false)
+}
+
+/// laufey's `BackdropOptions` for the runtime's (laufey API 62).
+#[cfg(feature = "backdrop-options")]
+fn laufey_backdrop_options(
+  options: deno_runtime::ops::desktop::BackdropOptions,
+) -> laufey::BackdropOptions {
+  laufey::BackdropOptions {
+    vibrancy_state: match options.vibrancy_state {
+      1 => laufey::VibrancyState::Active,
+      2 => laufey::VibrancyState::Inactive,
+      _ => laufey::VibrancyState::FollowsWindow,
+    },
+    corner_radius: options.corner_radius,
+  }
+}
+
 impl denort::desktop::DesktopApi for WefDesktopApi {
   fn create_window(
     &self,
@@ -1305,6 +1334,8 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
       acrylic: c.acrylic(),
       tabbed: c.mica_alt(),
       vibrancy: c.vibrancy(),
+      vibrancy_state: backdrop_option_capabilities(&c).0,
+      vibrancy_corner_radius: backdrop_option_capabilities(&c).1,
       normal_bounds: c.normal_bounds(),
       keep_alive: c.keep_alive(),
       set_position: c.set_position(),
@@ -2201,6 +2232,31 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
       return false;
     };
     laufey::Window::from_id(window_id).set_backdrop(backdrop)
+  }
+
+  fn set_backdrop_with_options(
+    &self,
+    window_id: u32,
+    backdrop: i32,
+    material: i32,
+    options: deno_runtime::ops::desktop::BackdropOptions,
+  ) -> bool {
+    let Some(backdrop) = laufey_backdrop(backdrop, material) else {
+      return false;
+    };
+    #[cfg(feature = "backdrop-options")]
+    {
+      laufey::Window::from_id(window_id)
+        .set_backdrop_with_options(backdrop, laufey_backdrop_options(options))
+        .unwrap_or(false)
+    }
+    // A laufey from before API 62: the backdrop alone, the options ignored
+    // (both capabilities report false).
+    #[cfg(not(feature = "backdrop-options"))]
+    {
+      let _ = options;
+      laufey::Window::from_id(window_id).set_backdrop(backdrop)
+    }
   }
 
   fn get_normal_bounds(&self, window_id: u32) -> Option<(i32, i32, i32, i32)> {
@@ -5550,6 +5606,40 @@ mod tests {
     );
     assert_eq!(super::laufey_backdrop(4, 99), None);
     assert_eq!(super::laufey_backdrop(6, 0), None);
+  }
+
+  #[cfg(feature = "backdrop-options")]
+  #[test]
+  fn backdrop_options_map_to_laufey() {
+    // DESKTOP_JS's VIBRANCY_STATES numbers (laufey API 62).
+    use deno_runtime::ops::desktop::BackdropOptions as O;
+    use laufey::VibrancyState as S;
+    let state = |n| {
+      super::laufey_backdrop_options(O {
+        vibrancy_state: n,
+        corner_radius: None,
+      })
+      .vibrancy_state
+    };
+    assert_eq!(state(0), S::FollowsWindow);
+    assert_eq!(state(1), S::Active);
+    assert_eq!(state(2), S::Inactive);
+    let o = super::laufey_backdrop_options(O {
+      vibrancy_state: 1,
+      corner_radius: Some(12.0),
+    });
+    assert_eq!(o.corner_radius, Some(12.0));
+    assert_eq!(
+      super::laufey_backdrop_options(O::default()),
+      laufey::BackdropOptions::default()
+    );
+  }
+
+  #[cfg(not(feature = "backdrop-options"))]
+  #[test]
+  fn backdrop_options_are_off_before_laufey_api_62() {
+    let caps = super::backdrop_option_capabilities(&());
+    assert_eq!(caps, (false, false));
   }
 
   #[test]

@@ -25494,6 +25494,58 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        case lands with the V8 fix for rusty_v8#2088.
      - Node tests enabled: none.
 
+636. **`feat(desktop)`: vibrancy that blurs in a never-key window, and rounded
+     corners** (runtime; laufey API 62; `runtime/ops/desktop.rs`,
+     `cli/rt/desktop.rs`, `cli/rt_desktop/lib.rs`,
+     `cli/tsc/dts/lib.deno.desktop.d.ts`). laufey always set the
+     `NSVisualEffectView`'s state to `FollowsWindowActiveState`, so a
+     transparent `noActivate: true` overlay (never key, so always "inactive")
+     showed a flat dark panel instead of a blur, with square corners.
+     `BrowserWindow.setVibrancy(material, options?)` and
+     `setBackgroundMaterial(material, options?)` take
+     `{ state?: "active" | "inactive" | "followsWindow", cornerRadius?: number }`
+     (`Deno.BackdropOptions`): `state` is the vibrancy's `NSVisualEffectState`
+     (default `"followsWindow"`, as before); `cornerRadius` (CSS pixels, finite
+     and 0 or more, else a `TypeError` before anything changes) rounds the
+     window. A call replaces the whole backdrop setup, so an option left out
+     undoes an earlier call's; a call without options takes the old path
+     unchanged. `windowCapabilities()` gains `vibrancyState` and
+     `vibrancyCornerRadius`, next to `vibrancy`.
+     - laufey API 62 (`set_window_backdrop_ex`, `LAUFEY_VIBRANCY_STATE_*`,
+       `LAUFEY_WINDOW_CAP_VIBRANCY_STATE` / `_BACKDROP_CORNER_RADIUS`; capi
+       `Window::set_backdrop_with_options(Backdrop, BackdropOptions)`): on macOS
+       (WKWebView) the effect view's `maskImage` is a resizable rounded
+       rectangle (cap insets = radius), the web view's layer is rounded and
+       clipped to the same radius, an opaque window turns clear while rounded
+       and the shadow is recomputed; the radius is clamped to half the window's
+       shorter side when applied. Windows 11 (WebView2) maps a radius to
+       `DWMWA_WINDOW_CORNER_PREFERENCE` (0 square, under 6 small round, 6+
+       round) without reporting `vibrancyCornerRadius`. WebKitGTK and CEF ignore
+       the options; Winit has none.
+     - `DesktopApi::set_backdrop_with_options(window, backdrop, material,
+       BackdropOptions)`;
+       the default applies the backdrop and ignores the options (as laufey's
+       backends that can't honour them do), which is what `rt_desktop` does
+       until the laufey pin has API 62. The cppgc method
+       `Deno_privateDesktopBackdropOptions` refuses values DESKTOP_JS never
+       sends (`BackdropOptions::from_js`).
+     - TODO(item 636): `cli/rt_desktop`'s `backdrop-options` feature gates the
+       laufey calls. Once Brainwires/laufey releases API 62 (branch
+       `feat/vibrancy-state-radius`), move the laufey `rev` (and `LAUFEY_SHA`,
+       `cli/laufey_sums.lock`), the `LAUFEY_API_VERSION` guard to 62, and drop
+       the feature and its cfgs. The gpui native tree also planned API 62;
+       whichever laufey release lands second takes 63.
+     - Tests: `backdrop_options_from_js_and_capabilities` (runtime),
+       `apply_backdrop_validates_and_passes_options` (the JS against a recording
+       window, in a bare V8) and `desktop_js_vibrancy_states_match_laufey`
+       (cli/rt), `backdrop_options_map_to_laufey` /
+       `backdrop_options_are_off_before_laufey_api_62` (rt_desktop), the
+       `desktop_types` check spec and the `desktop_ops_inert` capabilities;
+       laufey's own (the option validation, the clamping and the Windows corner
+       mapping). The macOS look needs a window: CI's desktop-window job, or by
+       hand in a VM.
+     - Node tests enabled: none; no Node API changes.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

@@ -1681,6 +1681,14 @@ pub struct WindowCapabilitiesInfo {
   pub acrylic: bool,
   pub tabbed: bool,
   pub vibrancy: bool,
+  /// `setVibrancy(material, { state })` is honoured (laufey API 62; macOS
+  /// WKWebView): `"active"` blurs a window that is not key, such as a
+  /// non-activating overlay.
+  pub vibrancy_state: bool,
+  /// `setVibrancy(material, { cornerRadius })` rounds the backdrop and the
+  /// page to exactly that radius (laufey API 62; macOS WKWebView). Windows 11
+  /// maps a radius to DWM's square / small / round corners without this.
+  pub vibrancy_corner_radius: bool,
   pub normal_bounds: bool,
   pub keep_alive: bool,
   pub set_position: bool,
@@ -1751,6 +1759,41 @@ pub struct WindowCapabilitiesInfo {
   /// format the backend takes, `null` where it has no native tree (every
   /// backend but `gpui`).
   pub native_tree: Option<NativeTreeCapabilityInfo>,
+}
+
+/// `setVibrancy` / `setBackgroundMaterial`'s options (laufey API 62's
+/// `set_window_backdrop_ex`). The default is what a call without them gives.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct BackdropOptions {
+  /// laufey's `LAUFEY_VIBRANCY_STATE_*` (NSVisualEffectState): 0 follows the
+  /// window's key state, 1 always blurs, 2 never does. Vibrancy only.
+  pub vibrancy_state: i32,
+  /// Round the window's corners to this many points (CSS pixels at zoom 1);
+  /// `None` leaves them as the OS draws them. Finite and 0 or more; laufey
+  /// clamps a huge one to half the window's shorter side.
+  pub corner_radius: Option<f64>,
+}
+
+impl BackdropOptions {
+  /// The options DESKTOP_JS passes (`state` 0..=2, `corner_radius` -1 for
+  /// none), or `None` for values it never sends: an unknown state, a NaN,
+  /// infinite or negative radius other than the -1 sentinel.
+  pub fn from_js(state: i32, corner_radius: f64) -> Option<Self> {
+    if !(0..=2).contains(&state) {
+      return None;
+    }
+    let corner_radius = if corner_radius == -1.0 {
+      None
+    } else if corner_radius.is_finite() && corner_radius >= 0.0 {
+      Some(corner_radius)
+    } else {
+      return None;
+    };
+    Some(Self {
+      vibrancy_state: state,
+      corner_radius,
+    })
+  }
 }
 
 /// `windowCapabilities().nativeTree`.
@@ -3426,6 +3469,21 @@ pub trait DesktopApi: Send + Sync + 'static {
   ) -> bool {
     false
   }
+  /// [`DesktopApi::set_backdrop`] with [`BackdropOptions`] (laufey API 62:
+  /// the vibrancy state and rounded corners; already validated). The call
+  /// replaces the whole backdrop setup. The default is a backend without
+  /// options: it applies the backdrop alone and ignores them, as a backend
+  /// that can't honour them does (`windowCapabilities()` says where they
+  /// are).
+  fn set_backdrop_with_options(
+    &self,
+    window_id: u32,
+    backdrop: i32,
+    material: i32,
+    _options: BackdropOptions,
+  ) -> bool {
+    self.set_backdrop(window_id, backdrop, material)
+  }
   /// Normal bounds as (x, y, content width, content height).
   fn get_normal_bounds(&self, _window_id: u32) -> Option<(i32, i32, i32, i32)> {
     None
@@ -4666,6 +4724,29 @@ impl BrowserWindow {
   #[symbol("Deno_privateDesktopBackdrop")]
   fn backdrop(&self, #[smi] backdrop: i32, #[smi] material: i32) -> bool {
     self.api.set_backdrop(self.window_id, backdrop, material)
+  }
+
+  /// The backdrop with `{ state, cornerRadius }` (laufey API 62); DESKTOP_JS
+  /// has validated them (a radius of -1 is none), and anything else is
+  /// refused here too (`false`).
+  #[fast]
+  #[symbol("Deno_privateDesktopBackdropOptions")]
+  fn backdrop_options(
+    &self,
+    #[smi] backdrop: i32,
+    #[smi] material: i32,
+    #[smi] state: i32,
+    corner_radius: f64,
+  ) -> bool {
+    let Some(options) = BackdropOptions::from_js(state, corner_radius) else {
+      return false;
+    };
+    self.api.set_backdrop_with_options(
+      self.window_id,
+      backdrop,
+      material,
+      options,
+    )
   }
 
   #[fast]
@@ -11640,6 +11721,52 @@ mod tests {
         .get_message()
         .contains("-9")
     );
+  }
+
+  #[test]
+  fn backdrop_options_from_js_and_capabilities() {
+    use super::BackdropOptions;
+    // DESKTOP_JS's defaults: what a call without options gives.
+    assert_eq!(
+      BackdropOptions::from_js(0, -1.0),
+      Some(BackdropOptions::default())
+    );
+    assert_eq!(
+      BackdropOptions::from_js(1, 12.5),
+      Some(BackdropOptions {
+        vibrancy_state: 1,
+        corner_radius: Some(12.5),
+      })
+    );
+    assert_eq!(
+      BackdropOptions::from_js(2, 0.0).unwrap().corner_radius,
+      Some(0.0)
+    );
+    // Huge is laufey's to clamp to the window.
+    assert_eq!(
+      BackdropOptions::from_js(0, 1e9).unwrap().corner_radius,
+      Some(1e9)
+    );
+    // Never sent by DESKTOP_JS: refused.
+    assert_eq!(BackdropOptions::from_js(3, -1.0), None);
+    assert_eq!(BackdropOptions::from_js(-1, -1.0), None);
+    assert_eq!(BackdropOptions::from_js(0, -2.0), None);
+    assert_eq!(BackdropOptions::from_js(0, f64::NAN), None);
+    assert_eq!(BackdropOptions::from_js(0, f64::INFINITY), None);
+    // windowCapabilities(): off unless the backend reports them.
+    let caps =
+      serde_json::to_value(super::WindowCapabilitiesInfo::default()).unwrap();
+    assert_eq!(caps["vibrancyState"], json!(false));
+    assert_eq!(caps["vibrancyCornerRadius"], json!(false));
+    let caps = serde_json::to_value(super::WindowCapabilitiesInfo {
+      vibrancy: true,
+      vibrancy_state: true,
+      vibrancy_corner_radius: true,
+      ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(caps["vibrancyState"], json!(true));
+    assert_eq!(caps["vibrancyCornerRadius"], json!(true));
   }
 
   #[test]

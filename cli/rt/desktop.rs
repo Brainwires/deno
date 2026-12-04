@@ -951,6 +951,45 @@ pub const DESKTOP_JS: &str = r#"
     "under-page": 22,
   };
   const BACKDROP_VIBRANCY = 4;
+  // laufey API 62: the vibrancy state (NSVisualEffectState) and the corner
+  // radius, `setVibrancy` / `setBackgroundMaterial`'s options.
+  const privateBackdropOptions = Symbol.for(
+    "Deno_privateDesktopBackdropOptions",
+  );
+  const VIBRANCY_STATES = {
+    __proto__: null,
+    followsWindow: 0,
+    active: 1,
+    inactive: 2,
+  };
+  // Applies a backdrop with its `{ state, cornerRadius }` options: a call
+  // without them takes the plain path; with them, the whole setup is
+  // replaced (so omitting one undoes an earlier call's).
+  function applyBackdrop(win, backdrop, material, options) {
+    if (options == null) return win[privateBackdrop](backdrop, material);
+    if (typeof options !== "object") {
+      throw new TypeError("backdrop options must be an object");
+    }
+    let state = 0;
+    if (options.state != null) {
+      state = VIBRANCY_STATES[String(options.state)];
+      if (state === undefined) {
+        throw new TypeError(`Unknown vibrancy state: ${options.state}`);
+      }
+    }
+    let radius = -1;
+    if (options.cornerRadius != null) {
+      radius = options.cornerRadius;
+      if (
+        typeof radius !== "number" || !Number.isFinite(radius) || radius < 0
+      ) {
+        throw new TypeError(
+          "cornerRadius must be a finite number of pixels, 0 or more",
+        );
+      }
+    }
+    return win[privateBackdropOptions](backdrop, material, state, radius);
+  }
   BrowserWindowPrototype.setTitleBarStyle = function(style) {
     const raw = TITLE_BAR_STYLES[String(style)];
     if (raw === undefined) {
@@ -1489,20 +1528,20 @@ pub const DESKTOP_JS: &str = r#"
     }
     return this[privateWindowButtonPosition](false, x, y);
   };
-  BrowserWindowPrototype.setBackgroundMaterial = function(material) {
+  BrowserWindowPrototype.setBackgroundMaterial = function(material, options) {
     const raw = BACKGROUND_MATERIALS[String(material)];
     if (raw === undefined) {
       throw new TypeError(`Unknown background material: ${material}`);
     }
-    return this[privateBackdrop](raw, 0);
+    return applyBackdrop(this, raw, 0, options);
   };
-  BrowserWindowPrototype.setVibrancy = function(material) {
+  BrowserWindowPrototype.setVibrancy = function(material, options) {
     if (material == null) return this[privateBackdrop](0, 0);
     const raw = VIBRANCY_MATERIALS[String(material)];
     if (raw === undefined) {
       throw new TypeError(`Unknown vibrancy material: ${material}`);
     }
-    return this[privateBackdrop](BACKDROP_VIBRANCY, raw);
+    return applyBackdrop(this, BACKDROP_VIBRANCY, raw, options);
   };
   // Overlay windows (laufey API 50), in Electron's shapes. Each is a no-op
   // (or returns false) where windowCapabilities() reports it missing.
@@ -4960,6 +4999,11 @@ mod tests {
       "return op_desktop_webview_capabilities();",
       "BrowserWindowPrototype.setBackgroundMaterial",
       "BrowserWindowPrototype.setVibrancy",
+      // laufey API 62 (DENEXT.md item 636).
+      "return applyBackdrop(this, BACKDROP_VIBRANCY, raw, options);",
+      "return applyBackdrop(this, raw, 0, options);",
+      "return win[privateBackdropOptions](backdrop, material, state, radius);",
+      "Symbol.for(\n    \"Deno_privateDesktopBackdropOptions\",\n  )",
       "BrowserWindowPrototype.getScreen",
       "applyWindowOptions(instance, args[0]);",
       // laufey API 50 (DENEXT.md item 183).
@@ -5018,6 +5062,55 @@ mod tests {
   }
 
   #[test]
+  fn apply_backdrop_validates_and_passes_options() {
+    // DESKTOP_JS's own VIBRANCY_STATES table, then applyBackdrop against a
+    // window that records what reaches the runtime (laufey API 62).
+    let start = DESKTOP_JS.find("  const VIBRANCY_STATES = {").unwrap();
+    let end = start + DESKTOP_JS[start..].find("};").unwrap() + 2;
+    let checks = format!(
+      "{}\n{}",
+      &DESKTOP_JS[start..end],
+      r#"
+      const privateBackdrop = Symbol("plain");
+      const privateBackdropOptions = Symbol("options");
+      const calls = [];
+      const win = {
+        [privateBackdrop]: (...a) => (calls.push(["plain", ...a]), true),
+        [privateBackdropOptions]: (...a) => (calls.push(["options", ...a]), true),
+      };
+      const throws = (f, what) => {
+        try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+        throw new Error(`${what}: no TypeError`);
+      };
+      eq(applyBackdrop(win, 4, 13), true, "no options");
+      eq(applyBackdrop(win, 4, 13, { state: "active", cornerRadius: 12 }), true, "options");
+      applyBackdrop(win, 4, 13, {});
+      applyBackdrop(win, 4, 13, { state: "inactive" });
+      applyBackdrop(win, 4, 13, { state: "followsWindow", cornerRadius: 0 });
+      applyBackdrop(win, 1, 0, { cornerRadius: 1e9 });
+      eq(calls, [
+        ["plain", 4, 13],
+        ["options", 4, 13, 1, 12],
+        ["options", 4, 13, 0, -1],
+        ["options", 4, 13, 2, -1],
+        ["options", 4, 13, 0, 0],
+        ["options", 1, 0, 0, 1e9],
+      ], "calls");
+      calls.length = 0;
+      throws(() => applyBackdrop(win, 4, 13, { cornerRadius: -1 }), "negative");
+      throws(() => applyBackdrop(win, 4, 13, { cornerRadius: NaN }), "NaN");
+      throws(() => applyBackdrop(win, 4, 13, { cornerRadius: Infinity }), "Infinity");
+      throws(() => applyBackdrop(win, 4, 13, { cornerRadius: "12" }), "string");
+      throws(() => applyBackdrop(win, 4, 13, { state: "key" }), "state");
+      throws(() => applyBackdrop(win, 4, 13, { state: "toString" }), "inherited");
+      throws(() => applyBackdrop(win, 4, 13, "active"), "not an object");
+      eq(calls, [], "nothing reached the runtime");
+      "#
+    );
+    run_js_checks(&["applyBackdrop"], &checks);
+  }
+
+  #[test]
   fn tray_panel_toggles_on_a_plain_left_click_only() {
     run_js_checks(
       &["panelClickToggles"],
@@ -5057,6 +5150,25 @@ mod tests {
     assert!(DESKTOP_JS.contains("      noActivate: !layerShell,\n"));
     assert!(DESKTOP_JS.contains("      overlay: layerShell,\n"));
     assert!(DESKTOP_JS.contains("if (!panelClickToggles(e)) return;"));
+  }
+
+  #[test]
+  fn desktop_js_vibrancy_states_match_laufey() {
+    // VIBRANCY_STATES are laufey's LAUFEY_VIBRANCY_STATE_* (API 62), which
+    // runtime's BackdropOptions::from_js takes as 0..=2; -1 is no radius.
+    let f = js_function("applyBackdrop");
+    assert!(DESKTOP_JS.contains(
+      "  const VIBRANCY_STATES = {\n    __proto__: null,\n    followsWindow: 0,\n    active: 1,\n    inactive: 2,\n  };"
+    ));
+    assert!(f.contains("let radius = -1;"));
+    assert!(f.contains("let state = 0;"));
+    // Invalid options throw before reaching the runtime.
+    assert!(f.contains("throw new TypeError(`Unknown vibrancy state:"));
+    assert!(f.contains("!Number.isFinite(radius) || radius < 0"));
+    // No options: the plain path, unchanged from before API 62.
+    assert!(f.contains(
+      "if (options == null) return win[privateBackdrop](backdrop, material);"
+    ));
   }
 
   #[test]
