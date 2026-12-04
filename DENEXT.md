@@ -24435,6 +24435,18 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        on `tokio::test`) and `op_error_message_longer_than_a_string` (new).
      - Node tests enabled: none.
 
+652. **`fix(ext/web)`: blob slices no longer nest** (port of
+     denoland/deno#37234, issue #37231; `ext/web/blob.rs`).
+     - A slice of a slice wrapped the previous `SlicedBlobPart`, so the nesting
+       depth equalled the number of `slice()` calls, and reading or dropping a
+       long chain overflowed the native stack. A slice now refers to the part
+       its source was cut from, with the offsets added; `BlobPart` gets a
+       defaulted `slice_source` method that only `SlicedBlobPart` implements,
+       so a custom `BlobStoreTrait`'s parts keep working unchanged.
+     - Tests: `deno_web` `blob::tests::slices_of_slices_do_not_nest` and
+       `tests/unit/blob_test.ts` (`blobSliceChain`), upstream's.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
