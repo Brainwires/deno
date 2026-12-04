@@ -557,16 +557,20 @@ function processChunkSync(self, chunk, flushFlag) {
   }
 
   while (true) {
-    handle[kNativeWriteSync](
-      flushFlag,
-      chunk, // in
-      inOff, // in_off
-      availInBefore, // in_len
-      buffer, // out
-      offset, // out_off
-      availOutBefore, // out_len
-      state,
-    );
+    try {
+      handle[kNativeWriteSync](
+        flushFlag,
+        chunk, // in
+        inOff, // in_off
+        availInBefore, // in_len
+        buffer, // out
+        offset, // out_off
+        availOutBefore, // out_len
+        state,
+      );
+    } catch (err) {
+      throw nativeWriteError(err);
+    }
     if (error) {
       throw error;
     } else if (self[kError]) {
@@ -631,6 +635,20 @@ function processChunkSync(self, chunk, flushFlag) {
   return (buffers.length === 1 ? buffers[0] : Buffer.concat(buffers, nread));
 }
 
+// A zstd decoder that finds trailing junk itself (input that ends in part of
+// another frame's magic number, under rejectGarbageAfterEnd) throws an error
+// carrying the code; it is Node's ERR_TRAILING_JUNK_AFTER_STREAM_END, as
+// Node's zlibOnError makes it (denext, DENEXT.md item 632).
+function nativeWriteError(err) {
+  if (
+    err?.code === "ERR_TRAILING_JUNK_AFTER_STREAM_END" &&
+    !(err instanceof ERR_TRAILING_JUNK_AFTER_STREAM_END)
+  ) {
+    return new ERR_TRAILING_JUNK_AFTER_STREAM_END();
+  }
+  return err;
+}
+
 function processChunk(self, chunk, flushFlag, cb) {
   const handle = self._handle;
   if (!handle) return process.nextTick(cb);
@@ -664,7 +682,7 @@ function processChunk(self, chunk, flushFlag, cb) {
     );
   } catch (err) {
     // A zstd engine throws its error with Node's message, errno and code.
-    self.destroy(err);
+    self.destroy(nativeWriteError(err));
     return;
   }
 
@@ -745,16 +763,22 @@ function processCallback() {
           return;
         }
         handle._callbackPending = true;
-        this[kNativeWrite](
-          handle.flushFlag,
-          this.buffer, // in
-          handle.inOff, // in_off
-          handle.availInBefore, // in_len
-          self._outBuffer, // out
-          self._outOffset, // out_off
-          self._chunkSize, // out_len
-          self._writeState,
-        );
+        try {
+          this[kNativeWrite](
+            handle.flushFlag,
+            this.buffer, // in
+            handle.inOff, // in_off
+            handle.availInBefore, // in_len
+            self._outBuffer, // out
+            self._outOffset, // out_off
+            self._chunkSize, // out_len
+            self._writeState,
+          );
+        } catch (err) {
+          // As in processChunk: a zstd engine throws its error.
+          self.destroy(nativeWriteError(err));
+          return;
+        }
         if (handle._callbackPending) {
           processCallback.call(this);
         }
@@ -770,16 +794,21 @@ function processCallback() {
             return;
           }
           handle._callbackPending = true;
-          this[kNativeWrite](
-            handle.flushFlag,
-            this.buffer, // in
-            handle.inOff, // in_off
-            handle.availInBefore, // in_len
-            self._outBuffer, // out
-            self._outOffset, // out_off
-            self._chunkSize, // out_len
-            self._writeState,
-          );
+          try {
+            this[kNativeWrite](
+              handle.flushFlag,
+              this.buffer, // in
+              handle.inOff, // in_off
+              handle.availInBefore, // in_len
+              self._outBuffer, // out
+              self._outOffset, // out_off
+              self._chunkSize, // out_len
+              self._writeState,
+            );
+          } catch (err) {
+            self.destroy(nativeWriteError(err));
+            return;
+          }
           if (handle._callbackPending && !self[kError]) {
             processCallback.call(this);
           }
@@ -1233,11 +1262,16 @@ class Zstd extends ZlibBase {
       mode === ZSTD_COMPRESS && opts?.pledgedSrcSize != null
         ? opts.pledgedSrcSize
         : -1;
-    const success = handle.init(
-      initParamsArray,
-      processCallback,
-      pledgedSrcSize,
-    );
+    // The decoder decides about input that ends in part of a magic number
+    // itself, so it is told about rejectGarbageAfterEnd, as in Node.
+    const success = mode === ZSTD_COMPRESS
+      ? handle.init(initParamsArray, processCallback, pledgedSrcSize)
+      : handle.init(
+        initParamsArray,
+        processCallback,
+        pledgedSrcSize,
+        opts?.rejectGarbageAfterEnd === true,
+      );
     if (!success) {
       throw new ERR_ZLIB_INITIALIZATION_FAILED("Setting parameter failed");
     }

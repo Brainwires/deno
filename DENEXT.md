@@ -25441,6 +25441,18 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `rejectGarbageAfterEnd`, and every later write is ignored. An empty retry
        after a complete frame (the JS loops' full-output retry) starts no frame.
        `reset()` clears the frame state with the decoder session.
+     - The end of the input is judged as Node's
+       `ZstdDecompressContext::GetErrorInfo` does (nodejs/node#65865): on the
+       finish flush (`ZSTD_e_end`), with all input consumed and output space
+       left, a frame still open is `unexpected end of file` (`Z_BUF_ERROR`),
+       except fewer than four bytes of a magic number after a complete frame:
+       those are trailing junk, dropped, or under `rejectGarbageAfterEnd`
+       refused with `ERR_TRAILING_JUNK_AFTER_STREAM_END`. The decoder takes them
+       into its own buffer, so the JS side never saw them left over; it now
+       passes `rejectGarbageAfterEnd` to `ZstdDecompress.init` (as Node does)
+       and turns the decoder's trailing-junk error into Node's error. A
+       truncated zstd stream used to decode to its partial output without an
+       error.
      - Tests: `tests/unit_node/zlib_test.ts`
        (`zstd decompression decodes every
        frame`, the issue's repro plus
@@ -25454,7 +25466,9 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `zstd decompression stops at trailing input that is not a frame`);
        `tests/unit_node/zlib_test.ts` also runs the cases of Node 26.10's
        `test-zlib-reject-garbage-after-end.js`: the `rejectGarbageAfterEnd` case
-       of every decoder, its boolean check and the five zstd frame tests.
+       of every decoder, its boolean check and the five zstd frame tests; and
+       `zstd input that ends inside a frame is an unexpected end of file`,
+       `zstd trailing partial magic across writes is junk at the end`.
      - Node tests ignored: `parallel/test-zlib-reject-garbage-after-end.js`. The
        vendored copy is Node 26.5's, whose zstd case expects decoding to stop
        after the first frame; Node 26.10 decodes every frame (nodejs/node#65865)
