@@ -24234,7 +24234,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        laufey's own (the clamping, the LauncherEntry Update on a private bus).
      - Node tests enabled: none; no Node API changes.
 
-600. **`fix(ext/web)`: the stream resource sink is addressed by resource id, not
+597. **`fix(ext/web)`: the stream resource sink is addressed by resource id, not
      a raw pointer** (security; port of denoland/deno#37272;
      `ext/web/stream_resource.rs`, `ext/web/06_streams.js`).
      - The write side ("sink") of a `ReadableStream` resource (a streamed
@@ -24256,7 +24256,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        intact; cancelling mid-stream closes the sink while `pull` still runs).
      - Node tests enabled: none.
 
-601. **`fix(ext/http)`: a native response pointer from JS is checked before
+598. **`fix(ext/http)`: a native response pointer from JS is checked before
      use** (security hardening; `ext/http/service.rs`, `ext/http/http_next.rs`).
      - A `Response` that `Deno.serve` can send natively carries its
        `NativeResponseCell` as a raw pointer in a `v8::External`, stored under
@@ -24266,7 +24266,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        native serve callback trusted that pointer, so a pointer copied onto a
        second `Response`, or a forged one, made the runtime take from or free
        a cell that was already freed (a use-after-free / double free). Found
-       while auditing raw pointers handed to JS for item 600.
+       while auditing raw pointers handed to JS for item 597.
      - Every cell made by `NativeResponseCell::new` is now recorded in a
        thread-local set of live cells (a cell is an `Rc`, so it never leaves
        its isolate's thread); `take` and `drop` ignore a pointer that is not
@@ -24287,7 +24287,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        a no-op).
      - Node tests enabled: none.
 
-602. **`fix(core)`: the fast-op upgrade no longer re-exposes stripped internal
+599. **`fix(core)`: the fast-op upgrade no longer re-exposes stripped internal
      ops** (security; port of denoland/deno#37270;
      `libs/core/runtime/bindings.rs`).
      - At bootstrap `removeImportedOps()` (`runtime/js/99_main.js`) deletes
@@ -24304,7 +24304,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Tests: spec `permission::internal_ops_not_reexposed`.
      - Node tests enabled: none.
 
-603. **`test(permission)`: upstream's fd re-check tests for `fstat` /
+600. **`test(permission)`: upstream's fd re-check tests for `fstat` /
      `futimes`** (tests only; port of denoland/deno#37243).
      - Upstream re-checks a descriptor's path in `node:fs` `fstat` / `futimes`
        (and `Deno.FsFile` `stat` / `utime`) with a new
@@ -24328,7 +24328,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        the re-check then passes.
      - Node tests enabled: none.
 
-604. **`test(permission)`: upstream's `fchmod` / `fchown` write re-check
+601. **`test(permission)`: upstream's `fchmod` / `fchown` write re-check
      tests** (tests only; port of denoland/deno#37271).
      - Upstream adds the write re-check to `node:fs` `fchmod` / `fchown` (and
        `op_fs_fchmod_*` / `op_fs_fchown_*`). The fork has had it since item 75
@@ -24340,7 +24340,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        unchanged; Unix only).
      - Node tests enabled: none.
 
-605. **`fix(install)`: a global install's skipped-script advice** (port of
+602. **`fix(install)`: a global install's skipped-script advice** (port of
      denoland/deno#37102; `libs/npm_installer`, `libs/cli_parser/src/flags.rs`,
      `cli/args/mod.rs`, `cli/tools/installer/global.rs`).
      - When `deno install -g` skipped npm lifecycle scripts, the warning said
@@ -24359,7 +24359,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `local`).
      - Node tests enabled: none.
 
-606. **`chore(deps)`: url 2.5.9 from crates.io with deno_semver 0.10.2; the
+603. **`chore(deps)`: url 2.5.9 from crates.io with deno_semver 0.10.2; the
      vendored url is gone** (port of denoland/deno#37250; `Cargo.toml`,
      `Cargo.lock`, `libs/vendor/url` removed, `.cargo/audit.toml`,
      `.github/denext-runtime/audit_ignores.py`,
