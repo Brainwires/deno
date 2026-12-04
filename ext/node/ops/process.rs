@@ -361,8 +361,21 @@ pub fn op_node_process_kill(
   Ok(kill(pid, sig))
 }
 
+/// `process.abort()`. Node's `ABORT_NO_BACKTRACE()` is `_exit(134)` on Windows,
+/// where Rust's `abort()` is `__fastfail` (exit code 0xC0000409); SIGABRT
+/// elsewhere.
 #[op2(fast)]
 pub fn op_process_abort() {
+  #[cfg(windows)]
+  {
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    use windows_sys::Win32::System::Threading::TerminateProcess;
+    // SAFETY: Win32 call on the pseudo handle of this process; it does not
+    // return on success.
+    unsafe {
+      TerminateProcess(GetCurrentProcess(), 134);
+    }
+  }
   std::process::abort();
 }
 

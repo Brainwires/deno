@@ -25588,6 +25588,17 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        mapping). The macOS look needs a window: CI's desktop-window job, or by
        hand in a VM.
      - Node tests enabled: none; no Node API changes.
+638. **`fix(ext/node)`: `process.abort()` exits 134 on Windows, as Node**
+     (`ext/node/ops/process.rs`).
+     - `op_process_abort` called `std::process::abort()`, which on Windows is
+       `__fastfail`: exit code 0xC0000409 (`STATUS_STACK_BUFFER_OVERRUN`).
+       Node's `ABORT_NO_BACKTRACE()` is `_exit(134)` there. The op now ends the
+       process with 134 on Windows (`TerminateProcess`), as item 607 does for
+       Node mode's own abort, and keeps `abort()` (SIGABRT) on Unix.
+     - Node tests enabled: `abort/test-process-abort-exitcode.js` on Windows.
+       `abort/test-abort-uncaught-exception.js` stays off there: it wants V8's
+       breakpoint exit code (0x80000003) for a top-level throw under
+       `--abort-on-uncaught-exception`.
 
 ## Permissions: least-privilege guardrails
 

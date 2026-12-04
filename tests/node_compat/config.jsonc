@@ -5634,10 +5634,7 @@
       "windows": false,
       "reason": "Expected values to be strictly equal"
     },
-    "abort/test-process-abort-exitcode.js": {
-      "windows": false,
-      "reason": "Expected values to be strictly equal"
-    },
+    "abort/test-process-abort-exitcode.js": {},
     "abort/test-signal-handler.js": {
       "linux": false,
       "darwin": false,
