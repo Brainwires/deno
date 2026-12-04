@@ -24441,7 +24441,11 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        host) now stays alive until blocked native calls in its blocking pool
        return (a worker blocked in `Deno.stdin.read()` keeps its OS thread).
        Not covered, as upstream: descendant workers, threads native libraries
-       own, and native code holding a raw pointer into JS memory.
+       own, and native code holding a raw pointer into JS memory. A worker in a
+       synchronous `Atomics.wait` is woken and stopped (the HTML spec's
+       terminate), so spec `run/worker_drop_handle_race_terminate` no longer
+       expects worker 2 to finish its 1.8 s sleep; it still checks that the
+       terminate racing worker 1's dropped handle doesn't panic (#11342).
      - Tests (upstream's, flags added where they dispose): unit
        `worker_test.ts` (Wasm and shared-memory stops, disposal after
        `terminate()`, a promise-hook-swallowed stop; `tests/unit/mod.rs` passes
