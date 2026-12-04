@@ -141,7 +141,7 @@ jobs:
           cargo test -p specs_tests --test specs 2>&1 | tee specs.log || true
       - name: Compare with the expected failures
         run: deno run -A tests/kernel_sandbox_beds/compare.ts --force "$KERNEL_BED_FORCE" --suite specs --cargo-log specs.log --json specs.json
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: kernel-beds-specs-${{ matrix.os }}-${{ inputs.force }}-${{ inputs.stage }}
@@ -185,7 +185,7 @@ jobs:
         with:
           cache-key: kernel-beds-node-compat
           libclang: 'false'
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Build debug
@@ -198,7 +198,7 @@ jobs:
           cargo test -p node_compat_tests --test node_compat 2>&1 | tee node_compat.log || true
       - name: Compare with the expected failures
         run: deno run -A tests/kernel_sandbox_beds/compare.ts --force "$KERNEL_BED_FORCE" --suite node_compat --cargo-log node_compat.log --json node_compat.json
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: kernel-beds-node-compat-${{ matrix.os }}-${{ inputs.force }}-${{ inputs.stage }}
@@ -254,7 +254,7 @@ jobs:
         run: tests/npm_matrix/services.sh down
       - name: Compare with the expected failures
         run: deno run -A tests/kernel_sandbox_beds/compare.ts --force "$KERNEL_BED_FORCE" --suite npm_matrix --npm-jsonl npm-matrix.jsonl --json npm_matrix.json
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: kernel-beds-npm-matrix-${{ inputs.force }}-${{ inputs.stage }}
@@ -289,7 +289,7 @@ jobs:
       - uses: ./.github/denext-tests/setup
         with:
           cache-key: kernel-beds-denext
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Build debug
@@ -334,7 +334,7 @@ jobs:
           deno run -A tests/kernel_sandbox_beds/compare.ts --force "$KERNEL_BED_FORCE" --suite denext_integration --deno-test-log denext_integration.log --json denext_integration.json || rc=1
           deno run -A tests/kernel_sandbox_beds/compare.ts --force "$KERNEL_BED_FORCE" --suite denext_e2e --deno-test-log denext_e2e.log --json denext_e2e.json || rc=1
           exit $rc
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: kernel-beds-denext-${{ inputs.force }}-${{ inputs.stage }}

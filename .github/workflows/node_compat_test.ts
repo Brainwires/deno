@@ -28,7 +28,7 @@ const matrix = defineMatrix({
 
 const checkout = step({
   name: "Checkout",
-  uses: "actions/checkout@v6",
+  uses: "actions/checkout@v7.0.1",
   with: { submodules: false },
 });
 
@@ -54,7 +54,7 @@ const setupDeno = step.dependsOn(setupRust)({
 
 const installPython = step.dependsOn(setupDeno)({
   name: "Install Python",
-  uses: "actions/setup-python@v6",
+  uses: "actions/setup-python@v7.1.0",
   with: { "python-version": 3.11 },
 });
 
@@ -113,7 +113,7 @@ const testJob = job("test", {
 
 const summaryCheckout = step({
   name: "Checkout",
-  uses: "actions/checkout@v6",
+  uses: "actions/checkout@v7.0.1",
   with: { submodules: false },
 });
 
@@ -132,7 +132,7 @@ const summarySetupDeno = step.dependsOn(summaryCloneStd)({
 
 const summaryInstallPython = step.dependsOn(summarySetupDeno)({
   name: "Install Python",
-  uses: "actions/setup-python@v6",
+  uses: "actions/setup-python@v7.1.0",
   with: { "python-version": 3.11 },
 });
 

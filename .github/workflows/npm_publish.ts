@@ -19,7 +19,7 @@ const buildConfigureGit = step({
 
 const buildClone = step.dependsOn(buildConfigureGit)({
   name: "Clone repository",
-  uses: "actions/checkout@v6",
+  uses: "actions/checkout@v7.0.1",
   with: { submodules: "recursive" },
 });
 
@@ -42,7 +42,7 @@ const tarDist = step.dependsOn(buildNpm)({
 
 const uploadDist = step.dependsOn(tarDist)({
   name: "Upload npm dist artifact",
-  uses: "actions/upload-artifact@v6",
+  uses: "actions/upload-artifact@v7.0.2",
   with: {
     name: "npm-dist",
     path: "tools/release/npm/dist.tar",
@@ -65,19 +65,19 @@ const testMatrix = defineMatrix({
 
 const testClone = step({
   name: "Clone repository",
-  uses: "actions/checkout@v6",
+  uses: "actions/checkout@v7.0.1",
   with: { submodules: false },
 });
 
 const testInstallNode = step.dependsOn(testClone)({
   name: "Install Node",
-  uses: "actions/setup-node@v6",
+  uses: "actions/setup-node@v7.2.0",
   with: { "node-version": "24.x" },
 });
 
 const downloadArtifact = step.dependsOn(testInstallNode)({
   name: "Download npm dist artifact",
-  uses: "actions/download-artifact@v6",
+  uses: "actions/download-artifact@v8.0.2",
   with: {
     name: "npm-dist",
     path: "tools/release/npm",
@@ -373,7 +373,7 @@ const publishConfigureGit = step({
 
 const publishClone = step.dependsOn(publishConfigureGit)({
   name: "Clone repository",
-  uses: "actions/checkout@v6",
+  uses: "actions/checkout@v7.0.1",
   with: { submodules: "recursive" },
 });
 
@@ -385,7 +385,7 @@ const publishInstallDeno = step.dependsOn(publishClone)({
 
 const publishInstallNode = step.dependsOn(publishInstallDeno)({
   name: "Install Node",
-  uses: "actions/setup-node@v6",
+  uses: "actions/setup-node@v7.2.0",
   with: {
     "node-version": "24.x",
     "registry-url": "https://registry.npmjs.org",
@@ -394,7 +394,7 @@ const publishInstallNode = step.dependsOn(publishInstallDeno)({
 
 const publishDownloadArtifact = step.dependsOn(publishInstallNode)({
   name: "Download npm dist artifact",
-  uses: "actions/download-artifact@v6",
+  uses: "actions/download-artifact@v8.0.2",
   with: {
     name: "npm-dist",
     path: "tools/release/npm",

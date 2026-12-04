@@ -37,7 +37,7 @@ const workflow = createWorkflow({
       }),
       step({
         name: "Clone repository",
-        uses: "actions/checkout@v6",
+        uses: "actions/checkout@v7.0.1",
       }),
       step({
         name: "Install deno",

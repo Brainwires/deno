@@ -438,6 +438,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: deno run --allow-write --allow-read --allow-run --allow-net --allow-env ./tools/lint.js
+      # deno_core also builds on the QuickJS engine (deno_v8's `quickjs`
+      # feature, the v8x crate). Nothing else builds that variant, so a V8
+      # API change that v8x lacks would go unnoticed (upstream's V8 15.8 move
+      # broke it there). Check it compiles.
+      - name: deno_core on QuickJS
+        if: runner.os == 'Linux'
+        run: cargo check --locked -p deno_core --no-default-features --features quickjs,reactor-tokio
 
   # RustSec advisories against Cargo.lock. Fails on any vulnerability that is
   # not listed, with its reasoning, in .cargo/audit.toml (warnings for

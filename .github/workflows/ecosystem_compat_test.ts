@@ -22,7 +22,7 @@ const testJob = job("test", {
   steps: [
     step({
       name: "Checkout",
-      uses: "actions/checkout@v6",
+      uses: "actions/checkout@v7.0.1",
       with: { submodules: true },
     }),
     step({
@@ -32,7 +32,7 @@ const testJob = job("test", {
     }),
     step({
       name: "Install Python",
-      uses: "actions/setup-python@v6",
+      uses: "actions/setup-python@v7.1.0",
       with: { "python-version": 3.11 },
     }),
     step({
@@ -68,7 +68,7 @@ const workflow = createWorkflow({
       steps: [
         step({
           name: "Checkout",
-          uses: "actions/checkout@v6",
+          uses: "actions/checkout@v7.0.1",
           with: { submodules: true },
         }),
         step({
@@ -77,7 +77,7 @@ const workflow = createWorkflow({
         }),
         step({
           name: "Install Python",
-          uses: "actions/setup-python@v6",
+          uses: "actions/setup-python@v7.1.0",
           with: { "python-version": 3.11 },
         }),
         step({

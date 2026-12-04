@@ -2038,12 +2038,18 @@ mod tests {
 
   #[test]
   fn rdata_to_return_record_txt() {
-    let rdata = RData::TXT(TXT::from_bytes(vec![
-      "foo".as_bytes(),
-      "bar".as_bytes(),
-      &[0xa3],             // "£" in Latin-1
-      &[0xe3, 0x81, 0x82], // "あ" in UTF-8
-    ]));
+    let rdata = RData::TXT(
+      TXT::try_new(
+        [
+          "foo".as_bytes(),
+          "bar".as_bytes(),
+          &[0xa3],             // "£" in Latin-1
+          &[0xe3, 0x81, 0x82], // "あ" in UTF-8
+        ]
+        .into_iter(),
+      )
+      .unwrap(),
+    );
     assert_eq!(
       format_rdata(&rdata, RecordType::TXT).unwrap(),
       Some(DnsRecordData::Txt(vec![

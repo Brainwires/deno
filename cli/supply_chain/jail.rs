@@ -2287,7 +2287,7 @@ pub async fn run_jailed_script(
 
   let dirs = JailDirs::create(s.root_node_modules, &s.package_id)
     .context("Failed to create the jail's scratch directory")?;
-  let result = run_in_dirs(config, &s, &dirs, sandbox.is_ok()).await;
+  let result = Box::pin(run_in_dirs(config, &s, &dirs, sandbox.is_ok())).await;
   let _ = std::fs::remove_dir_all(&dirs.root);
   result
 }

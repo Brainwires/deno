@@ -540,7 +540,7 @@ jobs:
 
       # The plan marker: its name records what this run builds with, which a
       # later tag run of the commit reads (tag_reuse.py) without downloading.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.plan.outputs.plan_marker }}
           path: ${{ runner.temp }}/plan.json
@@ -938,7 +938,7 @@ jobs:
           mkdir -p out
           tar -cf "out/laufey-${{ matrix.target }}.tar" -C "$st" .
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: laufey-${{ matrix.target }}
           path: out/laufey-${{ matrix.target }}.tar
@@ -1050,7 +1050,7 @@ jobs:
       - name: Rust toolchain
         run: |
           tc=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-          # An exact release (1.99.1), never a moving channel (stable,
+          # An exact release (1.100.1), never a moving channel (stable,
           # nightly) or a bare minor: the build's toolchain is reproducible
           # (the production audit's P9).
           [[ "$tc" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
@@ -1082,7 +1082,7 @@ jobs:
       # Never on a tag: a cache any branch or pull request run could have
       # written must not reach a signed release (the production audit's P9).
       # A tag builds from a clean target/ and saves no cache.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: github.ref_type != 'tag' && !inputs.release_version
         with:
           prefix-key: denext-denort-v1
@@ -1094,12 +1094,15 @@ jobs:
       # checked against .github/denext-runtime/rusty_v8.sha256, never from
       # denoland's (DENEXT.md item 162). Fails closed.
       - name: Prebuilt V8
-        # After the cache: rust-cache keeps only build/, .fingerprint/ and
-        # deps/ of target/release, and on a partial key match it pre-cleans
-        # the restored tree the same way, deleting a gn_out seeded before it.
-        # --seed-dir puts the library back in target/release/gn_out, where
-        # the build script (skipped: its fingerprint was restored) would.
-        run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ matrix.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release --github-env
+        # After the cache: rust-cache keeps only the build units of
+        # target/release, and on a partial key match it pre-cleans the
+        # restored tree the same way, deleting a gn_out seeded before it.
+        # --seed-dir puts the library back in target/release/build/gn_out,
+        # where the build script (skipped: its fingerprint was restored)
+        # would: it names the directory three levels above its OUT_DIR, which
+        # Cargo 1.100's build-dir layout puts at
+        # target/release/build/v8/<hash>/out.
+        run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ matrix.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release/build --github-env
 
       # The laufey crate libdenort links and the backend hosts must come from
       # the SAME laufey revision: laufey's init_api rejects any C ABI version
@@ -1263,7 +1266,7 @@ jobs:
         with:
           subject-path: symbols/*.tar.gz
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         with:
           name: symbols-denort-${{ matrix.target }}
@@ -1271,7 +1274,7 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: denort-${{ matrix.target }}
           path: out/
@@ -1404,7 +1407,7 @@ jobs:
       - name: Rust toolchain
         run: |
           tc=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-          # An exact release (1.99.1), never a moving channel (stable,
+          # An exact release (1.100.1), never a moving channel (stable,
           # nightly) or a bare minor: the build's toolchain is reproducible
           # (the production audit's P9).
           [[ "$tc" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
@@ -1436,7 +1439,7 @@ jobs:
       # Never on a tag: a cache any branch or pull request run could have
       # written must not reach a signed release (the production audit's P9).
       # A tag builds from a clean target/ and saves no cache.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: github.ref_type != 'tag' && !inputs.release_version
         with:
           prefix-key: denext-denort-bin-v1
@@ -1448,12 +1451,15 @@ jobs:
       # checked against .github/denext-runtime/rusty_v8.sha256, never from
       # denoland's (DENEXT.md item 162). Fails closed.
       - name: Prebuilt V8
-        # After the cache: rust-cache keeps only build/, .fingerprint/ and
-        # deps/ of target/release, and on a partial key match it pre-cleans
-        # the restored tree the same way, deleting a gn_out seeded before it.
-        # --seed-dir puts the library back in target/release/gn_out, where
-        # the build script (skipped: its fingerprint was restored) would.
-        run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ matrix.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release --github-env
+        # After the cache: rust-cache keeps only the build units of
+        # target/release, and on a partial key match it pre-cleans the
+        # restored tree the same way, deleting a gn_out seeded before it.
+        # --seed-dir puts the library back in target/release/build/gn_out,
+        # where the build script (skipped: its fingerprint was restored)
+        # would: it names the directory three levels above its OUT_DIR, which
+        # Cargo 1.100's build-dir layout puts at
+        # target/release/build/v8/<hash>/out.
+        run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ matrix.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release/build --github-env
 
       # Linux: link against upstream Deno's glibc 2.27 sysroot (clang + lld,
       # the sysroot's flags and tools/'s shims) instead of the runner's glibc
@@ -1566,7 +1572,7 @@ jobs:
         with:
           subject-path: symbols/*.tar.gz
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         with:
           name: symbols-denort-bin-${{ matrix.target }}
@@ -1610,7 +1616,7 @@ jobs:
         with:
           subject-path: dist/*.zip
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: denort-bin-${{ matrix.target }}
           path: dist/
@@ -1741,7 +1747,7 @@ jobs:
       - name: Rust toolchain
         run: |
           tc=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-          # An exact release (1.99.1), never a moving channel (stable,
+          # An exact release (1.100.1), never a moving channel (stable,
           # nightly) or a bare minor: the build's toolchain is reproducible
           # (the production audit's P9).
           [[ "$tc" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
@@ -1773,7 +1779,7 @@ jobs:
       # Never on a tag: a cache any branch or pull request run could have
       # written must not reach a signed release (the production audit's P9).
       # A tag builds from a clean target/ and saves no cache.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: github.ref_type != 'tag' && !inputs.release_version
         with:
           prefix-key: denext-cli-v2
@@ -1785,12 +1791,15 @@ jobs:
       # checked against .github/denext-runtime/rusty_v8.sha256, never from
       # denoland's (DENEXT.md item 162). Fails closed.
       - name: Prebuilt V8
-        # After the cache: rust-cache keeps only build/, .fingerprint/ and
-        # deps/ of target/release, and on a partial key match it pre-cleans
-        # the restored tree the same way, deleting a gn_out seeded before it.
-        # --seed-dir puts the library back in target/release/gn_out, where
-        # the build script (skipped: its fingerprint was restored) would.
-        run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ matrix.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release --github-env
+        # After the cache: rust-cache keeps only the build units of
+        # target/release, and on a partial key match it pre-cleans the
+        # restored tree the same way, deleting a gn_out seeded before it.
+        # --seed-dir puts the library back in target/release/build/gn_out,
+        # where the build script (skipped: its fingerprint was restored)
+        # would: it names the directory three levels above its OUT_DIR, which
+        # Cargo 1.100's build-dir layout puts at
+        # target/release/build/v8/<hash>/out.
+        run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ matrix.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release/build --github-env
 
       # Linux: link against upstream Deno's glibc 2.27 sysroot (clang + lld,
       # the sysroot's flags and tools/'s shims) instead of the runner's glibc
@@ -1806,7 +1815,7 @@ jobs:
       # SHA-256s are compiled into `deno` (DENEXT_DENORT_SHA256S; DENEXT.md
       # item 188), and `deno compile` refuses a release denort with other
       # bytes even when the release's SHA256SUMS lists them.
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: denort-bin-*
           path: denort-dist
@@ -1970,7 +1979,7 @@ jobs:
         with:
           subject-path: symbols/*.tar.gz
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         with:
           name: symbols-cli-${{ matrix.target }}
@@ -2096,7 +2105,7 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-${{ matrix.target }}
           path: dist/
@@ -2158,14 +2167,14 @@ jobs:
             LICENSE.md
           sparse-checkout-cone-mode: false
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: denort-${{ matrix.target }}
           path: dl/denort
           run-id: ${{ needs.setup.outputs.reuse_denort || github.run_id }}
           github-token: ${{ github.token }}
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: laufey-${{ matrix.target }}
           path: dl/laufey
@@ -2399,7 +2408,7 @@ jobs:
       # The reports, the launch logs and each app's own results file
       # (w/e2e-results: what it recorded with r.set / r.mark, such as the
       # dnd area's dialogWindowAfterMs), to tell a slow runner from a bug.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: e2e-${{ matrix.target }}
@@ -2467,7 +2476,7 @@ jobs:
 
       # Also after a failed e2e step: the e2e_fork job runs its areas on these
       # archives either way (publish still needs this job to pass).
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.assemble.outcome == 'success' }}
         with:
           name: runtime-${{ matrix.target }}
@@ -2522,12 +2531,12 @@ jobs:
           sparse-checkout: .github/denext-runtime
           sparse-checkout-cone-mode: false
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: runtime-${{ matrix.target }}
           path: dist
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cli-${{ matrix.target }}
           path: cli-dist
@@ -2576,7 +2585,7 @@ jobs:
           E2E_AREAS: ${{ inputs.e2e_areas }}
         run: bash .github/denext-runtime/e2e/e2e.sh
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: e2e-fork-${{ matrix.target }}
@@ -2628,7 +2637,7 @@ jobs:
         with:
           sparse-checkout: .github/denext-runtime
           sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: runtime-${{ matrix.target }}
           path: dist
@@ -2679,14 +2688,14 @@ jobs:
           sparse-checkout: .github/denext-runtime
           sparse-checkout-cone-mode: false
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ !inputs.cli_only }}
         with:
           pattern: runtime-*
           path: dist
           merge-multiple: true
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: cli-*
           path: dist
@@ -2696,7 +2705,7 @@ jobs:
 
       # The debug info (collect_symbols.sh), released beside the archives but
       # not in manifest.json: denext never downloads it.
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         with:
           pattern: symbols-*
@@ -2705,7 +2714,7 @@ jobs:
 
       # A reused build's debug info comes from the run that built it (setup's
       # reuse_*; tag_reuse.py checked these artifacts are there).
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.setup.outputs.reuse_denort != '' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
         with:
           # Not symbols-denort-bin-*: those are denort bin's.
@@ -2714,7 +2723,7 @@ jobs:
           merge-multiple: true
           run-id: ${{ needs.setup.outputs.reuse_denort }}
           github-token: ${{ github.token }}
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.setup.outputs.reuse_denort_bin != '' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
         with:
           pattern: symbols-denort-bin-*
@@ -2722,7 +2731,7 @@ jobs:
           merge-multiple: true
           run-id: ${{ needs.setup.outputs.reuse_denort_bin }}
           github-token: ${{ github.token }}
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.setup.outputs.reuse_cli != '' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
         with:
           pattern: symbols-cli-*
@@ -2751,7 +2760,7 @@ jobs:
           cat dist/SHA256SUMS
           (cd dist && sha256sum -c SHA256SUMS)
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: manifest
           path: |

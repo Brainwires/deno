@@ -4247,7 +4247,7 @@ impl tower_lsp::LanguageServer for LanguageServer {
     token: CancellationToken,
   ) -> LspResult<DocumentDiagnosticReportResult> {
     self.init_flag.wait_raised().await;
-    self.inner.read().await.diagnostic(params, &token).await
+    Box::pin(self.inner.read().await.diagnostic(params, &token)).await
   }
 
   async fn goto_implementation(

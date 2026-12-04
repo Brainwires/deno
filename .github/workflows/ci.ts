@@ -276,7 +276,7 @@ const cloneRepoStep = step({
   ],
 }, {
   name: "Clone repository",
-  uses: "actions/checkout@v6",
+  uses: "actions/checkout@v7.0.1",
   with: {
     // Use depth > 1, because sometimes we need to rebuild main and if
     // other commits have landed it will become impossible to rebuild if
@@ -298,7 +298,7 @@ const installDenoStep = step({
 });
 const installNodeStep = step({
   name: "Install Node",
-  uses: "actions/setup-node@v6",
+  uses: "actions/setup-node@v7.2.0",
   with: {
     "node-version": 22,
   },
@@ -313,7 +313,7 @@ function createRestoreAndSaveCacheSteps(m: {
   const path = m.path.join("\n");
   const restoreCacheStep = step({
     name: `Restore cache ${m.name}`,
-    uses: "actions/cache/restore@v4",
+    uses: "actions/cache/restore@v6.1.0",
     with: {
       path,
       key: "never_saved",
@@ -322,7 +322,7 @@ function createRestoreAndSaveCacheSteps(m: {
   });
   const saveCacheStep = step({
     name: `Cache ${m.name}`,
-    uses: "actions/cache/save@v4",
+    uses: "actions/cache/save@v6.1.0",
     with: {
       path,
       // We force saving a new cache on every main run so that PRs can
@@ -454,7 +454,7 @@ function getOsSpecificSteps({
 }) {
   const installPythonStep = step({
     name: "Install Python",
-    uses: "actions/setup-python@v6",
+    uses: "actions/setup-python@v7.1.0",
     with: {
       "python-version": 3.11,
     },
@@ -853,7 +853,7 @@ const buildJobs = buildItems.map((rawBuildItem) => {
             // authentication must be done right before signing.
             name: "Authenticate with Azure (windows)",
             if: isWindows.and(isDenoland).and(isMainOrTag),
-            uses: "azure/login@v2",
+            uses: "azure/login@v3.1.0",
             with: {
               "client-id": "${{ secrets.AZURE_CLIENT_ID }}",
               "tenant-id": "${{ secrets.AZURE_TENANT_ID }}",
@@ -864,10 +864,10 @@ const buildJobs = buildItems.map((rawBuildItem) => {
           {
             name: "Code sign deno.exe (windows)",
             if: isWindows.and(isDenoland).and(isMainOrTag),
-            uses: "Azure/artifact-signing-action@v0",
+            uses: "Azure/artifact-signing-action@v2.0.0",
             with: {
               "endpoint": "https://eus.codesigning.azure.net/",
-              "trusted-signing-account-name": "deno-cli-code-signing",
+              "signing-account-name": "deno-cli-code-signing",
               "certificate-profile-name": "deno-cli-code-signing-cert",
               "files-folder": "target/release",
               "files-folder-filter": "deno.exe",
@@ -1110,7 +1110,7 @@ const buildJobs = buildItems.map((rawBuildItem) => {
                 env: { NO_COLOR: 1 },
               }, {
                 name: "Upload startup order",
-                uses: "actions/upload-artifact@v6",
+                uses: "actions/upload-artifact@v7.0.2",
                 if: runStartupOrder.and(conditions.status.always()),
                 with: {
                   name: `startup-order-${profileName}`,
@@ -1248,7 +1248,7 @@ const buildJobs = buildItems.map((rawBuildItem) => {
           },
           {
             name: "Upload release to GitHub",
-            uses: "softprops/action-gh-release@v2",
+            uses: "softprops/action-gh-release@v3.0.5",
             env: {
               GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}",
             },
@@ -1436,7 +1436,7 @@ const buildJobs = buildItems.map((rawBuildItem) => {
           ),
           {
             name: "Set up playwright cache",
-            uses: "actions/cache@v5",
+            uses: "actions/cache@v6.1.0",
             with: {
               path: "./.ms-playwright",
               key: "playwright-${{ runner.os }}-${{ runner.arch }}",
@@ -1498,7 +1498,7 @@ const buildJobs = buildItems.map((rawBuildItem) => {
           },
           {
             name: "Upload test results",
-            uses: "actions/upload-artifact@v6",
+            uses: "actions/upload-artifact@v7.0.2",
             if: conditions.status.always().and(isNotTag),
             with: {
               name:
@@ -1939,7 +1939,9 @@ const denoCoreTestJob = job("deno-core-test", {
     step(sysRootConfig),
     {
       name: "Install cargo-binstall",
-      uses: "cargo-bins/cargo-binstall@main",
+      // v1.29.0, pinned by commit (gagen keeps a commit ref as written)
+      uses:
+        "cargo-bins/cargo-binstall@4d49f1d1ac88532b821c23d8f99c7ead3753d536",
     },
     {
       name: "Install nextest",
@@ -2004,7 +2006,9 @@ const denoCoreMiriJob = job("deno-core-miri", {
     cloneRepoStep,
     {
       name: "Install Rust (nightly)",
-      uses: "dtolnay/rust-toolchain@master",
+      // master as of 2026-11-15, pinned by commit (the action has no release
+      // tags; gagen keeps a commit ref as written)
+      uses: "dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc",
       with: {
         toolchain: miriNightlyToolchain,
       },

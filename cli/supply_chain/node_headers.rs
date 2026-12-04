@@ -138,7 +138,7 @@ pub fn unpack_verified(
     bail!("{} has no include/node/common.gypi", archive_name(version));
   }
   std::fs::write(tmp.path().join(MARKER), sha256)?;
-  let tmp = tmp.into_path();
+  let tmp = tmp.keep();
   if let Err(err) = std::fs::rename(&tmp, dest) {
     let _ = std::fs::remove_dir_all(&tmp);
     // another install unpacked it first
