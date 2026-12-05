@@ -25795,6 +25795,35 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Tests: the existing `ext/webrtc` unit tests and the WebRTC spec tests.
      - Node tests enabled: none.
 
+646. **`test(cli)`: the test channel's unit tests run one at a time, each under
+     a 240 second watchdog** (`cli/tools/test/channel.rs`).
+     - The tests push their messages through a fresh pair of pipes from a
+       blocking thread, and `test_flush_lots`, `test_flush_large`,
+       `test_flush_with_close` and `test_interleave` move tens of thousands of
+       messages and flushes each. As tokio tests in one binary they ran side by
+       side and competed for the same cores (with each other and a build on the
+       host): on a loaded Intel macOS runner (fork run 47464950689,
+       "macos-15-intel / test libs") all four ran past 60 seconds and
+       `test_interleave`'s `timeout!(60)` watchdog ended the binary with
+       `exit(1)`, naming no failed test. The earlier shrinking of
+       `test_flush_large` (commit cc40be25c2) cut one test's work, not the
+       contention.
+     - Every test in the module now takes a shared `tokio::sync::Mutex<()>`
+       (`PIPE_LOCK`, the pattern of `libs/core/uv_compat/tests.rs`'s `TTY_LOCK`;
+       it does not poison, so one failure doesn't fail the rest) before its
+       `timeout!`, so waiting for another test doesn't count against its own,
+       and the 60 second watchdogs are 240 seconds, as the flush tests had: they
+       are there to end a deadlocked flush, not to time a test a busy scheduler
+       slows down. Each test's assertions are unchanged.
+     - Tests: `cargo test -p deno --lib tools::test::channel`, the existing
+       seven tests. In a one-CPU container (`--cpus=1`) at four test threads
+       they pass, the module taking 31 to 34 seconds (21 to 23 before, when the
+       tests overlapped); run alone, each takes what it took before
+       (`test_flush_lots` 12 to 16 s, `test_flush_with_close` 9 to 12 s,
+       `test_flush_large` 3 to 4 s, `test_interleave` under 2 s), and its
+       watchdog starts only once it holds the lock.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

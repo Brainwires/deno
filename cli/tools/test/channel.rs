@@ -446,10 +446,28 @@ mod tests {
   use super::*;
   use crate::tools::test::TestResult;
 
+  /// Serializes this module's tests. Each one pushes its messages through a
+  /// fresh pair of pipes from a blocking thread, and several move tens of
+  /// thousands of messages and flushes; run side by side in one test binary
+  /// they compete for the same cores (with each other and a build on the
+  /// host), and on a loaded Intel macOS runner `test_interleave` and the
+  /// flush tests passed their timeouts together, where the watchdog's
+  /// `exit(1)` names no failed test. Each takes the lock before its
+  /// `timeout!`, so waiting for another test does not count against its
+  /// own. An async mutex, since the guard is held across the test's awaits;
+  /// it does not poison, so one failing test does not fail the others.
+  ///
+  /// Every test here has the same 240 second watchdog: they finish in
+  /// seconds, and the watchdog is there to end a deadlocked flush, not to
+  /// time a test that a busy runner's scheduler slows down (`test_interleave`
+  /// took over 60 seconds there).
+  static PIPE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
   /// Test that output is correctly interleaved with messages.
   #[tokio::test]
   async fn spawn_worker() {
-    test_util::timeout!(60);
+    let _serial = PIPE_LOCK.lock().await;
+    test_util::timeout!(240);
     let (mut worker, mut receiver) = create_single_test_event_channel();
 
     let recv_handle = spawn(async move {
@@ -502,6 +520,7 @@ mod tests {
   /// Test that flushing a large number of times doesn't hang.
   #[tokio::test]
   async fn test_flush_lots() {
+    let _serial = PIPE_LOCK.lock().await;
     test_util::timeout!(240);
     let (mut worker, mut receiver) = create_single_test_event_channel();
     let recv_handle = spawn(async move {
@@ -538,6 +557,7 @@ mod tests {
   #[tokio::test]
   async fn test_flush_large() {
     const ROUNDS: usize = 2_000;
+    let _serial = PIPE_LOCK.lock().await;
     test_util::timeout!(240);
     let (mut worker, mut receiver) = create_single_test_event_channel();
     let recv_handle = spawn(async move {
@@ -573,6 +593,7 @@ mod tests {
   /// Test that flushing a large number of times doesn't hang.
   #[tokio::test]
   async fn test_flush_with_close() {
+    let _serial = PIPE_LOCK.lock().await;
     test_util::timeout!(240);
     let (worker, mut receiver) = create_single_test_event_channel();
     let TestEventWorkerSender {
@@ -617,7 +638,8 @@ mod tests {
   /// Test that large numbers of interleaved steps are routed properly.
   #[tokio::test]
   async fn test_interleave() {
-    test_util::timeout!(60);
+    let _serial = PIPE_LOCK.lock().await;
+    test_util::timeout!(240);
     const MESSAGE_COUNT: usize = 10_000;
     let (mut worker, mut receiver) = create_single_test_event_channel();
     let recv_handle = spawn(async move {
@@ -661,7 +683,8 @@ mod tests {
 
   #[tokio::test]
   async fn test_sender_shutdown_before_receive() {
-    test_util::timeout!(60);
+    let _serial = PIPE_LOCK.lock().await;
+    test_util::timeout!(240);
     for _ in 0..10 {
       let (mut worker, mut receiver) = create_single_test_event_channel();
       worker.stderr.write_all(b"hello").unwrap();
@@ -686,7 +709,8 @@ mod tests {
   /// Ensure nothing panics if we're racing the runtime shutdown.
   #[test]
   fn test_runtime_shutdown() {
-    test_util::timeout!(60);
+    let _serial = PIPE_LOCK.blocking_lock();
+    test_util::timeout!(240);
     let runtime = tokio::runtime::Builder::new_current_thread()
       .enable_all()
       .build()
