@@ -25824,6 +25824,29 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        watchdog starts only once it holds the lock.
      - Node tests enabled: none.
 
+647. **`fix(desktop)`: `setAlwaysOnTop(true, "floating")` and
+     `setAlwaysOnTop(true)` lower a window from a higher level**
+     (`cli/rt/desktop.rs`).
+     - `BrowserWindow.prototype.setAlwaysOnTop(flag, level)` (item 183) ran the
+       level op only for a level above "floating" (code > 1). laufey's native
+       `setAlwaysOnTop(true)` leaves a window that is already on top at its
+       level (macOS, CEF), so a window raised to "status" and then set to
+       `setAlwaysOnTop(true, "floating")` or `setAlwaysOnTop(true)` stayed at
+       "status". With `flag` true the wrapper now runs the level op for every
+       on-top level, "floating" (code 1) included, and treats no level as
+       "floating", where the window has the op (on Windows and Linux, where
+       `windowCapabilities().alwaysOnTopLevels` is false, every on-top level is
+       the topmost state the native call already set). `flag` false is
+       unchanged: the native call returns the window to normal. denext's
+       page-side path already did this (`applyWindowLevel`, denext 4.25.0); this
+       is the raw `Deno.BrowserWindow` path.
+     - The wrapper's body is `applyAlwaysOnTop(win, native, flag, level)` in
+       `DESKTOP_JS`, so a unit test can run it against a recording window.
+     - Tests: `cli/rt/desktop.rs` `always_on_top_applies_every_on_top_level`
+       (status then floating, status then no level, off, "normal", an unknown
+       level, a window without the level op).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

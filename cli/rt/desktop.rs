@@ -962,6 +962,27 @@ pub const DESKTOP_JS: &str = r#"
     active: 1,
     inactive: 2,
   };
+  // setAlwaysOnTop(flag, level) on `win`. laufey's native setAlwaysOnTop(true)
+  // leaves a window that is already on top at its level (macOS, CEF), so a
+  // window raised to "status" stayed there after setAlwaysOnTop(true,
+  // "floating") or setAlwaysOnTop(true): with `flag` true every on-top level,
+  // "floating" (1, also no level) included, goes through the level op where
+  // the window has one (where windowCapabilities() reports no
+  // alwaysOnTopLevels, every on-top level is the topmost state the native
+  // call already set). `flag` false needs no level: the native call returns
+  // the window to normal.
+  function applyAlwaysOnTop(win, nativeSetAlwaysOnTop, flag, level) {
+    if (!flag) return nativeSetAlwaysOnTop.call(win, false);
+    const code = level === undefined
+      ? 1
+      : op_desktop_window_level_code(String(level));
+    if (code < 0) throw new TypeError(`Unknown window level: ${level}`);
+    nativeSetAlwaysOnTop.call(win, code !== 0);
+    if (code >= 1 && typeof win[privateWindowLevel] === "function") {
+      win[privateWindowLevel](code);
+    }
+  }
+
   // Applies a backdrop with its `{ state, cornerRadius }` options: a call
   // without them takes the plain path; with them, the whole setup is
   // replaced (so omitting one undoes an earlier call's).
@@ -1587,16 +1608,10 @@ pub const DESKTOP_JS: &str = r#"
   };
   // setAlwaysOnTop(flag, level?): Electron's level names ("normal",
   // "floating", "status", "pop-up-menu", "screen-saver", ...); without a
-  // level it is the plain floating level, as before.
+  // level it is the floating level.
   const nativeSetAlwaysOnTop = BrowserWindowPrototype.setAlwaysOnTop;
   BrowserWindowPrototype.setAlwaysOnTop = function(flag, level) {
-    if (level === undefined || !flag) {
-      return nativeSetAlwaysOnTop.call(this, !!flag);
-    }
-    const code = op_desktop_window_level_code(String(level));
-    if (code < 0) throw new TypeError(`Unknown window level: ${level}`);
-    nativeSetAlwaysOnTop.call(this, code !== 0);
-    if (code > 1) this[privateWindowLevel](code);
+    applyAlwaysOnTop(this, nativeSetAlwaysOnTop, flag, level);
   };
   // Drag files out of the window to another app or the desktop (laufey API
   // 39), as a copy. Call it while the left mouse button is held (from the
@@ -5108,6 +5123,53 @@ mod tests {
       "#
     );
     run_js_checks(&["applyBackdrop"], &checks);
+  }
+
+  #[test]
+  fn always_on_top_applies_every_on_top_level() {
+    // applyAlwaysOnTop against a window that records what reaches the
+    // runtime, with the level names of `window_level_code`. A window at
+    // "status" set back to "floating", or to on top with no level, must get
+    // the floating level, not keep "status" (native setAlwaysOnTop(true)
+    // leaves an on-top window's level alone on macOS).
+    run_js_checks(
+      &["applyAlwaysOnTop"],
+      r#"
+      const LEVELS = { normal: 0, floating: 1, "torn-off-menu": 1, "modal-panel": 1,
+        status: 2, "main-menu": 2, "pop-up-menu": 3, "screen-saver": 4 };
+      const op_desktop_window_level_code = (name) => LEVELS[name] ?? -1;
+      const privateWindowLevel = Symbol("level");
+      const calls = [];
+      const native = function(on) { calls.push(["native", on]); };
+      const win = { [privateWindowLevel]: (code) => (calls.push(["level", code]), true) };
+      const set = (flag, level) => applyAlwaysOnTop(win, native, flag, level);
+      set(true, "status");
+      set(true, "floating");
+      eq(calls, [["native", true], ["level", 2], ["native", true], ["level", 1]], "status, then floating");
+      calls.length = 0;
+      set(true, "status");
+      set(true);
+      eq(calls, [["native", true], ["level", 2], ["native", true], ["level", 1]], "status, then no level");
+      calls.length = 0;
+      set(true, "screen-saver");
+      set(false);
+      set(false, "status");
+      set(0);
+      eq(calls, [["native", true], ["level", 4], ["native", false], ["native", false], ["native", false]], "off resets natively");
+      calls.length = 0;
+      set(true, "normal");
+      eq(calls, [["native", false]], "normal");
+      calls.length = 0;
+      let threw = false;
+      try { set(true, "dock"); } catch (e) { threw = e instanceof TypeError; }
+      eq(threw, true, "unknown level throws");
+      eq(calls, [], "nothing reached the runtime");
+      // A window without the level op (none here) still goes on top.
+      applyAlwaysOnTop({}, native, true, "status");
+      applyAlwaysOnTop({}, native, true);
+      eq(calls, [["native", true], ["native", true]], "no level op");
+      "#,
+    );
   }
 
   #[test]
