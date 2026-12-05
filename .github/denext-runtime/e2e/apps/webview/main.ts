@@ -268,6 +268,7 @@ r.check(
       "permissionRequests",
     ]
       .every((k) => typeof caps[k] === "boolean") &&
+    [false, "platform", "security-key"].includes(caps.webauthn) &&
     (caps.engine === null || ENGINES.includes(caps.engine)) &&
     (caps.engine === null) === !caps.supported,
   caps,

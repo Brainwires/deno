@@ -1619,6 +1619,17 @@ declare namespace Deno {
      * `"permission-request"` event and
      * {@linkcode WebView.respondToPermissionRequest} answers it. */
     permissionRequests: boolean;
+    /** WebAuthn (`navigator.credentials.create()` / `.get()`) in a view's
+     * page for any relying party, not only the app's associated domains:
+     * `"platform"` with the OS platform authenticator and passkey sheet
+     * (Touch ID / iCloud Keychain, Windows Hello), `"security-key"` with
+     * roaming security keys (USB / NFC) only, `false` when the engine
+     * refuses or cannot show the ceremony for an arbitrary relying party.
+     * WKWebView reports `"platform"` only when the app is signed with the
+     * `com.apple.developer.web-browser.public-key-credential` entitlement;
+     * WebView2 reports what Windows offers; WebKitGTK and CEF report
+     * `false`. */
+    webauthn: "platform" | "security-key" | false;
   }
 
   /** A permission a page in a {@linkcode WebView} asked for
@@ -2664,13 +2675,16 @@ declare namespace Deno {
        * with no server running, and elsewhere. */
       notificationServerCapabilities: string[] | null;
       /** How {@linkcode Deno.Dock.setBadge}'s badge shows: `"dock"`
-       * (macOS), `"launcher-entry"` (Linux: a count on the app's launcher,
-       * where a dock reads `com.canonical.Unity.LauncherEntry`: Ubuntu's
-       * dock, Dash to Dock, Plasma's task manager) or `"title"` (a `"(N) "`
-       * prefix on the window titles: Windows, Linux otherwise, and a badge
-       * that isn't a number). `null` where the backend can't say. */
-      badge: "dock" | "launcher-entry" | "title" | null;
-      /** Linux, when `badge` is `"title"`: why no launcher shows it. */
+       * (macOS), `"overlay"` (Windows: the taskbar button's overlay icon),
+       * `"launcher-entry"` (Linux: a count on the app's launcher, where a
+       * dock reads `com.canonical.Unity.LauncherEntry`: Ubuntu's dock, Dash
+       * to Dock, Plasma's task manager) or `"title"` (a `"(N) "` prefix on
+       * the window titles: Windows where the overlay can't show, Linux
+       * otherwise, and a badge that isn't a number). `null` where the
+       * backend can't say. */
+      badge: "dock" | "overlay" | "launcher-entry" | "title" | null;
+      /** When `badge` is `"title"`: why no overlay (Windows: small taskbar
+       * buttons, no taskbar) or launcher (Linux) shows it. */
       badgeReason: string | null;
       /** How {@linkcode Deno.Dock.setProgress}'s bar shows: `"dock"`
        * (macOS: drawn on the Dock tile), `"taskbar"` (Windows: the taskbar

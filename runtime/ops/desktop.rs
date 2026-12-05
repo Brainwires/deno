@@ -1910,6 +1910,25 @@ pub struct WebViewCapabilitiesInfo {
   /// `permissions: "app"`: "permission-request" events the app answers with
   /// `WebView.respondToPermissionRequest()` (laufey API 59).
   pub permission_requests: bool,
+  /// WebAuthn in a view's page for any relying party (laufey 0.12.0):
+  /// `"platform"` (the OS platform authenticator and passkey sheet; security
+  /// keys usually too), `"security-key"` (roaming security keys only), or
+  /// `None`, serialized as `false` (the engine refuses or cannot show the
+  /// ceremony for an arbitrary relying party).
+  #[serde(serialize_with = "serialize_str_or_false")]
+  pub webauthn: Option<&'static str>,
+}
+
+/// `Some(s)` as the string `s`, `None` as `false` (a capability that is
+/// either one of several kinds or absent).
+fn serialize_str_or_false<S: serde::Serializer>(
+  value: &Option<&'static str>,
+  serializer: S,
+) -> Result<S::Ok, S::Error> {
+  match value {
+    Some(s) => serializer.serialize_str(s),
+    None => serializer.serialize_bool(false),
+  }
 }
 
 /// A web view's place in its window: CSS pixels from the top-left of the
@@ -12621,6 +12640,7 @@ mod tests {
         "downloadEvents": false,
         "downloadPause": false,
         "permissionRequests": false,
+        "webauthn": false,
       })
     );
     let caps = WebViewCapabilitiesInfo {
@@ -12632,10 +12652,12 @@ mod tests {
       permission_prompts: false,
       dev_tools: true,
       forward_keys_before_menu: true,
+      webauthn: Some("security-key"),
       ..Default::default()
     };
     let v = serde_json::to_value(caps).unwrap();
     assert_eq!(v["forwardKeysBeforeMenu"], true);
+    assert_eq!(v["webauthn"], "security-key");
     assert_eq!(v["engine"], "cef");
     assert_eq!(v["persistentPartitions"], true);
     assert_eq!(v["devTools"], true);

@@ -2011,6 +2011,13 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
       download_events: c.download_events(),
       download_pause: c.download_pause(),
       permission_requests: c.permission_requests(),
+      webauthn: if c.webauthn_platform() {
+        Some("platform")
+      } else if c.webauthn_security_key() {
+        Some("security-key")
+      } else {
+        None
+      },
     }
   }
 

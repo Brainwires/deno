@@ -101,18 +101,20 @@ denort = { path = "../rt", default-features = false }
 # KeychainKeyProviderUserDataDirProtection disabled so macOS cookie keys stay
 # v10, and MacActivateWidgetOnFocusRequest disabled so clicks and keys reach
 # an embedded web view's overlay window on macOS; laufey v0.11.0, API 62:
-# `set_window_backdrop_ex`, the macOS vibrancy state and corner radius),
+# `set_window_backdrop_ex`, the macOS vibrancy state and corner radius;
+# laufey v0.12.0, still API 62: the Windows taskbar overlay badge, the
+# DevTools close-while-opening fix and the WebAuthn web view capability bits),
 # pinned to a commit of the Brainwires/laufey fork's development-denext
 # or a release branch cut from it (release/0.8.1 for v0.8.1,
 # train/laufey-0.8.2 for v0.8.2, train/laufey-0.9.0 for v0.9.0).
-# adc7bed5 is the v0.11.0 release tag's commit. Pin release tag commits only:
+# 6d440447 is the v0.12.0 release tag's commit. Pin release tag commits only:
 # cli/build.rs requires the rev to be the `v<crate version>` tag's commit
 # (cli/laufey_sums.lock records it) and cli/laufey_sums.lock to pin that
 # release's archives.
 # The host built from the same commit must be used with it (the API version
 # check is exact); .github/workflows/denext_runtime.yml's LAUFEY_SHA moves with
 # this rev (tag_gate.py checks both).
-laufey = { git = "https://github.com/Brainwires/laufey", rev = "adc7bed5032b386927d29bb47b9ce8613633d8ca" }
+laufey = { git = "https://github.com/Brainwires/laufey", rev = "6d4404473ad42c798a672dbfdf9975439866dc98" }
 libsui.workspace = true
 
 bytes.workspace = true

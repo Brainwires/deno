@@ -15,23 +15,23 @@
 # directive the laufey rev in Cargo.lock; cli/build.rs fails the build on
 # either mismatch, so a stale lock is a compile error.
 #
-# version: v0.11.0
-# commit: adc7bed5032b386927d29bb47b9ce8613633d8ca
+# version: v0.12.0
+# commit: 6d4404473ad42c798a672dbfdf9975439866dc98
 
-3177812676388e505473bb55cc0d21ca60e64bb05a0059ee5942977613d579f9  laufey-cef-aarch64-apple-darwin.tar.gz
-bf62976588159b92795c93b62aec08ca1881bd8faa08dd080e2a24cf4597cab4  laufey-cef-aarch64-unknown-linux-gnu.tar.gz
-10635b3f43110248f2a2473d44f250f8c2ac8282709462ec4959b128b88fd760  laufey-cef-x86_64-apple-darwin.tar.gz
-a615e4a063fcbacf1d125291846236b8e8d9d9f32ffc611687273985d3e01ff8  laufey-cef-x86_64-pc-windows-msvc.zip
-971c721e37ff23ba8403be0cdd5de7facf04cca8a522a4af85dd0cefcbc03c78  laufey-cef-x86_64-unknown-linux-gnu.tar.gz
-e7677c3eb4471ea457ff080e51c57dc77cede6758c139c053471cc54a8af694b  laufey-webview-aarch64-apple-darwin.tar.gz
-750c8048b1b7b413f7c988d4727dc5ba539201dbccbee8fb83ca6ff2cbd5eb69  laufey-webview-aarch64-pc-windows-msvc.zip
-f9301325fd0338741b76f76273e1834f90f8fec95c9dedabe2b8bbb79fed992a  laufey-webview-aarch64-unknown-linux-gnu.tar.gz
-e8d37f959f17a64fcfca0dad8d3ac728941b62baa52efb5381132a8f867b6fdb  laufey-webview-x86_64-apple-darwin.tar.gz
-b5aeef3fca32ecbd554b0f1ab1cfed5c85c49b8cc8eeeb763c5743a0bbea0d3e  laufey-webview-x86_64-pc-windows-msvc.zip
-862509a341f6768de4e14a3c423e3f66c6ffee4ae0ada6ec68cff4ff1e152215  laufey-webview-x86_64-unknown-linux-gnu.tar.gz
-c8b39d166f110172a6429be0d0ab72e9836534e57c388e727094c94e6b1aa9a4  laufey-winit-aarch64-apple-darwin.tar.gz
-bfee94098f7621c25d8b3b51d200f6cc8e64784fb47bb2c9dd7f40c5dd063a94  laufey-winit-aarch64-pc-windows-msvc.zip
-1a5f497d43d447bdf11fbb89332c9db8d8bde113821b130a9caf0533083d54da  laufey-winit-aarch64-unknown-linux-gnu.tar.gz
-25f4fe6d6ce832e40f0d4a88c1ba6c2f22ace715d141cb29f37bfc0cb809d231  laufey-winit-x86_64-apple-darwin.tar.gz
-1f8f9c98740579243aab467fcf30428e3ba0831d5a2f0a32f3d682c51510e484  laufey-winit-x86_64-pc-windows-msvc.zip
-bff4d2cc723852a3379a87e4aec4c7fca5b1bad2d58531d01c22009956185dcc  laufey-winit-x86_64-unknown-linux-gnu.tar.gz
+bc3fa6b6001ef2438e5508bf097e6c3a961f619411e564ad20674b69536347f0  laufey-cef-aarch64-apple-darwin.tar.gz
+2cb774af28a06a0ec20b794fc00dbd40488bf70bec2ef2ded9545a1f09f20644  laufey-cef-aarch64-unknown-linux-gnu.tar.gz
+95d7551191a6dcf56248e8373f72d121b6b4fdf994c9018bcec779d748ab2e3c  laufey-cef-x86_64-apple-darwin.tar.gz
+83d02953416acf162d93de028abe3fa4984f3de0281720c302dba1eef00b8194  laufey-cef-x86_64-pc-windows-msvc.zip
+d9396bd770497fddb9577dd97d91a940e691401c0bad2839e67482d59f13494a  laufey-cef-x86_64-unknown-linux-gnu.tar.gz
+86b28b9246509f0199c49899894b43a53fb7debb36c7b01f5e3a5a61704f5c85  laufey-webview-aarch64-apple-darwin.tar.gz
+e54b4d90295c6aeb14346bca90c496d50737f327e38b16312e03f8f935ed6fc6  laufey-webview-aarch64-pc-windows-msvc.zip
+5457135e6ad8936e307a8ec4efa5c3972a86a78717b31a0f1caa2148e5749703  laufey-webview-aarch64-unknown-linux-gnu.tar.gz
+edc2435b11a8aa5c1f549f358c283dfe9cd208017afe6284e61f5574766e6525  laufey-webview-x86_64-apple-darwin.tar.gz
+364ba478b8fe05c2cd822945188c6bf7bf25c20477852aa133d156b2f028d632  laufey-webview-x86_64-pc-windows-msvc.zip
+52c37504d4765d42906077e823580a8b99d2312d9840bc8788ff742f46c2d65a  laufey-webview-x86_64-unknown-linux-gnu.tar.gz
+c7b0f6d2ea6a56c34a853a233877c5d03e37a082c18b1cf5b564afc7b527eefb  laufey-winit-aarch64-apple-darwin.tar.gz
+51e293f9714b2ce9af447795db29ca65f28fc75bd95139b20adb0408d25f3108  laufey-winit-aarch64-pc-windows-msvc.zip
+cd7e140452f057c3d20b0b2eb09ded0c989fb213ec1dd241333443db2186f8ab  laufey-winit-aarch64-unknown-linux-gnu.tar.gz
+ec66062facf6c21199fb21387958a4454d2191a41fcd786d3dfe5a99ec4cb2c3  laufey-winit-x86_64-apple-darwin.tar.gz
+8011f76998261d52acdfea8852c043c3e7cb4ccfdc227bf055217e5161356f7e  laufey-winit-x86_64-pc-windows-msvc.zip
+f053aa4440961ad81bbe2083a2270e9fe6863c3161d8b5ef3836b59a92dcc629  laufey-winit-x86_64-unknown-linux-gnu.tar.gz
