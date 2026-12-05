@@ -25750,6 +25750,13 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        libraries, as denext loads them).
      - Node tests enabled: none.
 
+645. **`chore(deps)`: rtci 0.6.5 and rcgen 0.14.11** (`Cargo.lock`).
+     - The WebRTC engine behind `ext/webrtc` (through rtci-host 0.4) moves from
+       rtci 0.6.4 to 0.6.5, and rcgen, which it uses to make the DTLS
+       certificate, from 0.14.10 to 0.14.11.
+     - Tests: the existing `ext/webrtc` unit tests and the WebRTC spec tests.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
