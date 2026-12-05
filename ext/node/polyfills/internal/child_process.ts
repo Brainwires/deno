@@ -398,7 +398,9 @@ class ChildProcess extends EventEmitter {
       cwd,
       signal,
       windowsVerbatimArguments = false,
-      windowsHide = true,
+      // denext (DENEXT.md item 648): left unset, the spawn op decides (a
+      // console-less parent starts console programs without a window).
+      windowsHide,
       detached,
       envPairs,
       envDefaulted,
@@ -1559,7 +1561,11 @@ function normalizeSpawnArguments(
     envDefaulted: !options.env,
     envPairs,
     file,
-    windowsHide: options.windowsHide !== false,
+    // denext (DENEXT.md item 648): an unset `windowsHide` stays unset, as
+    // `Deno.Command`'s does, so the spawn op picks the default for the host
+    // (a console-less parent hides console programs' windows); a value the
+    // caller set (validated as a boolean above) is passed as given.
+    windowsHide: options.windowsHide ?? undefined,
     windowsVerbatimArguments: !!windowsVerbatimArguments,
     serialization: options.serialization || "json",
   };
@@ -2251,7 +2257,8 @@ function spawnSync(
     timeout,
     killSignal,
     windowsVerbatimArguments = false,
-    windowsHide = true,
+    // denext (DENEXT.md item 648): left unset, the spawn op decides.
+    windowsHide,
     envDefaulted,
   } = options;
   let command = options.file || "";

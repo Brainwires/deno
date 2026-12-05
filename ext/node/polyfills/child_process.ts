@@ -596,7 +596,11 @@ function execFile(
     shell: execOptions.shell,
     signal: execOptions.signal,
     uid: execOptions.uid,
-    windowsHide: execOptions.windowsHide !== false,
+    // denext (DENEXT.md item 648): unset stays unset (the spawn op decides);
+    // a set value is coerced as Node's execFile does.
+    windowsHide: execOptions.windowsHide == null
+      ? undefined
+      : !!execOptions.windowsHide,
     windowsVerbatimArguments: !!execOptions.windowsVerbatimArguments,
   };
 

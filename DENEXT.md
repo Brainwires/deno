@@ -25871,8 +25871,7 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        still shows its window. Not `GetConsoleWindow()`: a process started with
        `CREATE_NO_WINDOW` has a windowless console, which its children keep
        sharing. `windowsHide: false`, and any parent with a console (the CLI in
-       a terminal), keep upstream's behaviour. `node:child_process` passes its
-       own `windowsHide` (default `false`), so it is unchanged. The decision is
+       a terminal), keep upstream's behaviour. The decision is
        `windows_console_mode` in `ext/process/lib.rs`.
      - Detection: `Deno.Command.supportsWindowsHide === true` (a static on the
        class; absent on upstream Deno and older runtimes, which ignore the
@@ -25884,8 +25883,29 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        reports `GetConsoleWindow()` null, the second from a `detached` parent,
        which has no console); `pty_test.ts` `commandPtyConflictingOptionsThrow`
        covers `windowsHide`; Rust `windows_console_mode_tests`.
+     - `node:child_process` follows the same default (`spawn`, `fork`, `exec` /
+       `execFile`, `spawnSync` and the `*Sync` helpers, `node:cluster`'s `fork`;
+       `ext/node/polyfills/child_process.ts`,
+       `ext/node/polyfills/internal/child_process.ts`, `nodeSpawnChild` /
+       `nodeSpawnSyncChild` in `ext/process/40_process.js`). Upstream's polyfill
+       turned an unset `windowsHide` into `true` on every path, which is not
+       Node's default (`false`); it now stays unset down to the op, and a value
+       the caller set is passed as a boolean (`execFile` coerces it, as Node's
+       does). So a console-less parent starts console programs with no window
+       even with an inherited stdio stream (`windowsHide: true` would still give
+       that child a hidden console), and a GUI program it starts shows its
+       window; a parent with a console does what Node does: the child shares its
+       console instead of getting `CREATE_NO_WINDOW` when no stream is
+       inherited. An explicit `true` / `false` is unchanged.
+     - Tests (node): `tests/unit_node/child_process_test.ts` "leaves windowsHide
+       unset unless it is given" (every platform: what `spawn` and `execFile`
+       hand `ChildProcess#spawn`) and "a console-less parent hides console
+       windows by default" (Windows: a `detached` parent's `execFileSync` and
+       `spawn` children, stdin inherited, report `GetConsoleWindow()` null).
      - Node tests enabled: none (`test-cluster-fork-windowsHide.js` is
-       `node:cluster`, which already passed `windowsHide`).
+       `node:cluster`, which already passed `windowsHide`;
+       `test-child-process-windows-hide.js`, already enabled, passes an explicit
+       `true`).
 
 ## Permissions: least-privilege guardrails
 

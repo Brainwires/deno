@@ -592,6 +592,112 @@ Deno.test(
   },
 );
 
+// denext (DENEXT.md item 648): an unset `windowsHide` stays unset on its way
+// to the spawn op, so the op picks the default for the host as it does for
+// `Deno.Command` (a console-less parent starts console programs without a
+// window); a value the caller set is passed on as a boolean.
+Deno.test(
+  "[node/child_process spawn] leaves windowsHide unset unless it is given",
+  async () => {
+    const seen: unknown[] = [];
+    const proto = ChildProcess.prototype as unknown as {
+      spawn(options: { windowsHide?: unknown }): void;
+    };
+    const original = proto.spawn;
+    proto.spawn = function (options) {
+      seen.push(options.windowsHide);
+      return original.call(this, options);
+    };
+    const run = (child: ReturnType<typeof spawn>) =>
+      new Promise<void>((resolve, reject) => {
+        child.on("error", reject);
+        child.on("close", () => resolve());
+      });
+    const args = ["eval", ""];
+    try {
+      await run(spawn(Deno.execPath(), args));
+      await run(spawn(Deno.execPath(), args, { windowsHide: undefined }));
+      await run(spawn(Deno.execPath(), args, { windowsHide: true }));
+      await run(spawn(Deno.execPath(), args, { windowsHide: false }));
+      await run(execFile(Deno.execPath(), args));
+      await run(execFile(Deno.execPath(), args, { windowsHide: true }));
+      await run(execFile(Deno.execPath(), args, { windowsHide: false }));
+    } finally {
+      proto.spawn = original;
+    }
+    assertEquals(seen, [
+      undefined,
+      undefined,
+      true,
+      false,
+      undefined,
+      true,
+      false,
+    ]);
+  },
+);
+
+// A parent without a console (a `detached` one, as a packaged Deno Desktop app
+// has none) starts a console program without a window through
+// `node:child_process` too when the caller leaves `windowsHide` unset: the
+// async path (`spawn`) and the sync one (`execFileSync`), even with a stdio
+// stream inherited.
+Deno.test(
+  "[node/child_process] a console-less parent hides console windows by default",
+  { ignore: Deno.build.os !== "windows" },
+  async () => {
+    const report = `
+const k32 = Deno.dlopen("kernel32.dll", {
+  GetConsoleWindow: { parameters: [], result: "pointer" },
+});
+console.log(k32.symbols.GetConsoleWindow() === null ? "no-window" : "window");
+`;
+    const parent = `
+import cp from "node:child_process";
+const k32 = Deno.dlopen("kernel32.dll", {
+  GetConsoleCP: { parameters: [], result: "u32" },
+});
+const args = ["eval", "--allow-ffi", ${JSON.stringify(report)}];
+// An inherited stdin: windowsHide: true would still give the child a
+// (hidden) console here; the unset default gives it none.
+const stdio = ["inherit", "pipe", "pipe"];
+const sync = cp.execFileSync(Deno.execPath(), args, { stdio })
+  .toString().trim();
+const async = await new Promise((resolve, reject) => {
+  const child = cp.spawn(Deno.execPath(), args, { stdio });
+  let out = "";
+  child.stdout.on("data", (chunk) => out += chunk);
+  child.on("error", reject);
+  child.on("close", () => resolve(out.trim()));
+});
+console.log(
+  k32.symbols.GetConsoleCP() === 0 ? "no-console" : "console",
+  sync,
+  async,
+);
+`;
+    const child = new Deno.Command(Deno.execPath(), {
+      args: [
+        "eval",
+        "--allow-ffi",
+        "--allow-run",
+        "--allow-read",
+        "--allow-env",
+        parent,
+      ],
+      stdout: "piped",
+      stderr: "piped",
+      detached: true,
+    }).spawn();
+    const { success, stdout, stderr } = await child.output();
+    assert(success, new TextDecoder().decode(stderr));
+    assertEquals(
+      new TextDecoder().decode(stdout).trim(),
+      "no-console no-window no-window",
+    );
+  },
+);
+
 Deno.test(
   "[node/child_process spawn] supports stdio array option",
   async () => {
