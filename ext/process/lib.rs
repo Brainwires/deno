@@ -555,7 +555,7 @@ impl Drop for ChildResource {
   }
 }
 
-/// How a Windows child's console window is treated (DENEXT.md item 646).
+/// How a Windows child's console window is treated (DENEXT.md item 648).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
   not(windows),
@@ -574,7 +574,7 @@ enum WindowsConsoleMode {
   NoConsoleWindow,
 }
 
-/// denext (DENEXT.md item 646): what a spawn does about the child's console
+/// denext (DENEXT.md item 648): what a spawn does about the child's console
 /// window. An explicit `windowsHide` wins; left unset, a parent with no
 /// console (a packaged Deno Desktop app, any GUI-subsystem host) starts
 /// console programs without a window instead of flashing a new console, and a
@@ -4284,7 +4284,7 @@ mod windows_tests {
   }
 }
 
-// denext (DENEXT.md item 646): `Deno.Command`'s `windowsHide` and the default
+// denext (DENEXT.md item 648): `Deno.Command`'s `windowsHide` and the default
 // for a parent without a console.
 #[cfg(test)]
 mod windows_console_mode_tests {

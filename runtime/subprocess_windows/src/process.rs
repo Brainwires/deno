@@ -873,7 +873,7 @@ pub fn spawn(options: &SpawnOptions) -> Result<ChildProcess, std::io::Error> {
       process_flags |= CREATE_NO_WINDOW;
     }
   }
-  // denext (DENEXT.md item 646): the parent has no console, so an inherited
+  // denext (DENEXT.md item 648): the parent has no console, so an inherited
   // handle shares none and a console program would get a new, visible one.
   if (options.flags & uv_process_flags::WindowsNoConsoleWindow) != 0 {
     process_flags |= CREATE_NO_WINDOW;

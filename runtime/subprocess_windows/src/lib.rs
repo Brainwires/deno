@@ -323,7 +323,7 @@ impl Command {
     self
   }
 
-  /// denext (DENEXT.md item 646): start a console program with
+  /// denext (DENEXT.md item 648): start a console program with
   /// `CREATE_NO_WINDOW` whatever its stdio, for a parent that has no console
   /// of its own to share (a Deno Desktop app). Unlike `windows_hide` it leaves
   /// `wShowWindow` alone, so a GUI program still shows its window.

@@ -192,7 +192,7 @@ const kArgv0 = Symbol("argv0");
 
 const illegalConstructorKey = Symbol("illegalConstructorKey");
 
-// denext (DENEXT.md item 646): `Deno.Command`'s `windowsHide`. Left unset
+// denext (DENEXT.md item 648): `Deno.Command`'s `windowsHide`. Left unset
 // (`undefined` / `null`) it stays unset, so the op can pick the default for a
 // parent without a console; anything else is taken as a boolean.
 function windowsHideOption(windowsHide) {
@@ -929,7 +929,7 @@ function spawnSyncInner(command, {
 }
 
 class Command {
-  // denext (DENEXT.md item 646): present where `windowsHide` is taken and a
+  // denext (DENEXT.md item 648): present where `windowsHide` is taken and a
   // console-less parent hides its console children's windows by default.
   static supportsWindowsHide = true;
 
