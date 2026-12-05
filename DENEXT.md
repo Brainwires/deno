@@ -25750,6 +25750,44 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        libraries, as denext loads them).
      - Node tests enabled: none.
 
+644. **`fix(ext/net)`: a TLS server with `resolveCertificate` waits for a late
+     ClientHello instead of failing the handshake** (`Cargo.toml`, `Cargo.lock`,
+     `libs/vendor/rustls-tokio-stream`).
+     - Item 608 moved tokio from `=1.53.3` to `=1.54.1`, over the pin that kept
+       it there. tokio 1.54 (tokio-rs/tokio#8435) starts an accepted socket
+       readable. rustls-tokio-stream's acceptor, the path of `Deno.listenTls` /
+       `Deno.serve` with `resolveCertificate` (`new_server_side_acceptor` in
+       `ext/net/ops_tls.rs`), awaited `readable()` and then failed the handshake
+       on the read's `WouldBlock`, which tokio documents as possible after
+       `readable()`. So whenever the ClientHello was not yet on the socket when
+       the server first polled it, the server closed the connection:
+       `WouldBlock` on the server's `handshake()`, `UnexpectedEof` on the
+       client, and the resolver was never called. A client that connects with
+       `Deno.connect` and then `Deno.startTls` (or any client slower than the
+       server's accept) hit it every time; `connectTls` usually sent its
+       ClientHello first, which is why the existing SNI tests passed. denext's
+       `start.tls` test failed on Linux x64 in the runtime channel's
+       compatibility run (`runtime-compat.yml` run 47458667339, denext 4.23.0
+       and 4.24.1). A single `cert` / `key` takes the non-acceptor handshake,
+       which already treated `WouldBlock` as spurious.
+     - rustls-tokio-stream 0.8.0 (the lock's version; 0.8.1's source is the
+       same, and no release has a fix) is vendored in
+       `libs/vendor/rustls-tokio-stream` through `[patch.crates-io]`, with the
+       acceptor treating a `WouldBlock` after `readable()` as spurious: the
+       failed read cleared tokio's readiness, so it waits again. tokio stays at
+       1.54.1; the pin's comment in `Cargo.toml` now points here.
+     - Not the other `.38` TLS bumps: the acceptor fails on the socket read,
+       before rustls sees a byte, and a build with only this change and every
+       other `.38` dependency (rustls 0.23.48, aws-lc-rs 1.19.0, tokio-rustls
+       0.26.6, which the server path doesn't use, rtci 0.6.4) passes.
+     - Tests: unit `tls_sni_test.ts` `listenResolverLateClientHello` and
+       `serveResolverLateClientHello` (the client's ClientHello sent 100 ms
+       after the server polls), which fail on `3.0.0-denext.38` and pass on
+       `.36`; the vendored crate's `test_acceptor_late_client_hello` (not a
+       workspace member, so `cargo test` in its directory runs it; it fails with
+       tokio 1.54 and the acceptor unpatched).
+     - Node tests enabled: none.
+
 645. **`chore(deps)`: rtci 0.6.5 and rcgen 0.14.11** (`Cargo.lock`).
      - The WebRTC engine behind `ext/webrtc` (through rtci-host 0.4) moves from
        rtci 0.6.4 to 0.6.5, and rcgen, which it uses to make the DTLS

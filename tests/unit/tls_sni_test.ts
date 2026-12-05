@@ -248,3 +248,93 @@ Deno.test(
     assertEquals(serverNames, ["localhost"]);
   },
 );
+
+// denext (DENEXT.md item 644): the ClientHello arrives after the server's
+// acceptor first polls the socket. tokio 1.54 starts an accepted socket
+// readable, so the acceptor's first read is a WouldBlock, which failed the
+// handshake (WouldBlock on the server, UnexpectedEof on the client).
+Deno.test(
+  { permissions: { net: true, read: true } },
+  async function listenResolverLateClientHello() {
+    const listener = Deno.listenTls({
+      hostname: "localhost",
+      port: 0,
+      resolveCertificate() {
+        return { cert, key };
+      },
+    });
+    const tcp = await Deno.connect({
+      hostname: "localhost",
+      port: listener.addr.port,
+    });
+    const serverConn = await listener.accept();
+    try {
+      const serverHandshake = serverConn.handshake();
+      // Awaited below; a rejection before then is not unhandled.
+      serverHandshake.catch(() => {});
+      // Let the server's acceptor poll before the client says anything.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const conn = await Deno.startTls(tcp, {
+        hostname: "localhost",
+        caCerts: [caCert],
+      });
+      try {
+        await Promise.all([conn.handshake(), serverHandshake]);
+        await serverConn.write(new TextEncoder().encode("hello"));
+        const buf = new Uint8Array(5);
+        let read = 0;
+        while (read < buf.length) {
+          const n = await conn.read(buf.subarray(read));
+          if (n === null) break;
+          read += n;
+        }
+        assertEquals(new TextDecoder().decode(buf), "hello");
+      } finally {
+        conn.close();
+      }
+    } finally {
+      serverConn.close();
+      listener.close();
+    }
+  },
+);
+
+Deno.test(
+  { permissions: { net: true, read: true } },
+  async function serveResolverLateClientHello() {
+    const ac = new AbortController();
+    const { promise, resolve } = Promise.withResolvers<number>();
+    const server = Deno.serve({
+      hostname: "localhost",
+      port: 0,
+      signal: ac.signal,
+      onListen: ({ port }) => resolve(port),
+      resolveCertificate() {
+        return { cert, key };
+      },
+    }, () => new Response("Hello SNI"));
+    try {
+      const tcp = await Deno.connect({
+        hostname: "localhost",
+        port: await promise,
+      });
+      // Let the server accept and poll before the client says anything.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const conn = await Deno.startTls(tcp, {
+        hostname: "localhost",
+        caCerts: [caCert],
+      });
+      await conn.write(
+        new TextEncoder().encode(
+          "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        ),
+      );
+      const response = await new Response(conn.readable).text();
+      assertEquals(response.startsWith("HTTP/1.1 200 OK\r\n"), true);
+      assertEquals(response.endsWith("Hello SNI"), true);
+    } finally {
+      ac.abort();
+      await server.finished;
+    }
+  },
+);
