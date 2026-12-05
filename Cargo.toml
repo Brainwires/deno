@@ -95,6 +95,7 @@ exclude = [
   "tests/util/std/hash/_wasm",
   "tests/sqlite_extension",
   "libs/vendor/dprint-core",
+  "libs/vendor/rustls-tokio-stream",
   "libs/vendor/sys_traits",
   "libs/vendor/tokio-postgres",
 ]
@@ -377,11 +378,10 @@ tempfile = "3.4.0"
 termcolor = "1.1.3"
 testing_macros = "1.0.0"
 thiserror = "2.0.12"
-# =1.53.3: rustls-tokio-stream 0.8.1's acceptor (Deno.listenTls with an SNI
-# resolver) fails the handshake on a WouldBlock after readable(), which tokio
-# documents as possible. tokio 1.54 (tokio-rs/tokio#8435) starts accepted sockets
-# readable, so the handshake then hangs (are-we-dodo-yet/dodo#56). Lift the pin
-# once a rustls-tokio-stream release treats that WouldBlock as spurious.
+# tokio 1.54 (tokio-rs/tokio#8435) starts accepted sockets readable: the
+# vendored rustls-tokio-stream (see [patch.crates-io]) keeps its acceptor
+# (Deno.listenTls / Deno.serve with an SNI resolver) from failing the handshake
+# on the spurious readable() that follows (DENEXT.md item 644).
 tokio = { version = "=1.54.1", features = ["full"] }
 tokio-eld = "0.3"
 tokio-metrics = { version = "0.3.0", features = ["rt"] }
@@ -775,6 +775,11 @@ opt-level = 3
 # Remove when a denokv_sqlite release takes rusqlite 0.41.
 denokv_sqlite = { path = "libs/vendor/denokv_sqlite" }
 dprint-core = { path = "libs/vendor/dprint-core" }
+# rustls-tokio-stream 0.8.0 (0.8.1's source is the same) with its acceptor
+# treating a WouldBlock after readable() as spurious: tokio 1.54 starts an
+# accepted socket readable, and every handshake through an SNI resolver failed
+# (DENEXT.md item 644). Remove when a release has the fix.
+rustls-tokio-stream = { path = "libs/vendor/rustls-tokio-stream" }
 # sys_traits 0.1.28 (the version Cargo.lock pinned) with Windows paths that
 # name a DOS device (con.mjs, nul.txt, aux\) opened as files, as Node does
 # (DENEXT.md item 357).
