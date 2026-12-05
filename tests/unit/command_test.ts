@@ -1130,6 +1130,97 @@ Deno.test(
   },
 );
 
+// denext (DENEXT.md item 646): `windowsHide` is taken on every platform (and
+// ignored outside Windows), by output(), outputSync() and spawn().
+Deno.test(
+  { permissions: { read: true, run: true } },
+  async function commandWindowsHideAccepted() {
+    assertEquals(Deno.Command.supportsWindowsHide, true);
+    for (const windowsHide of [true, false, undefined]) {
+      const command = new Deno.Command(Deno.execPath(), {
+        args: ["eval", "console.log('hidden')"],
+        windowsHide,
+      });
+      const output = await command.output();
+      assert(output.success);
+      assertEquals(new TextDecoder().decode(output.stdout), "hidden\n");
+
+      const outputSync = command.outputSync();
+      assert(outputSync.success);
+      assertEquals(new TextDecoder().decode(outputSync.stdout), "hidden\n");
+
+      const child = new Deno.Command(Deno.execPath(), {
+        args: ["eval", "console.log('hidden')"],
+        stdout: "piped",
+        stderr: "null",
+        windowsHide,
+      }).spawn();
+      const spawned = await child.output();
+      assert(spawned.success);
+      assertEquals(new TextDecoder().decode(spawned.stdout), "hidden\n");
+    }
+  },
+);
+
+// Whether this process has a console window, as the child reports it.
+const REPORT_CONSOLE_WINDOW = `
+const k32 = Deno.dlopen("kernel32.dll", {
+  GetConsoleWindow: { parameters: [], result: "pointer" },
+});
+console.log(k32.symbols.GetConsoleWindow() === null ? "no-window" : "window");
+`;
+
+Deno.test(
+  {
+    ignore: Deno.build.os !== "windows",
+    permissions: { read: true, run: true },
+  },
+  async function commandWindowsHideStartsNoConsoleWindow() {
+    const { success, stdout } = await new Deno.Command(Deno.execPath(), {
+      args: ["eval", "--allow-ffi", REPORT_CONSOLE_WINDOW],
+      windowsHide: true,
+    }).output();
+    assert(success);
+    assertEquals(new TextDecoder().decode(stdout).trim(), "no-window");
+  },
+);
+
+// A parent without a console (here a `detached` one, as a packaged Deno
+// Desktop app has none) starts a console program without a window when the
+// caller leaves `windowsHide` unset.
+Deno.test(
+  {
+    ignore: Deno.build.os !== "windows",
+    permissions: { read: true, run: true },
+  },
+  async function commandConsoleLessParentHidesConsoleWindowByDefault() {
+    const parent = `
+const k32 = Deno.dlopen("kernel32.dll", {
+  GetConsoleCP: { parameters: [], result: "u32" },
+});
+const { stdout } = await new Deno.Command(Deno.execPath(), {
+  args: ["eval", "--allow-ffi", ${JSON.stringify(REPORT_CONSOLE_WINDOW)}],
+}).output();
+console.log(
+  k32.symbols.GetConsoleCP() === 0 ? "no-console" : "console",
+  new TextDecoder().decode(stdout).trim(),
+);
+`;
+    const child = new Deno.Command(Deno.execPath(), {
+      args: ["eval", "--allow-ffi", "--allow-run", "--allow-read", parent],
+      stdout: "piped",
+      stderr: "piped",
+      detached: true,
+    }).spawn();
+    const { success, stdout, stderr } = await child.output();
+    assert(success, new TextDecoder().decode(stderr));
+    assertEquals(
+      new TextDecoder().decode(stdout).trim(),
+      "no-console no-window",
+    );
+  },
+);
+
 Deno.test(
   { permissions: { read: true, run: true } },
   async function commandWithPrototypePollution() {

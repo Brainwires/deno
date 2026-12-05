@@ -853,6 +853,7 @@ Deno.test(
         { gid: 1000 },
         { detached: true },
         { windowsRawArguments: true },
+        { windowsHide: true },
       ] as const
     ) {
       const name = Object.keys(options)[0];

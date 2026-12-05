@@ -873,6 +873,11 @@ pub fn spawn(options: &SpawnOptions) -> Result<ChildProcess, std::io::Error> {
       process_flags |= CREATE_NO_WINDOW;
     }
   }
+  // denext (DENEXT.md item 646): the parent has no console, so an inherited
+  // handle shares none and a console program would get a new, visible one.
+  if (options.flags & uv_process_flags::WindowsNoConsoleWindow) != 0 {
+    process_flags |= CREATE_NO_WINDOW;
+  }
 
   // Set window show state
   if (options.flags & uv_process_flags::WindowsHideGui) != 0
@@ -1068,6 +1073,10 @@ pub enum uv_process_flags {
   /// search for the exact file name before trying variants with
   /// extensions like '.exe' or '.cmd'.
   WindowsFilePathExactName = 1 << 7,
+  /// denext: start a console program with `CREATE_NO_WINDOW` even when a
+  /// stdio handle is inherited (the parent has no console to share). A GUI
+  /// program ignores the flag, and `wShowWindow` is left as it is.
+  WindowsNoConsoleWindow = 1 << 8,
 }
 
 fn search_path_join_test(
