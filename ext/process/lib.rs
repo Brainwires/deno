@@ -555,6 +555,57 @@ impl Drop for ChildResource {
   }
 }
 
+/// How a Windows child's console window is treated (DENEXT.md item 646).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+  not(windows),
+  allow(dead_code, reason = "decided on Windows only; unit-tested everywhere")
+)]
+enum WindowsConsoleMode {
+  /// Today's behaviour: a console program shares the parent's console, or
+  /// gets a new visible one when the parent has none.
+  Default,
+  /// `windowsHide: true`, Node's `windowsHide`: `CREATE_NO_WINDOW` unless a
+  /// stdio handle is inherited, and `SW_HIDE` for any window.
+  Hide,
+  /// The unset default in a parent without a console: `CREATE_NO_WINDOW`
+  /// whatever the stdio (there is no console to share), and no `SW_HIDE`, so
+  /// a GUI program the caller starts still shows its window.
+  NoConsoleWindow,
+}
+
+/// denext (DENEXT.md item 646): what a spawn does about the child's console
+/// window. An explicit `windowsHide` wins; left unset, a parent with no
+/// console (a packaged Deno Desktop app, any GUI-subsystem host) starts
+/// console programs without a window instead of flashing a new console, and a
+/// parent with a console keeps upstream's behaviour.
+#[cfg_attr(
+  not(windows),
+  allow(dead_code, reason = "decided on Windows only; unit-tested everywhere")
+)]
+fn windows_console_mode(
+  windows_hide: Option<bool>,
+  host_has_console: bool,
+) -> WindowsConsoleMode {
+  match windows_hide {
+    Some(true) => WindowsConsoleMode::Hide,
+    Some(false) => WindowsConsoleMode::Default,
+    None if host_has_console => WindowsConsoleMode::Default,
+    None => WindowsConsoleMode::NoConsoleWindow,
+  }
+}
+
+/// Whether this process is attached to a console now (asked per spawn: a
+/// process can attach or free one at any time). `GetConsoleCP` fails, and
+/// answers 0, only without one. Not `GetConsoleWindow`: a process started
+/// with `CREATE_NO_WINDOW` has a console without a window, and its children
+/// should keep sharing that console as upstream's do.
+#[cfg(windows)]
+fn host_has_console() -> bool {
+  // SAFETY: GetConsoleCP takes no arguments and only reads process state.
+  unsafe { windows_sys::Win32::System::Console::GetConsoleCP() != 0 }
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpawnArgs {
@@ -569,9 +620,11 @@ pub struct SpawnArgs {
   uid: Option<u32>,
   #[cfg(windows)]
   windows_raw_arguments: bool,
+  /// `None` when the caller left it unset (`Deno.Command`'s default): see
+  /// [`windows_console_mode`].
   #[cfg(windows)]
   #[serde(default)]
-  windows_hide: bool,
+  windows_hide: Option<bool>,
   ipc: Option<i32>,
 
   serialization: Option<ChildIpcSerialization>,
@@ -1082,8 +1135,14 @@ fn create_command(
     if args.windows_raw_arguments {
       command.verbatim_arguments(true);
     }
-    if args.windows_hide {
-      command.windows_hide(true);
+    match windows_console_mode(args.windows_hide, host_has_console()) {
+      WindowsConsoleMode::Hide => {
+        command.windows_hide(true);
+      }
+      WindowsConsoleMode::NoConsoleWindow => {
+        command.no_console_window(true);
+      }
+      WindowsConsoleMode::Default => {}
     }
     command.args(args.args);
   }
@@ -4222,5 +4281,43 @@ mod windows_tests {
     });
     // SAFETY: `theirs` is ours to close.
     unsafe { windows_sys::Win32::Foundation::CloseHandle(theirs as _) };
+  }
+}
+
+// denext (DENEXT.md item 646): `Deno.Command`'s `windowsHide` and the default
+// for a parent without a console.
+#[cfg(test)]
+mod windows_console_mode_tests {
+  use super::WindowsConsoleMode;
+  use super::windows_console_mode;
+
+  #[test]
+  fn explicit_windows_hide_wins() {
+    for host_has_console in [true, false] {
+      assert_eq!(
+        windows_console_mode(Some(true), host_has_console),
+        WindowsConsoleMode::Hide
+      );
+      assert_eq!(
+        windows_console_mode(Some(false), host_has_console),
+        WindowsConsoleMode::Default
+      );
+    }
+  }
+
+  #[test]
+  fn unset_keeps_a_console_host_unchanged() {
+    assert_eq!(
+      windows_console_mode(None, true),
+      WindowsConsoleMode::Default
+    );
+  }
+
+  #[test]
+  fn unset_in_a_console_less_host_starts_no_console_window() {
+    assert_eq!(
+      windows_console_mode(None, false),
+      WindowsConsoleMode::NoConsoleWindow
+    );
   }
 }

@@ -290,6 +290,7 @@ pub struct Command {
   kill_on_drop: bool,
   verbatim_arguments: bool,
   windows_hide: bool,
+  no_console_window: bool,
 }
 
 impl Command {
@@ -308,6 +309,7 @@ impl Command {
       kill_on_drop: false,
       verbatim_arguments: false,
       windows_hide: false,
+      no_console_window: false,
     }
   }
 
@@ -318,6 +320,15 @@ impl Command {
 
   pub fn windows_hide(&mut self, hide: bool) -> &mut Self {
     self.windows_hide = hide;
+    self
+  }
+
+  /// denext (DENEXT.md item 646): start a console program with
+  /// `CREATE_NO_WINDOW` whatever its stdio, for a parent that has no console
+  /// of its own to share (a Deno Desktop app). Unlike `windows_hide` it leaves
+  /// `wShowWindow` alone, so a GUI program still shows its window.
+  pub fn no_console_window(&mut self, no_window: bool) -> &mut Self {
+    self.no_console_window = no_window;
     self
   }
 
@@ -432,6 +443,9 @@ impl Command {
     }
     if self.windows_hide {
       flags |= uv_process_flags::WindowsHide;
+    }
+    if self.no_console_window {
+      flags |= uv_process_flags::WindowsNoConsoleWindow;
     }
 
     let (stdin, child_stdin) = match self.stdin {

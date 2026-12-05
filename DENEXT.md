@@ -25795,6 +25795,46 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Tests: the existing `ext/webrtc` unit tests and the WebRTC spec tests.
      - Node tests enabled: none.
 
+646. **`feat(ext/process)`: `Deno.Command` takes `windowsHide`, and a parent
+     without a console starts console programs without a window**
+     (`ext/process/40_process.js`, `ext/process/lib.rs`,
+     `runtime/subprocess_windows`, `cli/tsc/dts/lib.deno.ns.d.ts`).
+     - A packaged Deno Desktop app on Windows has no console, so every console
+       program it started with `Deno.Command` (`git`, a CLI, `taskkill`,
+       `cmd.exe` for a `.cmd` shim) got a new console from Windows and flashed
+       its window. The spawn op already had Node's `windowsHide`, but only
+       `node:child_process` passed it.
+     - `Deno.CommandOptions.windowsHide` (`output()`, `outputSync()`, `spawn()`)
+       is Node's option: `true` gives a console program no window
+       (`CREATE_NO_WINDOW`) unless a stdio stream is inherited, and starts any
+       window hidden (`SW_HIDE`). Ignored outside Windows. Not taken with `pty`
+       (throws, as `windowsRawArguments` does; a pseudo-terminal child has no
+       window).
+     - Left unset, a parent with no console attached (`GetConsoleCP()` fails;
+       asked at each spawn) starts the child with `CREATE_NO_WINDOW` whatever
+       its stdio, through a new `WindowsNoConsoleWindow` spawn flag: with no
+       console to share, an inherited stream is the parent's own handle either
+       way, and the only other outcome is a new visible console. It leaves
+       `wShowWindow` alone, so a GUI program (which ignores `CREATE_NO_WINDOW`)
+       still shows its window. Not `GetConsoleWindow()`: a process started with
+       `CREATE_NO_WINDOW` has a windowless console, which its children keep
+       sharing. `windowsHide: false`, and any parent with a console (the CLI in
+       a terminal), keep upstream's behaviour. `node:child_process` passes its
+       own `windowsHide` (default `false`), so it is unchanged. The decision is
+       `windows_console_mode` in `ext/process/lib.rs`.
+     - Detection: `Deno.Command.supportsWindowsHide === true` (a static on the
+       class; absent on upstream Deno and older runtimes, which ignore the
+       option).
+     - Tests: unit `command_test.ts` `commandWindowsHideAccepted` (every
+       platform: `true` / `false` / unset through each method),
+       `commandWindowsHideStartsNoConsoleWindow` and
+       `commandConsoleLessParentHidesConsoleWindowByDefault` (Windows: the child
+       reports `GetConsoleWindow()` null, the second from a `detached` parent,
+       which has no console); `pty_test.ts` `commandPtyConflictingOptionsThrow`
+       covers `windowsHide`; Rust `windows_console_mode_tests`.
+     - Node tests enabled: none (`test-cluster-fork-windowsHide.js` is
+       `node:cluster`, which already passed `windowsHide`).
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

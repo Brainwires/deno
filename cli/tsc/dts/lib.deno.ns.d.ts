@@ -4359,6 +4359,14 @@ declare namespace Deno {
    * @category Subprocess
    */
   export class Command {
+    /**
+     * **denext extension** (Brainwires/deno, not upstream Deno): `true` where
+     * {@linkcode Deno.CommandOptions.windowsHide} is taken and a parent
+     * without a console starts console programs without a window by default.
+     * Absent on upstream Deno and older denext runtimes, which ignore the
+     * option: test it with `"supportsWindowsHide" in Deno.Command`.
+     */
+    static readonly supportsWindowsHide?: true;
     constructor(command: string | URL, options?: CommandOptions);
     /**
      * Executes the {@linkcode Deno.Command}, waiting for it to finish and
@@ -4538,6 +4546,31 @@ declare namespace Deno {
      * @default {false} */
     windowsRawArguments?: boolean;
 
+    /**
+     * **denext extension** (Brainwires/deno, not upstream Deno): on Windows,
+     * hides the window the child would otherwise show, as Node's
+     * `child_process.spawn({ windowsHide })`: a console program gets no
+     * console window (`CREATE_NO_WINDOW`) unless one of its stdio streams is
+     * `"inherit"`, and any window it opens starts hidden (`SW_HIDE`). Ignored
+     * on other platforms.
+     *
+     * Left unset, a parent with no console of its own (a packaged Deno
+     * Desktop app, or any GUI program) starts a console program (`git`,
+     * `cmd.exe` for a `.cmd` shim, `taskkill`) without a console window
+     * instead of flashing a new one, whatever its stdio: there is no console
+     * to share, so an `"inherit"`ed stream is the parent's own handle either
+     * way. A GUI program it starts still shows its window. A parent with a
+     * console keeps the child sharing it, as upstream Deno does. `false`
+     * turns the default off (a console program then gets a new, visible
+     * console in a console-less parent).
+     *
+     * Not taken with `pty` (a pseudo-terminal child has no window).
+     * {@linkcode Deno.Command.supportsWindowsHide} tells whether the runtime
+     * takes it.
+     *
+     * @default {undefined} */
+    windowsHide?: boolean;
+
     /** Whether to detach the spawned process from the current process.
      * This allows the spawned process to continue running after the current
      * process exits.
@@ -4556,9 +4589,10 @@ declare namespace Deno {
      * pipes: its stdin, stdout and stderr are the terminal, reachable as
      * {@linkcode Deno.ChildProcess.pty} (see {@linkcode Deno.openPty}, the
      * underlying API). Only `spawn()` takes it; setting `stdin`, `stdout`,
-     * `stderr`, `uid`, `gid`, `detached` or `windowsRawArguments` with it
-     * throws. Requires `--allow-run` for the command, as without it. Not
-     * supported on Windows yet ({@linkcode Deno.errors.NotSupported}). */
+     * `stderr`, `uid`, `gid`, `detached`, `windowsRawArguments` or
+     * `windowsHide` with it throws. Requires `--allow-run` for the command,
+     * as without it. Not supported on Windows yet
+     * ({@linkcode Deno.errors.NotSupported}). */
     pty?: { cols: number; rows: number };
   }
 

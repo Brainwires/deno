@@ -192,6 +192,16 @@ const kArgv0 = Symbol("argv0");
 
 const illegalConstructorKey = Symbol("illegalConstructorKey");
 
+// denext (DENEXT.md item 646): `Deno.Command`'s `windowsHide`. Left unset
+// (`undefined` / `null`) it stays unset, so the op can pick the default for a
+// parent without a console; anything else is taken as a boolean.
+function windowsHideOption(windowsHide) {
+  if (windowsHide === undefined || windowsHide === null) {
+    return undefined;
+  }
+  return !!windowsHide;
+}
+
 function spawnChildInner(command, apiName, {
   args = [],
   cwd = undefined,
@@ -204,6 +214,7 @@ function spawnChildInner(command, apiName, {
   stdout = "piped",
   stderr = "piped",
   windowsRawArguments = false,
+  windowsHide = undefined,
   detached = false,
   [kSerialization]: serialization = "json",
   [kExtraStdio]: extraStdio = [],
@@ -224,6 +235,7 @@ function spawnChildInner(command, apiName, {
     stdout,
     stderr,
     windowsRawArguments,
+    windowsHide: windowsHideOption(windowsHide),
     ipc,
     serialization,
     extraStdio,
@@ -254,6 +266,7 @@ const PTY_CONFLICTS = [
   "gid",
   "detached",
   "windowsRawArguments",
+  "windowsHide",
 ];
 
 function spawnPtyChild(command, apiName, options) {
@@ -763,6 +776,7 @@ function spawnInner(command, {
   stdout = "piped",
   stderr = "piped",
   windowsRawArguments = false,
+  windowsHide = undefined,
   [kNeedsNpmProcessState]: needsNpmProcessState = false,
 } = EMPTY_OPTIONS) {
   if (stdin === "piped") {
@@ -787,6 +801,7 @@ function spawnInner(command, {
     stdout,
     stderr,
     windowsRawArguments,
+    windowsHide: windowsHideOption(windowsHide),
     ipc: -1,
     serialization: "json",
     extraStdio: [],
@@ -855,6 +870,7 @@ function spawnSyncInner(command, {
   stdout = "piped",
   stderr = "piped",
   windowsRawArguments = false,
+  windowsHide = undefined,
   [kInputOption]: input,
   [kNeedsNpmProcessState]: needsNpmProcessState = false,
   [kTimeoutOption]: timeout,
@@ -878,6 +894,7 @@ function spawnSyncInner(command, {
     stdout,
     stderr,
     windowsRawArguments,
+    windowsHide: windowsHideOption(windowsHide),
     extraStdio: [],
     detached: false,
     needsNpmProcessState,
@@ -912,6 +929,10 @@ function spawnSyncInner(command, {
 }
 
 class Command {
+  // denext (DENEXT.md item 646): present where `windowsHide` is taken and a
+  // console-less parent hides its console children's windows by default.
+  static supportsWindowsHide = true;
+
   #command;
   #options;
 
