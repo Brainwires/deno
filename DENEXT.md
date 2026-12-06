@@ -25960,6 +25960,19 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        CI's desktop-window job.
      - Node tests enabled: none.
 
+650. **`chore(deps)`: rtci 0.6.8** (`Cargo.lock`).
+     - The WebRTC engine behind `ext/webrtc` (through rtci-host 0.4, which takes
+       `rtci ^0.6`) moves from rtci 0.6.5 to 0.6.8; only the rtci crates change.
+       0.6.6 reports the negotiated key-exchange group (`RTCStatsReport`
+       `tlsGroup`), signs and imports ECDSA P-384 keys, and verifies DTLS 1.2
+       ECDSA with the certificate's curve; 0.6.7 adds SecP384r1MLKEM1024 key
+       exchange and no longer leaves the aws-lc-rs X25519MLKEM768 shared secret
+       in a freed block; 0.6.8 fixes NACK (a late retransmission no longer
+       silences NACKs for 10 s; first NACK at gap detection) and drops queued
+       retransmission requests on PLI/FIR.
+     - Tests: the existing `ext/webrtc` unit tests and the WebRTC spec tests.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
