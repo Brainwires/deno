@@ -635,8 +635,12 @@ jobs:
             git status
             exit 1
           fi
+      # Diagnostics only (nothing downstream reads it): an artifact-service
+      # outage (a GitHub runner's DNS failing on CreateArtifact) must not turn
+      # a job whose tests passed red, as on the 3.0.0-denext.40 gate.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
+        continue-on-error: true
         with:
           name: test-results-${{ inputs.os }}-${{ matrix.suite }}${{ matrix.shard_total && format('-shard-{0}', matrix.shard) || '' }}${{ matrix.target || '' }}
           path: target/test_results_${{ matrix.suite }}.json
