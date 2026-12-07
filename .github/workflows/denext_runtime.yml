@@ -84,8 +84,9 @@ concurrency:
 env:
   # laufey `development-denext` (the Brainwires/laufey fork's stable branch;
   # it replaced `denext/integration`) or a release branch cut from it
-  # (`release/denext-1` for 3.0.0-denext.1), pinned to a commit (v0.13.0 here).
-  LAUFEY_SHA: 6def6600b71c10d30cfe927052b7aa6754fa5ffc
+  # (`release/denext-1` for 3.0.0-denext.1), pinned to a commit
+  # (train/laufey-0.14's head here, until the v0.14.0 tag).
+  LAUFEY_SHA: 125781941125fcc3c2dfc4957c583343d780d612
   LAUFEY_REPOSITORY: Brainwires/laufey
   # The stock CLI the archives are smoke-tested with (and that denext runs).
   STOCK_DENO_VERSION: 2.9.8
