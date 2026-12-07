@@ -133,6 +133,9 @@ pub const DESKTOP_JS: &str = r#"
     op_desktop_authenticator_capabilities,
     op_desktop_authenticator_verify_user,
     op_desktop_authenticator_key,
+    op_desktop_webview_clear_data,
+    op_desktop_default_browser_status,
+    op_desktop_set_default_browser,
   } = internals.core.ops;
   const BrowserWindowPrototype = BrowserWindow.prototype;
   Object.setPrototypeOf(BrowserWindowPrototype, EventTarget.prototype);
@@ -1087,7 +1090,10 @@ pub const DESKTOP_JS: &str = r#"
     blur: 9,
   };
   const WEBVIEW_CAPTURE_FORMATS = { __proto__: null, png: 0, jpeg: 1 };
-  const WEBVIEW_POPUPS = ["deny", "same-view", "browser"];
+  // "window" (laufey 0.14): a popup opens in a new window with a view of
+  // its own (webViewCapabilities().popupWindows; refused as "unsupported"
+  // elsewhere), handed to the app on the opener's "new-window" event.
+  const WEBVIEW_POPUPS = ["deny", "same-view", "browser", "window"];
   // "app" (laufey API 59): the app decides each download ("download"
   // events, WebView.controlDownload) / answers each permission request
   // ("permission-request" events, WebView.respondToPermissionRequest).
@@ -1261,8 +1267,12 @@ pub const DESKTOP_JS: &str = r#"
     #id;
     #window;
     #windowId;
+    #opener;
     #closed = false;
-    constructor(token, id, window) {
+    // A popup view (laufey 0.14, allowPopups "window") is in a window
+    // laufey made, which has no BrowserWindow: `window` is null, and
+    // `windowId` and `opener` say where it is and which view opened it.
+    constructor(token, id, window, windowId = window.windowId, opener = null) {
       if (token !== webViewToken) {
         throw new TypeError(
           "Illegal constructor: use BrowserWindow.createWebView()",
@@ -1271,7 +1281,8 @@ pub const DESKTOP_JS: &str = r#"
       super();
       this.#id = id;
       this.#window = window;
-      this.#windowId = window.windowId;
+      this.#windowId = windowId;
+      this.#opener = opener;
     }
     static {
       markWebViewClosed = (view) => {
@@ -1284,6 +1295,12 @@ pub const DESKTOP_JS: &str = r#"
     }
     get window() {
       return this.#window;
+    }
+    get windowId() {
+      return this.#windowId;
+    }
+    get opener() {
+      return this.#opener;
     }
     get closed() {
       return this.#closed;
@@ -1525,6 +1542,32 @@ pub const DESKTOP_JS: &str = r#"
         queueMicrotask(() => finishWebView(this));
       }
     }
+  }
+  // laufey 0.14, allowPopups "window": the opener's page opened a popup in
+  // a new window laufey made (detail.windowId) with a view of its own
+  // (detail.webviewId). This comes before any event of the popup, which
+  // then come with its own id; its "closed" ({"openerId": n}) ends only
+  // the popup, never the opener. A popup whose opener is no longer known
+  // here is closed: nothing could reach it.
+  function adoptPopupWebView(opener, detail) {
+    const id = detail.webviewId;
+    const windowId = detail.windowId;
+    if (
+      !Number.isInteger(id) || id <= 0 || id > 0xffffffff ||
+      !Number.isInteger(windowId) || windowId < 0 || windowId > 0xffffffff
+    ) {
+      return null;
+    }
+    if (opener === undefined) {
+      op_desktop_webview_close(id);
+      return null;
+    }
+    let view = webViews.get(id);
+    if (view === undefined) {
+      view = new WebView(webViewToken, id, null, windowId, opener);
+      webViews.set(id, view);
+    }
+    return view;
   }
   // The view is gone: it leaves the registry and fires "closed", once.
   function finishWebView(view) {
@@ -2499,6 +2542,100 @@ pub const DESKTOP_JS: &str = r#"
   });
   Object.defineProperty(desktop, "authenticator", {
     value: authenticator,
+    writable: false,
+    configurable: true,
+    enumerable: true,
+  });
+
+  // Clearing a web view partition's browsing data (laufey API 65,
+  // webview_clear_data): live views or not, from `since` on; the views keep
+  // their pages (a reload sees the cleared state). Resolves with the kinds
+  // the engine left as they are and why; rejects with a WebViewError
+  // ("invalid", "unsupported": no web views here, "failed").
+  const CLEAR_DATA_KINDS = [
+    "cookies",
+    "cache",
+    "storage",
+    "serviceWorkers",
+    "history",
+    "passwords",
+  ];
+  async function clearBrowsingData(options = undefined) {
+    if (
+      options !== undefined && (options === null || typeof options !== "object")
+    ) {
+      throw webViewInvalid("options must be an object");
+    }
+    const request = { kinds: [...CLEAR_DATA_KINDS], sinceMs: 0 };
+    const partition = options?.partition;
+    if (partition !== undefined) {
+      if (typeof partition !== "string" || !WEBVIEW_PARTITION.test(partition)) {
+        throw webViewInvalid(
+          "options.partition must be 1 to 64 characters of [A-Za-z0-9._:-], the first alphanumeric",
+        );
+      }
+      request.partition = partition;
+    }
+    const kinds = options?.kinds ?? "all";
+    if (kinds !== "all") {
+      if (
+        !Array.isArray(kinds) || kinds.length === 0 ||
+        !kinds.every((k) => CLEAR_DATA_KINDS.includes(k))
+      ) {
+        throw webViewInvalid(
+          `options.kinds must be "all" or a non-empty array of ${
+            CLEAR_DATA_KINDS.map((k) => JSON.stringify(k)).join(", ")
+          }`,
+        );
+      }
+      request.kinds = [...new Set(kinds)];
+    }
+    const since = options?.since;
+    if (since !== undefined) {
+      const ms = since instanceof Date ? since.getTime() : since;
+      if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) {
+        throw webViewInvalid(
+          "options.since must be a Date or milliseconds since the UNIX epoch, not before it",
+        );
+      }
+      request.sinceMs = Math.trunc(ms);
+    }
+    const outcome = await op_desktop_webview_clear_data(request);
+    if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+    const result = { unsupported: outcome.unsupported };
+    if (outcome.reason != null) result.reason = outcome.reason;
+    return result;
+  }
+  Object.defineProperty(desktop, "clearBrowsingData", {
+    value: clearBrowsingData,
+    writable: true,
+    configurable: true,
+    enumerable: true,
+  });
+
+  // The default web browser (laufey API 65): whether the app handles http
+  // and https, and asking to become that handler (macOS confirms with the
+  // user, Windows opens Settings > Default apps, Linux runs xdg-settings).
+  // Both need unscoped --allow-sys: the ops reject with NotCapable first.
+  // The status is laufey's document, passed through.
+  const defaultBrowser = Object.freeze({
+    async status() {
+      const outcome = await op_desktop_default_browser_status();
+      const status = JSON.parse(outcome.status);
+      if (outcome.result === "failed") {
+        throw new Error(
+          status?.reason ?? "the OS could not say which browser is the default",
+        );
+      }
+      return status;
+    },
+    async set() {
+      const outcome = await op_desktop_set_default_browser();
+      return { result: outcome.result, status: JSON.parse(outcome.status) };
+    },
+  });
+  Object.defineProperty(desktop, "defaultBrowser", {
+    value: defaultBrowser,
     writable: false,
     configurable: true,
     enumerable: true,
@@ -4836,11 +4973,11 @@ pub const DESKTOP_JS: &str = r#"
           }
           case "webView": {
             // laufey API 58: an event of an embedded web view, its detail
-            // the backend's JSON; "closed" is the last one.
+            // the backend's JSON; "closed" is the last one (a popup's,
+            // {"openerId": n}, ends only the popup: views are by id).
             const view = webViews.get(ev.webViewId);
-            if (view === undefined) break;
             if (ev.event === "closed") {
-              finishWebView(view);
+              if (view !== undefined) finishWebView(view);
               break;
             }
             let detail = {};
@@ -4849,6 +4986,17 @@ pub const DESKTOP_JS: &str = r#"
             } catch {
               // A malformed detail still reaches the listeners.
             }
+            // laufey 0.14: a popup opened in a window of its own; the
+            // listeners get its WebView as detail.webView.
+            if (
+              ev.event === "new-window" && detail !== null &&
+              typeof detail === "object" &&
+              detail.disposition === "popup-window"
+            ) {
+              const popup = adoptPopupWebView(view, detail);
+              if (popup !== null) detail.webView = popup;
+            }
+            if (view === undefined) break;
             view.dispatchEvent(new CustomEvent(ev.event, { detail }));
             break;
           }
@@ -5792,9 +5940,6 @@ mod tests {
       "const WEBVIEW_PARTITION = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;"
     ));
     assert!(DESKTOP_JS.contains(
-      "const WEBVIEW_POPUPS = [\"deny\", \"same-view\", \"browser\"];"
-    ));
-    assert!(DESKTOP_JS.contains(
       "const WEBVIEW_DOWNLOADS = [\"deny\", \"ask\", \"browser\", \"app\"];"
     ));
     assert!(
@@ -5862,7 +6007,7 @@ mod tests {
       .expect("a webView case");
     assert!(case.contains("const view = webViews.get(ev.webViewId);"));
     assert!(case.contains(
-      "if (ev.event === \"closed\") {\n              finishWebView(view);"
+      "if (ev.event === \"closed\") {\n              if (view !== undefined) finishWebView(view);"
     ));
     assert!(case.contains("detail = JSON.parse(ev.detail);"));
     assert!(
@@ -5882,6 +6027,112 @@ mod tests {
     let closed = &closed[..closed.find("case \"webView\": {").unwrap()];
     assert!(closed.contains("op_desktop_webview_close(view.id);"));
     assert!(closed.contains("finishWebView(view);"));
+  }
+
+  #[test]
+  fn desktop_js_routes_popup_web_views() {
+    // laufey 0.14, allowPopups "window": the opener's "new-window"
+    // ("popup-window") makes the popup's WebView before any of its events,
+    // and hands it to the listeners.
+    assert!(DESKTOP_JS.contains(
+      "const WEBVIEW_POPUPS = [\"deny\", \"same-view\", \"browser\", \"window\"];"
+    ));
+    let case = DESKTOP_JS
+      .split("case \"webView\": {")
+      .nth(1)
+      .expect("a webView case");
+    let case = &case[..case.find("case \"notificationClose\"").unwrap()];
+    assert!(case.contains("detail.disposition === \"popup-window\""));
+    assert!(case.contains("const popup = adoptPopupWebView(view, detail);"));
+    assert!(case.contains("if (popup !== null) detail.webView = popup;"));
+    // The popup is adopted before the opener's event is dispatched (and
+    // even when the opener is gone, so it gets closed).
+    let adopt = case.find("adoptPopupWebView(view, detail)").unwrap();
+    let gone = case.rfind("if (view === undefined) break;").unwrap();
+    assert!(adopt < gone);
+    // "closed" goes to the view of the event's own id: a popup's
+    // {"openerId": n} ends the popup, never its opener.
+    let closed = case.find("if (ev.event === \"closed\") {").unwrap();
+    assert!(closed < adopt);
+    assert!(!case.contains(".openerId"));
+    let adopt_fn = DESKTOP_JS
+      .split("function adoptPopupWebView(opener, detail) {")
+      .nth(1)
+      .expect("adoptPopupWebView");
+    let adopt_fn = &adopt_fn[..adopt_fn.find("\n  }\n").unwrap()];
+    // An orphan popup (its opener unknown here) is closed; a known one is
+    // registered once, in a window that has no BrowserWindow.
+    assert!(adopt_fn.contains(
+      "if (opener === undefined) {\n      op_desktop_webview_close(id);"
+    ));
+    assert!(adopt_fn.contains(
+      "view = new WebView(webViewToken, id, null, windowId, opener);"
+    ));
+    assert!(adopt_fn.contains("webViews.set(id, view);"));
+    assert!(
+      DESKTOP_JS.contains("get windowId() {\n      return this.#windowId;")
+    );
+    assert!(DESKTOP_JS.contains("get opener() {\n      return this.#opener;"));
+  }
+
+  #[test]
+  fn desktop_js_installs_clear_browsing_data_and_default_browser() {
+    // laufey API 65: Deno.desktop.clearBrowsingData over
+    // op_desktop_webview_clear_data, "all" expanded to every kind.
+    assert!(
+      DESKTOP_JS
+        .contains(r#"Object.defineProperty(desktop, "clearBrowsingData""#)
+    );
+    for kind in [
+      "\"cookies\",",
+      "\"cache\",",
+      "\"storage\",",
+      "\"serviceWorkers\",",
+      "\"history\",",
+      "\"passwords\",",
+    ] {
+      assert!(DESKTOP_JS.contains(kind), "{kind}");
+    }
+    let clear = DESKTOP_JS
+      .split("async function clearBrowsingData(options = undefined) {")
+      .nth(1)
+      .expect("clearBrowsingData");
+    let clear = &clear[..clear.find("\n  }\n").unwrap()];
+    assert!(clear.contains(
+      "const request = { kinds: [...CLEAR_DATA_KINDS], sinceMs: 0 };"
+    ));
+    assert!(clear.contains("const kinds = options?.kinds ?? \"all\";"));
+    assert!(
+      clear.contains(
+        "const ms = since instanceof Date ? since.getTime() : since;"
+      )
+    );
+    assert!(clear.contains(
+      "const outcome = await op_desktop_webview_clear_data(request);"
+    ));
+    assert!(clear.contains(
+      "if (!outcome.ok) throw webViewError(outcome.code, outcome.message);"
+    ));
+    assert!(
+      clear.contains("const result = { unsupported: outcome.unsupported };")
+    );
+    // Deno.desktop.defaultBrowser: the status passes through; set resolves
+    // { result, status }; a failed read rejects.
+    assert!(
+      DESKTOP_JS.contains(r#"Object.defineProperty(desktop, "defaultBrowser""#)
+    );
+    assert!(
+      DESKTOP_JS
+        .contains("const outcome = await op_desktop_default_browser_status();")
+    );
+    assert!(DESKTOP_JS.contains("if (outcome.result === \"failed\") {"));
+    assert!(
+      DESKTOP_JS
+        .contains("const outcome = await op_desktop_set_default_browser();")
+    );
+    assert!(DESKTOP_JS.contains(
+      "return { result: outcome.result, status: JSON.parse(outcome.status) };"
+    ));
   }
 
   #[test]

@@ -40,6 +40,16 @@ const verification: Deno.desktop.UserVerificationResult = "nope";
       ~~~~~~~~~~~~
     at [WILDCARD]invalid.ts:19:7
 
-Found 7 errors.
+TS2322 [ERROR]: Type '"settings"' is not assignable to type 'DefaultBrowserSetResult'.
+const browserResult: Deno.desktop.DefaultBrowserSetResult = "settings";
+      ~~~~~~~~~~~~~
+    at [WILDCARD]invalid.ts:22:7
+
+TS2322 [ERROR]: Type '"cookie"' is not assignable to type 'ClearBrowsingDataKind'.
+const clearKind: Deno.desktop.ClearBrowsingDataKind = "cookie";
+      ~~~~~~~~~
+    at [WILDCARD]invalid.ts:23:7
+
+Found 9 errors.
 
 error: Type checking failed.

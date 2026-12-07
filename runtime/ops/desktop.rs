@@ -574,7 +574,11 @@ pub enum DesktopEvent {
   /// An event of an embedded web view (laufey API 58): `event` is "title",
   /// "url", "load", "console", "focus-change", "new-window" or "closed"
   /// (the last one for the id), `detail` its JSON text, which DESKTOP_JS
-  /// parses into the `CustomEvent`'s detail on the `Deno.WebView`.
+  /// parses into the `CustomEvent`'s detail on the `Deno.WebView`. Under
+  /// `allowPopups: "window"` (laufey 0.14) a popup view's events come with
+  /// the popup's own id after the opener's "new-window" (`disposition:
+  /// "popup-window"`, `windowId`, `webviewId`), and its "closed" is
+  /// `{"openerId":n}`, which ends only the popup.
   #[serde(rename_all = "camelCase")]
   WebView {
     web_view_id: u32,
@@ -2227,6 +2231,13 @@ pub struct WebViewCapabilitiesInfo {
   /// the ceremonies pages start in views and in windows' own pages (laufey
   /// API 63: WebKitGTK, WKWebView on macOS 11+, WebView2; never CEF).
   pub webauthn_provider: bool,
+  /// `allowPopups: "window"`: a popup opens in a new window with a view of
+  /// its own, reported by the opener's "new-window" event (`disposition:
+  /// "popup-window"`, laufey 0.14, `LAUFEY_WEBVIEW_CAP_POPUP_WINDOWS`).
+  pub popup_windows: bool,
+  /// `Deno.desktop.clearBrowsingData()` works (laufey API 65,
+  /// `LAUFEY_WEBVIEW_CAP_CLEAR_DATA`).
+  pub clear_data: bool,
 }
 
 /// `Some(s)` as the string `s`, `None` as `false` (a capability that is
@@ -2262,7 +2273,9 @@ pub struct WebViewOptionsInfo {
   pub bounds: WebViewBoundsInfo,
   pub partition: Option<String>,
   pub visible: Option<bool>,
-  /// `"deny"`, `"same-view"` or `"browser"`.
+  /// `"deny"`, `"same-view"`, `"browser"` or `"window"` (laufey 0.14: a
+  /// popup in a new window with a view of its own, where
+  /// [`WebViewCapabilitiesInfo::popup_windows`]).
   pub allow_popups: Option<String>,
   /// `"deny"`, `"ask"` or `"browser"`.
   pub downloads: Option<String>,
@@ -2316,6 +2329,186 @@ pub fn webview_control_message(code: &str) -> &'static str {
     "closed" | "no_window" => "the web view is closed",
     "unsupported" => "this web view engine can't do that",
     _ => "the web view engine failed",
+  }
+}
+
+/// Why `allowPopups: "window"` is refused (laufey 0.14): the engine opens
+/// no popup windows (`webViewCapabilities().popupWindows`).
+pub const WEBVIEW_POPUP_WINDOWS_UNSUPPORTED: &str =
+  "allowPopups \"window\" is not supported by this web view engine";
+
+/// The kinds of browsing data `Deno.desktop.clearBrowsingData()` clears, by
+/// name, and their `LAUFEY_WEBVIEW_CLEAR_*` bits (laufey API 65), in bit
+/// order.
+pub const WEBVIEW_CLEAR_KINDS: [(&str, u32); 6] = [
+  ("cookies", 1 << 0),
+  ("cache", 1 << 1),
+  ("storage", 1 << 2),
+  ("serviceWorkers", 1 << 3),
+  ("history", 1 << 4),
+  ("passwords", 1 << 5),
+];
+
+/// Every kind (`LAUFEY_WEBVIEW_CLEAR_ALL`).
+pub const WEBVIEW_CLEAR_ALL: u32 = 0x3f;
+
+/// The `LAUFEY_WEBVIEW_CLEAR_*` mask of `names`; `None` when it is empty or
+/// a name is unknown.
+pub fn webview_clear_kinds_mask(names: &[String]) -> Option<u32> {
+  let mut mask = 0;
+  for name in names {
+    let (_, bit) = WEBVIEW_CLEAR_KINDS
+      .iter()
+      .find(|(n, _)| *n == name.as_str())?;
+    mask |= *bit;
+  }
+  (mask != 0).then_some(mask)
+}
+
+/// The names of the kinds in `mask`, in bit order (unknown bits dropped).
+pub fn webview_clear_kind_names(mask: u32) -> Vec<&'static str> {
+  WEBVIEW_CLEAR_KINDS
+    .iter()
+    .filter(|(_, bit)| mask & bit != 0)
+    .map(|(name, _)| *name)
+    .collect()
+}
+
+/// `Deno.desktop.clearBrowsingData(options)` (laufey API 65), as
+/// DESKTOP_JS passes it: the partition (`None`: the default,
+/// `"webview:default"`), the kinds by name (`"all"` already expanded) and
+/// the start of the time range in milliseconds since the UNIX epoch (0:
+/// everything).
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearBrowsingDataRequest {
+  #[serde(default)]
+  pub partition: Option<String>,
+  #[serde(default)]
+  pub kinds: Vec<String>,
+  #[serde(default)]
+  pub since_ms: f64,
+}
+
+impl ClearBrowsingDataRequest {
+  /// The checked request: the kinds' mask and the time in whole
+  /// milliseconds; the `invalid` message otherwise (what laufey would
+  /// refuse, refused here first).
+  pub fn check(&self) -> Result<(u32, i64), &'static str> {
+    if let Some(partition) = &self.partition
+      && !webview_partition_valid(partition)
+    {
+      return Err(
+        "partition must be 1 to 64 characters of [A-Za-z0-9._:-], the first alphanumeric",
+      );
+    }
+    let Some(kinds) = webview_clear_kinds_mask(&self.kinds) else {
+      return Err(
+        "kinds must be \"all\" or a non-empty list of \"cookies\", \"cache\", \"storage\", \"serviceWorkers\", \"history\", \"passwords\"",
+      );
+    };
+    // Up to 2^53: what a JavaScript number holds exactly.
+    if !self.since_ms.is_finite()
+      || self.since_ms < 0.0
+      || self.since_ms > 9_007_199_254_740_991.0
+    {
+      return Err("since must be a time at or after the UNIX epoch");
+    }
+    Ok((kinds, self.since_ms.trunc() as i64))
+  }
+}
+
+/// What `Deno.desktop.clearBrowsingData()`'s op answers with:
+/// `{ ok: true, unsupported, reason? }` (the kinds left as they are, by
+/// name, and why) or `{ ok: false, code, message }`, which DESKTOP_JS turns
+/// into a `WebViewError`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearBrowsingDataOutcome {
+  pub ok: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub unsupported: Option<Vec<&'static str>>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub reason: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub code: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub message: Option<String>,
+}
+
+impl ClearBrowsingDataOutcome {
+  /// Cleared, but for the kinds in `unsupported` (a mask), with `reason`.
+  pub fn cleared(unsupported: u32, reason: Option<String>) -> Self {
+    Self {
+      ok: true,
+      unsupported: Some(webview_clear_kind_names(unsupported)),
+      reason: if unsupported == 0 { None } else { reason },
+      code: None,
+      message: None,
+    }
+  }
+
+  pub fn error(code: &str, message: impl Into<String>) -> Self {
+    Self {
+      ok: false,
+      unsupported: None,
+      reason: None,
+      code: Some(code.to_string()),
+      message: Some(message.into()),
+    }
+  }
+}
+
+/// How a default-browser call ended (laufey API 65,
+/// `LAUFEY_DEFAULT_BROWSER_*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefaultBrowserResult {
+  /// Read, or the app is now the default.
+  Ok,
+  /// The user kept another browser, or the OS left the default as it was.
+  Declined,
+  /// Windows: Settings > Default apps opened for the user to pick the app.
+  SettingsOpened,
+  /// The app can't be the default as installed (the status says why), or
+  /// the backend has none of it.
+  NotSupported,
+  /// The OS call failed.
+  Failed,
+}
+
+impl DefaultBrowserResult {
+  /// The name `Deno.desktop.defaultBrowser.set()` resolves with.
+  pub fn as_str(self) -> &'static str {
+    match self {
+      DefaultBrowserResult::Ok => "ok",
+      DefaultBrowserResult::Declined => "declined",
+      DefaultBrowserResult::SettingsOpened => "settings-opened",
+      DefaultBrowserResult::NotSupported => "not-supported",
+      DefaultBrowserResult::Failed => "failed",
+    }
+  }
+}
+
+/// The status document of a backend without the default browser (laufey's
+/// own for a NULL entry point), and outside a desktop app.
+pub const DEFAULT_BROWSER_UNSUPPORTED_STATUS: &str = "{\"isDefault\":false,\"canSet\":false,\"reason\":\"this backend has no default-browser support\",\"schemes\":{\"http\":false,\"https\":false}}";
+
+/// What the default-browser ops answer with: the result's name and the
+/// status document laufey wrote (JSON text, `{"isDefault","canSet",
+/// "reason"?,"schemes":{"http","https"}}`), which DESKTOP_JS parses.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefaultBrowserOutcome {
+  pub result: &'static str,
+  pub status: String,
+}
+
+impl From<(DefaultBrowserResult, String)> for DefaultBrowserOutcome {
+  fn from((result, status): (DefaultBrowserResult, String)) -> Self {
+    Self {
+      result: result.as_str(),
+      status,
+    }
   }
 }
 
@@ -2382,10 +2575,13 @@ pub fn validate_webview_options(
       "partition must be 1 to 64 characters of [A-Za-z0-9._:-], the first alphanumeric",
     ));
   }
+  // "window" (laufey 0.14) is refused as unsupported by
+  // create_webview_outcome where the engine has no popup windows
+  // (webViewCapabilities().popupWindows).
   one_of(
     &options.allow_popups,
-    &["deny", "same-view", "browser"],
-    "allowPopups must be \"deny\", \"same-view\" or \"browser\"",
+    &["deny", "same-view", "browser", "window"],
+    "allowPopups must be \"deny\", \"same-view\", \"browser\" or \"window\"",
   )?;
   // "app" (laufey API 59) is the app deciding each download / permission
   // request; laufey refuses it as invalid where the engine has no download
@@ -3795,6 +3991,49 @@ pub trait DesktopApi: Send + Sync + 'static {
     _response_json: &str,
   ) -> bool {
     false
+  }
+  /// Clear the `kinds` (`LAUFEY_WEBVIEW_CLEAR_*` mask) of web view
+  /// partition `partition` (`None`: the default), live views or not, from
+  /// `since_ms` on (0: everything; laufey API 65, `webview_clear_data`).
+  /// Resolves exactly once: the kinds the engine left as they are (a mask)
+  /// and why, or the error code (`invalid`, `unsupported`, `failed`) and
+  /// message.
+  fn webview_clear_data(
+    &self,
+    _partition: Option<String>,
+    _kinds: u32,
+    _since_ms: i64,
+  ) -> DesktopFuture<Result<(u32, Option<String>), (&'static str, String)>> {
+    Box::pin(async {
+      Err((
+        WEBVIEW_UNSUPPORTED,
+        webview_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+      ))
+    })
+  }
+  /// Whether the app is the OS's default web browser: the result and the
+  /// status document (laufey API 65, `default_browser_status`). BLOCKS
+  /// briefly (LaunchServices, COM, `xdg-settings`; about 5 s at most): the
+  /// op calls it on the blocking pool.
+  fn default_browser_status(&self) -> (DefaultBrowserResult, String) {
+    (
+      DefaultBrowserResult::NotSupported,
+      DEFAULT_BROWSER_UNSUPPORTED_STATUS.to_string(),
+    )
+  }
+  /// Ask to make the app the default web browser (laufey API 65,
+  /// `set_default_browser`): resolves exactly once, when the OS (or the
+  /// user, in its confirmation) answered, with the result and the status
+  /// afterwards.
+  fn set_default_browser(
+    &self,
+  ) -> DesktopFuture<(DefaultBrowserResult, String)> {
+    Box::pin(async {
+      (
+        DefaultBrowserResult::NotSupported,
+        DEFAULT_BROWSER_UNSUPPORTED_STATUS.to_string(),
+      )
+    })
   }
   /// The application menu of `window_id` (0 on macOS: the menu bar as it is
   /// now) or the Dock menu, read back from the OS as a JSON array of items
@@ -6470,6 +6709,18 @@ fn op_desktop_native_tree_commit(
 }
 
 /// `BrowserWindow.createWebView()`'s work: validate, then ask the backend.
+/// `allowPopups: "window"` (laufey 0.14) where the engine opens no popup
+/// windows (`webViewCapabilities().popupWindows`): refused as
+/// `unsupported`, which says more than laufey's own `invalid`. The
+/// capabilities are asked only for that value.
+fn popup_windows_refused(
+  options: &WebViewOptionsInfo,
+  capabilities: impl FnOnce() -> WebViewCapabilitiesInfo,
+) -> bool {
+  options.allow_popups.as_deref() == Some("window")
+    && !capabilities().popup_windows
+}
+
 fn create_webview_outcome(
   api: &dyn DesktopApi,
   window_id: u32,
@@ -6480,6 +6731,12 @@ fn create_webview_outcome(
   }
   if api.is_closed(window_id) {
     return WebViewOutcome::error(WEBVIEW_CLOSED, "the window is closed");
+  }
+  if popup_windows_refused(&options, || api.webview_capabilities()) {
+    return WebViewOutcome::error(
+      WEBVIEW_UNSUPPORTED,
+      WEBVIEW_POPUP_WINDOWS_UNSUPPORTED,
+    );
   }
   match api.create_webview(window_id, options) {
     Ok(id) => WebViewOutcome {
@@ -6876,6 +7133,92 @@ fn op_desktop_webauthn_provider_respond(
   state
     .try_borrow::<Arc<dyn DesktopApi>>()
     .is_some_and(|api| api.webauthn_provider_respond(request_id, response_json))
+}
+
+/// `Deno.desktop.clearBrowsingData(options)` (laufey API 65): the kinds
+/// the engine left as they are, or the error outcome (`invalid`,
+/// `unsupported`, `failed`), never an exception. The request is checked
+/// here first ([`ClearBrowsingDataRequest::check`]), so bad arguments never
+/// reach the engine. No permission beyond the other web view calls: it
+/// touches only the app's own web view partitions.
+#[op2]
+#[serde]
+async fn op_desktop_webview_clear_data(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[serde] request: ClearBrowsingDataRequest,
+) -> ClearBrowsingDataOutcome {
+  let (kinds, since_ms) = match request.check() {
+    Ok(checked) => checked,
+    Err(message) => {
+      return ClearBrowsingDataOutcome::error(WEBVIEW_INVALID, message);
+    }
+  };
+  let Some(api) = desktop_api(&state) else {
+    return ClearBrowsingDataOutcome::error(
+      WEBVIEW_UNSUPPORTED,
+      webview_error_message(WEBVIEW_UNSUPPORTED),
+    );
+  };
+  match api
+    .webview_clear_data(request.partition, kinds, since_ms)
+    .await
+  {
+    Ok((unsupported, reason)) => {
+      ClearBrowsingDataOutcome::cleared(unsupported & kinds, reason)
+    }
+    Err((code, message)) => ClearBrowsingDataOutcome::error(code, message),
+  }
+}
+
+/// `Deno.desktop.defaultBrowser.status()` (laufey API 65): the result and
+/// laufey's status document, read on the blocking pool (it may take a few
+/// seconds). Needs unscoped `--allow-sys` (`NotCapable` otherwise), checked
+/// before anything else, in and outside a desktop app: the app learns which
+/// browser the user chose.
+#[op2]
+#[serde]
+async fn op_desktop_default_browser_status(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+) -> Result<DefaultBrowserOutcome, deno_error::JsErrorBox> {
+  check_desktop_integration(&state.borrow())?;
+  let Some(api) = desktop_api(&state) else {
+    return Ok(
+      (
+        DefaultBrowserResult::NotSupported,
+        DEFAULT_BROWSER_UNSUPPORTED_STATUS.to_string(),
+      )
+        .into(),
+    );
+  };
+  deno_core::unsync::spawn_blocking(move || api.default_browser_status())
+    .await
+    .map(DefaultBrowserOutcome::from)
+    .map_err(|_| {
+      deno_error::JsErrorBox::generic("the default browser query failed")
+    })
+}
+
+/// `Deno.desktop.defaultBrowser.set()` (laufey API 65): asks the OS (macOS
+/// confirms with the user, Windows opens Settings, Linux runs
+/// `xdg-settings`) and resolves once it answered. Needs unscoped
+/// `--allow-sys` (`NotCapable` otherwise), checked before anything else: it
+/// changes a setting of the user's outside the app.
+#[op2]
+#[serde]
+async fn op_desktop_set_default_browser(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+) -> Result<DefaultBrowserOutcome, deno_error::JsErrorBox> {
+  check_desktop_integration(&state.borrow())?;
+  let Some(api) = desktop_api(&state) else {
+    return Ok(
+      (
+        DefaultBrowserResult::NotSupported,
+        DEFAULT_BROWSER_UNSUPPORTED_STATUS.to_string(),
+      )
+        .into(),
+    );
+  };
+  Ok(api.set_default_browser().await.into())
 }
 
 fn desktop_authenticator(
@@ -9441,6 +9784,9 @@ deno_core::extension!(
     op_desktop_authenticator_capabilities,
     op_desktop_authenticator_verify_user,
     op_desktop_authenticator_key,
+    op_desktop_webview_clear_data,
+    op_desktop_default_browser_status,
+    op_desktop_set_default_browser,
   ],
   objects = [BrowserWindow, Dock, Tray, Notification],
 );
@@ -13069,6 +13415,250 @@ mod tests {
   }
 
   #[test]
+  fn webview_popup_events_pass_through() {
+    use super::DesktopEvent;
+    use super::EventDelivery;
+    // laufey 0.14: the opener's "new-window" names the popup's window and
+    // view, and the popup's events come with its own id; its "closed"
+    // ({"openerId":n}) is always delivered, and DESKTOP_JS ends only the
+    // popup with it.
+    let opened = DesktopEvent::WebView {
+      web_view_id: 9,
+      event: "new-window".to_string(),
+      detail: r#"{"url":"https://p/","disposition":"popup-window","windowId":4,"webviewId":10}"#
+        .to_string(),
+    };
+    let v = serde_json::to_value(&opened).unwrap();
+    assert_eq!(v["webViewId"], 9);
+    let detail: serde_json::Value =
+      serde_json::from_str(v["detail"].as_str().unwrap()).unwrap();
+    assert_eq!(
+      detail,
+      json!({
+        "url": "https://p/",
+        "disposition": "popup-window",
+        "windowId": 4,
+        "webviewId": 10,
+      })
+    );
+    let closed = DesktopEvent::WebView {
+      web_view_id: 10,
+      event: "closed".to_string(),
+      detail: r#"{"openerId":9}"#.to_string(),
+    };
+    assert_eq!(closed.delivery(), EventDelivery::Always);
+    assert_eq!(opened.delivery(), EventDelivery::Always);
+    assert_eq!(
+      serde_json::to_value(&closed).unwrap()["webViewId"],
+      json!(10)
+    );
+  }
+
+  #[test]
+  fn popup_windows_gate_on_the_capability() {
+    use super::WebViewCapabilitiesInfo;
+    use super::WebViewOptionsInfo;
+    use super::popup_windows_refused;
+    let with = |allow: Option<&str>| WebViewOptionsInfo {
+      url: "https://example.com/".into(),
+      allow_popups: allow.map(str::to_string),
+      ..Default::default()
+    };
+    let caps = |popup_windows: bool| WebViewCapabilitiesInfo {
+      supported: true,
+      popup_windows,
+      ..Default::default()
+    };
+    assert!(popup_windows_refused(&with(Some("window")), || caps(false)));
+    assert!(!popup_windows_refused(&with(Some("window")), || caps(true)));
+    // Every other value never asks the engine.
+    for allow in [None, Some("deny"), Some("same-view"), Some("browser")] {
+      assert!(
+        !popup_windows_refused(&with(allow), || unreachable!()),
+        "{allow:?}"
+      );
+    }
+  }
+
+  #[test]
+  fn clear_browsing_data_kinds_and_request() {
+    use super::ClearBrowsingDataRequest;
+    use super::WEBVIEW_CLEAR_ALL;
+    use super::webview_clear_kind_names;
+    use super::webview_clear_kinds_mask;
+    let names =
+      |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    // LAUFEY_WEBVIEW_CLEAR_* bit for bit.
+    assert_eq!(webview_clear_kinds_mask(&names(&["cookies"])), Some(1));
+    assert_eq!(webview_clear_kinds_mask(&names(&["cache"])), Some(2));
+    assert_eq!(webview_clear_kinds_mask(&names(&["storage"])), Some(4));
+    assert_eq!(
+      webview_clear_kinds_mask(&names(&["serviceWorkers"])),
+      Some(8)
+    );
+    assert_eq!(webview_clear_kinds_mask(&names(&["history"])), Some(16));
+    assert_eq!(webview_clear_kinds_mask(&names(&["passwords"])), Some(32));
+    let all = names(&[
+      "cookies",
+      "cache",
+      "storage",
+      "serviceWorkers",
+      "history",
+      "passwords",
+    ]);
+    assert_eq!(webview_clear_kinds_mask(&all), Some(WEBVIEW_CLEAR_ALL));
+    // Repeats are fine; nothing, "all" (JS expands it) or an unknown name
+    // is not.
+    assert_eq!(
+      webview_clear_kinds_mask(&names(&["cookies", "cookies"])),
+      Some(1)
+    );
+    assert_eq!(webview_clear_kinds_mask(&[]), None);
+    assert_eq!(webview_clear_kinds_mask(&names(&["all"])), None);
+    assert_eq!(webview_clear_kinds_mask(&names(&["cookies", "x"])), None);
+    assert_eq!(
+      webview_clear_kind_names(WEBVIEW_CLEAR_ALL),
+      vec![
+        "cookies",
+        "cache",
+        "storage",
+        "serviceWorkers",
+        "history",
+        "passwords"
+      ]
+    );
+    assert_eq!(
+      webview_clear_kind_names(16 | 1 | 0x100),
+      vec!["cookies", "history"]
+    );
+    assert!(webview_clear_kind_names(0).is_empty());
+
+    // The request as DESKTOP_JS sends it.
+    let request: ClearBrowsingDataRequest = serde_json::from_value(json!({
+      "partition": "ephemeral:t",
+      "kinds": ["cookies", "storage"],
+      "sinceMs": 1_700_000_000_123.0,
+    }))
+    .unwrap();
+    assert_eq!(request.check(), Ok((5, 1_700_000_000_123)));
+    let default: ClearBrowsingDataRequest =
+      serde_json::from_value(json!({ "kinds": ["cache"] })).unwrap();
+    assert_eq!(default.partition, None);
+    assert_eq!(default.check(), Ok((2, 0)));
+    let bad = |r: ClearBrowsingDataRequest| r.check().is_err();
+    let ok = ClearBrowsingDataRequest {
+      partition: None,
+      kinds: names(&["cookies"]),
+      since_ms: 0.0,
+    };
+    assert!(bad(ClearBrowsingDataRequest {
+      partition: Some("".into()),
+      ..ok.clone()
+    }));
+    assert!(bad(ClearBrowsingDataRequest {
+      partition: Some("a b".into()),
+      ..ok.clone()
+    }));
+    assert!(bad(ClearBrowsingDataRequest {
+      kinds: vec![],
+      ..ok.clone()
+    }));
+    for since in [-1.0, f64::NAN, f64::INFINITY, 1e300] {
+      assert!(
+        bad(ClearBrowsingDataRequest {
+          since_ms: since,
+          ..ok.clone()
+        }),
+        "{since}"
+      );
+    }
+    // A fractional time is whole milliseconds.
+    assert_eq!(
+      ClearBrowsingDataRequest {
+        since_ms: 12.9,
+        ..ok.clone()
+      }
+      .check(),
+      Ok((1, 12))
+    );
+  }
+
+  #[test]
+  fn clear_browsing_data_outcome_wire_shape() {
+    use super::ClearBrowsingDataOutcome;
+    assert_eq!(
+      serde_json::to_value(ClearBrowsingDataOutcome::cleared(0, None)).unwrap(),
+      json!({ "ok": true, "unsupported": [] })
+    );
+    // A reason only comes with kinds left as they are.
+    assert_eq!(
+      serde_json::to_value(ClearBrowsingDataOutcome::cleared(
+        0,
+        Some("ignored".into())
+      ))
+      .unwrap(),
+      json!({ "ok": true, "unsupported": [] })
+    );
+    assert_eq!(
+      serde_json::to_value(ClearBrowsingDataOutcome::cleared(
+        16 | 32,
+        Some("history: no API".into())
+      ))
+      .unwrap(),
+      json!({
+        "ok": true,
+        "unsupported": ["history", "passwords"],
+        "reason": "history: no API",
+      })
+    );
+    assert_eq!(
+      serde_json::to_value(ClearBrowsingDataOutcome::error(
+        "failed",
+        "the engine failed"
+      ))
+      .unwrap(),
+      json!({ "ok": false, "code": "failed", "message": "the engine failed" })
+    );
+  }
+
+  #[test]
+  fn default_browser_results_and_wire_shape() {
+    use super::DEFAULT_BROWSER_UNSUPPORTED_STATUS;
+    use super::DefaultBrowserOutcome;
+    use super::DefaultBrowserResult as R;
+    // The names denext's Deno.desktop.defaultBrowser.set() expects.
+    assert_eq!(R::Ok.as_str(), "ok");
+    assert_eq!(R::Declined.as_str(), "declined");
+    assert_eq!(R::SettingsOpened.as_str(), "settings-opened");
+    assert_eq!(R::NotSupported.as_str(), "not-supported");
+    assert_eq!(R::Failed.as_str(), "failed");
+    // The status document passes through as JSON text (DESKTOP_JS parses
+    // it); the unsupported one has laufey's shape.
+    let status: serde_json::Value =
+      serde_json::from_str(DEFAULT_BROWSER_UNSUPPORTED_STATUS).unwrap();
+    assert_eq!(
+      status,
+      json!({
+        "isDefault": false,
+        "canSet": false,
+        "reason": "this backend has no default-browser support",
+        "schemes": { "http": false, "https": false },
+      })
+    );
+    let outcome = DefaultBrowserOutcome::from((
+      R::SettingsOpened,
+      r#"{"isDefault":false,"canSet":false}"#.to_string(),
+    ));
+    assert_eq!(
+      serde_json::to_value(outcome).unwrap(),
+      json!({
+        "result": "settings-opened",
+        "status": "{\"isDefault\":false,\"canSet\":false}",
+      })
+    );
+  }
+
+  #[test]
   fn webauthn_provider_events_wire_shape_and_delivery() {
     use super::DesktopEvent;
     use super::EventDelivery;
@@ -13364,6 +13954,8 @@ mod tests {
         "permissionRequests": false,
         "webauthn": false,
         "webauthnProvider": false,
+        "popupWindows": false,
+        "clearData": false,
       })
     );
     let caps = WebViewCapabilitiesInfo {
@@ -13377,9 +13969,13 @@ mod tests {
       forward_keys_before_menu: true,
       webauthn: Some("security-key"),
       webauthn_provider: true,
+      popup_windows: true,
+      clear_data: true,
       ..Default::default()
     };
     let v = serde_json::to_value(caps).unwrap();
+    assert_eq!(v["popupWindows"], true);
+    assert_eq!(v["clearData"], true);
     assert_eq!(v["forwardKeysBeforeMenu"], true);
     assert_eq!(v["webauthn"], "security-key");
     assert_eq!(v["webauthnProvider"], true);
@@ -13540,8 +14136,8 @@ mod tests {
       );
     }
 
-    // Enums.
-    for v in ["deny", "same-view", "browser"] {
+    // Enums ("window": laufey 0.14's popup windows).
+    for v in ["deny", "same-view", "browser", "window"] {
       assert_eq!(
         code(WebViewOptionsInfo {
           allow_popups: Some(v.into()),

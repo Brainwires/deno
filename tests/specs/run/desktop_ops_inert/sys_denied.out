@@ -13,3 +13,5 @@ op_desktop_secret_request throws NotCapable: Deno.desktop.secureStore: Requires 
 op_desktop_system_stats_check throws NotCapable: Deno.desktop.systemStats: Requires sys access, run again with the --allow-sys flag, or enable desktop.capabilities.systemStats so the app's packaging bakes the "systemStats" capability
 op_desktop_system_stats throws NotCapable: Deno.desktop.systemStats: Requires sys access, run again with the --allow-sys flag, or enable desktop.capabilities.systemStats so the app's packaging bakes the "systemStats" capability
 op_desktop_schedule_notification throws NotCapable: Requires sys access, run again with the --allow-sys flag
+op_desktop_default_browser_status throws NotCapable: Requires sys access, run again with the --allow-sys flag
+op_desktop_set_default_browser throws NotCapable: Requires sys access, run again with the --allow-sys flag

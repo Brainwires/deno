@@ -1,7 +1,7 @@
 // The desktop integrations that reach past the app's own windows (reading
 // and watching the clipboard, global shortcuts, launch at login, taking a
 // URL scheme from its owner, notifications, the secure store, sampling the
-// system stats) check unscoped --allow-sys first: NotCapable without it,
+// system stats, the default browser) check unscoped --allow-sys first: NotCapable without it,
 // also with only some sys names; with it they are as inert as every other op
 // outside a desktop app (sampling only reads the machine's figures). (The
 // secure store and the system stats also pass with their baked capability,
@@ -60,6 +60,10 @@ const cases = {
       title: "title",
       at: Date.now() + 60_000,
     }),
+  // Asking for and setting the default web browser (laufey API 65).
+  op_desktop_default_browser_status: () =>
+    ops.op_desktop_default_browser_status(),
+  op_desktop_set_default_browser: () => ops.op_desktop_set_default_browser(),
 };
 
 console.log(`sys ${granted ? "granted" : "not granted"}`);

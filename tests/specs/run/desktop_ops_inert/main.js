@@ -293,6 +293,15 @@ const cases = {
     ops.op_desktop_authenticator_verify_user(0, "Verify it's you", "", 0),
   op_desktop_authenticator_key: () =>
     ops.op_desktop_authenticator_key({ op: "get", tag: "example.com.1" }),
+  // Clearing web view browsing data and the default browser (laufey API
+  // 65): no backend, so no engine to clear and nothing asked of the OS. The
+  // default browser checks unscoped --allow-sys first (sys.js has the
+  // granted side).
+  op_desktop_webview_clear_data: () =>
+    ops.op_desktop_webview_clear_data({ kinds: ["cookies"], sinceMs: 0 }),
+  op_desktop_default_browser_status: () =>
+    ops.op_desktop_default_browser_status(),
+  op_desktop_set_default_browser: () => ops.op_desktop_set_default_browser(),
   // The updater ops (desktop_update_ops_inert has the detail).
   op_desktop_app_update_info: () => ops.op_desktop_app_update_info().configured,
   op_desktop_app_update_check: () =>

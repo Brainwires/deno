@@ -175,9 +175,54 @@ async function webAuthn() {
   console.log(cose, signature, same, all);
 }
 
+// DENEXT.md item 653: popups in windows of their own, tab dispositions,
+// clearing browsing data and the default browser (laufey API 65).
+async function laufey014(win: Deno.BrowserWindow) {
+  const caps = d.webViewCapabilities();
+  const popups: boolean = caps.popupWindows && caps.clearData;
+  const view = win.createWebView({
+    url: "https://example.com/",
+    bounds: { x: 0, y: 0, width: 800, height: 600 },
+    allowPopups: "window",
+  });
+  const where: number = view.windowId;
+  const owner: Deno.BrowserWindow | null = view.window;
+  view.addEventListener("new-window", (e) => {
+    const url: string = e.detail.url;
+    if (e.detail.disposition === "popup-window") {
+      const popup: Deno.WebView = e.detail.webView;
+      const opener: Deno.WebView | null = popup.opener;
+      const ids: number = e.detail.windowId + e.detail.webviewId;
+      popup.addEventListener("closed", () => popup.window === null);
+      console.log(url, opener, ids);
+    } else {
+      const tab: "popup" | "tab" | "background-tab" | "foreground-tab" =
+        e.detail.disposition;
+      console.log(url, tab);
+    }
+  });
+  const kinds: Deno.desktop.ClearBrowsingDataKind[] = ["cookies", "storage"];
+  const cleared: Deno.desktop.ClearBrowsingDataResult = await d
+    .clearBrowsingData({ partition: "ephemeral:t", kinds, since: new Date() });
+  const left: Deno.desktop.ClearBrowsingDataKind[] = cleared.unsupported;
+  const why: string | undefined = cleared.reason;
+  await d.clearBrowsingData({ kinds: "all", since: 0 });
+  await d.clearBrowsingData();
+  const status: Deno.desktop.DefaultBrowserStatus = await d.defaultBrowser
+    .status();
+  const each: boolean = status.schemes.http && status.schemes.https &&
+    status.isDefault && status.canSet;
+  const reason: string | undefined = status.reason;
+  const set = await d.defaultBrowser.set();
+  const result: Deno.desktop.DefaultBrowserSetResult = set.result;
+  const after: boolean = set.status.isDefault;
+  console.log(popups, where, owner, left, why, each, reason, result, after);
+}
+
 export {
   authSession,
   backdrop,
+  laufey014,
   platformFeatures,
   runOnMainThread,
   system,

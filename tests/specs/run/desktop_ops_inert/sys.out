@@ -13,3 +13,5 @@ op_desktop_secret_request -> {"status":"unsupported","value":null,"reason":null}
 op_desktop_system_stats_check -> null
 op_desktop_system_stats -> [["at","cpu","gpu","memory"],["total","cores"],"number","number","number"]
 op_desktop_schedule_notification -> false
+op_desktop_default_browser_status -> {"result":"not-supported","status":"{\"isDefault\":false,\"canSet\":false,\"reason\":\"this backend has no default-browser support\",\"schemes\":{\"http\":false,\"https\":false}}"}
+op_desktop_set_default_browser -> {"result":"not-supported","status":"{\"isDefault\":false,\"canSet\":false,\"reason\":\"this backend has no default-browser support\",\"schemes\":{\"http\":false,\"https\":false}}"}

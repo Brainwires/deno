@@ -23956,10 +23956,12 @@ for runtime 3.0.0-denext.34, laufey v0.9.2 with CEF 158.0.6, item 581; and
 laufey v0.11.0, API 62, the vibrancy state and corner radius, item 637; and
 laufey v0.12.0, the Windows taskbar overlay badge, the DevTools close fix and
 the WebAuthn web view capability, item 649; and laufey v0.13.0, API 64, the
-WebAuthn provider hook and the platform authenticator, item 651), at the commit
-pinned by `LAUFEY_SHA` in the workflow (or the `laufey_ref` input). The same
-commit is the `laufey` git dependency of `cli/rt_desktop/Cargo.toml` (crate
-0.13.0, API 64), a release tag's commit (`cli/laufey_sums.lock`, item 581).
+WebAuthn provider hook and the platform authenticator, item 651; and laufey
+0.14, API 65, web view popup windows and tab dispositions, clearing browsing
+data and the default browser, item 653), at the commit pinned by `LAUFEY_SHA` in
+the workflow (or the `laufey_ref` input). The same commit is the `laufey` git
+dependency of `cli/rt_desktop/Cargo.toml` (API 65), a release tag's commit
+(`cli/laufey_sums.lock`, item 581).
 
 laufey's `init_api` rejects any C ABI version mismatch between the runtime and
 the host, so the `laufey` crate libdenort links and the hosts are built from the
@@ -26086,6 +26088,99 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        could overflow the stack), both fixed in 1.0.157; 3.0.0-denext.41 shipped
        1.0.154. Only the serde_json entry changes.
      - Tests: `cargo audit` (the cargo-audit job) and the existing suites.
+     - Node tests enabled: none.
+
+653. **`feat(desktop)`: laufey 0.14 (API 65): web view popups in windows of
+     their own, tab dispositions, clearing browsing data, the default browser**
+     (runtime; laufey 0.14, API 65; `cli/rt_desktop/Cargo.toml`, `Cargo.lock`,
+     `.github/workflows/denext_runtime.yml`, `cli/rt_desktop/lib.rs`,
+     `runtime/ops/desktop.rs`, `cli/rt/desktop.rs`, `runtime/js/99_main.js`,
+     `cli/tsc/dts/lib.deno.desktop.d.ts`).
+     - The laufey pin moves from `v0.13.0` (`6def6600`) to the head of
+       Brainwires/laufey `train/laufey-0.14` (`12578194`) until the `v0.14.0`
+       tag: the `rev` in `cli/rt_desktop/Cargo.toml`, `LAUFEY_SHA` in
+       `.github/workflows/denext_runtime.yml` and `Cargo.lock` (the laufey
+       package's source only; the crate is still 0.13.0 on that branch).
+       `cli/laufey_sums.lock` stays at v0.13.0 until the release, so
+       `cli/build.rs` refuses this rev until the pin moves to the tag's commit
+       and `tools/denext/update_laufey_sums.ts v0.14.0` regenerates the sums.
+       The `LAUFEY_API_VERSION` guard in `cli/rt_desktop/lib.rs` moves to 65.
+     - **Tab dispositions.** A link the user opens with Cmd (macOS) / Ctrl
+       (Windows, Linux) held or with the middle button raises the view's
+       `"new-window"` event with `disposition: "background-tab"`
+       (`"foreground-tab"` with Shift too), whatever `allowPopups` says, and
+       nothing loads: the app opens the URL where it likes. The detail is
+       laufey's JSON, passed through as before; the d.ts types it as
+       `WebViewNewWindow`, a union on `disposition`.
+     - **Popup windows.** `createWebView({ allowPopups: "window" })` (laufey's
+       `LAUFEY_WEBVIEW_CAP_POPUP_WINDOWS`, bit 28, as
+       `webViewCapabilities().popupWindows`; `validate_webview_options` takes
+       the value, and `create_webview_outcome` refuses it as `unsupported` where
+       the bit is clear, which says more than laufey's `invalid`): a popup the
+       page opens on a user gesture opens in a new window laufey makes, with a
+       view of its own. The opener's `"new-window"` comes first,
+       `{ disposition: "popup-window", windowId, webviewId }`; DESKTOP_JS then
+       registers a `Deno.WebView` for `webviewId` (`window` `null`: the window
+       has no `BrowserWindow`; the new `windowId` and `opener` getters say where
+       it is and who opened it) and hands it to the listeners as
+       `detail.webView`. The popup's events come through the opener's laufey
+       sink with the popup's own id and reach that object; its `"closed"`
+       (laufey's `{"openerId":n}`) finishes only the popup (views are kept by
+       id, and the laufey crate keeps the opener's sink alive). A popup whose
+       opener is unknown to DESKTOP_JS is closed at once. `WebView.window` is
+       now typed `BrowserWindow | null`.
+     - **Clearing browsing data.**
+       `Deno.desktop.clearBrowsingData({
+       partition?, kinds?: ("cookies" | "cache" | "storage" | "serviceWorkers"
+       | "history" | "passwords")[] | "all", since?: Date | number })`
+       → `{ unsupported, reason? }` over laufey's `webview_clear_data`
+       (`LAUFEY_WEBVIEW_CAP_CLEAR_DATA`, bit 29, as
+       `webViewCapabilities().clearData`): a partition's data, live views or
+       not, from `since` on (0 or absent: everything). `unsupported` names the
+       kinds the engine left as they are (laufey's `UNSUPPORTED` with its
+       `unsupported_kinds`), with laufey's reason; a refusal or failure rejects
+       with a `WebViewError` (`invalid`, `unsupported`, `failed`). The request
+       is checked in JS and again in the op (`ClearBrowsingDataRequest::check`:
+       the partition name, known kinds, a time at or after the epoch), and
+       laufey's one-shot callback resolves the op through a oneshot channel on
+       the event loop (`DesktopApi::webview_clear_data`; a dropped callback is
+       `failed`). No permission beyond the other web view calls: it touches only
+       the app's own partitions.
+     - **Default browser.** `Deno.desktop.defaultBrowser.status()` → laufey's
+       status document passed through
+       (`{ isDefault, canSet, reason?, schemes:
+       { http, https } }`; a
+       `FAILED` read rejects with an `Error` carrying its reason) and `.set()` →
+       `{ result: "ok" | "declined" | "settings-opened"
+       | "not-supported" | "failed", status }`
+       (`LAUFEY_DEFAULT_BROWSER_*`, the status as it is afterwards). `status`
+       blocks briefly (LaunchServices, COM, `xdg-settings`), so the op runs it
+       on the blocking pool; `set` resolves from laufey's one-shot callback
+       (macOS's confirmation can stay open as long as the user leaves it). Both
+       need unscoped `--allow-sys`, checked first (`check_desktop_integration`),
+       so a missing grant is `NotCapable` in and outside a desktop app: the call
+       reads and changes a setting of the user's outside the app. On a backend
+       without the entry points, and outside a desktop app with the grant,
+       `status()` resolves laufey's unsupported document and `set()`
+       `"not-supported"`. `DesktopApi::default_browser_status` /
+       `set_default_browser`; `op_desktop_default_browser_status` /
+       `op_desktop_set_default_browser`.
+     - Ops: `op_desktop_webview_clear_data`, `op_desktop_default_browser_status`
+       and `op_desktop_set_default_browser`, main-scope only (NOT_IMPORTED_OPS
+       and WORKER_EXCLUDED_OPS; `ops_test` counts 161 / 17).
+     - Tests: `runtime/ops/desktop.rs` (the capability bits' wire shape,
+       `"window"` accepted and gated on the capability, popup events passed
+       through and always delivered, the clear-data kinds against laufey's bits,
+       the request check and the outcome's wire shape, the default-browser
+       result names and wire shape); `cli/rt_desktop` (laufey's results and
+       clear-data answers mapped, a dropped set callback, the kind bits equal to
+       laufey's); `cli/rt` (DESKTOP_JS routes popups by id and adopts them
+       before the opener's event, closes orphans, expands `"all"`, passes the
+       default-browser status through); the `desktop_ops_inert` spec (the clear
+       op unsupported, the default-browser ops `NotCapable` without
+       `--allow-sys` and inert with it); the `desktop_types` spec. Real popups,
+       clears and the OS's default-browser setting need a packaged app: CI's
+       desktop-window job.
      - Node tests enabled: none.
 
 ## Permissions: least-privilege guardrails

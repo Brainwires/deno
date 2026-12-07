@@ -18,3 +18,7 @@ console.log(sandbox, chooser);
 // Not a user verification result (DENEXT.md item 651).
 const verification: Deno.desktop.UserVerificationResult = "nope";
 console.log(verification);
+// Not a default-browser result or a browsing-data kind (DENEXT.md item 653).
+const browserResult: Deno.desktop.DefaultBrowserSetResult = "settings";
+const clearKind: Deno.desktop.ClearBrowsingDataKind = "cookie";
+console.log(browserResult, clearKind);

@@ -1635,6 +1635,12 @@ declare namespace Deno {
      * windows' own pages (WebKitGTK, WKWebView on macOS 11+, WebView2;
      * never CEF). */
     webauthnProvider: boolean;
+    /** `allowPopups: "window"` works: a popup opens in a new window with a
+     * {@linkcode WebView} of its own (else {@linkcode BrowserWindow.createWebView}
+     * throws a {@linkcode WebViewError} with code `"unsupported"`). */
+    popupWindows: boolean;
+    /** {@linkcode Deno.desktop.clearBrowsingData} works. */
+    clearData: boolean;
   }
 
   /** A permission a page in a {@linkcode WebView} asked for
@@ -1785,9 +1791,20 @@ declare namespace Deno {
     visible?: boolean;
     /** What `window.open` and `target="_blank"` links do: `"same-view"`
      * loads the URL in this view, `"browser"` opens an http(s) URL in the
-     * system browser, `"deny"` opens nothing and fires `"new-window"`.
-     * Other schemes never open. @default {"same-view"} */
-    allowPopups?: "deny" | "same-view" | "browser";
+     * system browser, `"deny"` opens nothing and fires `"new-window"`,
+     * `"window"` opens a popup the page opened on a user gesture in a new
+     * window with a view of its own (where
+     * `webViewCapabilities().popupWindows`; `unsupported` elsewhere): the
+     * `"new-window"` event (`disposition: "popup-window"`) hands it over as
+     * `detail.webView`. A popup has this view's options (its partition, so
+     * the same cookies and storage) and, where the engine keeps it, the
+     * page's `window.opener`; the page's `window.close()` closes it. A
+     * popup without a user gesture, or past 16 open at once, is not opened
+     * (`"new-window"` with `"popup"` / `"tab"`, as under `"deny"`). Other
+     * schemes never open. A link opened with Cmd / Ctrl or the middle
+     * button is never a popup (see {@linkcode WebViewNewWindow}).
+     * @default {"same-view"} */
+    allowPopups?: "deny" | "same-view" | "browser" | "window";
     /** `"deny"` cancels downloads, `"ask"` shows the save panel,
      * `"browser"` hands the URL to the system browser, `"app"` reports each
      * download as `"download"` events for the app to decide with
@@ -1898,6 +1915,42 @@ declare namespace Deno {
     code: WebViewErrorCode;
   }
 
+  /** The `detail` of a {@linkcode WebView}'s `"new-window"` event:
+   *
+   * - `"popup"` / `"tab"`: a popup the view didn't open (`allowPopups:
+   *   "deny"`, or one `"window"` could not open); `"popup"` when the page
+   *   gave window features.
+   * - `"background-tab"` / `"foreground-tab"`: the user opened a link with
+   *   Cmd (macOS) / Ctrl (Windows, Linux) held, or with the middle button;
+   *   `"foreground-tab"` with Shift held too. Nothing loads, whatever
+   *   `allowPopups` says: the app opens `url` where it likes. Only for a URL
+   *   the view could load.
+   * - `"popup-window"` (`allowPopups: "window"`): the popup opened in the
+   *   new window `windowId` in its own view, `webView` (id `webviewId`),
+   *   before any event of it. Its events go to `webView`, whose
+   *   `"closed"` ends only it; after this view's own `"closed"`, nothing
+   *   more is reported of its popups (they stay open until closed).
+   *
+   * @category Desktop
+   * @experimental
+   */
+  export type WebViewNewWindow =
+    | {
+      url: string;
+      disposition: "popup" | "tab" | "background-tab" | "foreground-tab";
+    }
+    | {
+      url: string;
+      disposition: "popup-window";
+      /** The new window's id (it has no {@linkcode BrowserWindow}). */
+      windowId: number;
+      /** The popup view's id ({@linkcode WebView.id}). */
+      webviewId: number;
+      /** The popup view: `window` is `null`, `opener` the view that
+       * opened it. */
+      webView: WebView;
+    };
+
   /** The `detail` of each {@linkcode WebView} event.
    *
    * @category Desktop
@@ -1930,11 +1983,12 @@ declare namespace Deno {
      * had the focus, which goes back to the window's page) or `"blur"`
      * ({@linkcode WebView.blur}); absent otherwise. */
     "focus-change": { focused: boolean; reason?: "hidden" | "blur" };
-    /** A popup the view didn't open (`allowPopups: "deny"` only):
-     * `"popup"` when window features were given, else `"tab"`. */
-    "new-window": { url: string; disposition: "popup" | "tab" };
+    /** A popup or a link the view didn't open in place (see
+     * {@linkcode WebViewNewWindow}). */
+    "new-window": WebViewNewWindow;
     /** Exactly once, last: after {@linkcode WebView.close} or when the
-     * window closes. */
+     * window closes (a popup's: its window closes, or its page called
+     * `window.close()`). */
     closed: Record<string, never>;
     /** After {@linkcode WebView.find}: the match count and the highlighted
      * one (1-based; 0 when none). */
@@ -2008,8 +2062,14 @@ declare namespace Deno {
     private constructor();
     /** The runtime's id for the view. */
     readonly id: number;
-    /** The window it is in. */
-    readonly window: BrowserWindow<any>;
+    /** The window it is in; `null` for a popup (`allowPopups: "window"`),
+     * whose window has no {@linkcode BrowserWindow}. */
+    readonly window: BrowserWindow<any> | null;
+    /** The id of the window it is in. */
+    readonly windowId: number;
+    /** The view whose page opened it (`allowPopups: "window"`); `null`
+     * for a view made with {@linkcode BrowserWindow.createWebView}. */
+    readonly opener: WebView | null;
     /** True once {@linkcode WebView.close} was called or `"closed"` fired. */
     readonly closed: boolean;
     /** Move / resize the view. No-op once closed. */
@@ -4743,6 +4803,163 @@ declare namespace Deno {
     /** Whether {@linkcode BrowserWindow.createWebView} works here, the
      * engine, and what its {@linkcode WebView}s can do. */
     export function webViewCapabilities(): WebViewCapabilities;
+
+    /** A kind of browsing data {@linkcode Deno.desktop.clearBrowsingData}
+     * clears: `"cookies"`; `"cache"` (the HTTP cache and the engine's other
+     * caches of fetched resources); `"storage"` (localStorage,
+     * sessionStorage, IndexedDB, Web SQL, the file system / OPFS);
+     * `"serviceWorkers"` (registrations and Cache Storage); `"history"`
+     * (the history the engine keeps, never a live view's back / forward
+     * list); `"passwords"` (saved passwords and autofill, where the engine
+     * stores them).
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export type ClearBrowsingDataKind =
+      | "cookies"
+      | "cache"
+      | "storage"
+      | "serviceWorkers"
+      | "history"
+      | "passwords";
+
+    /** Options of {@linkcode Deno.desktop.clearBrowsingData}.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface ClearBrowsingDataOptions {
+      /** The partition ({@linkcode WebViewOptions.partition}).
+       * @default {"webview:default"} */
+      partition?: string;
+      /** What to clear. @default {"all"} */
+      kinds?: ClearBrowsingDataKind[] | "all";
+      /** Clear only what was stored or changed at or after this time (a
+       * `Date` or milliseconds since the UNIX epoch); absent or `0`:
+       * everything. */
+      since?: Date | number;
+    }
+
+    /** What {@linkcode Deno.desktop.clearBrowsingData} resolves with.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface ClearBrowsingDataResult {
+      /** The requested kinds this engine could not clear (for this
+       * partition now, or for `since`), left as they are; every other one
+       * was cleared. Empty when all were. */
+      unsupported: ClearBrowsingDataKind[];
+      /** Why those weren't cleared (absent when all were). */
+      reason?: string;
+    }
+
+    /** Clears a {@linkcode WebView} partition's browsing data, whether or
+     * not a view of it is open (a persistent partition with no live view
+     * on disk, where the engine allows). The partition's views keep their
+     * pages and history: a reload sees the cleared state. Never the app's
+     * own storage.
+     *
+     * Rejects with a {@linkcode WebViewError}: `invalid` (a bad
+     * partition name, no kinds or an unknown one, a `since` before the
+     * epoch), `unsupported` (where
+     * `webViewCapabilities().clearData` is `false`), `failed` (the engine
+     * failed; some kinds may have been cleared).
+     *
+     * ```ts
+     * const { unsupported } = await Deno.desktop.clearBrowsingData({
+     *   partition: "persist:main",
+     *   kinds: ["cookies", "storage"],
+     * });
+     * ```
+     *
+     * Not available in workers.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export function clearBrowsingData(
+      options?: ClearBrowsingDataOptions,
+    ): Promise<ClearBrowsingDataResult>;
+
+    /** Whether the app is the OS's default web browser, as
+     * {@linkcode Deno.desktop.defaultBrowser} reports it.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface DefaultBrowserStatus {
+      /** The default for both `http` and `https`. */
+      isDefault: boolean;
+      /** `defaultBrowser.set()` can make it so. Always `false` on Windows,
+       * where only the user chooses (`set()` opens Settings there). */
+      canSet: boolean;
+      /** Why `canSet` is `false` (no app bundle, its Info.plist / `.desktop`
+       * entry / registration doesn't declare `http` and `https`, no
+       * `xdg-settings`); absent otherwise. */
+      reason?: string;
+      /** The default for each scheme. */
+      schemes: { http: boolean; https: boolean };
+    }
+
+    /** How `defaultBrowser.set()` ended: `"ok"` (the app is the default,
+     * or already was); `"declined"` (the user kept another browser in
+     * macOS's confirmation, or the OS left the default as it was);
+     * `"settings-opened"` (Windows: Settings > Default apps opened at the
+     * app for the user to pick it); `"not-supported"` (the app can't be
+     * the default as installed: the status's `reason` says why, or this
+     * backend has no default-browser support); `"failed"` (the OS call
+     * failed).
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export type DefaultBrowserSetResult =
+      | "ok"
+      | "declined"
+      | "settings-opened"
+      | "not-supported"
+      | "failed";
+
+    /** The OS's default web browser: whether the app is it, and asking to
+     * become it. macOS: LaunchServices (the app bundle must declare `http`
+     * / `https` URL types and an HTML document type; `set()` asks the user
+     * to confirm). Windows: the association registry (only the user
+     * chooses: `set()` opens Settings > Default apps at the app). Linux:
+     * `xdg-settings` against the app's `.desktop` entry, which must list
+     * `x-scheme-handler/http`, `x-scheme-handler/https` and `text/html`.
+     * The WebView and CEF backends; elsewhere, and outside a desktop app,
+     * `status()` resolves `canSet: false` with a `reason` and `set()`
+     * resolves `"not-supported"`.
+     *
+     * Both need unscoped `--allow-sys`: without it they reject with
+     * `Deno.errors.NotCapable`. Both ask the OS off the JavaScript thread
+     * (Linux runs `xdg-settings`); `set()` settles once the OS, or the user
+     * in its confirmation, answered: call it on a user's action.
+     *
+     * ```ts
+     * const { isDefault, canSet } = await Deno.desktop.defaultBrowser.status();
+     * if (!isDefault && canSet) {
+     *   const { result } = await Deno.desktop.defaultBrowser.set();
+     * }
+     * ```
+     *
+     * Not available in workers.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export const defaultBrowser: {
+      /** Whether the app is the default web browser. Rejects with an
+       * `Error` (the OS's reason) when the OS can't say. */
+      status(): Promise<DefaultBrowserStatus>;
+      /** Asks to make the app the default web browser: how it ended and
+       * the status afterwards. */
+      set(): Promise<
+        { result: DefaultBrowserSetResult; status: DefaultBrowserStatus }
+      >;
+    };
     /** What this session provides: the tray host, the Secret Service, the
      * notification server, the session type, the xdg-desktop-portal
      * versions and the cookie store. Resolves to `null` outside a desktop

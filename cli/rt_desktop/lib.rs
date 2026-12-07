@@ -2161,6 +2161,8 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
         None
       },
       webauthn_provider: c.webauthn_provider(),
+      popup_windows: c.popup_windows(),
+      clear_data: c.clear_data(),
     }
   }
 
@@ -2412,6 +2414,56 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
     response_json: &str,
   ) -> bool {
     laufey::webauthn_provider_respond(request_id, response_json)
+  }
+
+  fn webview_clear_data(
+    &self,
+    partition: Option<String>,
+    kinds: u32,
+    since_ms: i64,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<
+    Result<(u32, Option<String>), (&'static str, String)>,
+  > {
+    // laufey API 65: `done` runs exactly once, on any thread (maybe before
+    // webview_clear_data returns); a refused call answers at once.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    laufey::webview_clear_data(
+      partition.as_deref(),
+      laufey::ClearDataKinds(kinds),
+      clear_data_since(since_ms),
+      move |result| {
+        let _ = tx.send(clear_data_result(result));
+      },
+    );
+    Box::pin(async move {
+      rx.await.unwrap_or_else(|_| Err(webview_request_dropped()))
+    })
+  }
+
+  fn default_browser_status(
+    &self,
+  ) -> (deno_runtime::ops::desktop::DefaultBrowserResult, String) {
+    // laufey API 65: blocks briefly (LaunchServices, COM, xdg-settings); the
+    // op calls it on the blocking pool.
+    let (result, status) = laufey::default_browser_status();
+    (default_browser_result(result), status)
+  }
+
+  fn set_default_browser(
+    &self,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<(
+    deno_runtime::ops::desktop::DefaultBrowserResult,
+    String,
+  )> {
+    // laufey API 65: the callback runs exactly once, on a worker thread,
+    // once the OS (or the user, in macOS's confirmation) answered.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    laufey::set_default_browser(move |result, status| {
+      let _ = tx.send((default_browser_result(result), status));
+    });
+    Box::pin(
+      async move { rx.await.unwrap_or_else(|_| default_browser_dropped()) },
+    )
   }
 
   fn menu_snapshot(
@@ -3077,6 +3129,50 @@ fn laufey_capture_format(format: u32) -> Option<laufey::CaptureFormat> {
 /// An evaluate / capture whose callback laufey dropped without calling it.
 fn webview_request_dropped() -> (&'static str, String) {
   ("failed", "the backend dropped the request".to_string())
+}
+
+/// `clearBrowsingData({ since })` as laufey takes it: 0 (or before the
+/// epoch) is everything.
+fn clear_data_since(since_ms: i64) -> Option<std::time::SystemTime> {
+  (since_ms > 0).then(|| {
+    std::time::UNIX_EPOCH + std::time::Duration::from_millis(since_ms as u64)
+  })
+}
+
+/// laufey's `webview_clear_data` answer as the runtime's: the kinds left as
+/// they are (a `LAUFEY_WEBVIEW_CLEAR_*` mask) and why, or the error code
+/// (`invalid`, `unsupported`, `failed`) and message.
+fn clear_data_result(
+  result: Result<laufey::ClearDataOutcome, laufey::WebViewFailure>,
+) -> Result<(u32, Option<String>), (&'static str, String)> {
+  match result {
+    Ok(outcome) => Ok((outcome.unsupported.0, outcome.reason)),
+    Err(failure) => Err((failure.code, failure.message)),
+  }
+}
+
+fn default_browser_result(
+  result: laufey::DefaultBrowserResult,
+) -> deno_runtime::ops::desktop::DefaultBrowserResult {
+  use deno_runtime::ops::desktop::DefaultBrowserResult as R;
+  match result {
+    laufey::DefaultBrowserResult::Ok => R::Ok,
+    laufey::DefaultBrowserResult::Declined => R::Declined,
+    laufey::DefaultBrowserResult::SettingsOpened => R::SettingsOpened,
+    laufey::DefaultBrowserResult::NotSupported => R::NotSupported,
+    laufey::DefaultBrowserResult::Failed => R::Failed,
+  }
+}
+
+/// What `set_default_browser` resolves with when the backend dropped its
+/// callback without calling it (it promises exactly one call).
+fn default_browser_dropped()
+-> (deno_runtime::ops::desktop::DefaultBrowserResult, String) {
+  (
+    deno_runtime::ops::desktop::DefaultBrowserResult::Failed,
+    r#"{"isDefault":false,"canSet":false,"reason":"the backend dropped the request","schemes":{"http":false,"https":false}}"#
+      .to_string(),
+  )
 }
 
 /// laufey's `LAUFEY_BACKDROP_*` / `LAUFEY_VIBRANCY_*` numbers (what
@@ -5420,6 +5516,96 @@ mod tests {
       laufey::MacosHiddenMode::default(),
       laufey::MacosHiddenMode::Invisible
     );
+  }
+
+  #[test]
+  fn default_browser_and_clear_data_map_from_laufey() {
+    use deno_runtime::ops::desktop::DefaultBrowserResult as R;
+
+    use super::clear_data_result;
+    use super::clear_data_since;
+    use super::default_browser_dropped;
+    use super::default_browser_result;
+    // LAUFEY_DEFAULT_BROWSER_* one to one.
+    assert_eq!(
+      default_browser_result(laufey::DefaultBrowserResult::Ok),
+      R::Ok
+    );
+    assert_eq!(
+      default_browser_result(laufey::DefaultBrowserResult::Declined),
+      R::Declined
+    );
+    assert_eq!(
+      default_browser_result(laufey::DefaultBrowserResult::SettingsOpened),
+      R::SettingsOpened
+    );
+    assert_eq!(
+      default_browser_result(laufey::DefaultBrowserResult::NotSupported),
+      R::NotSupported
+    );
+    assert_eq!(
+      default_browser_result(laufey::DefaultBrowserResult::Failed),
+      R::Failed
+    );
+    // A dropped callback is a failure with a status document of laufey's
+    // shape.
+    let (result, status) = default_browser_dropped();
+    assert_eq!(result, R::Failed);
+    let status: serde_json::Value = serde_json::from_str(&status).unwrap();
+    assert_eq!(status["canSet"], false);
+    assert_eq!(status["schemes"]["https"], false);
+    assert!(status["reason"].is_string());
+
+    // The time range: 0 is everything, else milliseconds since the epoch.
+    assert_eq!(clear_data_since(0), None);
+    assert_eq!(clear_data_since(-5), None);
+    assert_eq!(
+      clear_data_since(1_700_000_000_123),
+      Some(
+        std::time::UNIX_EPOCH
+          + std::time::Duration::from_millis(1_700_000_000_123)
+      )
+    );
+    // The answer: the kinds left alone and why, or laufey's failure code.
+    assert_eq!(
+      clear_data_result(Ok(laufey::ClearDataOutcome {
+        unsupported: laufey::ClearDataKinds::HISTORY,
+        reason: Some("history: no API".into()),
+      })),
+      Ok((16, Some("history: no API".into())))
+    );
+    assert_eq!(
+      clear_data_result(Ok(laufey::ClearDataOutcome {
+        unsupported: laufey::ClearDataKinds(0),
+        reason: None,
+      })),
+      Ok((0, None))
+    );
+    assert_eq!(
+      clear_data_result(Err(laufey::WebViewFailure {
+        code: "failed",
+        message: "the engine failed".into(),
+      })),
+      Err(("failed", "the engine failed".to_string()))
+    );
+    // The kind bits the runtime sends are laufey's.
+    assert_eq!(laufey::ClearDataKinds::ALL.0, 0x3f);
+    assert_eq!(
+      deno_runtime::ops::desktop::WEBVIEW_CLEAR_ALL,
+      laufey::ClearDataKinds::ALL.0
+    );
+    for (name, bit) in deno_runtime::ops::desktop::WEBVIEW_CLEAR_KINDS {
+      let laufey_bit = match name {
+        "cookies" => laufey::ClearDataKinds::COOKIES,
+        "cache" => laufey::ClearDataKinds::CACHE,
+        "storage" => laufey::ClearDataKinds::STORAGE,
+        "serviceWorkers" => laufey::ClearDataKinds::SERVICE_WORKERS,
+        "history" => laufey::ClearDataKinds::HISTORY,
+        "passwords" => laufey::ClearDataKinds::PASSWORDS,
+        other => panic!("unknown kind {other}"),
+      };
+      assert_eq!(bit, laufey_bit.0, "{name}");
+    }
   }
 
   #[test]

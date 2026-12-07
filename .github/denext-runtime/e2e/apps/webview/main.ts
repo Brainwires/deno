@@ -267,6 +267,8 @@ r.check(
       "downloadPause",
       "permissionRequests",
       "webauthnProvider",
+      "popupWindows",
+      "clearData",
     ]
       .every((k) => typeof caps[k] === "boolean") &&
     [false, "platform", "security-key"].includes(caps.webauthn) &&
@@ -691,6 +693,7 @@ async function runSupported() {
   r.check(
     "createWebView() returns a Deno.WebView of the window",
     isWebView && isTarget && view.window === win &&
+      view.windowId === win.windowId && view.opener === null &&
       typeof view.id === "number" && view.closed === false,
     { id: view.id, closed: view.closed },
   );
