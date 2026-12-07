@@ -26030,11 +26030,11 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        (`LAUFEY_AUTHENTICATOR_CAP_*`);
        `verifyUser({ prompt,
        polkitAction?, timeoutMs?, windowId? })` →
-       `"verified" | "cancelled" |
-       "unavailable" | "failed"`
-       (`LAUFEY_USER_VERIFICATION_*`: Touch ID / a watch / the password through
-       LocalAuthentication, Windows Hello owned by `windowId`'s window, polkit's
-       agent for `polkitAction`);
+       `{ result: "verified" | "cancelled" |
+       "unavailable" | "failed", reason? }`
+       (the reason only when not verified) (`LAUFEY_USER_VERIFICATION_*`: Touch
+       ID / a watch / the password through LocalAuthentication, Windows Hello
+       owned by `windowId`'s window, polkit's agent for `polkitAction`);
        `keys.create(tag,
        { requireUserVerification?, hardwareOnly? })`,
        `keys.sign(tag, data,

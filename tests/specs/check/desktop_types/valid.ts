@@ -134,8 +134,10 @@ async function webAuthn() {
     .capabilities();
   const bound: boolean = caps.boundUserVerification && caps.secureEnclave;
   const why: string | undefined = caps.reason;
-  const verified: Deno.desktop.UserVerificationResult = await d.authenticator
+  const verification: Deno.desktop.UserVerification = await d.authenticator
     .verifyUser({ prompt: "Verify it's you", windowId: 0, timeoutMs: 30_000 });
+  const verified: Deno.desktop.UserVerificationResult = verification.result;
+  const notVerifiedBecause: string | undefined = verification.reason;
   const key: Deno.desktop.AuthenticatorKey = await d.authenticator.keys.create(
     "example.com.1",
     { requireUserVerification: true, hardwareOnly: false },
@@ -159,7 +161,17 @@ async function webAuthn() {
     "example.com.",
   );
   await d.authenticator.keys.delete("example.com.1");
-  console.log(hook, installed, removed, bound, why, verified, protection, uv);
+  console.log(
+    hook,
+    installed,
+    removed,
+    bound,
+    why,
+    verified,
+    notVerifiedBecause,
+    protection,
+    uv,
+  );
   console.log(cose, signature, same, all);
 }
 

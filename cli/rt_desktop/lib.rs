@@ -229,7 +229,10 @@ impl deno_runtime::ops::desktop::DesktopAuthenticator for LaufeyAuthenticator {
     prompt: &str,
     polkit_action: Option<&str>,
     timeout_ms: u32,
-  ) -> deno_runtime::ops::desktop::UserVerificationResult {
+  ) -> (
+    deno_runtime::ops::desktop::UserVerificationResult,
+    Option<String>,
+  ) {
     use deno_runtime::ops::desktop::UserVerificationResult as R;
     // laufey answers exactly once, on any thread, within its own timeout
     // (dismissing the prompt): wait for it here, on the blocking pool. The
@@ -242,14 +245,17 @@ impl deno_runtime::ops::desktop::DesktopAuthenticator for LaufeyAuthenticator {
       polkit_action,
       std::time::Duration::from_millis(u64::from(timeout_ms)),
       move |outcome| {
-        let _ = tx.send(outcome.result);
+        let _ = tx.send(outcome);
       },
     );
     let wait =
       user_verification_wait(timeout_ms) + std::time::Duration::from_secs(30);
     match rx.recv_timeout(wait) {
-      Ok(result) => user_verification_result(result),
-      Err(_) => R::Failed,
+      Ok(outcome) => (user_verification_result(outcome.result), outcome.reason),
+      Err(_) => (
+        R::Failed,
+        Some("the platform authenticator never answered".to_string()),
+      ),
     }
   }
 

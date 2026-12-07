@@ -107,7 +107,7 @@ op_desktop_menu_snapshot -> null
 op_desktop_set_webauthn_provider -> false
 op_desktop_webauthn_provider_respond -> false
 op_desktop_authenticator_capabilities -> {"userVerification":false,"keys":false,"secureEnclave":false,"tpm":false,"boundUserVerification":false,"reason":"this backend has no platform authenticator"}
-op_desktop_authenticator_verify_user -> "unavailable"
+op_desktop_authenticator_verify_user -> {"result":"unavailable","reason":"this backend has no platform authenticator"}
 op_desktop_authenticator_key -> {"status":"unsupported","value":null,"reason":null}
 op_desktop_app_update_info -> false
 op_desktop_app_update_check throws Error: not_configured: full-app updates are only available in a packaged desktop app

@@ -2484,6 +2484,8 @@ pub const DESKTOP_JS: &str = r#"
     capabilities() {
       return op_desktop_authenticator_capabilities();
     },
+    // { result, reason? }: the reason (the OS's or laufey's) only when the
+    // user wasn't verified and one was given.
     async verifyUser(options) {
       const o = authenticatorOptions(options);
       return await op_desktop_authenticator_verify_user(

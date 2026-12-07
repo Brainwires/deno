@@ -1380,6 +1380,29 @@ impl UserVerificationResult {
   }
 }
 
+/// What `Deno.desktop.authenticator.verifyUser()` resolves with: the result's
+/// name and, for anything but `verified`, the OS's or laufey's reason when it
+/// gave one (nothing here can verify, the polkit action isn't installed, ...).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UserVerificationInfo {
+  pub result: &'static str,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub reason: Option<String>,
+}
+
+impl UserVerificationInfo {
+  pub fn new(result: UserVerificationResult, reason: Option<String>) -> Self {
+    Self {
+      result: result.as_str(),
+      reason: if result == UserVerificationResult::Verified {
+        None
+      } else {
+        reason.filter(|r| !r.is_empty())
+      },
+    }
+  }
+}
+
 /// The longest key tag (`LAUFEY_KEY_MAX_TAG_BYTES`).
 pub const AUTHENTICATOR_KEY_MAX_TAG_BYTES: usize = 128;
 /// The most bytes `keys.sign()` signs (`LAUFEY_KEY_MAX_SIGN_BYTES`).
@@ -1548,14 +1571,15 @@ pub trait DesktopAuthenticator: Send + Sync + 'static {
   /// the message of `polkit_action`, an action the app installs), the
   /// prompt owned by `window_id`'s window where the OS has one (Windows
   /// Hello; 0: the app's foreground window), within `timeout_ms` (0: 120 s).
-  /// Returns once the OS has answered.
+  /// Returns once the OS has answered: the result and, when it gave one,
+  /// the reason.
   fn verify_user(
     &self,
     window_id: u32,
     prompt: &str,
     polkit_action: Option<&str>,
     timeout_ms: u32,
-  ) -> UserVerificationResult;
+  ) -> (UserVerificationResult, Option<String>);
   /// A key call, checked by [`AuthenticatorKeyRequest::check`] first: the
   /// key document (`create`, `get`), the signature as base64url (`sign`),
   /// the key list as a JSON array (`list`) or `None` (`delete`).
@@ -6883,33 +6907,39 @@ async fn op_desktop_authenticator_capabilities(
 }
 
 /// `Deno.desktop.authenticator.verifyUser()` (laufey API 64): the result's
-/// name, never an exception (the JS side validates the argument types). The
+/// name and the reason, never an exception (the JS side validates the
+/// argument types). The
 /// call blocks on the user for up to the timeout, so it runs on the
 /// blocking pool. `polkit_action` `""` is none.
 #[op2]
-#[string]
+#[serde]
 async fn op_desktop_authenticator_verify_user(
   state: std::rc::Rc<std::cell::RefCell<OpState>>,
   #[smi] window_id: u32,
   #[string] prompt: String,
   #[string] polkit_action: String,
   #[smi] timeout_ms: u32,
-) -> String {
+) -> UserVerificationInfo {
   let Some(authenticator) = desktop_authenticator(&state) else {
-    return UserVerificationResult::Unavailable.as_str().to_string();
+    return UserVerificationInfo::new(
+      UserVerificationResult::Unavailable,
+      Some("this backend has no platform authenticator".to_string()),
+    );
   };
-  let result = if prompt.is_empty() {
+  if prompt.is_empty() {
     // laufey refuses an empty reason as bad input; say so without the OS.
-    UserVerificationResult::Failed
-  } else {
-    deno_core::unsync::spawn_blocking(move || {
-      let action = (!polkit_action.is_empty()).then_some(&*polkit_action);
-      authenticator.verify_user(window_id, &prompt, action, timeout_ms)
-    })
-    .await
-    .unwrap_or(UserVerificationResult::Failed)
-  };
-  result.as_str().to_string()
+    return UserVerificationInfo::new(
+      UserVerificationResult::Failed,
+      Some("the prompt is empty".to_string()),
+    );
+  }
+  let (result, reason) = deno_core::unsync::spawn_blocking(move || {
+    let action = (!polkit_action.is_empty()).then_some(&*polkit_action);
+    authenticator.verify_user(window_id, &prompt, action, timeout_ms)
+  })
+  .await
+  .unwrap_or((UserVerificationResult::Failed, None));
+  UserVerificationInfo::new(result, reason)
 }
 
 /// `Deno.desktop.authenticator.keys.create / sign / get / delete / list`
@@ -13130,6 +13160,29 @@ mod tests {
     assert_eq!(R::Cancelled.as_str(), "cancelled");
     assert_eq!(R::Unavailable.as_str(), "unavailable");
     assert_eq!(R::Failed.as_str(), "failed");
+  }
+
+  #[test]
+  fn user_verification_info_keeps_a_reason_only_when_not_verified() {
+    use super::UserVerificationInfo as I;
+    use super::UserVerificationResult as R;
+    let v = |i: I| serde_json::to_value(i).unwrap();
+    assert_eq!(
+      v(I::new(R::Verified, Some("ignored".into()))),
+      json!({ "result": "verified" })
+    );
+    assert_eq!(
+      v(I::new(R::Unavailable, Some("no polkit agent".into()))),
+      json!({ "result": "unavailable", "reason": "no polkit agent" })
+    );
+    assert_eq!(
+      v(I::new(R::Failed, Some(String::new()))),
+      json!({ "result": "failed" })
+    );
+    assert_eq!(
+      v(I::new(R::Cancelled, None)),
+      json!({ "result": "cancelled" })
+    );
   }
 
   #[test]

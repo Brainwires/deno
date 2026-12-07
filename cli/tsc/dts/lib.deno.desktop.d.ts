@@ -4158,6 +4158,18 @@ declare namespace Deno {
       | "unavailable"
       | "failed";
 
+    /** What `verifyUser()` resolves with: how it ended and, when the user
+     * wasn't verified, why, if the OS or laufey said (no Windows Hello set
+     * up, no polkit agent, the polkit action not installed, ...).
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface UserVerification {
+      result: UserVerificationResult;
+      reason?: string;
+    }
+
     /** Options of {@linkcode Deno.desktop.authenticator}'s
      * `verifyUser()`.
      *
@@ -4261,7 +4273,7 @@ declare namespace Deno {
      * Storage Provider) and Linux (polkit; software keys sealed in the
      * Secret Service). On CEF, and outside a desktop app, `capabilities()`
      * reports everything `false` with a `reason`, `verifyUser()` resolves
-     * `"unavailable"` and every key call rejects with
+     * `{ result: "unavailable", reason }` and every key call rejects with
      * `Deno.errors.NotSupported`.
      *
      * Keys are named by a `tag` the app picks (1 to 128 of `A-Z a-z 0-9 .
@@ -4299,7 +4311,7 @@ declare namespace Deno {
       /** Asks the OS to verify the user: Touch ID, a paired watch or the
        * account password (macOS LocalAuthentication's device-owner
        * authentication), Windows Hello, or polkit's agent on Linux. */
-      verifyUser(options: VerifyUserOptions): Promise<UserVerificationResult>;
+      verifyUser(options: VerifyUserOptions): Promise<UserVerification>;
       readonly keys: {
         /** Makes the key `tag`: Secure Enclave or TPM when present, else
          * software (reported as such), unless `hardwareOnly`. */
