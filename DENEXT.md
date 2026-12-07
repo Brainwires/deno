@@ -26080,6 +26080,14 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        CI's desktop-window job.
      - Node tests enabled: none.
 
+652. **`fix(deps)`: serde_json 1.0.157** (`Cargo.lock`).
+     - RUSTSEC-2026-0649 (deserializing a `RawValue` from a map skipped its JSON
+       validation) and RUSTSEC-2026-0650 (parsing a `Value` from untrusted input
+       could overflow the stack), both fixed in 1.0.157; 3.0.0-denext.41 shipped
+       1.0.154. Only the serde_json entry changes.
+     - Tests: `cargo audit` (the cargo-audit job) and the existing suites.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
