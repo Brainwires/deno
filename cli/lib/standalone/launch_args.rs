@@ -32,17 +32,29 @@ use url::Url;
 pub const RESERVED_DEEP_LINK_SCHEMES: &[&str] =
   &["http", "https", "file", "ftp", "ws", "wss"];
 
-/// The schemes a browser app (`desktop.app.browser`, `"browser": true` in
-/// `.deno-desktop/app.json`) receives besides its deep links. They stay
+/// The web schemes every app receives besides its deep links, in
+/// [`classify_open_url`] and [`parse_launch_args`]: the OS hands an `http` /
+/// `https` link to an app only when it is registered as a browser (its
+/// packaging declares the schemes, and the user chose it), and anything
+/// that can start the app can pass any argument anyway, so the runtime
+/// delivers them to every app and the app decides (denext forwards them only
+/// to an app it packaged as a browser). They stay
 /// [`RESERVED_DEEP_LINK_SCHEMES`]: an app never declares them as deep links,
-/// and the runtime never registers them as its own (the OS lists a browser
-/// app from its packaging, and only the user makes it the default).
-pub const BROWSER_LINK_SCHEMES: &[&str] = &["http", "https"];
+/// never registers them as its own and never takes them as an auth-session
+/// callback.
+pub const WEB_URL_SCHEMES: &[&str] = &["http", "https"];
+
+/// The schemes a browser app (`desktop.app.browser`, `"browser": true` in
+/// `.deno-desktop/app.json`) receives besides its deep links: the same as
+/// [`WEB_URL_SCHEMES`], which every app now receives.
+pub const BROWSER_LINK_SCHEMES: &[&str] = WEB_URL_SCHEMES;
 
 /// The link schemes the app receives: its normalized deep-link schemes, plus
 /// [`BROWSER_LINK_SCHEMES`] when it is a browser app. Pass the result as the
 /// `schemes` of [`classify_open_url`] and [`parse_launch_args`]; scheme
-/// registration keeps using the deep links alone.
+/// registration keeps using the deep links alone. (Both functions accept
+/// [`WEB_URL_SCHEMES`] for every app, so the browser flag no longer changes
+/// which links are delivered.)
 pub fn accepted_link_schemes(
   deep_links: &[String],
   browser: bool,
@@ -121,9 +133,9 @@ pub enum OpenedItem {
 /// `openURLs`): a `file:` URL that maps to a local path is a
 /// [`OpenedItem::File`], a URL whose scheme (case-insensitive) is one of the
 /// app's declared deep-link `schemes` (as normalized by
-/// [`normalize_deep_link_schemes`], plus `http` / `https` for a browser app:
-/// see [`accepted_link_schemes`]) is an [`OpenedItem::Url`] carrying the
-/// string unchanged, and anything else is `None`: dropped.
+/// [`normalize_deep_link_schemes`]) or one of [`WEB_URL_SCHEMES`] is an
+/// [`OpenedItem::Url`] carrying the string unchanged, and anything else is
+/// `None`: dropped.
 ///
 /// The OS routes the schemes the bundle declares, but a bundle can declare
 /// more than the app's deep links (`CFBundleURLTypes` edited after packaging,
@@ -138,10 +150,47 @@ pub fn classify_open_url(url: &str, schemes: &[String]) -> Option<OpenedItem> {
       .filter(|path| !is_remote_path(path))
       .map(OpenedItem::File);
   }
-  schemes
-    .iter()
-    .any(|s| s == parsed.scheme())
+  is_link_scheme(parsed.scheme(), schemes)
     .then(|| OpenedItem::Url(url.to_string()))
+}
+
+/// Whether a parsed URL's (lower-cased) `scheme` is delivered as a link: one
+/// of the app's declared `schemes`, or a web scheme ([`WEB_URL_SCHEMES`]).
+fn is_link_scheme(scheme: &str, schemes: &[String]) -> bool {
+  WEB_URL_SCHEMES.contains(&scheme) || schemes.iter().any(|s| s == scheme)
+}
+
+/// The local path of a `file:` URL argument, when it exists (never a
+/// network location, which is not even looked at).
+fn local_file_url(
+  url: &Url,
+  exists: &impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+  deno_path_util::url_to_file_path(url)
+    .ok()
+    .filter(|path| !is_remote_path(path) && exists(path))
+    .map(normalize)
+}
+
+/// The absolute, normalized path an argument names, relative ones resolved
+/// against `cwd` (an absolute one, else they are ignored), when it exists
+/// and is not a network location.
+fn local_path(
+  arg: &str,
+  cwd: Option<&Path>,
+  exists: &impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+  if arg.is_empty() {
+    return None;
+  }
+  let path = Path::new(arg);
+  let path = if path.is_absolute() {
+    path.to_path_buf()
+  } else {
+    cwd?.join(path)
+  };
+  let path = normalize(path);
+  (!is_remote_path(&path) && exists(&path)).then_some(path)
 }
 
 /// Whether `path` names a network location (`\\server\share`, `\\?\UNC\…`)
@@ -171,8 +220,8 @@ fn is_remote_path(path: &Path) -> bool {
 /// Deep links and files found in a process's arguments.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LaunchTargets {
-  /// Arguments that are absolute URLs with a registered deep-link scheme, as
-  /// given.
+  /// Arguments that are absolute URLs with a registered deep-link scheme or
+  /// a web scheme ([`WEB_URL_SCHEMES`]), as given.
   pub urls: Vec<String>,
   /// Arguments that name an existing path (a plain path, relative ones
   /// resolved against the launch's working directory, or a `file:` URL),
@@ -184,8 +233,8 @@ pub struct LaunchTargets {
 /// executable name.
 ///
 /// - An absolute URL whose scheme (case-insensitive) is one of `schemes` (as
-///   normalized by [`normalize_deep_link_schemes`], plus `http` / `https`
-///   for a browser app: see [`accepted_link_schemes`]) is a URL.
+///   normalized by [`normalize_deep_link_schemes`]) or one of
+///   [`WEB_URL_SCHEMES`] is a URL.
 /// - A `file:` URL whose local path exists is a file (a Linux launcher's
 ///   `%u` passes an opened document, an `.html` file say, this way).
 /// - Anything that names an existing path (`exists`) is a file. A relative
@@ -193,12 +242,17 @@ pub struct LaunchTargets {
 /// - Everything else is ignored: an argument starting with `-` (a flag, which
 ///   also keeps option values like `--flag=/path` out), the value that
 ///   follows the host's `--runtime` option, and anything else.
-/// - A `--` ends the options and marks an OS deep-link launch: the Windows
-///   scheme registration runs `"<exe>" -- "%1"` (see
-///   `scheme_handler::windows::command_line`). After it exactly one argument
-///   is accepted, and only when it is a link with a declared scheme; a link
-///   that closes the quotes around `%1` adds more arguments, and then
-///   nothing after the `--` counts (no file the link named is opened).
+/// - A `--` ends the options and marks an OS launch: the Windows scheme
+///   registration runs `"<exe>" -- "%1"` (see
+///   `scheme_handler::windows::command_line`), and so does a browser app's
+///   `.html` file association. After it exactly one argument is accepted:
+///   a link with a declared or web scheme (a URL), or an existing local path
+///   or local `file:` URL (a file; a relative path is resolved against
+///   `cwd`, and an argument starting with `-` is a path there). An argument
+///   that parses as a URL with another scheme is nothing (a one-letter
+///   "scheme" is a Windows drive, `C:\x.html`, so a path). A link that
+///   closes the quotes around `%1` adds more arguments, and then nothing
+///   after the `--` counts (no file the link named is opened).
 /// - A network path (`\\server\share\x`, also as a `file:` URL with a
 ///   host) is never checked for existence or taken as a file: on Windows the
 ///   check alone connects to the server with the user's credentials.
@@ -213,12 +267,20 @@ pub fn parse_launch_args(
   let mut iter = args.iter();
   while let Some(arg) = iter.next() {
     if arg == "--" {
-      // An OS deep-link launch: one declared-scheme link, or nothing.
-      if let [link] = iter.as_slice()
-        && let Ok(url) = Url::parse(link)
-        && schemes.iter().any(|s| s == url.scheme())
-      {
-        targets.urls.push(link.clone());
+      // An OS launch: one link with a declared or web scheme, one existing
+      // local file, or nothing.
+      if let [only] = iter.as_slice() {
+        match Url::parse(only) {
+          Ok(url) if is_link_scheme(url.scheme(), schemes) => {
+            targets.urls.push(only.clone());
+          }
+          Ok(url) if url.scheme() == "file" => {
+            targets.files.extend(local_file_url(&url, &exists));
+          }
+          // Another scheme is never a path, but a drive letter is one.
+          Ok(url) if url.scheme().len() > 1 => {}
+          _ => targets.files.extend(local_path(only, cwd, &exists)),
+        }
       }
       break;
     }
@@ -230,32 +292,16 @@ pub fn parse_launch_args(
       continue;
     }
     if let Ok(url) = Url::parse(arg) {
-      if schemes.iter().any(|s| s == url.scheme()) {
+      if is_link_scheme(url.scheme(), schemes) {
         targets.urls.push(arg.clone());
         continue;
       }
       if url.scheme() == "file" {
-        if let Ok(path) = deno_path_util::url_to_file_path(&url)
-          && !is_remote_path(&path)
-          && exists(&path)
-        {
-          targets.files.push(normalize(path));
-        }
+        targets.files.extend(local_file_url(&url, &exists));
         continue;
       }
     }
-    let path = Path::new(arg);
-    let path = if path.is_absolute() {
-      path.to_path_buf()
-    } else if let Some(cwd) = cwd {
-      cwd.join(path)
-    } else {
-      continue;
-    };
-    let path = normalize(path);
-    if !is_remote_path(&path) && exists(&path) {
-      targets.files.push(path);
-    }
+    targets.files.extend(local_path(arg, cwd, &exists));
   }
   targets
 }
@@ -371,11 +417,25 @@ mod tests {
       classify_open_url("ACME:upper", &schemes),
       Some(OpenedItem::Url("ACME:upper".to_string()))
     );
+    // http / https reach every app (the app decides what to do with them).
+    for web in ["https://example.com/", "HTTP://Example.com/a?b#c"] {
+      assert_eq!(
+        classify_open_url(web, &schemes),
+        Some(OpenedItem::Url(web.to_string())),
+        "{web}"
+      );
+      assert_eq!(
+        classify_open_url(web, &[]),
+        Some(OpenedItem::Url(web.to_string()))
+      );
+    }
     // A scheme the app didn't declare (another entry in the bundle, `open
-    // -a <App> <url>`) is dropped.
+    // -a <App> <url>`) is dropped, the other reserved ones too.
     for other in [
       "other:thing",
-      "https://example.com/",
+      "ftp://example.com/",
+      "ws://example.com/",
+      "wss://example.com/",
       "javascript:alert(1)",
       "acmex://y",
       "not a url",
@@ -411,6 +471,103 @@ mod tests {
   }
 
   #[test]
+  fn after_the_terminator_one_web_link_or_local_file_counts() {
+    let schemes = strings(&["acme"]);
+    let none = |_: &Path| false;
+    // Windows' `"<exe>" -- "%1"` for an http(s) link.
+    for link in ["https://example.com/a?b", "http://a.test/"] {
+      let targets =
+        parse_launch_args(&strings(&["--", link]), None, &schemes, none);
+      assert_eq!(targets.urls, strings(&[link]), "{link}");
+      assert!(targets.files.is_empty());
+    }
+    // A file that doesn't exist, a network file URL, an empty argument or a
+    // relative path without a working directory: nothing.
+    let all = |_: &Path| true;
+    for args in [
+      &["--", "file://server/share/x.html"][..],
+      &["--", ""],
+      &["--", "https://a.test/", "page.html"],
+    ] {
+      let targets =
+        parse_launch_args(&strings(args), Some(Path::new("/")), &schemes, all);
+      assert_eq!(targets, LaunchTargets::default(), "{args:?}");
+    }
+    let targets =
+      parse_launch_args(&strings(&["--", "page.html"]), None, &schemes, all);
+    assert_eq!(targets, LaunchTargets::default());
+    let targets = parse_launch_args(
+      &strings(&["--", "/x/missing.html"]),
+      None,
+      &schemes,
+      none,
+    );
+    assert_eq!(targets, LaunchTargets::default());
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn after_the_terminator_a_local_file_counts_unix() {
+    let existing = ["/home/me/page.html", "/home/me/-notes.html"];
+    let exists = |p: &Path| existing.iter().any(|e| Path::new(e) == p);
+    let cwd = Some(Path::new("/home/me"));
+    let schemes = strings(&["acme"]);
+    for arg in [
+      "/home/me/page.html",
+      "page.html",
+      "./work/../page.html",
+      "file:///home/me/page.html",
+    ] {
+      let targets =
+        parse_launch_args(&strings(&["--", arg]), cwd, &schemes, exists);
+      assert!(targets.urls.is_empty(), "{arg}");
+      assert_eq!(
+        targets.files,
+        vec![PathBuf::from("/home/me/page.html")],
+        "{arg}"
+      );
+    }
+    // After `--` a leading `-` is a file name, not a flag.
+    let targets = parse_launch_args(
+      &strings(&["--", "-notes.html"]),
+      cwd,
+      &schemes,
+      exists,
+    );
+    assert_eq!(targets.files, vec![PathBuf::from("/home/me/-notes.html")]);
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn after_the_terminator_a_local_file_counts_windows() {
+    // Windows' `.html` association: `"<exe>" -- "%1"` with the file's path.
+    let exists = |p: &Path| p == Path::new("C:\\Users\\me\\page.html");
+    let cwd = Some(Path::new("C:\\Users\\me"));
+    let schemes = strings(&["acme"]);
+    for arg in [
+      "C:\\Users\\me\\page.html",
+      "page.html",
+      "file:///C:/Users/me/page.html",
+    ] {
+      let targets =
+        parse_launch_args(&strings(&["--", arg]), cwd, &schemes, exists);
+      assert_eq!(
+        targets.files,
+        vec![PathBuf::from("C:\\Users\\me\\page.html")],
+        "{arg}"
+      );
+    }
+    // A network share is never looked at.
+    let targets = parse_launch_args(
+      &strings(&["--", "\\\\server\\share\\page.html"]),
+      cwd,
+      &schemes,
+      |_| panic!("looked at a network path"),
+    );
+    assert_eq!(targets, LaunchTargets::default());
+  }
+
+  #[test]
   fn after_the_terminator_only_one_declared_link_counts() {
     let schemes = strings(&["acme"]);
     let all = |_: &Path| true;
@@ -425,9 +582,9 @@ mod tests {
       &["--", "acme://a", "C:\\secret.txt"][..],
       &["--", "acme://a", "acme://b"],
       &["--", "acme://a", "--runtime", "acme://b"],
-      &["--", "/etc/passwd"],
-      &["--", "-notes.txt"],
+      &["--", "/etc/passwd", "acme://a"],
       &["--", "other://a"],
+      &["--", "ftp://example.com/x.html"],
       &["--", "--", "acme://a"],
       &["--"],
     ] {
@@ -516,7 +673,12 @@ mod tests {
       parse_launch_args(&args, Some(Path::new("/home/me")), &schemes, exists);
     assert_eq!(
       targets.urls,
-      strings(&["acme://open/doc/42", "ACME://Upper", "MyApp:bare"])
+      strings(&[
+        "acme://open/doc/42",
+        "ACME://Upper",
+        "MyApp:bare",
+        "https://example.com",
+      ])
     );
     assert_eq!(
       targets.files,
@@ -581,8 +743,9 @@ mod tests {
   }
 
   #[test]
-  fn browser_apps_also_accept_http_and_https() {
+  fn every_app_accepts_http_and_https() {
     let deep_links = strings(&["acme"]);
+    assert_eq!(BROWSER_LINK_SCHEMES, WEB_URL_SCHEMES);
     assert_eq!(accepted_link_schemes(&deep_links, false), deep_links);
     let browser = accepted_link_schemes(&deep_links, true);
     assert_eq!(browser, strings(&["acme", "http", "https"]));
@@ -591,11 +754,11 @@ mod tests {
       strings(&["http", "https"])
     );
 
-    // macOS openURLs: http / https only with the flag.
+    // macOS openURLs: http / https with or without the browser flag.
     for url in ["https://example.com/a?b#c", "HTTP://Example.com/"] {
       assert_eq!(
         classify_open_url(url, &accepted_link_schemes(&deep_links, false)),
-        None,
+        Some(OpenedItem::Url(url.to_string())),
         "{url}"
       );
       assert_eq!(
@@ -604,7 +767,7 @@ mod tests {
         "{url}"
       );
     }
-    // Still nothing else: the flag adds exactly the two web schemes.
+    // Still nothing else: exactly the two web schemes.
     for other in ["ftp://example.com/", "ws://example.com/", "javascript:1"] {
       assert_eq!(classify_open_url(other, &browser), None, "{other}");
     }
@@ -616,15 +779,14 @@ mod tests {
     // Launch arguments, cold start and second instance alike.
     let args = strings(&["https://example.com/page", "http://a.test/"]);
     let none = |_: &Path| false;
-    let targets = parse_launch_args(
-      &args,
-      None,
-      &accepted_link_schemes(&deep_links, false),
-      none,
-    );
-    assert!(targets.urls.is_empty(), "{targets:?}");
-    let targets = parse_launch_args(&args, None, &browser, none);
-    assert_eq!(targets.urls, args);
+    for schemes in [
+      accepted_link_schemes(&deep_links, false),
+      browser.clone(),
+      vec![],
+    ] {
+      let targets = parse_launch_args(&args, None, &schemes, none);
+      assert_eq!(targets.urls, args, "{schemes:?}");
+    }
     // The Windows `-- "%1"` launch takes one browser link too.
     let targets = parse_launch_args(
       &strings(&["--", "https://example.com/"]),
@@ -635,7 +797,7 @@ mod tests {
     assert_eq!(targets.urls, strings(&["https://example.com/"]));
 
     // Declaring them as deep links stays refused.
-    for scheme in BROWSER_LINK_SCHEMES {
+    for scheme in WEB_URL_SCHEMES {
       assert!(RESERVED_DEEP_LINK_SCHEMES.contains(scheme));
       assert!(validate_deep_link_scheme(scheme).is_err(), "{scheme}");
       assert!(normalize_deep_link_schemes(&strings(&[scheme])).is_err());

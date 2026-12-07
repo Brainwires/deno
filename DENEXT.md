@@ -26183,6 +26183,37 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        desktop-window job.
      - Node tests enabled: none.
 
+654. **`feat(desktop)`: http / https links and opened `.html` files reach every
+     app** (runtime; `cli/lib/standalone/launch_args.rs`,
+     `cli/tsc/dts/lib.deno.desktop.d.ts`).
+     - `WEB_URL_SCHEMES` (`http`, `https`): `classify_open_url` (macOS
+       `openURLs`) and `parse_launch_args` (a cold start's arguments, a second
+       instance's) take a URL with one of them as a link for every app, not only
+       a browser app (item 498): it lands in `Deno.desktop.launchUrls`, the
+       `"openurl"` event and the `"secondinstance"` event's `urls`. The OS sends
+       such links only to an app packaged as a browser, and any program that can
+       start the app can pass any argument anyway; denext forwards them only to
+       its `webBrowser` apps. No new `.deno-desktop/app.json` key;
+       `desktop.app.browser` / `Deno.desktop.browserLinks` now only say how the
+       app was packaged (`accepted_link_schemes` is kept for its callers and
+       adds nothing the functions don't already take).
+       `RESERVED_DEEP_LINK_SCHEMES` and `validate_deep_link_scheme` are
+       unchanged: http(s) still can never be a deep-link, registered or
+       auth-callback scheme.
+     - After `--` (Windows' `"<exe>" -- "%1"`, the scheme registration's and a
+       browser's `.html` association's command line) the single argument may now
+       also be an existing local path (a relative one resolved against the
+       launch's working directory, a leading `-` part of the name) or a local
+       `file:` URL, which goes into the files; a declared-scheme or http(s) link
+       still goes into the URLs. A network path is never looked at, an argument
+       that parses as a URL with another scheme is nothing (a one-letter scheme
+       is a Windows drive), and more than one argument after `--` still accepts
+       nothing.
+     - Tests: `cli/lib/standalone/launch_args.rs` (web links without the browser
+       flag, the other reserved schemes still dropped, one web link or local
+       file after `--` on Unix and Windows, the multi-argument refusal).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

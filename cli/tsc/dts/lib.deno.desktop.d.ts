@@ -2450,7 +2450,10 @@ declare namespace Deno {
    *
    * A deep link is a URL with one of the schemes the app registers
    * (`desktop.app.deepLinks` in `deno.json`, e.g. `["acme"]` for
-   * `acme://…`). How one reaches the app depends on the OS:
+   * `acme://…`). `http` / `https` links are delivered the same way, to
+   * every app: the OS sends them to an app it knows as a browser (see
+   * {@linkcode Deno.desktop.defaultBrowser}), and anything that starts the
+   * app can pass one. How a link reaches the app depends on the OS:
    *
    * - macOS routes links (and files opened with the app) to the running app:
    *   `"openurl"` / `"openfile"`, including the link that launched it.
@@ -2528,7 +2531,8 @@ declare namespace Deno {
 
     /** Detail of an `"openurl"` event. */
     export interface OpenUrlDetail {
-      /** The URL as the OS delivered it (not validated). */
+      /** The URL as the OS delivered it (not validated): a deep link, or an
+       * `http` / `https` link. */
       url: string;
     }
 
@@ -2544,7 +2548,9 @@ declare namespace Deno {
       args: string[];
       /** The second launch's working directory. */
       cwd: string;
-      /** The deep links in `args`: absolute URLs with a registered scheme. */
+      /** The links in `args`: absolute URLs with a registered scheme, or
+       * `http` / `https` URLs. After a `--` (an OS launch, `"<exe>" --
+       * "%1"`) only a single argument counts. */
       urls: string[];
       /** The existing paths in `args` (relative ones resolved against
        * `cwd`, and `file:` URLs), as absolute paths. */
@@ -3546,9 +3552,10 @@ declare namespace Deno {
       notificationresponse: CustomEvent<NotificationResponseDetail>;
     }
 
-    /** The deep links the app was launched with: the arguments of this
-     * process that are absolute URLs with a registered scheme, plus (macOS)
-     * the links delivered before the first `"openurl"` listener was added.
+    /** The links the app was launched with: the arguments of this process
+     * that are absolute URLs with a registered scheme or `http` / `https`
+     * URLs, plus (macOS) the links delivered before the first `"openurl"`
+     * listener was added.
      * Taken on first read; a link delivered after that is an `"openurl"`
      * event instead, so each link is seen once. */
     export const launchUrls: readonly string[];
@@ -3568,12 +3575,13 @@ declare namespace Deno {
 
     /** `true` when the app is a browser app (`desktop.app.browser` in
      * deno.json, or `"browser": true` in an embedded
-     * `.deno-desktop/app.json`) and the runtime delivers `http` / `https`
-     * links to it as it does deep links: in {@linkcode launchUrls}, as
-     * `"openurl"` events (macOS) and in `"secondinstance"` events' `urls`.
-     * Opened HTML files arrive like any opened file
-     * ({@linkcode launchFiles}, `"openfile"`). `false` otherwise, and in a
-     * worker. The schemes are never registered for the app
+     * `.deno-desktop/app.json`). `http` / `https` links reach every app as
+     * deep links do (in {@linkcode launchUrls}, as `"openurl"` events on
+     * macOS and in `"secondinstance"` events' `urls`), so this only says how
+     * the app was packaged. Opened HTML files arrive like any opened file
+     * ({@linkcode launchFiles}, `"openfile"`; on Windows through the
+     * `"<exe>" -- "%1"` association). `false` otherwise, and in a worker.
+     * The schemes are never registered for the app
      * ({@linkcode registerScheme} refuses them): the OS lists a browser app
      * from its packaging, and only the user makes it the default. */
     export const browserLinks: boolean;
