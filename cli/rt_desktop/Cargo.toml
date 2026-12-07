@@ -27,8 +27,9 @@ panic-trace = ["deno_runtime/panic-trace", "denort/panic-trace"]
 # rev that has it (branch `feat/native-tree-gpui`); without it every backend
 # reports no native tree.
 # TODO(gpui/b1): bump the laufey rev to feat/native-tree-gpui once it is
-# released (API 63, since laufey v0.11.0's vibrancy state and corner radius
-# took API 62: also move lib.rs's `LAUFEY_API_VERSION == 62` guard to 63),
+# released (a rebase past laufey v0.13.0, whose WebAuthn provider took API
+# 63 and whose platform authenticator took API 64: lib.rs's
+# `LAUFEY_API_VERSION == 64` guard moves with it),
 # then make this unconditional (drop the feature and its cfgs).
 native-tree = []
 
@@ -103,18 +104,22 @@ denort = { path = "../rt", default-features = false }
 # an embedded web view's overlay window on macOS; laufey v0.11.0, API 62:
 # `set_window_backdrop_ex`, the macOS vibrancy state and corner radius;
 # laufey v0.12.0, still API 62: the Windows taskbar overlay badge, the
-# DevTools close-while-opening fix and the WebAuthn web view capability bits),
+# DevTools close-while-opening fix and the WebAuthn web view capability bits;
+# laufey v0.13.0, API 64: the WebAuthn provider hook, `set_webauthn_provider`
+# / `webauthn_provider_respond` (API 63), and the platform authenticator's
+# user verification and OS-held P-256 keys, `authenticator_capabilities` /
+# `verify_user` / `key_*` (API 64)),
 # pinned to a commit of the Brainwires/laufey fork's development-denext
 # or a release branch cut from it (release/0.8.1 for v0.8.1,
 # train/laufey-0.8.2 for v0.8.2, train/laufey-0.9.0 for v0.9.0).
-# 6d440447 is the v0.12.0 release tag's commit. Pin release tag commits only:
+# 6def6600 is the v0.13.0 release tag's commit. Pin release tag commits only:
 # cli/build.rs requires the rev to be the `v<crate version>` tag's commit
 # (cli/laufey_sums.lock records it) and cli/laufey_sums.lock to pin that
 # release's archives.
 # The host built from the same commit must be used with it (the API version
 # check is exact); .github/workflows/denext_runtime.yml's LAUFEY_SHA moves with
 # this rev (tag_gate.py checks both).
-laufey = { git = "https://github.com/Brainwires/laufey", rev = "6d4404473ad42c798a672dbfdf9975439866dc98" }
+laufey = { git = "https://github.com/Brainwires/laufey", rev = "6def6600b71c10d30cfe927052b7aa6754fa5ffc" }
 libsui.workspace = true
 
 bytes.workspace = true
