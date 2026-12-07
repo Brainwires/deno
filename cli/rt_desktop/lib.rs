@@ -158,6 +158,142 @@ impl deno_runtime::ops::desktop::DesktopAuthSession for LaufeyAuthSession {
   }
 }
 
+/// `Deno.desktop.authenticator` over laufey's platform authenticator (API
+/// 64): the OS verifying the user and P-256 keys the OS holds (macOS:
+/// LocalAuthentication and the Secure Enclave, else Keychain software keys;
+/// Windows: Windows Hello and NCrypt, the TPM else the Software Key Storage
+/// Provider; Linux: polkit and software keys sealed in the Secret Service).
+/// Every call blocks and runs on the runtime's blocking pool (the ops put it
+/// there), never on laufey's UI thread. Key documents, signatures and data
+/// are laufey's own base64url JSON, passed through; nothing of them is
+/// logged. See laufey's docs/webviews.md ("Being the authenticator").
+struct LaufeyAuthenticator;
+
+/// The verification's own timeout as laufey applies it (0: 120 s, at most
+/// 600 s), for the wait on its callback.
+fn user_verification_wait(timeout_ms: u32) -> std::time::Duration {
+  let ms = match timeout_ms {
+    0 => 120_000,
+    ms => ms.min(600_000),
+  };
+  std::time::Duration::from_millis(u64::from(ms))
+}
+
+fn user_verification_result(
+  result: laufey::UserVerification,
+) -> deno_runtime::ops::desktop::UserVerificationResult {
+  use deno_runtime::ops::desktop::UserVerificationResult as R;
+  match result {
+    laufey::UserVerification::Verified => R::Verified,
+    laufey::UserVerification::Cancelled => R::Cancelled,
+    laufey::UserVerification::Unavailable => R::Unavailable,
+    laufey::UserVerification::Failed => R::Failed,
+  }
+}
+
+fn authenticator_key_error(
+  error: laufey::KeyError,
+) -> deno_runtime::ops::desktop::AuthenticatorKeyError {
+  use deno_runtime::ops::desktop::AuthenticatorKeyError as E;
+  match error {
+    laufey::KeyError::NotSupported => E::NotSupported,
+    laufey::KeyError::NotFound(r) => E::NotFound(r),
+    laufey::KeyError::Unavailable(r) => E::Unavailable(r),
+    laufey::KeyError::Failed(r) => E::Failed(r),
+    laufey::KeyError::Cancelled(r) => E::Cancelled(r),
+    laufey::KeyError::Exists(r) => E::Exists(r),
+  }
+}
+
+impl deno_runtime::ops::desktop::DesktopAuthenticator for LaufeyAuthenticator {
+  fn capabilities(
+    &self,
+  ) -> deno_runtime::ops::desktop::AuthenticatorCapabilitiesInfo {
+    use deno_runtime::ops::desktop::AuthenticatorCapabilitiesInfo as Info;
+    match laufey::authenticator_capabilities() {
+      Some((caps, reason)) => Info {
+        user_verification: caps.user_verification(),
+        keys: caps.keys(),
+        secure_enclave: caps.secure_enclave_keys(),
+        tpm: caps.tpm_keys(),
+        bound_user_verification: caps.bound_user_verification(),
+        reason,
+      },
+      None => Info::none(),
+    }
+  }
+
+  fn verify_user(
+    &self,
+    window_id: u32,
+    prompt: &str,
+    polkit_action: Option<&str>,
+    timeout_ms: u32,
+  ) -> deno_runtime::ops::desktop::UserVerificationResult {
+    use deno_runtime::ops::desktop::UserVerificationResult as R;
+    // laufey answers exactly once, on any thread, within its own timeout
+    // (dismissing the prompt): wait for it here, on the blocking pool. The
+    // margin past that timeout only guards this thread against a backend
+    // that never answers.
+    let (tx, rx) = std::sync::mpsc::channel();
+    laufey::verify_user(
+      window_id,
+      prompt,
+      polkit_action,
+      std::time::Duration::from_millis(u64::from(timeout_ms)),
+      move |outcome| {
+        let _ = tx.send(outcome.result);
+      },
+    );
+    let wait =
+      user_verification_wait(timeout_ms) + std::time::Duration::from_secs(30);
+    match rx.recv_timeout(wait) {
+      Ok(result) => user_verification_result(result),
+      Err(_) => R::Failed,
+    }
+  }
+
+  fn key(
+    &self,
+    request: &deno_runtime::ops::desktop::AuthenticatorKeyRequest,
+  ) -> Result<Option<String>, deno_runtime::ops::desktop::AuthenticatorKeyError>
+  {
+    let result = match request.op.as_str() {
+      "create" => laufey::key_create(
+        &request.tag,
+        laufey::KeyFlags {
+          require_user_verification: request.require_user_verification,
+          hardware_only: request.hardware_only,
+        },
+      )
+      .map(Some),
+      "sign" => laufey::key_sign(
+        request.window_id,
+        &request.tag,
+        &request.data,
+        if request.raw_signature() {
+          laufey::SignatureFormat::Raw
+        } else {
+          laufey::SignatureFormat::Der
+        },
+        &request.prompt,
+        request.polkit_action.as_deref(),
+        std::time::Duration::from_millis(u64::from(request.timeout_ms)),
+      )
+      .map(Some),
+      "get" => laufey::key_get(&request.tag).map(Some),
+      "delete" => laufey::key_delete(&request.tag).map(|()| None),
+      "list" => laufey::key_list(&request.prefix).map(Some),
+      other => {
+        return Err(deno_runtime::ops::desktop::AuthenticatorKeyError::Failed(
+          format!("unknown key op {other}"),
+        ));
+      }
+    };
+    result.map_err(authenticator_key_error)
+  }
+}
+
 /// `Deno.desktop.runOnMainThread` over laufey's `dispatch_ui_task` (API 42):
 /// the function runs on the UI thread, or the call rejects once the event
 /// loop has ended (never hangs).
@@ -2018,6 +2154,7 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
       } else {
         None
       },
+      webauthn_provider: c.webauthn_provider(),
     }
   }
 
@@ -2205,6 +2342,70 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
     laufey::WebView::from_id(webview_id)
       .permission_respond(request_id, allow)
       .map_err(|e| e.code())
+  }
+
+  fn set_webauthn_provider(
+    &self,
+    flags: Option<deno_runtime::ops::desktop::WebAuthnProviderFlagsInfo>,
+  ) -> bool {
+    if !laufey::webauthn_provider_supported() {
+      return false;
+    }
+    let Some(flags) = flags else {
+      // laufey fails every unanswered ceremony with NotAllowedError.
+      laufey::clear_webauthn_provider();
+      return true;
+    };
+    // laufey API 63: the backend calls the handler on its UI thread for each
+    // ceremony a page starts and keeps it for the rest of the process, so it
+    // holds the queue weakly (as a binding's handler does) and never blocks
+    // (try_send). A request the runtime can't take (the queue closed, or
+    // full of events that are never dropped) is answered at once, from the
+    // handler, which laufey allows: the page gets NotAllowedError instead of
+    // waiting for its timeout. The document is never logged: it carries the
+    // page's challenge and client data.
+    let tx = self.event_tx.downgrade();
+    laufey::set_webauthn_provider(
+      laufey::WebAuthnProviderFlags {
+        platform: flags.platform,
+        conditional: flags.conditional,
+      },
+      move |event| {
+        use deno_runtime::ops::desktop::DesktopEvent;
+        match event {
+          laufey::WebAuthnProviderEvent::Request { id, json } => {
+            let sent = tx.upgrade().is_some_and(|tx| {
+              tx.try_send(DesktopEvent::WebAuthnRequest {
+                request_id: id,
+                json,
+              })
+              .is_ok()
+            });
+            if !sent {
+              laufey::webauthn_provider_respond(
+                id,
+                deno_runtime::ops::desktop::WEBAUTHN_PROVIDER_NOT_ALLOWED,
+              );
+            }
+          }
+          laufey::WebAuthnProviderEvent::Cancel { id } => {
+            if let Some(tx) = tx.upgrade() {
+              let _ =
+                tx.try_send(DesktopEvent::WebAuthnCancel { request_id: id });
+            }
+          }
+        }
+      },
+    );
+    true
+  }
+
+  fn webauthn_provider_respond(
+    &self,
+    request_id: u64,
+    response_json: &str,
+  ) -> bool {
+    laufey::webauthn_provider_respond(request_id, response_json)
   }
 
   fn menu_snapshot(
@@ -4992,6 +5193,11 @@ async fn run_desktop(
       state.put::<Arc<dyn deno_runtime::ops::desktop::DesktopAuthSession>>(
         Arc::new(LaufeyAuthSession),
       );
+      // Deno.desktop.authenticator (laufey API 64; main scope only, like the
+      // passkey ops).
+      state.put::<Arc<dyn deno_runtime::ops::desktop::DesktopAuthenticator>>(
+        Arc::new(LaufeyAuthenticator),
+      );
       state.put::<Arc<dyn deno_runtime::ops::desktop::DesktopMainThread>>(
         Arc::new(LaufeyMainThread),
       );
@@ -5208,6 +5414,64 @@ mod tests {
       laufey::MacosHiddenMode::default(),
       laufey::MacosHiddenMode::Invisible
     );
+  }
+
+  #[test]
+  fn user_verification_and_key_errors_map_from_laufey() {
+    use deno_runtime::ops::desktop::AuthenticatorKeyError as E;
+    use deno_runtime::ops::desktop::UserVerificationResult as R;
+
+    use super::authenticator_key_error;
+    use super::user_verification_result;
+    use super::user_verification_wait;
+    assert_eq!(
+      user_verification_result(laufey::UserVerification::Verified),
+      R::Verified
+    );
+    assert_eq!(
+      user_verification_result(laufey::UserVerification::Cancelled),
+      R::Cancelled
+    );
+    assert_eq!(
+      user_verification_result(laufey::UserVerification::Unavailable),
+      R::Unavailable
+    );
+    assert_eq!(
+      user_verification_result(laufey::UserVerification::Failed),
+      R::Failed
+    );
+    // LAUFEY_KEY_* one to one, the reason kept.
+    assert_eq!(
+      authenticator_key_error(laufey::KeyError::NotSupported),
+      E::NotSupported
+    );
+    assert_eq!(
+      authenticator_key_error(laufey::KeyError::NotFound("none".into())),
+      E::NotFound("none".into())
+    );
+    assert_eq!(
+      authenticator_key_error(laufey::KeyError::Unavailable("no TPM".into())),
+      E::Unavailable("no TPM".into())
+    );
+    assert_eq!(
+      authenticator_key_error(laufey::KeyError::Failed("bad".into())),
+      E::Failed("bad".into())
+    );
+    assert_eq!(
+      authenticator_key_error(laufey::KeyError::Cancelled("dismissed".into())),
+      E::Cancelled("dismissed".into())
+    );
+    assert_eq!(
+      authenticator_key_error(laufey::KeyError::Exists("taken".into())),
+      E::Exists("taken".into())
+    );
+    // The wait on laufey's callback follows its own clamp: 0 is 120 s, at
+    // most 600 s.
+    let secs = |ms| user_verification_wait(ms).as_secs();
+    assert_eq!(secs(0), 120);
+    assert_eq!(secs(1_500), 1);
+    assert_eq!(secs(600_000), 600);
+    assert_eq!(secs(u32::MAX), 600);
   }
 
   #[test]

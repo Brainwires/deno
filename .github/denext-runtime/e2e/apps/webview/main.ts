@@ -266,6 +266,7 @@ r.check(
       "downloadEvents",
       "downloadPause",
       "permissionRequests",
+      "webauthnProvider",
     ]
       .every((k) => typeof caps[k] === "boolean") &&
     [false, "platform", "security-key"].includes(caps.webauthn) &&

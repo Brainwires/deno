@@ -40,6 +40,11 @@ const chooser: Deno.desktop.PlatformFeatures["fileChooser"] = "zenity";
       ~~~~~~~
     at file:///[WILDCARD]/invalid.ts:16:7
 
-Found 6 errors.
+TS2322 [ERROR]: Type '"nope"' is not assignable to type 'UserVerificationResult'.
+const verification: Deno.desktop.UserVerificationResult = "nope";
+      ~~~~~~~~~~~~
+    at file:///[WILDCARD]/invalid.ts:19:7
+
+Found 7 errors.
 
 error: Type checking failed.

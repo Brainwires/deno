@@ -15,3 +15,6 @@ d.runOnMainThread(callback);
 const sandbox: Deno.desktop.PlatformFeatures["sandbox"] = "seccomp";
 const chooser: Deno.desktop.PlatformFeatures["fileChooser"] = "zenity";
 console.log(sandbox, chooser);
+// Not a user verification result (DENEXT.md item 651).
+const verification: Deno.desktop.UserVerificationResult = "nope";
+console.log(verification);

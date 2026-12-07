@@ -128,6 +128,11 @@ pub const DESKTOP_JS: &str = r#"
     op_desktop_webview_permission_respond,
     op_desktop_menu_snapshot,
     op_desktop_webview_set_forward_keys,
+    op_desktop_set_webauthn_provider,
+    op_desktop_webauthn_provider_respond,
+    op_desktop_authenticator_capabilities,
+    op_desktop_authenticator_verify_user,
+    op_desktop_authenticator_key,
   } = internals.core.ops;
   const BrowserWindowPrototype = BrowserWindow.prototype;
   Object.setPrototypeOf(BrowserWindowPrototype, EventTarget.prototype);
@@ -2179,6 +2184,324 @@ pub const DESKTOP_JS: &str = r#"
     enumerable: true,
   });
 
+  // The app as the WebAuthn provider of its web views and window pages
+  // (laufey API 63): each ceremony a page starts, after the backend's own
+  // browser checks (the document's origin from the engine, a secure
+  // context, the RP ID against it and the Public Suffix List, the
+  // clientDataJSON the backend built), reaches the handler
+  // setWebAuthnProvider() installed as laufey's request document (parsed,
+  // plus an AbortSignal), and the handler's answer goes back once. Anything
+  // but a usable answer (a throw, a rejection, a value of another shape, a
+  // handler replaced or removed while it was pending) is NotAllowedError,
+  // WebAuthn's own refusal. A ceremony the page ends first (an abort, a
+  // navigation, the view closing, the timeout) aborts the request's
+  // `signal`, and a late answer is dropped. The document is never logged:
+  // it carries the page's challenge and client data.
+  const WEBAUTHN_NOT_ALLOWED = '{"type":"error","name":"NotAllowedError"}';
+  let webAuthnHandler = null;
+  // Pending ceremonies: laufey's id -> the AbortController of the request
+  // the handler got. An entry is what makes an answer current.
+  const pendingWebAuthn = new Map();
+  // laufey's response document for what the handler returned, or null for
+  // anything it doesn't take.
+  function webAuthnResponseJson(value) {
+    if (value === null || typeof value !== "object") return null;
+    switch (value.type) {
+      case "credential": {
+        const credential = value.credential;
+        if (credential === null || typeof credential !== "object") {
+          return null;
+        }
+        return JSON.stringify({ type: "credential", credential });
+      }
+      case "error": {
+        if (typeof value.name !== "string") return null;
+        const out = { type: "error", name: value.name };
+        if (value.message !== undefined) {
+          if (typeof value.message !== "string") return null;
+          out.message = value.message;
+        }
+        return JSON.stringify(out);
+      }
+      case "fallthrough":
+        return '{"type":"fallthrough"}';
+      default:
+        return null;
+    }
+  }
+  function failPendingWebAuthn() {
+    for (const [id, controller] of pendingWebAuthn) {
+      op_desktop_webauthn_provider_respond(id, WEBAUTHN_NOT_ALLOWED);
+      controller.abort(
+        new DOMException("the WebAuthn provider was replaced", "AbortError"),
+      );
+    }
+    pendingWebAuthn.clear();
+  }
+  async function runWebAuthnHandler(handler, request, id, controller) {
+    let json = null;
+    try {
+      json = webAuthnResponseJson(await handler(request));
+    } catch {
+      // A throw, a rejection, or a credential JSON can't serialize: refused.
+    }
+    // Cancelled meanwhile, or answered when the handler was replaced.
+    if (pendingWebAuthn.get(id) !== controller) return;
+    pendingWebAuthn.delete(id);
+    op_desktop_webauthn_provider_respond(id, json ?? WEBAUTHN_NOT_ALLOWED);
+  }
+  function dispatchWebAuthnRequest(ev) {
+    const handler = webAuthnHandler;
+    let request = null;
+    if (handler !== null) {
+      try {
+        request = JSON.parse(ev.json);
+      } catch {
+        request = null;
+      }
+    }
+    if (request === null || typeof request !== "object") {
+      op_desktop_webauthn_provider_respond(ev.requestId, WEBAUTHN_NOT_ALLOWED);
+      return;
+    }
+    const controller = new AbortController();
+    request.signal = controller.signal;
+    pendingWebAuthn.set(ev.requestId, controller);
+    runWebAuthnHandler(handler, request, ev.requestId, controller);
+  }
+  function dispatchWebAuthnCancel(ev) {
+    const controller = pendingWebAuthn.get(ev.requestId);
+    if (controller === undefined) return;
+    pendingWebAuthn.delete(ev.requestId);
+    controller.abort(new DOMException("the ceremony ended", "AbortError"));
+  }
+  function setWebAuthnProvider(handler, options = undefined) {
+    if (handler !== null && typeof handler !== "function") {
+      throw new TypeError("handler must be a function or null");
+    }
+    if (
+      options !== undefined && (options === null || typeof options !== "object")
+    ) {
+      throw new TypeError("options must be an object");
+    }
+    const platform = options?.platform ?? false;
+    const conditional = options?.conditional ?? false;
+    if (typeof platform !== "boolean" || typeof conditional !== "boolean") {
+      throw new TypeError(
+        "options.platform and options.conditional must be booleans",
+      );
+    }
+    // The ceremonies the old handler holds are its: refused before the new
+    // one (or none) sees anything.
+    failPendingWebAuthn();
+    webAuthnHandler = handler;
+    return op_desktop_set_webauthn_provider(
+      handler !== null,
+      platform,
+      conditional,
+    );
+  }
+  Object.defineProperty(desktop, "setWebAuthnProvider", {
+    value: setWebAuthnProvider,
+    writable: true,
+    configurable: true,
+    enumerable: true,
+  });
+
+  // The platform authenticator (laufey API 64): the OS verifying the user
+  // and ECDSA P-256 keys the OS holds (the Secure Enclave / Keychain, the
+  // TPM / NCrypt, the Secret Service), for an app that is the authenticator
+  // behind its WebAuthn provider. Key documents are laufey's JSON with
+  // unpadded base64url binary members (publicKey, cosePublicKey), passed
+  // through; a signature comes back as bytes. Each call runs off the
+  // JavaScript thread, and a status becomes a typed error: NotFound,
+  // AlreadyExists, NotSupported (the facility can't answer, with why, or no
+  // platform authenticator), an AbortError (the user didn't verify) or an
+  // Error (the OS call failed).
+  const AUTHENTICATOR_KEY_TAG = /^[A-Za-z0-9._-]{1,128}$/;
+  const AUTHENTICATOR_KEY_MAX_SIGN_BYTES = 65536;
+  function base64UrlEncode(bytes) {
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(
+      /=+$/,
+      "",
+    );
+  }
+  function base64UrlDecode(text) {
+    const binary = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+  function authenticatorKeyTag(tag) {
+    if (typeof tag !== "string" || !AUTHENTICATOR_KEY_TAG.test(tag)) {
+      throw new TypeError(
+        "tag must be 1 to 128 characters of A-Z, a-z, 0-9, '.', '_' and '-'",
+      );
+    }
+    return tag;
+  }
+  function authenticatorOptions(options) {
+    if (options === undefined) return {};
+    if (options === null || typeof options !== "object") {
+      throw new TypeError("options must be an object");
+    }
+    return options;
+  }
+  function authenticatorFlag(value, name) {
+    if (value === undefined) return false;
+    if (typeof value !== "boolean") {
+      throw new TypeError(`${name} must be a boolean`);
+    }
+    return value;
+  }
+  function authenticatorPrompt(value, required) {
+    if (value === undefined && !required) return "";
+    if (typeof value !== "string" || (required && value === "")) {
+      throw new TypeError(
+        required ? "prompt must be a non-empty string" : "prompt must be a string",
+      );
+    }
+    return value;
+  }
+  function authenticatorPolkitAction(value) {
+    if (value === undefined) return undefined;
+    if (typeof value !== "string") {
+      throw new TypeError("polkitAction must be a string");
+    }
+    return value;
+  }
+  function authenticatorTimeout(value) {
+    if (value === undefined) return 0;
+    if (
+      typeof value !== "number" || !Number.isInteger(value) || value < 0 ||
+      value > 0x7fffffff
+    ) {
+      throw new TypeError(
+        "timeoutMs must be a non-negative integer of milliseconds",
+      );
+    }
+    return value;
+  }
+  function authenticatorWindowId(value) {
+    if (value === undefined || value === null) return 0; // the app's foreground window
+    if (
+      typeof value !== "number" || !Number.isInteger(value) || value < 0 ||
+      value > 0x7fffffff
+    ) {
+      throw new TypeError("windowId must be a window id (an integer, 0 to 2^31 - 1)");
+    }
+    return value;
+  }
+  async function authenticatorKeyCall(request) {
+    const r = await op_desktop_authenticator_key(request);
+    switch (r.status) {
+      case "ok":
+        return r.value;
+      case "notFound":
+        throw new Deno.errors.NotFound(r.reason ?? "no key with this tag");
+      case "exists":
+        throw new Deno.errors.AlreadyExists(
+          r.reason ?? "a key with this tag exists",
+        );
+      case "unavailable":
+        throw new Deno.errors.NotSupported(
+          r.reason ?? "the OS key facility can't answer",
+        );
+      case "cancelled":
+        throw new DOMException(
+          r.reason ?? "the user did not verify",
+          "AbortError",
+        );
+      case "failed":
+        throw new Error(r.reason ?? "the key call failed");
+      default:
+        throw new Deno.errors.NotSupported(
+          "this backend has no platform authenticator",
+        );
+    }
+  }
+  const authenticatorKeys = Object.freeze({
+    async create(tag, options = undefined) {
+      const o = authenticatorOptions(options);
+      return JSON.parse(
+        await authenticatorKeyCall({
+          op: "create",
+          tag: authenticatorKeyTag(tag),
+          requireUserVerification: authenticatorFlag(
+            o.requireUserVerification,
+            "options.requireUserVerification",
+          ),
+          hardwareOnly: authenticatorFlag(o.hardwareOnly, "options.hardwareOnly"),
+        }),
+      );
+    },
+    async sign(tag, data, options = undefined) {
+      const o = authenticatorOptions(options);
+      if (!(data instanceof Uint8Array)) {
+        throw new TypeError("data must be a Uint8Array");
+      }
+      if (data.length === 0 || data.length > AUTHENTICATOR_KEY_MAX_SIGN_BYTES) {
+        throw new TypeError("data must be 1 to 65536 bytes");
+      }
+      const format = o.format ?? "der";
+      if (format !== "der" && format !== "raw") {
+        throw new TypeError('options.format must be "der" or "raw"');
+      }
+      const signature = await authenticatorKeyCall({
+        op: "sign",
+        tag: authenticatorKeyTag(tag),
+        data: base64UrlEncode(data),
+        format,
+        prompt: authenticatorPrompt(o.prompt, false),
+        polkitAction: authenticatorPolkitAction(o.polkitAction),
+        timeoutMs: authenticatorTimeout(o.timeoutMs),
+        windowId: authenticatorWindowId(o.windowId),
+      });
+      return base64UrlDecode(signature);
+    },
+    async get(tag) {
+      return JSON.parse(
+        await authenticatorKeyCall({ op: "get", tag: authenticatorKeyTag(tag) }),
+      );
+    },
+    async delete(tag) {
+      await authenticatorKeyCall({ op: "delete", tag: authenticatorKeyTag(tag) });
+    },
+    async list(prefix = undefined) {
+      if (prefix !== undefined && typeof prefix !== "string") {
+        throw new TypeError("prefix must be a string");
+      }
+      return JSON.parse(
+        await authenticatorKeyCall({ op: "list", prefix: prefix ?? "" }),
+      );
+    },
+  });
+  const authenticator = Object.freeze({
+    capabilities() {
+      return op_desktop_authenticator_capabilities();
+    },
+    async verifyUser(options) {
+      const o = authenticatorOptions(options);
+      return await op_desktop_authenticator_verify_user(
+        authenticatorWindowId(o.windowId),
+        authenticatorPrompt(o.prompt, true),
+        authenticatorPolkitAction(o.polkitAction) ?? "",
+        authenticatorTimeout(o.timeoutMs),
+      );
+    },
+    keys: authenticatorKeys,
+  });
+  Object.defineProperty(desktop, "authenticator", {
+    value: authenticator,
+    writable: false,
+    configurable: true,
+    enumerable: true,
+  });
+
   // OS auth sessions (laufey API 42): ASWebAuthenticationSession on macOS,
   // a sign-in that ends at a callback URL with a real "cancelled" when the
   // user closes the sheet. Windows and Linux have none (RFC 8252: the system
@@ -4146,6 +4469,17 @@ pub const DESKTOP_JS: &str = r#"
             dispatchWillNavigate(ev);
             break;
           }
+          case "webAuthnRequest": {
+            // laufey API 63: a ceremony for the app's WebAuthn provider,
+            // answered through op_desktop_webauthn_provider_respond once
+            // the handler settles (at once when there is none).
+            dispatchWebAuthnRequest(ev);
+            break;
+          }
+          case "webAuthnCancel": {
+            dispatchWebAuthnCancel(ev);
+            break;
+          }
           case "contextMenuClick": {
             const target = windows.get(ev.windowId);
             if (!target) break;
@@ -5860,6 +6194,88 @@ mod tests {
     // The window defaults to 0 (focused); a BrowserWindow gives its id.
     assert!(DESKTOP_JS.contains("return 0; // focused window"));
     assert!(DESKTOP_JS.contains("return target.windowId;"));
+  }
+
+  #[test]
+  fn desktop_js_installs_webauthn_provider() {
+    // laufey API 63: the handler and the pending map live in DESKTOP_JS;
+    // the ops only forward.
+    assert!(
+      DESKTOP_JS
+        .contains(r#"Object.defineProperty(desktop, "setWebAuthnProvider""#)
+    );
+    assert!(DESKTOP_JS.contains(r#"case "webAuthnRequest": {"#));
+    assert!(DESKTOP_JS.contains(r#"case "webAuthnCancel": {"#));
+    // Anything but a usable answer is NotAllowedError, WebAuthn's own
+    // refusal: a throw / rejection, a value of another shape, no handler.
+    assert!(DESKTOP_JS.contains(
+      r#"const WEBAUTHN_NOT_ALLOWED = '{"type":"error","name":"NotAllowedError"}';"#
+    ));
+    assert!(DESKTOP_JS.contains(
+      "op_desktop_webauthn_provider_respond(id, json ?? WEBAUTHN_NOT_ALLOWED);"
+    ));
+    assert!(DESKTOP_JS.contains(
+      "op_desktop_webauthn_provider_respond(ev.requestId, WEBAUTHN_NOT_ALLOWED);"
+    ));
+    // Replacing or removing the handler answers every pending ceremony
+    // before the new handler is installed, and a late answer of the old
+    // one is dropped (the controller identity check).
+    assert!(
+      DESKTOP_JS
+        .contains("failPendingWebAuthn();\n    webAuthnHandler = handler;")
+    );
+    assert!(
+      DESKTOP_JS
+        .contains("if (pendingWebAuthn.get(id) !== controller) return;")
+    );
+    // A cancelled ceremony aborts the request's signal and forgets it.
+    assert!(DESKTOP_JS.contains("request.signal = controller.signal;"));
+    assert!(DESKTOP_JS.contains(
+      "controller.abort(new DOMException(\"the ceremony ended\", \"AbortError\"));"
+    ));
+    // The three answer shapes, nothing else.
+    for shape in [
+      r#"case "credential": {"#,
+      r#"case "error": {"#,
+      r#"case "fallthrough":"#,
+    ] {
+      assert!(DESKTOP_JS.contains(shape), "{shape}");
+    }
+  }
+
+  #[test]
+  fn desktop_js_installs_authenticator() {
+    // laufey API 64: Deno.desktop.authenticator, each status a typed error.
+    assert!(
+      DESKTOP_JS.contains(r#"Object.defineProperty(desktop, "authenticator""#)
+    );
+    assert!(DESKTOP_JS.contains("op_desktop_authenticator_capabilities()"));
+    assert!(DESKTOP_JS.contains("op_desktop_authenticator_verify_user("));
+    assert!(
+      DESKTOP_JS
+        .contains("const r = await op_desktop_authenticator_key(request);")
+    );
+    for (status, error) in [
+      ("notFound", "Deno.errors.NotFound"),
+      ("exists", "Deno.errors.AlreadyExists"),
+      ("unavailable", "Deno.errors.NotSupported"),
+      ("cancelled", "DOMException"),
+      ("failed", "Error"),
+    ] {
+      let case = format!("case \"{status}\":\n        throw new {error}(");
+      assert!(DESKTOP_JS.contains(&case), "{status}");
+    }
+    // laufey's tag rule, checked before the op; data as base64url, the
+    // signature back as bytes; DER unless asked for raw.
+    assert!(DESKTOP_JS.contains("/^[A-Za-z0-9._-]{1,128}$/"));
+    assert!(DESKTOP_JS.contains("data: base64UrlEncode(data),"));
+    assert!(DESKTOP_JS.contains("return base64UrlDecode(signature);"));
+    assert!(DESKTOP_JS.contains(r#"const format = o.format ?? "der";"#));
+    // verifyUser needs a prompt; a signature's prompt may be left to laufey.
+    assert!(DESKTOP_JS.contains("authenticatorPrompt(o.prompt, true),"));
+    assert!(
+      DESKTOP_JS.contains("prompt: authenticatorPrompt(o.prompt, false),")
+    );
   }
 
   #[test]

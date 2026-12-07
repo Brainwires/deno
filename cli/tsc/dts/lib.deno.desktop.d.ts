@@ -1630,6 +1630,11 @@ declare namespace Deno {
      * WebView2 reports what Windows offers; WebKitGTK and CEF report
      * `false`. */
     webauthn: "platform" | "security-key" | false;
+    /** {@linkcode Deno.desktop.setWebAuthnProvider} works: the app's
+     * handler receives the WebAuthn ceremonies pages start, in views and in
+     * windows' own pages (WebKitGTK, WKWebView on macOS 11+, WebView2;
+     * never CEF). */
+    webauthnProvider: boolean;
   }
 
   /** A permission a page in a {@linkcode WebView} asked for
@@ -3904,6 +3909,418 @@ declare namespace Deno {
         optionsJson: string,
         options?: PasskeyRequestOptions,
       ): Promise<string>;
+    };
+
+    /** A WebAuthn ceremony a page started (`navigator.credentials.create()`
+     * or `.get()`) in one of the app's {@linkcode WebView}s or windows'
+     * own pages, as the backend hands it to the provider
+     * {@linkcode Deno.desktop.setWebAuthnProvider} installed: the
+     * backend's request document (its members as it names them, binary
+     * values unpadded base64url) plus {@linkcode signal}. The backend has
+     * already made the browser's checks (a secure context, the RP ID
+     * against the document's origin and the Public Suffix List, strict
+     * options, the timeout); nothing failing them reaches the provider.
+     *
+     * **Security.** `origin`, `topOrigin`, `rpId`, `clientDataJSON` and
+     * `clientDataHash` are the engine's facts, never the page's: trust
+     * them, and only them. `options.extensions` and `options.hints` are
+     * the page's own: untrusted input. Never log the document (it carries
+     * the challenge and the client data).
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface WebAuthnProviderRequest {
+      /** The ceremony's id (the backend's). */
+      id: number;
+      /** `"create"` (a registration) or `"get"` (an authentication). */
+      kind: "create" | "get";
+      /** The requesting document's origin, as the engine knows it. An
+       * opaque (sandboxed) document is refused before this. */
+      origin: string;
+      /** The top-level document's origin. */
+      topOrigin: string;
+      /** Every ancestor is same-origin (always `true`: a backend that can't
+       * tell refuses sub-frames). */
+      sameOriginWithAncestors: boolean;
+      /** The relying party id the backend decided (the page's, or the
+       * origin's host) and checked. */
+      rpId: string;
+      /** The exact `clientDataJSON` the backend built, unpadded base64url:
+       * the page gets these bytes whatever the credential says. */
+      clientDataJSON: string;
+      /** SHA-256 of `clientDataJSON`, unpadded base64url: the provider
+       * signs over `authenticatorData || clientDataHash`. */
+      clientDataHash: string;
+      /** The page's mediation (`"optional"` when it gave none). A
+       * `"conditional"` request arrives only with
+       * {@linkcode WebAuthnProviderOptions.conditional}. */
+      mediation: "optional" | "conditional" | "required" | "silent";
+      /** The clamped timeout in milliseconds (`0` for a conditional
+       * request, which waits for the provider, an abort or a navigation). */
+      timeout: number;
+      /** The window whose page, or whose view, asked. */
+      windowId: number;
+      /** The {@linkcode WebView}'s id; `0` for a window's own page. */
+      webviewId: number;
+      /** `PublicKeyCredentialCreationOptionsJSON` (`create`: `rp`, `user`,
+       * `challenge`, `pubKeyCredParams`, `timeout`, `excludeCredentials`,
+       * `authenticatorSelection`, `attestation`, …) or
+       * `PublicKeyCredentialRequestOptionsJSON` (`get`: `challenge`,
+       * `rpId`, `allowCredentials`, `userVerification`, …) with the
+       * backend's defaults filled in; binary members unpadded base64url. */
+      options: Record<string, unknown>;
+      /** Aborted when the ceremony ends unanswered: the page aborted or
+       * navigated, the view closed, the timeout passed, or the provider
+       * was replaced or removed. An answer after that is dropped. */
+      signal: AbortSignal;
+    }
+
+    /** A credential the provider made: WebAuthn's
+     * `RegistrationResponseJSON` (`create`) or `AuthenticationResponseJSON`
+     * (`get`), binary members unpadded base64url. The backend checks it
+     * (`id` equal to `rawId`; `response.authenticatorData` with the RP ID
+     * hash and user presence, plus attested credential data for `create`;
+     * `attestationObject` and `publicKeyAlgorithm` for `create`;
+     * `signature` and a `userHandle` of at most 64 bytes for `get`; a
+     * `clientDataJSON` that is the backend's own, if given at all) and
+     * refuses one that fails as `NotAllowedError`.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface WebAuthnProviderCredential {
+      /** `rawId`'s base64url. */
+      id: string;
+      rawId: string;
+      type: "public-key";
+      authenticatorAttachment?: "platform" | "cross-platform";
+      response: {
+        authenticatorData: string;
+        /** `create`. */
+        attestationObject?: string;
+        /** `create`: the COSE algorithm (`-7` for ES256). */
+        publicKeyAlgorithm?: number;
+        /** `create`. */
+        publicKey?: string;
+        /** `create`. */
+        transports?: string[];
+        /** `get`. */
+        signature?: string;
+        /** `get`: at most 64 bytes. */
+        userHandle?: string;
+        /** `clientDataJSON`, when given, must be the request's. */
+        [member: string]: unknown;
+      };
+      clientExtensionResults: Record<string, unknown>;
+      [member: string]: unknown;
+    }
+
+    /** What the provider answers a {@linkcode WebAuthnProviderRequest}
+     * with: a credential, a WebAuthn error for the page (`name` one of
+     * `NotAllowedError`, `InvalidStateError`, `NotSupportedError`,
+     * `SecurityError`, `AbortError`, `ConstraintError`; any other name
+     * reaches the page as `NotAllowedError`), or `fallthrough`, which
+     * hands the ceremony to the backend's own authenticators (security
+     * keys on WebKitGTK, the OS passkey sheet on WKWebView, `webauthn.dll`
+     * on WebView2; see {@linkcode WebViewCapabilities.webauthn}) as if no
+     * provider were installed.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export type WebAuthnProviderResponse =
+      | { type: "credential"; credential: WebAuthnProviderCredential }
+      | { type: "error"; name: string; message?: string }
+      | { type: "fallthrough" };
+
+    /** The provider's handler: it returns, or resolves with, one answer.
+     * A throw, a rejection or a value of another shape answers the page
+     * `NotAllowedError`.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export type WebAuthnProviderHandler = (
+      request: WebAuthnProviderRequest,
+    ) => WebAuthnProviderResponse | PromiseLike<WebAuthnProviderResponse>;
+
+    /** What the provider is, as a page sees it through
+     * `PublicKeyCredential`'s static methods.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface WebAuthnProviderOptions {
+      /** A user-verifying platform authenticator: the page's
+       * `isUserVerifyingPlatformAuthenticatorAvailable()` resolves true.
+       * Set it from {@linkcode Deno.desktop.authenticator}'s
+       * `capabilities()`. Default `false`. */
+      platform?: boolean;
+      /** Answers `mediation: "conditional"` requests
+       * (`isConditionalMediationAvailable()` resolves true; without it a
+       * conditional `get` is `NotSupportedError` to the page). Default
+       * `false`. */
+      conditional?: boolean;
+    }
+
+    /**
+     * Becomes the WebAuthn provider of the app's {@linkcode WebView}s and
+     * windows' own pages (or, with `null`, stops being it): every
+     * `navigator.credentials.create()` / `.get()` a page starts, for any
+     * relying party, reaches `handler` after the backend's browser checks,
+     * and the handler's answer goes back to the page once. Pages loaded
+     * after the call see the provider. Without one, or on `fallthrough`,
+     * ceremonies go to the backend's own authenticators
+     * ({@linkcode WebViewCapabilities.webauthn}).
+     *
+     * One answer per ceremony: the first to settle. A handler that throws,
+     * rejects or returns a value of another shape answers
+     * `NotAllowedError`; so does a ceremony still pending when the handler
+     * is replaced or removed (its request's `signal` aborts). A ceremony
+     * the page ends first (an `AbortSignal`, a navigation, the view
+     * closing, the timeout) aborts the request's `signal`, and a late
+     * answer is dropped.
+     *
+     * To be a real authenticator behind it (the `UV` flag, a key that never
+     * leaves the machine) use {@linkcode Deno.desktop.authenticator}.
+     *
+     * Returns `true` where the backend has the hook
+     * ({@linkcode WebViewCapabilities.webauthnProvider}: WebKitGTK,
+     * WKWebView on macOS 11+, WebView2), `false` elsewhere (CEF, outside a
+     * desktop app), where the handler is kept but never called. Throws a
+     * `TypeError` for a handler that is neither a function nor `null`, or
+     * a flag that isn't a boolean.
+     *
+     * ```ts
+     * Deno.desktop.setWebAuthnProvider(async (request) => {
+     *   if (request.kind !== "get") return { type: "fallthrough" };
+     *   const credential = await myStore.assert(request); // signs over
+     *   // authenticatorData || base64url-decode(request.clientDataHash)
+     *   return credential
+     *     ? { type: "credential", credential }
+     *     : { type: "error", name: "NotAllowedError" };
+     * }, { platform: true });
+     * ```
+     *
+     * Not available in workers.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export function setWebAuthnProvider(
+      handler: WebAuthnProviderHandler | null,
+      options?: WebAuthnProviderOptions,
+    ): boolean;
+
+    /** What {@linkcode Deno.desktop.authenticator}'s `capabilities()`
+     * resolves with.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface AuthenticatorCapabilities {
+      /** `verifyUser()` can ask the user now (macOS: LocalAuthentication
+       * can evaluate device-owner authentication; Windows: Windows Hello
+       * is set up; Linux: polkit's authority is on the system bus). */
+      userVerification: boolean;
+      /** The key calls work (Linux: `liblaufey_webauthn.so` has the P-256
+       * calls). */
+      keys: boolean;
+      /** `keys.create()` makes Secure Enclave keys (macOS, the app signed
+       * with a keychain access group). */
+      secureEnclave: boolean;
+      /** `keys.create()` makes TPM keys (Windows, the Platform Crypto
+       * Provider with P-256). */
+      tpm: boolean;
+      /** `requireUserVerification` is enforced by the OS on the key itself
+       * (macOS data-protection keychain: an access control the key can't
+       * be used without, `userVerification: "os"`); elsewhere the backend
+       * verifies the user before each signature (`"app"`: a promise of the
+       * backend, not of the hardware). */
+      boundUserVerification: boolean;
+      /** Why user verification or hardware keys are missing; absent when
+       * nothing is. */
+      reason?: string;
+    }
+
+    /** How `verifyUser()` ended: the OS verified the user; the prompt was
+     * dismissed or timed out; nothing here can verify (no Windows Hello,
+     * no polkit agent, no `polkitAction` on Linux); or not verified (a
+     * wrong password, too many attempts, bad arguments).
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export type UserVerificationResult =
+      | "verified"
+      | "cancelled"
+      | "unavailable"
+      | "failed";
+
+    /** Options of {@linkcode Deno.desktop.authenticator}'s
+     * `verifyUser()`.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface VerifyUserOptions {
+      /** Shown in the OS's prompt (non-empty): macOS LocalAuthentication's
+       * reason, Windows Hello's message, on Linux the polkit action's
+       * message through `$(laufey.reason)`. */
+      prompt: string;
+      /** Linux: the polkit action the app installs (`auth_self` for the
+       * active session; see laufey's docs/webviews.md for the policy
+       * file). Ignored elsewhere; on Linux without it the result is
+       * `"unavailable"`. */
+      polkitAction?: string;
+      /** Gives up with `"cancelled"` after this many milliseconds,
+       * dismissing the prompt where the OS can. `0` or absent: 120 s; at
+       * most 600 s. */
+      timeoutMs?: number;
+      /** The window that owns the prompt where the OS has one (Windows
+       * Hello's dialog); `0` or absent: the app's foreground or first
+       * visible window. macOS's panel belongs to no window. */
+      windowId?: number;
+    }
+
+    /** A key of {@linkcode Deno.desktop.authenticator}'s `keys`, as the
+     * backend documents it (binary members unpadded base64url).
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface AuthenticatorKey {
+      tag: string;
+      /** Where the private key lives: a Secure Enclave or TPM key never
+       * leaves the hardware; a software key (the Keychain, the Windows
+       * Software Key Storage Provider, on Linux the scalar sealed in the
+       * Secret Service) is kept from other apps, not from the app that
+       * made it. */
+      protection: "secure-enclave" | "tpm" | "software";
+      /** `"none"`; `"os"`: the OS refuses the key until the user is
+       * verified; `"app"`: the backend verifies the user before each
+       * signature. */
+      userVerification: "none" | "os" | "app";
+      /** The COSE algorithm: `-7` (ES256). */
+      algorithm: number;
+      /** The SEC1 uncompressed point (65 bytes), base64url. */
+      publicKey: string;
+      /** The same key as a `COSE_Key` (`{1: 2, 3: -7, -1: 1, -2: x, -3:
+       * y}`, CTAP2's canonical order), base64url: what goes in the attested
+       * credential data of a registration's `authenticatorData`. */
+      cosePublicKey: string;
+    }
+
+    /** Options of `keys.create()`.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface AuthenticatorKeyCreateOptions {
+      /** Every signature needs the user verified (see
+       * {@linkcode AuthenticatorCapabilities.boundUserVerification} for who
+       * enforces it). */
+      requireUserVerification?: boolean;
+      /** Secure Enclave or TPM only: `Deno.errors.NotSupported` instead of
+       * a software key. */
+      hardwareOnly?: boolean;
+    }
+
+    /** Options of `keys.sign()`.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface AuthenticatorKeySignOptions {
+      /** `"der"` (default): an X9.62 `Ecdsa-Sig-Value`, what a WebAuthn
+       * ES256 `signature` is. `"raw"`: `r || s`, 64 bytes (JOSE,
+       * WebCrypto). */
+      format?: "der" | "raw";
+      /** The verification prompt, for a key that needs the user verified
+       * (absent: the backend's own text). */
+      prompt?: string;
+      /** Linux: the polkit action for that verification. */
+      polkitAction?: string;
+      /** The verification's timeout in milliseconds (`0` or absent:
+       * 120 s). */
+      timeoutMs?: number;
+      /** The window that owns the verification prompt where the OS has one
+       * (`0` or absent: the app's foreground or first visible window). */
+      windowId?: number;
+    }
+
+    /**
+     * The platform authenticator: what an app needs to be a real
+     * authenticator behind its {@linkcode Deno.desktop.setWebAuthnProvider}
+     * (or any other signer): the OS verifying the user (the `UV` flag it
+     * sets in `authenticatorData`) and ECDSA P-256 keys the private half
+     * of which never leaves the machine. The WebView backend on macOS
+     * (LocalAuthentication; the Secure Enclave, else Keychain software
+     * keys), Windows (Windows Hello; NCrypt: the TPM, else the Software Key
+     * Storage Provider) and Linux (polkit; software keys sealed in the
+     * Secret Service). On CEF, and outside a desktop app, `capabilities()`
+     * reports everything `false` with a `reason`, `verifyUser()` resolves
+     * `"unavailable"` and every key call rejects with
+     * `Deno.errors.NotSupported`.
+     *
+     * Keys are named by a `tag` the app picks (1 to 128 of `A-Z a-z 0-9 .
+     * _ -`; any other value is a `TypeError`); the app id keeps apps
+     * apart. A key is never replaced: `create()` of a taken tag rejects
+     * with `Deno.errors.AlreadyExists`; `get()`, `sign()` and `delete()`
+     * of a missing one with `Deno.errors.NotFound`; a facility that can't
+     * answer (no Secure Enclave for `hardwareOnly`, no Secret Service, a
+     * locked keyring) with `Deno.errors.NotSupported` saying why; a
+     * signature whose user verification the user dismissed with an
+     * `AbortError` `DOMException`; a failed OS call with an `Error`.
+     *
+     * `sign()` is ECDSA over SHA-256 of `data` (1 to 65536 bytes; for a
+     * WebAuthn assertion `authenticatorData || clientDataHash`, the hash
+     * being the request's `clientDataHash`, decoded). Each call runs off
+     * the JavaScript thread and may block on the OS (Linux: the Secret
+     * Service, about 20 s at most) and, for a key that needs the user
+     * verified, on the user. `capabilities()` asks the OS and may take a
+     * few seconds: call it once at start-up and set the provider's
+     * `platform` flag from it.
+     *
+     * Software keys are kept from other apps, not from code in the app's
+     * own process; `"app"` user verification is the backend's promise, not
+     * the hardware's. On macOS a rebuilt unsigned or ad-hoc signed app is
+     * another app to the login keychain's access list.
+     *
+     * Not available in workers.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export const authenticator: {
+      /** What exists here, and why something is missing. */
+      capabilities(): Promise<AuthenticatorCapabilities>;
+      /** Asks the OS to verify the user: Touch ID, a paired watch or the
+       * account password (macOS LocalAuthentication's device-owner
+       * authentication), Windows Hello, or polkit's agent on Linux. */
+      verifyUser(options: VerifyUserOptions): Promise<UserVerificationResult>;
+      readonly keys: {
+        /** Makes the key `tag`: Secure Enclave or TPM when present, else
+         * software (reported as such), unless `hardwareOnly`. */
+        create(
+          tag: string,
+          options?: AuthenticatorKeyCreateOptions,
+        ): Promise<AuthenticatorKey>;
+        /** Signs `data` with the key `tag`. */
+        sign(
+          tag: string,
+          data: Uint8Array,
+          options?: AuthenticatorKeySignOptions,
+        ): Promise<Uint8Array>;
+        /** The key's document. */
+        get(tag: string): Promise<AuthenticatorKey>;
+        /** Deletes the key for good. */
+        delete(tag: string): Promise<void>;
+        /** The app's keys whose tag starts with `prefix` (absent or `""`:
+         * all), sorted by tag. */
+        list(prefix?: string): Promise<AuthenticatorKey[]>;
+      };
     };
 
     /** What {@linkcode Deno.desktop.authSession.capabilities} reports. */

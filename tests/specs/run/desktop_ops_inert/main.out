@@ -84,7 +84,7 @@ op_desktop_close_reply -> null
 op_desktop_set_will_navigate -> false
 op_desktop_answer_will_navigate -> false
 op_desktop_set_app_menu -> false
-op_desktop_webview_capabilities -> {"supported":false,"engine":null,"capture":false,"evaluate":false,"persistentPartitions":false,"permissionPrompts":false,"zOrder":false,"zoom":false,"find":false,"devTools":false,"contextMenu":false,"print":false,"clipboard":false,"menuAccelerators":false,"unhandledKeys":false,"forwardKeys":false,"blur":false,"keyUp":false,"forwardKeysBeforeMenu":false,"downloadEvents":false,"downloadPause":false,"permissionRequests":false,"webauthn":false}
+op_desktop_webview_capabilities -> {"supported":false,"engine":null,"capture":false,"evaluate":false,"persistentPartitions":false,"permissionPrompts":false,"zOrder":false,"zoom":false,"find":false,"devTools":false,"contextMenu":false,"print":false,"clipboard":false,"menuAccelerators":false,"unhandledKeys":false,"forwardKeys":false,"blur":false,"keyUp":false,"forwardKeysBeforeMenu":false,"downloadEvents":false,"downloadPause":false,"permissionRequests":false,"webauthn":false,"webauthnProvider":false}
 op_desktop_webview_set_bounds -> false
 op_desktop_webview_set_visible -> false
 op_desktop_webview_navigate -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
@@ -104,6 +104,11 @@ op_desktop_webview_set_forward_keys -> false
 op_desktop_webview_download_control -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
 op_desktop_webview_permission_respond -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
 op_desktop_menu_snapshot -> null
+op_desktop_set_webauthn_provider -> false
+op_desktop_webauthn_provider_respond -> false
+op_desktop_authenticator_capabilities -> {"userVerification":false,"keys":false,"secureEnclave":false,"tpm":false,"boundUserVerification":false,"reason":"this backend has no platform authenticator"}
+op_desktop_authenticator_verify_user -> "unavailable"
+op_desktop_authenticator_key -> {"status":"unsupported","value":null,"reason":null}
 op_desktop_app_update_info -> false
 op_desktop_app_update_check throws Error: not_configured: full-app updates are only available in a packaged desktop app
 op_desktop_app_update_begin throws Error: not_configured: full-app updates are only available in a packaged desktop app
@@ -117,4 +122,4 @@ BrowserWindow throws NotSupported: BrowserWindow is only available in the main s
 Dock throws NotSupported: Dock is only available in the main scope of a desktop app
 Tray throws NotSupported: Tray is only available in the main scope of a desktop app
 Notification throws NotSupported: Notification is only available in the main scope of a desktop app
-119 exposed, 0 uncovered
+124 exposed, 0 uncovered

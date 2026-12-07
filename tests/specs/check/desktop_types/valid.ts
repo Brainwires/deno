@@ -96,6 +96,73 @@ function backdrop(win: Deno.BrowserWindow) {
   console.log(exact, applied, win.setBackgroundMaterial("mica", options));
 }
 
+// DENEXT.md item 651: the app as its web views' WebAuthn provider, and the
+// platform authenticator behind it.
+async function webAuthn() {
+  const hook: boolean = d.webViewCapabilities().webauthnProvider;
+  const installed: boolean = d.setWebAuthnProvider(async (request) => {
+    const kind: "create" | "get" = request.kind;
+    const origin: string = request.origin;
+    const rpId: string = request.rpId;
+    const hash: string = request.clientDataHash;
+    const mediation: "optional" | "conditional" | "required" | "silent" =
+      request.mediation;
+    const view: number = request.webviewId;
+    const aborted: boolean = request.signal.aborted;
+    const challenge: unknown = request.options.challenge;
+    console.log(origin, rpId, hash, mediation, view, challenge);
+    if (aborted) return { type: "error", name: "AbortError", message: "gone" };
+    if (kind === "create") return { type: "fallthrough" };
+    return {
+      type: "credential",
+      credential: {
+        id: "AQID",
+        rawId: "AQID",
+        type: "public-key",
+        authenticatorAttachment: "platform",
+        response: {
+          authenticatorData: "SZYN",
+          signature: "MEUC",
+          userHandle: "dXNlcg",
+        },
+        clientExtensionResults: {},
+      },
+    };
+  }, { platform: true, conditional: false });
+  const removed: boolean = d.setWebAuthnProvider(null);
+  const caps: Deno.desktop.AuthenticatorCapabilities = await d.authenticator
+    .capabilities();
+  const bound: boolean = caps.boundUserVerification && caps.secureEnclave;
+  const why: string | undefined = caps.reason;
+  const verified: Deno.desktop.UserVerificationResult = await d.authenticator
+    .verifyUser({ prompt: "Verify it's you", windowId: 0, timeoutMs: 30_000 });
+  const key: Deno.desktop.AuthenticatorKey = await d.authenticator.keys.create(
+    "example.com.1",
+    { requireUserVerification: true, hardwareOnly: false },
+  );
+  const protection: "secure-enclave" | "tpm" | "software" = key.protection;
+  const uv: "none" | "os" | "app" = key.userVerification;
+  const cose: string = key.cosePublicKey;
+  const signature: Uint8Array = await d.authenticator.keys.sign(
+    "example.com.1",
+    new Uint8Array(32),
+    {
+      format: "der",
+      prompt: "Use your passkey",
+      polkitAction: "com.example.app.verify",
+    },
+  );
+  const same: Deno.desktop.AuthenticatorKey = await d.authenticator.keys.get(
+    "example.com.1",
+  );
+  const all: Deno.desktop.AuthenticatorKey[] = await d.authenticator.keys.list(
+    "example.com.",
+  );
+  await d.authenticator.keys.delete("example.com.1");
+  console.log(hook, installed, removed, bound, why, verified, protection, uv);
+  console.log(cose, signature, same, all);
+}
+
 export {
   authSession,
   backdrop,
@@ -103,4 +170,5 @@ export {
   runOnMainThread,
   system,
   updater,
+  webAuthn,
 };

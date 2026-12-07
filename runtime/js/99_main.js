@@ -929,6 +929,11 @@ const NOT_IMPORTED_OPS = [
   "op_desktop_webview_download_control",
   "op_desktop_webview_permission_respond",
   "op_desktop_menu_snapshot",
+  "op_desktop_set_webauthn_provider",
+  "op_desktop_webauthn_provider_respond",
+  "op_desktop_authenticator_capabilities",
+  "op_desktop_authenticator_verify_user",
+  "op_desktop_authenticator_key",
   "op_desktop_native_tree_commit",
   // Deno.desktop.updater (full-app self-update)
   "op_desktop_app_update_info",
@@ -1090,6 +1095,11 @@ const WORKER_EXCLUDED_OPS = [
   "op_desktop_webview_download_control",
   "op_desktop_webview_permission_respond",
   "op_desktop_menu_snapshot",
+  "op_desktop_set_webauthn_provider",
+  "op_desktop_webauthn_provider_respond",
+  "op_desktop_authenticator_capabilities",
+  "op_desktop_authenticator_verify_user",
+  "op_desktop_authenticator_key",
   "op_desktop_native_tree_commit",
 ];
 

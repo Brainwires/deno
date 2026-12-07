@@ -281,6 +281,18 @@ const cases = {
   op_desktop_webview_permission_respond: () =>
     ops.op_desktop_webview_permission_respond(1, 1, true),
   op_desktop_menu_snapshot: () => ops.op_desktop_menu_snapshot(0, 0),
+  // The WebAuthn provider (laufey API 63) and the platform authenticator
+  // (laufey API 64): no backend, so no hook, nothing to verify or sign.
+  op_desktop_set_webauthn_provider: () =>
+    ops.op_desktop_set_webauthn_provider(true, true, false),
+  op_desktop_webauthn_provider_respond: () =>
+    ops.op_desktop_webauthn_provider_respond(1, '{"type":"fallthrough"}'),
+  op_desktop_authenticator_capabilities: () =>
+    ops.op_desktop_authenticator_capabilities(),
+  op_desktop_authenticator_verify_user: () =>
+    ops.op_desktop_authenticator_verify_user(0, "Verify it's you", "", 0),
+  op_desktop_authenticator_key: () =>
+    ops.op_desktop_authenticator_key({ op: "get", tag: "example.com.1" }),
   // The updater ops (desktop_update_ops_inert has the detail).
   op_desktop_app_update_info: () => ops.op_desktop_app_update_info().configured,
   op_desktop_app_update_check: () =>

@@ -589,6 +589,21 @@ pub enum DesktopEvent {
   /// coalesces scroll and pointer moves to one per frame per node.
   #[serde(rename_all = "camelCase")]
   NativeTree { window_id: u32, json: String },
+  /// A WebAuthn ceremony a page started, for the app's provider (laufey
+  /// API 63, `LAUFEY_WEBAUTHN_PROVIDER_REQUEST`): `json` is laufey's whole
+  /// request document (`id`, `kind`, `origin`, `topOrigin`, `rpId`,
+  /// `clientDataJSON`, `clientDataHash`, `mediation`, `options`, …), passed
+  /// through unparsed; DESKTOP_JS parses it for the handler
+  /// `Deno.desktop.setWebAuthnProvider()` installed and answers once with
+  /// `op_desktop_webauthn_provider_respond(request_id, …)`. Never logged:
+  /// it carries the page's challenge and client data.
+  #[serde(rename_all = "camelCase")]
+  WebAuthnRequest { request_id: u64, json: String },
+  /// Ceremony `request_id` ended unanswered (the page aborted or navigated,
+  /// the view closed, the timeout; `LAUFEY_WEBAUTHN_PROVIDER_CANCEL`): an
+  /// answer to it is refused, and DESKTOP_JS aborts the handler's `signal`.
+  #[serde(rename_all = "camelCase")]
+  WebAuthnCancel { request_id: u64 },
 }
 
 /// How many events may wait in the desktop event queue before the ones that
@@ -1283,6 +1298,273 @@ pub trait DesktopPasskeys: Send + Sync + 'static {
 /// laufey's own not_supported answer).
 pub const PASSKEY_NOT_SUPPORTED_ENVELOPE: &str = r#"{"ok":false,"error":{"code":"not_supported","message":"Native passkeys are not supported on this platform."}}"#;
 
+/// What the app's WebAuthn provider is, as a page sees it through
+/// `PublicKeyCredential`'s static methods (laufey API 63,
+/// `LAUFEY_WEBAUTHN_PROVIDER_*`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WebAuthnProviderFlagsInfo {
+  /// A user-verifying platform authenticator
+  /// (`isUserVerifyingPlatformAuthenticatorAvailable()` is true).
+  pub platform: bool,
+  /// Answers `mediation: "conditional"` requests
+  /// (`isConditionalMediationAvailable()` is true).
+  pub conditional: bool,
+}
+
+/// The answer a ceremony gets when the provider can't or won't answer it (a
+/// handler that threw, returned nothing usable, was replaced or removed, or a
+/// request the runtime could not deliver): WebAuthn's own refusal.
+pub const WEBAUTHN_PROVIDER_NOT_ALLOWED: &str =
+  r#"{"type":"error","name":"NotAllowedError"}"#;
+
+/// The message of every platform-authenticator call on a backend without
+/// one (CEF, Winit, iOS, or outside a desktop app).
+pub const AUTHENTICATOR_NOT_SUPPORTED_MESSAGE: &str =
+  "this backend has no platform authenticator";
+
+/// What `Deno.desktop.authenticator.capabilities()` resolves with (laufey
+/// API 64, `LAUFEY_AUTHENTICATOR_CAP_*`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthenticatorCapabilitiesInfo {
+  /// `verifyUser()` can ask the user now.
+  pub user_verification: bool,
+  /// The key calls work.
+  pub keys: bool,
+  /// `keys.create()` makes Secure Enclave keys (macOS, signed with a
+  /// keychain access group).
+  pub secure_enclave: bool,
+  /// `keys.create()` makes TPM keys (Windows).
+  pub tpm: bool,
+  /// `requireUserVerification` is enforced by the OS on the key itself;
+  /// elsewhere laufey verifies the user before each signature.
+  pub bound_user_verification: bool,
+  /// Why user verification or hardware keys are missing.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub reason: Option<String>,
+}
+
+impl AuthenticatorCapabilitiesInfo {
+  /// A backend without a platform authenticator.
+  pub fn none() -> Self {
+    Self {
+      reason: Some(AUTHENTICATOR_NOT_SUPPORTED_MESSAGE.to_string()),
+      ..Default::default()
+    }
+  }
+}
+
+/// How `Deno.desktop.authenticator.verifyUser()` ended (laufey API 64,
+/// `LAUFEY_USER_VERIFICATION_*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserVerificationResult {
+  /// The OS verified the user.
+  Verified,
+  /// Dismissed, or not answered within the timeout.
+  Cancelled,
+  /// Nothing here can verify the user.
+  Unavailable,
+  /// Not verified (wrong password, too many attempts), or bad arguments.
+  Failed,
+}
+
+impl UserVerificationResult {
+  /// The name `verifyUser()` resolves with.
+  pub fn as_str(self) -> &'static str {
+    match self {
+      UserVerificationResult::Verified => "verified",
+      UserVerificationResult::Cancelled => "cancelled",
+      UserVerificationResult::Unavailable => "unavailable",
+      UserVerificationResult::Failed => "failed",
+    }
+  }
+}
+
+/// The longest key tag (`LAUFEY_KEY_MAX_TAG_BYTES`).
+pub const AUTHENTICATOR_KEY_MAX_TAG_BYTES: usize = 128;
+/// The most bytes `keys.sign()` signs (`LAUFEY_KEY_MAX_SIGN_BYTES`).
+pub const AUTHENTICATOR_KEY_MAX_SIGN_BYTES: usize = 65536;
+
+/// A key tag as laufey takes it: 1 to 128 of `A-Z a-z 0-9 . _ -`.
+pub fn authenticator_key_tag_valid(tag: &str) -> bool {
+  !tag.is_empty()
+    && tag.len() <= AUTHENTICATOR_KEY_MAX_TAG_BYTES
+    && tag
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// A call of `Deno.desktop.authenticator.keys` (laufey API 64), as
+/// DESKTOP_JS passes it. Binary members are unpadded base64url strings,
+/// as in laufey's documents.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthenticatorKeyRequest {
+  /// `"create"`, `"sign"`, `"get"`, `"delete"` or `"list"`.
+  pub op: String,
+  /// The key's tag (every op but `list`).
+  #[serde(default)]
+  pub tag: String,
+  /// `list`: the tag prefix (`""`: every key).
+  #[serde(default)]
+  pub prefix: String,
+  /// `create`: every signature needs the user verified.
+  #[serde(default)]
+  pub require_user_verification: bool,
+  /// `create`: Secure Enclave or TPM only, never a software key.
+  #[serde(default)]
+  pub hardware_only: bool,
+  /// `sign`: the window that owns the verification prompt (0: the app's
+  /// foreground or first visible window).
+  #[serde(default)]
+  pub window_id: u32,
+  /// `sign`: the data, base64url (WebAuthn: `authenticatorData ||
+  /// clientDataHash`).
+  #[serde(default)]
+  pub data: String,
+  /// `sign`: `"der"` (an X9.62 `Ecdsa-Sig-Value`, what WebAuthn's ES256
+  /// signatures are; the default) or `"raw"` (`r || s`, 64 bytes).
+  #[serde(default)]
+  pub format: Option<String>,
+  /// `sign`: the verification prompt (`""`: laufey's default text).
+  #[serde(default)]
+  pub prompt: String,
+  /// `sign`: the polkit action (Linux).
+  #[serde(default)]
+  pub polkit_action: Option<String>,
+  /// `sign`: the verification timeout (0: 120 s).
+  #[serde(default)]
+  pub timeout_ms: u32,
+}
+
+impl AuthenticatorKeyRequest {
+  /// `sign` writes the raw `r || s` form.
+  pub fn raw_signature(&self) -> bool {
+    self.format.as_deref() == Some("raw")
+  }
+
+  /// What laufey would refuse as bad arguments, refused here first with the
+  /// same status (`failed`): an unknown op, a tag laufey doesn't take, a
+  /// format that isn't `der` / `raw`, data that is empty or past the limit
+  /// (4 base64url characters per 3 bytes, so a longer string can't decode
+  /// into it).
+  pub fn check(&self) -> Result<(), String> {
+    match self.op.as_str() {
+      "list" => return Ok(()),
+      "create" | "sign" | "get" | "delete" => {}
+      other => return Err(format!("unknown key op {other}")),
+    }
+    if !authenticator_key_tag_valid(&self.tag) {
+      return Err(
+        "the tag must be 1 to 128 characters of A-Z, a-z, 0-9, '.', '_' \
+         and '-'"
+          .to_string(),
+      );
+    }
+    if self.op == "sign" {
+      if !matches!(self.format.as_deref(), None | Some("der") | Some("raw")) {
+        return Err("the signature format must be \"der\" or \"raw\"".into());
+      }
+      if self.data.is_empty() {
+        return Err("the data is empty".to_string());
+      }
+      if self.data.len() > AUTHENTICATOR_KEY_MAX_SIGN_BYTES.div_ceil(3) * 4 {
+        return Err("the data is too long".to_string());
+      }
+    }
+    Ok(())
+  }
+}
+
+/// Why a key call didn't do what was asked (laufey API 64, `LAUFEY_KEY_*`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthenticatorKeyError {
+  /// This backend has no platform authenticator.
+  NotSupported,
+  /// No key with that tag.
+  NotFound(String),
+  /// The OS facility can't answer: the reason says which and what to do.
+  Unavailable(String),
+  /// Bad arguments, or the OS call failed.
+  Failed(String),
+  /// `sign`: the user didn't verify.
+  Cancelled(String),
+  /// `create`: the tag is taken.
+  Exists(String),
+}
+
+/// The wire shape of a key call's outcome, which DESKTOP_JS turns into the
+/// value or a typed error: `status` is `"ok"` (`value` the key document,
+/// the signature or the key list as JSON text; `null` for `delete`),
+/// `"notFound"` (`Deno.errors.NotFound`), `"exists"`
+/// (`Deno.errors.AlreadyExists`), `"unavailable"`
+/// (`Deno.errors.NotSupported` with the reason), `"cancelled"` (an
+/// `AbortError`), `"failed"` (an `Error`) or `"unsupported"` (no platform
+/// authenticator: `Deno.errors.NotSupported`).
+#[derive(Debug, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthenticatorKeyResultInfo {
+  pub status: &'static str,
+  pub value: Option<String>,
+  pub reason: Option<String>,
+}
+
+impl From<Result<Option<String>, AuthenticatorKeyError>>
+  for AuthenticatorKeyResultInfo
+{
+  fn from(r: Result<Option<String>, AuthenticatorKeyError>) -> Self {
+    use AuthenticatorKeyError as E;
+    let (status, value, reason) = match r {
+      Ok(v) => ("ok", v, None),
+      Err(E::NotSupported) => ("unsupported", None, None),
+      Err(E::NotFound(r)) => ("notFound", None, Some(r)),
+      Err(E::Unavailable(r)) => ("unavailable", None, Some(r)),
+      Err(E::Failed(r)) => ("failed", None, Some(r)),
+      Err(E::Cancelled(r)) => ("cancelled", None, Some(r)),
+      Err(E::Exists(r)) => ("exists", None, Some(r)),
+    };
+    AuthenticatorKeyResultInfo {
+      status,
+      value,
+      reason,
+    }
+  }
+}
+
+/// The platform authenticator (laufey API 64): the OS verifying the user and
+/// P-256 signing keys the OS holds, behind `Deno.desktop.authenticator`, for
+/// an app that is the authenticator behind its WebAuthn provider
+/// (`Deno.desktop.setWebAuthnProvider`). Implemented by the desktop runtime
+/// (denort_desktop, over laufey), which puts an `Arc<dyn
+/// DesktopAuthenticator>` in the op state. Every method BLOCKS (on the OS,
+/// and `verify_user` / a signature with user verification on the user, for
+/// up to the timeout): the ops call them on the blocking pool, never on the
+/// JavaScript thread, and laufey never on its UI thread.
+pub trait DesktopAuthenticator: Send + Sync + 'static {
+  /// What exists here, and why something is missing. Asks the OS: may take
+  /// a few seconds.
+  fn capabilities(&self) -> AuthenticatorCapabilitiesInfo;
+  /// Asks the OS to verify the user, `prompt` shown in its prompt (on Linux
+  /// the message of `polkit_action`, an action the app installs), the
+  /// prompt owned by `window_id`'s window where the OS has one (Windows
+  /// Hello; 0: the app's foreground window), within `timeout_ms` (0: 120 s).
+  /// Returns once the OS has answered.
+  fn verify_user(
+    &self,
+    window_id: u32,
+    prompt: &str,
+    polkit_action: Option<&str>,
+    timeout_ms: u32,
+  ) -> UserVerificationResult;
+  /// A key call, checked by [`AuthenticatorKeyRequest::check`] first: the
+  /// key document (`create`, `get`), the signature as base64url (`sign`),
+  /// the key list as a JSON array (`list`) or `None` (`delete`).
+  fn key(
+    &self,
+    request: &AuthenticatorKeyRequest,
+  ) -> Result<Option<String>, AuthenticatorKeyError>;
+}
+
 /// What `Deno.desktop.authSession.capabilities()` resolves with.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1917,6 +2199,10 @@ pub struct WebViewCapabilitiesInfo {
   /// ceremony for an arbitrary relying party).
   #[serde(serialize_with = "serialize_str_or_false")]
   pub webauthn: Option<&'static str>,
+  /// `Deno.desktop.setWebAuthnProvider()` works: the app's handler receives
+  /// the ceremonies pages start in views and in windows' own pages (laufey
+  /// API 63: WebKitGTK, WKWebView on macOS 11+, WebView2; never CEF).
+  pub webauthn_provider: bool,
 }
 
 /// `Some(s)` as the string `s`, `None` as `false` (a capability that is
@@ -3460,6 +3746,31 @@ pub trait DesktopApi: Send + Sync + 'static {
     _allow: bool,
   ) -> Result<(), &'static str> {
     Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// Become (`Some(flags)`) or stop being (`None`) the WebAuthn provider of
+  /// the app's web views and window pages (laufey API 63): each ceremony a
+  /// page starts then arrives as [`DesktopEvent::WebAuthnRequest`] (its end
+  /// unanswered as [`DesktopEvent::WebAuthnCancel`]) and waits for
+  /// [`DesktopApi::webauthn_provider_respond`]. A request the queue refuses
+  /// is answered `NotAllowedError` by the backend at once; stopping fails
+  /// every unanswered ceremony the same way. `false` where the backend has
+  /// no hook (`WebViewCapabilitiesInfo::webauthn_provider`).
+  fn set_webauthn_provider(
+    &self,
+    _flags: Option<WebAuthnProviderFlagsInfo>,
+  ) -> bool {
+    false
+  }
+  /// Answer a reported ceremony once with laufey's response document
+  /// (`{"type":"credential",…}`, `{"type":"error",…}` or
+  /// `{"type":"fallthrough"}`). `false` for an unknown (answered, cancelled)
+  /// id, a document that isn't a JSON object, or a backend without the hook.
+  fn webauthn_provider_respond(
+    &self,
+    _request_id: u64,
+    _response_json: &str,
+  ) -> bool {
+    false
   }
   /// The application menu of `window_id` (0 on macOS: the menu bar as it is
   /// now) or the Dock menu, read back from the OS as a JSON array of items
@@ -6508,6 +6819,130 @@ fn op_desktop_webview_permission_respond(
   }
 }
 
+/// `Deno.desktop.setWebAuthnProvider(handler | null, flags)` (laufey API
+/// 63): become (`enabled`) or stop being the provider; `false` where the
+/// backend has no hook. The handler itself stays in DESKTOP_JS, which
+/// answers each [`DesktopEvent::WebAuthnRequest`] through
+/// `op_desktop_webauthn_provider_respond`.
+#[op2(fast)]
+fn op_desktop_set_webauthn_provider(
+  state: &mut OpState,
+  enabled: bool,
+  platform: bool,
+  conditional: bool,
+) -> bool {
+  let flags = enabled.then_some(WebAuthnProviderFlagsInfo {
+    platform,
+    conditional,
+  });
+  state
+    .try_borrow::<Arc<dyn DesktopApi>>()
+    .is_some_and(|api| api.set_webauthn_provider(flags))
+}
+
+/// Answer a reported WebAuthn ceremony once (laufey API 63); `false` when
+/// it is not waiting (answered, cancelled, unknown) or the document is
+/// refused.
+#[op2(fast)]
+fn op_desktop_webauthn_provider_respond(
+  state: &mut OpState,
+  #[number] request_id: u64,
+  #[string] response_json: &str,
+) -> bool {
+  state
+    .try_borrow::<Arc<dyn DesktopApi>>()
+    .is_some_and(|api| api.webauthn_provider_respond(request_id, response_json))
+}
+
+fn desktop_authenticator(
+  state: &std::rc::Rc<std::cell::RefCell<OpState>>,
+) -> Option<Arc<dyn DesktopAuthenticator>> {
+  state
+    .borrow()
+    .try_borrow::<Arc<dyn DesktopAuthenticator>>()
+    .cloned()
+}
+
+/// `Deno.desktop.authenticator.capabilities()` (laufey API 64): asks the OS
+/// on the blocking pool (it may take a few seconds).
+#[op2]
+#[serde]
+async fn op_desktop_authenticator_capabilities(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+) -> Result<AuthenticatorCapabilitiesInfo, deno_error::JsErrorBox> {
+  let Some(authenticator) = desktop_authenticator(&state) else {
+    return Ok(AuthenticatorCapabilitiesInfo::none());
+  };
+  deno_core::unsync::spawn_blocking(move || authenticator.capabilities())
+    .await
+    .map_err(|_| {
+      deno_error::JsErrorBox::generic(
+        "the platform authenticator capability query failed",
+      )
+    })
+}
+
+/// `Deno.desktop.authenticator.verifyUser()` (laufey API 64): the result's
+/// name, never an exception (the JS side validates the argument types). The
+/// call blocks on the user for up to the timeout, so it runs on the
+/// blocking pool. `polkit_action` `""` is none.
+#[op2]
+#[string]
+async fn op_desktop_authenticator_verify_user(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[smi] window_id: u32,
+  #[string] prompt: String,
+  #[string] polkit_action: String,
+  #[smi] timeout_ms: u32,
+) -> String {
+  let Some(authenticator) = desktop_authenticator(&state) else {
+    return UserVerificationResult::Unavailable.as_str().to_string();
+  };
+  let result = if prompt.is_empty() {
+    // laufey refuses an empty reason as bad input; say so without the OS.
+    UserVerificationResult::Failed
+  } else {
+    deno_core::unsync::spawn_blocking(move || {
+      let action = (!polkit_action.is_empty()).then_some(&*polkit_action);
+      authenticator.verify_user(window_id, &prompt, action, timeout_ms)
+    })
+    .await
+    .unwrap_or(UserVerificationResult::Failed)
+  };
+  result.as_str().to_string()
+}
+
+/// `Deno.desktop.authenticator.keys.create / sign / get / delete / list`
+/// (laufey API 64): the outcome, never an exception (DESKTOP_JS turns a
+/// status into the typed error). Each call blocks (the OS facility; `sign`
+/// also on the user), so it runs on the blocking pool. The request is
+/// checked here first ([`AuthenticatorKeyRequest::check`]), so bad
+/// arguments never reach the OS.
+#[op2]
+#[serde]
+async fn op_desktop_authenticator_key(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[serde] request: AuthenticatorKeyRequest,
+) -> AuthenticatorKeyResultInfo {
+  let failure = |error: AuthenticatorKeyError| {
+    AuthenticatorKeyResultInfo::from(Err::<Option<String>, _>(error))
+  };
+  if let Err(why) = request.check() {
+    return failure(AuthenticatorKeyError::Failed(why));
+  }
+  let Some(authenticator) = desktop_authenticator(&state) else {
+    return failure(AuthenticatorKeyError::NotSupported);
+  };
+  match deno_core::unsync::spawn_blocking(move || authenticator.key(&request))
+    .await
+  {
+    Ok(result) => result.into(),
+    Err(_join) => failure(AuthenticatorKeyError::Failed(
+      "the key call failed".to_string(),
+    )),
+  }
+}
+
 /// `BrowserWindow.getApplicationMenu()`, `Deno.desktop.getApplicationMenu()`
 /// and `Deno.dock.getMenu()` (laufey API 59): the native menu as a JSON
 /// array of items, or null. `kind` 0 is the application menu of `window_id`
@@ -8971,6 +9406,11 @@ deno_core::extension!(
     op_desktop_webview_download_control,
     op_desktop_webview_permission_respond,
     op_desktop_menu_snapshot,
+    op_desktop_set_webauthn_provider,
+    op_desktop_webauthn_provider_respond,
+    op_desktop_authenticator_capabilities,
+    op_desktop_authenticator_verify_user,
+    op_desktop_authenticator_key,
   ],
   objects = [BrowserWindow, Dock, Tray, Notification],
 );
@@ -10030,6 +10470,17 @@ mod tests {
         navigation_kind: "other".into(),
       }),
       "willNavigate"
+    );
+    assert_eq!(
+      kind_of(DesktopEvent::WebAuthnRequest {
+        request_id: 0,
+        json: "{}".into(),
+      }),
+      "webAuthnRequest"
+    );
+    assert_eq!(
+      kind_of(DesktopEvent::WebAuthnCancel { request_id: 0 }),
+      "webAuthnCancel"
     );
     assert_eq!(
       kind_of(DesktopEvent::ContextMenuClick {
@@ -12588,6 +13039,224 @@ mod tests {
   }
 
   #[test]
+  fn webauthn_provider_events_wire_shape_and_delivery() {
+    use super::DesktopEvent;
+    use super::EventDelivery;
+    // laufey API 63: the request document passes through unparsed (DESKTOP_JS
+    // parses it for the handler), the id as a JS number.
+    let request = || DesktopEvent::WebAuthnRequest {
+      request_id: 7,
+      json: r#"{"id":7,"kind":"get","origin":"https://a.example"}"#.to_string(),
+    };
+    assert_eq!(
+      serde_json::to_value(request()).unwrap(),
+      json!({
+        "kind": "webAuthnRequest",
+        "requestId": 7,
+        "json": "{\"id\":7,\"kind\":\"get\",\"origin\":\"https://a.example\"}",
+      })
+    );
+    assert_eq!(
+      serde_json::to_value(DesktopEvent::WebAuthnCancel { request_id: 7 })
+        .unwrap(),
+      json!({ "kind": "webAuthnCancel", "requestId": 7 })
+    );
+    // A ceremony is never dropped or folded into another: a lost request
+    // would leave the page waiting for its timeout, a lost cancel a stale
+    // entry in the pending map.
+    assert_eq!(request().delivery(), EventDelivery::Always);
+    assert_eq!(
+      DesktopEvent::WebAuthnCancel { request_id: 7 }.delivery(),
+      EventDelivery::Always
+    );
+    let mut first = request();
+    assert!(first.coalesce(request()).is_some());
+    let mut cancel = DesktopEvent::WebAuthnCancel { request_id: 7 };
+    assert!(
+      cancel
+        .coalesce(DesktopEvent::WebAuthnCancel { request_id: 7 })
+        .is_some()
+    );
+  }
+
+  #[test]
+  fn webauthn_provider_refusal_is_a_not_allowed_error_document() {
+    // What laufey takes: a JSON object with "type":"error" and a DOMException
+    // name (any other name is NotAllowedError too).
+    let v: serde_json::Value =
+      serde_json::from_str(super::WEBAUTHN_PROVIDER_NOT_ALLOWED).unwrap();
+    assert_eq!(v, json!({ "type": "error", "name": "NotAllowedError" }));
+  }
+
+  #[test]
+  fn authenticator_capabilities_wire_shape() {
+    use super::AUTHENTICATOR_NOT_SUPPORTED_MESSAGE;
+    use super::AuthenticatorCapabilitiesInfo;
+    // The reason is left out when there is none (every facility present).
+    assert_eq!(
+      serde_json::to_value(AuthenticatorCapabilitiesInfo::default()).unwrap(),
+      json!({
+        "userVerification": false,
+        "keys": false,
+        "secureEnclave": false,
+        "tpm": false,
+        "boundUserVerification": false,
+      })
+    );
+    // No platform authenticator at all (CEF, Winit, outside a desktop app):
+    // everything false, the reason says so.
+    let none =
+      serde_json::to_value(AuthenticatorCapabilitiesInfo::none()).unwrap();
+    assert_eq!(none["keys"], false);
+    assert_eq!(none["reason"], AUTHENTICATOR_NOT_SUPPORTED_MESSAGE);
+    let v = serde_json::to_value(AuthenticatorCapabilitiesInfo {
+      user_verification: true,
+      keys: true,
+      secure_enclave: true,
+      tpm: false,
+      bound_user_verification: true,
+      reason: Some("no TPM".to_string()),
+    })
+    .unwrap();
+    assert_eq!(v["secureEnclave"], true);
+    assert_eq!(v["boundUserVerification"], true);
+    assert_eq!(v["reason"], "no TPM");
+  }
+
+  #[test]
+  fn user_verification_results_are_laufeys_names() {
+    use super::UserVerificationResult as R;
+    assert_eq!(R::Verified.as_str(), "verified");
+    assert_eq!(R::Cancelled.as_str(), "cancelled");
+    assert_eq!(R::Unavailable.as_str(), "unavailable");
+    assert_eq!(R::Failed.as_str(), "failed");
+  }
+
+  #[test]
+  fn authenticator_key_request_parses_camel_case_with_defaults() {
+    use super::AuthenticatorKeyRequest;
+    let r: AuthenticatorKeyRequest = serde_json::from_value(json!({
+      "op": "sign",
+      "tag": "example.com.1",
+      "windowId": 3,
+      "data": "AQID",
+      "format": "raw",
+      "prompt": "Use passkey",
+      "polkitAction": "dev.app.verify",
+      "timeoutMs": 1500,
+    }))
+    .unwrap();
+    assert_eq!(r.op, "sign");
+    assert_eq!(r.tag, "example.com.1");
+    assert_eq!(r.window_id, 3);
+    assert_eq!(r.data, "AQID");
+    assert!(r.raw_signature());
+    assert_eq!(r.prompt, "Use passkey");
+    assert_eq!(r.polkit_action.as_deref(), Some("dev.app.verify"));
+    assert_eq!(r.timeout_ms, 1500);
+    assert!(!r.require_user_verification && !r.hardware_only);
+    // Only `op` is required; DER is the default signature form.
+    let r: AuthenticatorKeyRequest =
+      serde_json::from_value(json!({ "op": "list" })).unwrap();
+    assert_eq!(r.prefix, "");
+    assert!(!r.raw_signature());
+    assert_eq!(r.check(), Ok(()));
+    let r: AuthenticatorKeyRequest = serde_json::from_value(json!({
+      "op": "create", "tag": "k", "requireUserVerification": true,
+      "hardwareOnly": true,
+    }))
+    .unwrap();
+    assert!(r.require_user_verification && r.hardware_only);
+    assert_eq!(r.check(), Ok(()));
+  }
+
+  #[test]
+  fn authenticator_key_request_check_refuses_what_laufey_would() {
+    use super::AuthenticatorKeyRequest;
+    use super::authenticator_key_tag_valid;
+    let req = |v: serde_json::Value| -> AuthenticatorKeyRequest {
+      serde_json::from_value(v).unwrap()
+    };
+    // Tags: 1..128 of A-Z a-z 0-9 . _ -
+    assert!(authenticator_key_tag_valid("example.com.1"));
+    assert!(authenticator_key_tag_valid("a_b-C"));
+    assert!(authenticator_key_tag_valid(&"x".repeat(128)));
+    assert!(!authenticator_key_tag_valid(""));
+    assert!(!authenticator_key_tag_valid(&"x".repeat(129)));
+    assert!(!authenticator_key_tag_valid("a b"));
+    assert!(!authenticator_key_tag_valid("a/b"));
+    assert!(!authenticator_key_tag_valid("é"));
+    assert!(req(json!({ "op": "rotate", "tag": "k" })).check().is_err());
+    assert!(req(json!({ "op": "get", "tag": "" })).check().is_err());
+    assert!(
+      req(json!({ "op": "delete", "tag": "a b" }))
+        .check()
+        .is_err()
+    );
+    assert_eq!(req(json!({ "op": "get", "tag": "k" })).check(), Ok(()));
+    // sign: a known format, data that is neither empty nor past the limit.
+    let sign = |data: &str, format: Option<&str>| {
+      let mut v = json!({ "op": "sign", "tag": "k", "data": data });
+      if let Some(f) = format {
+        v["format"] = json!(f);
+      }
+      req(v).check()
+    };
+    assert_eq!(sign("AQID", None), Ok(()));
+    assert_eq!(sign("AQID", Some("der")), Ok(()));
+    assert_eq!(sign("AQID", Some("raw")), Ok(()));
+    assert!(sign("AQID", Some("p1363")).is_err());
+    assert!(sign("", None).is_err());
+    // 65536 bytes is 87384 base64url characters: one more can't fit.
+    assert_eq!(sign(&"A".repeat(87384), None), Ok(()));
+    assert!(sign(&"A".repeat(87385), None).is_err());
+  }
+
+  #[test]
+  fn authenticator_key_results_map_to_statuses() {
+    use super::AuthenticatorKeyError as E;
+    use super::AuthenticatorKeyResultInfo;
+    let v = |r: Result<Option<String>, E>| {
+      serde_json::to_value(AuthenticatorKeyResultInfo::from(r)).unwrap()
+    };
+    assert_eq!(
+      v(Ok(Some("{\"tag\":\"k\"}".into()))),
+      json!({ "status": "ok", "value": "{\"tag\":\"k\"}", "reason": null })
+    );
+    assert_eq!(
+      v(Ok(None)),
+      json!({ "status": "ok", "value": null, "reason": null })
+    );
+    assert_eq!(
+      v(Err(E::NotSupported)),
+      json!({ "status": "unsupported", "value": null, "reason": null })
+    );
+    assert_eq!(
+      v(Err(E::NotFound("no key with this tag".into()))),
+      json!({ "status": "notFound", "value": null, "reason": "no key with this tag" })
+    );
+    assert_eq!(
+      v(Err(E::Unavailable("no TPM".into())))["status"],
+      "unavailable"
+    );
+    assert_eq!(v(Err(E::Failed("bad".into())))["status"], "failed");
+    assert_eq!(
+      v(Err(E::Cancelled(
+        "the user dismissed the verification".into()
+      ))),
+      json!({
+        "status": "cancelled",
+        "value": null,
+        "reason": "the user dismissed the verification",
+      })
+    );
+    assert_eq!(
+      v(Err(E::Exists("a key with this tag exists".into())))["status"],
+      "exists"
+    );
+  }
+
+  #[test]
   fn webview_console_events_are_lossy_the_rest_always_delivered() {
     use super::DesktopEvent;
     use super::EventDelivery;
@@ -12641,6 +13310,7 @@ mod tests {
         "downloadPause": false,
         "permissionRequests": false,
         "webauthn": false,
+        "webauthnProvider": false,
       })
     );
     let caps = WebViewCapabilitiesInfo {
@@ -12653,11 +13323,13 @@ mod tests {
       dev_tools: true,
       forward_keys_before_menu: true,
       webauthn: Some("security-key"),
+      webauthn_provider: true,
       ..Default::default()
     };
     let v = serde_json::to_value(caps).unwrap();
     assert_eq!(v["forwardKeysBeforeMenu"], true);
     assert_eq!(v["webauthn"], "security-key");
+    assert_eq!(v["webauthnProvider"], true);
     assert_eq!(v["engine"], "cef");
     assert_eq!(v["persistentPartitions"], true);
     assert_eq!(v["devTools"], true);
