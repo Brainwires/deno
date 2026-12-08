@@ -102,6 +102,13 @@ pub const ROLLED_BACK_ARG: &str = "--denext-update-rolled-back=";
 pub const HELPER_WAIT: Duration = Duration::from_secs(300);
 /// The watchdog stops spawning recovery helpers after this many attempts.
 pub const MAX_HELPER_ATTEMPTS: u32 = 3;
+/// How long a launch that finds the unconfirmed trial still running waits
+/// for it to end (or to confirm) before taking itself for a second instance.
+/// A trial that ended without confirming may still be shutting its web
+/// engine down (CEF on Windows takes seconds, past the point where it gave
+/// up the single-instance lock): a launch made then started the unconfirmed
+/// version as a plain instance instead of rolling it back.
+pub const TRIAL_EXIT_WAIT: Duration = Duration::from_secs(20);
 /// Windows and Linux: how long the helper then waits for the app's other
 /// processes (a CEF subprocess outliving its browser process, an earlier
 /// launch) to leave the install.
@@ -2067,54 +2074,98 @@ pub enum StartupAction {
 /// The startup watchdog: decide (and record) what this launch does. It never
 /// fails the launch: a state it cannot read or write means "continue".
 pub fn startup_action(layout: &InstallLayout) -> StartupAction {
-  let Some(mut state) = read_state(layout) else {
-    return StartupAction::Continue { trial: false };
-  };
-  match state.phase {
-    Phase::Idle => {
-      if state.cleanup {
-        cleanup(layout, &mut state);
-      }
-      sweep_trash(layout);
-      StartupAction::Continue { trial: false }
-    }
-    Phase::Staged => StartupAction::Continue { trial: false },
-    Phase::Swapped if state.launches == 0 => {
-      state.launches = 1;
-      state.trial_pid = Some(std::process::id());
-      state.trial_started = process_start_token(std::process::id());
-      // If this cannot be recorded a crash goes undetected, but the launch
-      // still starts (the update stays unconfirmed until confirm()).
-      let _ = write_state(layout, &state);
-      StartupAction::Continue { trial: true }
-    }
-    Phase::Swapped
-      if state
-        .trial_pid
-        .is_some_and(|pid| trial_running(pid, state.trial_started)) =>
-    {
-      // The trial launch is still running: this is a second instance.
-      StartupAction::Continue { trial: false }
-    }
-    Phase::Swapped | Phase::Swapping | Phase::RollingBack => {
-      if state.helper_attempts >= MAX_HELPER_ATTEMPTS {
-        // Give up rather than loop: start whatever is installed.
-        state.phase = Phase::Idle;
-        state.last_error = Some(
-          "recovery did not complete after several attempts; left as is".into(),
-        );
-        state.cleanup = false;
-        let _ = write_state(layout, &state);
-        return StartupAction::Continue { trial: false };
-      }
-      state.helper_attempts += 1;
-      // Only roll back when the attempt is recorded (no unbounded loop).
-      if write_state(layout, &state).is_ok() {
-        StartupAction::RollBack
-      } else {
+  startup_action_with(layout, TRIAL_EXIT_WAIT)
+}
+
+/// [`startup_action`], waiting at most `trial_exit_wait` for a trial that is
+/// still running to end or confirm.
+fn startup_action_with(
+  layout: &InstallLayout,
+  trial_exit_wait: Duration,
+) -> StartupAction {
+  let deadline = Instant::now() + trial_exit_wait;
+  let mut waiting_for = None;
+  loop {
+    let Some(mut state) = read_state(layout) else {
+      return StartupAction::Continue { trial: false };
+    };
+    return match state.phase {
+      Phase::Idle => {
+        if state.cleanup {
+          cleanup(layout, &mut state);
+        }
+        sweep_trash(layout);
         StartupAction::Continue { trial: false }
       }
-    }
+      Phase::Staged => StartupAction::Continue { trial: false },
+      Phase::Swapped if state.launches == 0 => {
+        state.launches = 1;
+        state.trial_pid = Some(std::process::id());
+        state.trial_started = process_start_token(std::process::id());
+        // If this cannot be recorded a crash goes undetected, but the launch
+        // still starts (the update stays unconfirmed until confirm()).
+        let _ = write_state(layout, &state);
+        StartupAction::Continue { trial: true }
+      }
+      Phase::Swapped
+        if state
+          .trial_pid
+          .is_some_and(|pid| trial_running(pid, state.trial_started)) =>
+      {
+        // The trial launch is still running: a second instance, or a launch
+        // made while a trial that ended unconfirmed is still exiting. Wait
+        // (bounded) for it to end or confirm, re-reading the state, so the
+        // latter rolls back instead of starting the unconfirmed version.
+        let pid = state.trial_pid.unwrap_or_default();
+        let now = Instant::now();
+        if now < deadline {
+          if waiting_for != Some(pid) {
+            waiting_for = Some(pid);
+            log_line(
+              layout,
+              &format!(
+                "the unconfirmed trial (pid {pid}) is still running: waiting \
+                 up to {} s for it to end or confirm",
+                trial_exit_wait.as_secs()
+              ),
+            );
+          }
+          std::thread::sleep((deadline - now).min(Duration::from_millis(100)));
+          continue;
+        }
+        if waiting_for.is_some() {
+          log_line(
+            layout,
+            &format!(
+              "the unconfirmed trial (pid {pid}) still runs: starting as a \
+               second instance"
+            ),
+          );
+        }
+        // The trial launch is still running: this is a second instance.
+        StartupAction::Continue { trial: false }
+      }
+      Phase::Swapped | Phase::Swapping | Phase::RollingBack => {
+        if state.helper_attempts >= MAX_HELPER_ATTEMPTS {
+          // Give up rather than loop: start whatever is installed.
+          state.phase = Phase::Idle;
+          state.last_error = Some(
+            "recovery did not complete after several attempts; left as is"
+              .into(),
+          );
+          state.cleanup = false;
+          let _ = write_state(layout, &state);
+          return StartupAction::Continue { trial: false };
+        }
+        state.helper_attempts += 1;
+        // Only roll back when the attempt is recorded (no unbounded loop).
+        if write_state(layout, &state).is_ok() {
+          StartupAction::RollBack
+        } else {
+          StartupAction::Continue { trial: false }
+        }
+      }
+    };
   }
 }
 
@@ -4217,9 +4268,15 @@ mod tests {
     let mut s = read_state(l).unwrap();
     apply_swap(l, &mut s).unwrap();
     assert_eq!(startup_action(l), StartupAction::Continue { trial: true });
-    // While the trial (here: this test process) runs, another launch is a
-    // second instance, not a failed trial.
-    assert_eq!(startup_action(l), StartupAction::Continue { trial: false });
+    // While the trial (here: this test process) runs past the wait, another
+    // launch is a second instance, not a failed trial.
+    let started = Instant::now();
+    assert_eq!(
+      startup_action_with(l, Duration::from_millis(300)),
+      StartupAction::Continue { trial: false }
+    );
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    assert_eq!(read_state(l).unwrap().helper_attempts, 0);
     // Crash before confirm(): the next launch rolls back.
     mark_trial_exited(l);
     assert_eq!(startup_action(l), StartupAction::RollBack);
@@ -4236,6 +4293,80 @@ mod tests {
     assert_eq!(s.rejected.as_deref(), Some("2.0.0"));
     assert_eq!(s.all_rejected(), vec!["2.0.0"]);
     assert_eq!(startup_action(l), StartupAction::Continue { trial: false });
+  }
+
+  /// A process that exits on its own after about a second (stands in for a
+  /// trial still shutting its web engine down), reaped by a thread so that
+  /// it doesn't linger as a zombie.
+  fn exits_soon() -> u32 {
+    let mut child = if cfg!(windows) {
+      std::process::Command::new("cmd")
+        .args(["/C", "ping -n 2 127.0.0.1 >NUL"])
+        .spawn()
+    } else {
+      std::process::Command::new("sleep").arg("1").spawn()
+    }
+    .unwrap();
+    let pid = child.id();
+    let _ = std::thread::spawn(move || child.wait());
+    pid
+  }
+
+  /// A launch made while the unconfirmed trial is still exiting (CEF on
+  /// Windows shuts down for seconds after the app ended) waits for it, then
+  /// rolls back: it used to take itself for a second instance and start the
+  /// unconfirmed version without rolling it back.
+  #[test]
+  fn a_launch_waits_for_an_exiting_trial_then_rolls_back() {
+    let f = fixture(Some("2.0.0"));
+    let l = &f.layout;
+    let mut s = read_state(l).unwrap();
+    apply_swap(l, &mut s).unwrap();
+    assert_eq!(startup_action(l), StartupAction::Continue { trial: true });
+    let pid = exits_soon();
+    let mut s = read_state(l).unwrap();
+    s.trial_pid = Some(pid);
+    s.trial_started = process_start_token(pid);
+    write_state(l, &s).unwrap();
+    assert!(trial_running(pid, s.trial_started), "the trial still runs");
+    let started = Instant::now();
+    assert_eq!(
+      startup_action_with(l, Duration::from_secs(60)),
+      StartupAction::RollBack
+    );
+    assert!(
+      started.elapsed() < Duration::from_secs(60),
+      "the wait ends when the trial does"
+    );
+    assert_eq!(read_state(l).unwrap().helper_attempts, 1);
+  }
+
+  /// A trial that confirms while a second launch waits for it releases that
+  /// launch at once, as a second instance of the confirmed version.
+  #[test]
+  fn a_trial_that_confirms_during_the_wait_releases_the_launch() {
+    let f = fixture(Some("2.0.0"));
+    let l = &f.layout;
+    let mut s = read_state(l).unwrap();
+    apply_swap(l, &mut s).unwrap();
+    // The trial is this test process: it keeps running.
+    assert_eq!(startup_action(l), StartupAction::Continue { trial: true });
+    let started = Instant::now();
+    let decided = std::thread::scope(|scope| {
+      let launch =
+        scope.spawn(|| startup_action_with(l, Duration::from_secs(60)));
+      std::thread::sleep(Duration::from_millis(500));
+      // Only the record (the waiting launch, seeing it, does the cleanup;
+      // two cleanups at once are not what this checks).
+      assert!(mark_confirmed(l).unwrap().is_some());
+      launch.join().unwrap()
+    });
+    assert_eq!(decided, StartupAction::Continue { trial: false });
+    assert!(started.elapsed() < Duration::from_secs(60));
+    let s = read_state(l).unwrap();
+    assert_eq!(s.phase, Phase::Idle);
+    assert_eq!(s.helper_attempts, 0);
+    assert_eq!(s.rejected, None);
   }
 
   /// The apply refuses a staged app whose executable differs from the
