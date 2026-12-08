@@ -26096,13 +26096,16 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      `.github/workflows/denext_runtime.yml`, `cli/rt_desktop/lib.rs`,
      `runtime/ops/desktop.rs`, `cli/rt/desktop.rs`, `runtime/js/99_main.js`,
      `cli/tsc/dts/lib.deno.desktop.d.ts`).
-     - The laufey pin moves from `v0.13.0` (`6def6600`) to `v0.14.1`
-       (`981d3284`; 0.14.1 also measures the macOS window-button position from
-       the window's top, so a title change no longer moves the buttons): the
-       `rev` in `cli/rt_desktop/Cargo.toml`, `LAUFEY_SHA` in
+     - The laufey pin moves from `v0.13.0` (`6def6600`) to `v0.14.2`
+       (`16bf6ce8`; 0.14.1 also measures the macOS window-button position from
+       the window's top, so a title change no longer moves the buttons, and
+       0.14.2 shows a Windows notification for now, or for under a second away,
+       at once: Windows refuses a scheduled toast whose delivery time has
+       passed, which failed the web Notification shim at random): the `rev` in
+       `cli/rt_desktop/Cargo.toml`, `LAUFEY_SHA` in
        `.github/workflows/denext_runtime.yml`, `Cargo.lock` (laufey's only
        manifest change is its version) and `cli/laufey_sums.lock`
-       (`tools/denext/update_laufey_sums.ts v0.14.1`). The `LAUFEY_API_VERSION`
+       (`tools/denext/update_laufey_sums.ts v0.14.2`). The `LAUFEY_API_VERSION`
        guard in `cli/rt_desktop/lib.rs` moves to 65.
      - **Tab dispositions.** A link the user opens with Cmd (macOS) / Ctrl
        (Windows, Linux) held or with the middle button raises the view's
