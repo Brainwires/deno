@@ -2992,6 +2992,11 @@ pub const MAX_NOTIFICATION_DATA_BYTES: usize = 4096;
 pub type DesktopFuture<T> =
   std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send>>;
 
+/// How `webview_clear_data` ended: the kinds the engine left as they are (a
+/// `LAUFEY_WEBVIEW_CLEAR_*` mask) and why, or the error code and message.
+pub type ClearDataResult =
+  Result<(u32, Option<String>), (&'static str, String)>;
+
 /// How `BrowserWindow.startDrag` ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DragOutcome {
@@ -4003,7 +4008,7 @@ pub trait DesktopApi: Send + Sync + 'static {
     _partition: Option<String>,
     _kinds: u32,
     _since_ms: i64,
-  ) -> DesktopFuture<Result<(u32, Option<String>), (&'static str, String)>> {
+  ) -> DesktopFuture<ClearDataResult> {
     Box::pin(async {
       Err((
         WEBVIEW_UNSUPPORTED,

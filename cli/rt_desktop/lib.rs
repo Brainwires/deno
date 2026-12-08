@@ -2422,7 +2422,7 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
     kinds: u32,
     since_ms: i64,
   ) -> deno_runtime::ops::desktop::DesktopFuture<
-    Result<(u32, Option<String>), (&'static str, String)>,
+    deno_runtime::ops::desktop::ClearDataResult,
   > {
     // laufey API 65: `done` runs exactly once, on any thread (maybe before
     // webview_clear_data returns); a refused call answers at once.
@@ -3144,7 +3144,7 @@ fn clear_data_since(since_ms: i64) -> Option<std::time::SystemTime> {
 /// (`invalid`, `unsupported`, `failed`) and message.
 fn clear_data_result(
   result: Result<laufey::ClearDataOutcome, laufey::WebViewFailure>,
-) -> Result<(u32, Option<String>), (&'static str, String)> {
+) -> deno_runtime::ops::desktop::ClearDataResult {
   match result {
     Ok(outcome) => Ok((outcome.unsupported.0, outcome.reason)),
     Err(failure) => Err((failure.code, failure.message)),
