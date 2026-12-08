@@ -26214,6 +26214,34 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        file after `--` on Unix and Windows, the multi-argument refusal).
      - Node tests enabled: none.
 
+655. **`chore(deps)`: V8 15.8.62.97** (Brainwires/rusty_v8 `v158.0.0-denext.3`;
+     `Cargo.toml`, `Cargo.lock`, `.github/denext-runtime/rusty_v8.sha256`).
+     - The newest patch of Chrome Stable 158's V8 branch (pinned 15.8.62.91),
+       within the engine staleness gate's 14 days. Merges six M158 fixes: dead
+       speculative Div/Mod become DeadValue, a 32-bit Wasm stack check address
+       wraparound, an unsound ChangeFloat64ToTagged folding in TurboFan, the
+       control input of lowered closure and array calls, Maglev exception
+       receiver Phis pinned to the parameter slot, and no JS execution in
+       ErrorUtils::MakeGenericError (sandbox). The denext patch series applies
+       unchanged; the archives' SHA-256s are the release's SHA256SUMS, attested
+       by its workflow (`gh attestation verify`).
+     - Tests: the existing suites.
+     - Node tests enabled: none.
+
+656. **`fix(desktop/update)`: a launch waits for an exiting unconfirmed trial
+     before deciding** (`runtime/ops/desktop_update/swap.rs`, the desktop e2e
+     `update` area).
+     - A launch that found an unconfirmed trial's process still alive (CEF still
+       shutting down after the trial quit) started as a second instance instead
+       of rolling back, so the rollback slipped by one launch. A launch now
+       waits (at most 20 s, re-reading the state every 100 ms) for such a trial
+       to end and then rolls back; a trial that confirms in the meantime lets it
+       start at once. The e2e driver waits on the crashed trial's own pid.
+     - Tests: `a_launch_waits_for_an_exiting_trial_then_rolls_back`,
+       `a_trial_that_confirms_during_the_wait_releases_the_launch`, the updated
+       `unconfirmed_second_launch_rolls_back_and_rejects`.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
