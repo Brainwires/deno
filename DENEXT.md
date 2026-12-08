@@ -26096,15 +26096,14 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      `.github/workflows/denext_runtime.yml`, `cli/rt_desktop/lib.rs`,
      `runtime/ops/desktop.rs`, `cli/rt/desktop.rs`, `runtime/js/99_main.js`,
      `cli/tsc/dts/lib.deno.desktop.d.ts`).
-     - The laufey pin moves from `v0.13.0` (`6def6600`) to the head of
-       Brainwires/laufey `train/laufey-0.14` (`12578194`) until the `v0.14.0`
-       tag: the `rev` in `cli/rt_desktop/Cargo.toml`, `LAUFEY_SHA` in
-       `.github/workflows/denext_runtime.yml` and `Cargo.lock` (the laufey
-       package's source only; the crate is still 0.13.0 on that branch).
-       `cli/laufey_sums.lock` stays at v0.13.0 until the release, so
-       `cli/build.rs` refuses this rev until the pin moves to the tag's commit
-       and `tools/denext/update_laufey_sums.ts v0.14.0` regenerates the sums.
-       The `LAUFEY_API_VERSION` guard in `cli/rt_desktop/lib.rs` moves to 65.
+     - The laufey pin moves from `v0.13.0` (`6def6600`) to `v0.14.1`
+       (`981d3284`; 0.14.1 also measures the macOS window-button position from
+       the window's top, so a title change no longer moves the buttons): the
+       `rev` in `cli/rt_desktop/Cargo.toml`, `LAUFEY_SHA` in
+       `.github/workflows/denext_runtime.yml`, `Cargo.lock` (laufey's only
+       manifest change is its version) and `cli/laufey_sums.lock`
+       (`tools/denext/update_laufey_sums.ts v0.14.1`). The `LAUFEY_API_VERSION`
+       guard in `cli/rt_desktop/lib.rs` moves to 65.
      - **Tab dispositions.** A link the user opens with Cmd (macOS) / Ctrl
        (Windows, Linux) held or with the middle button raises the view's
        `"new-window"` event with `disposition: "background-tab"`

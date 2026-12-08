@@ -2372,7 +2372,7 @@ dependencies = [
 
 [[package]]
 name = "deno"
-version = "3.0.0-denext.42"
+version = "3.0.0-denext.43"
 dependencies = [
  "anstream",
  "ar_archive_writer",
@@ -4406,7 +4406,7 @@ dependencies = [
 
 [[package]]
 name = "denort"
-version = "3.0.0-denext.42"
+version = "3.0.0-denext.43"
 dependencies = [
  "async-trait",
  "bincode",
@@ -7257,8 +7257,8 @@ dependencies = [
 
 [[package]]
 name = "laufey"
-version = "0.13.0"
-source = "git+https://github.com/Brainwires/laufey?rev=125781941125fcc3c2dfc4957c583343d780d612#125781941125fcc3c2dfc4957c583343d780d612"
+version = "0.14.1"
+source = "git+https://github.com/Brainwires/laufey?rev=981d3284ddd2fb5f1b001f87645e732d8c9eb760#981d3284ddd2fb5f1b001f87645e732d8c9eb760"
 dependencies = [
  "bindgen 0.72.1",
  "tokio",
