@@ -810,6 +810,27 @@ export async function run(env: Env, rep: AreaReport) {
       state3,
     );
     await rm(path(RES, "check-2.0.0.json"));
+    // The trial ended through Deno.exit(), and its web engine shuts down
+    // after that: CEF on Windows for seconds, while the process no longer
+    // reports its executable's path (so `appRunning` misses it). A launch
+    // made meanwhile waits for the trial (bounded) before it rolls back;
+    // wait here on the trial's own process, so that bound isn't what's
+    // tested.
+    const trialPid = Number(state3?.trialPid);
+    if (Number.isInteger(trialPid) && trialPid > 0) {
+      const trialAlive = async () =>
+        OS === "windows"
+          ? (await sh("powershell", [
+            "-NoProfile",
+            "-Command",
+            `@(Get-Process -Id ${trialPid} -ErrorAction SilentlyContinue).Count`,
+          ])).out.trim() !== "0"
+          : (await sh("kill", ["-0", String(trialPid)])).code === 0;
+      rep.check(
+        `the crashed trial's process (pid ${trialPid}) ended`,
+        await waitFor(async () => !(await trialAlive()), 120),
+      );
+    }
     await previousEnded("after the crashed trial");
     l = await start("after-crash");
     const rolled = await waitFor(async () => {
