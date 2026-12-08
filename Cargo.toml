@@ -785,4 +785,4 @@ rustls-tokio-stream = { path = "libs/vendor/rustls-tokio-stream" }
 # (DENEXT.md item 357).
 sys_traits = { path = "libs/vendor/sys_traits" }
 tokio-postgres = { path = "libs/vendor/tokio-postgres" }
-v8 = { git = "https://github.com/Brainwires/rusty_v8", rev = "6e05c5596b1fa5486cfafdba70d549dfe02d17e5" }
+v8 = { git = "https://github.com/Brainwires/rusty_v8", rev = "39cd1ca1bdedde79e7657ed079a02df5142b7743" }
