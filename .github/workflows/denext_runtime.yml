@@ -86,7 +86,7 @@ env:
   # it replaced `denext/integration`) or a release branch cut from it
   # (`release/denext-1` for 3.0.0-denext.1), pinned to a commit
   # (a development-denext commit here, until the next release tag).
-  LAUFEY_SHA: 05c550c68875775f3460dbf37a0fec97e5b0ed7f
+  LAUFEY_SHA: b8695019011ea0b81d8e8fa8ca08a25e0e4f0509
   LAUFEY_REPOSITORY: Brainwires/laufey
   # The stock CLI the archives are smoke-tested with (and that denext runs).
   STOCK_DENO_VERSION: 2.9.8
