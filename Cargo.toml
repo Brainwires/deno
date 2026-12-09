@@ -761,8 +761,8 @@ opt-level = 3
 # rows had no way to name its columns (Deno.SQL's `result.columns`;
 # DENEXT.md). Drop this once tokio-postgres exposes the stream's columns.
 #
-# v8 158.0.0+denext.3: Brainwires/rusty_v8, V8 15.8.62.97 (the newest patch of
-# Chrome Stable 158's V8 branch), with a fix that lets TerminateExecution stop
+# v8 159.0.0+denext.1: Brainwires/rusty_v8, V8 15.9.128.65 (the newest patch of
+# Chrome Stable 159's V8 branch), with a fix that lets TerminateExecution stop
 # TurboFan loops (DENEXT.md items 218, 235, 332, 447, 610, 639, 655). The rev is a commit of that
 # repository's `crate` branch, which holds only the `cargo package` output, so
 # Cargo never clones the V8 submodules. Its build script takes the prebuilt
@@ -785,4 +785,4 @@ rustls-tokio-stream = { path = "libs/vendor/rustls-tokio-stream" }
 # (DENEXT.md item 357).
 sys_traits = { path = "libs/vendor/sys_traits" }
 tokio-postgres = { path = "libs/vendor/tokio-postgres" }
-v8 = { git = "https://github.com/Brainwires/rusty_v8", rev = "39cd1ca1bdedde79e7657ed079a02df5142b7743" }
+v8 = { git = "https://github.com/Brainwires/rusty_v8", rev = "8a767580f5dbdb3d31653b86e313335298fc317c" }
