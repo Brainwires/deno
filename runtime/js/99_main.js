@@ -947,6 +947,9 @@ const NOT_IMPORTED_OPS = [
   "op_desktop_autofill_capabilities",
   "op_desktop_set_autofill_handler",
   "op_desktop_autofill_respond",
+  "op_desktop_fedcm_capabilities",
+  "op_desktop_set_fedcm_handler",
+  "op_desktop_fedcm_respond",
   "op_desktop_native_tree_commit",
   // Deno.desktop.updater (full-app self-update)
   "op_desktop_app_update_info",
@@ -1126,6 +1129,9 @@ const WORKER_EXCLUDED_OPS = [
   "op_desktop_autofill_capabilities",
   "op_desktop_set_autofill_handler",
   "op_desktop_autofill_respond",
+  "op_desktop_fedcm_capabilities",
+  "op_desktop_set_fedcm_handler",
+  "op_desktop_fedcm_respond",
   "op_desktop_native_tree_commit",
 ];
 

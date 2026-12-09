@@ -2588,6 +2588,46 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
     autofill_respond_status(laufey::autofill_respond(event_id, answer_json))
   }
 
+  fn fedcm_capabilities(
+    &self,
+  ) -> deno_runtime::ops::desktop::FedcmCapabilitiesInfo {
+    fedcm_capabilities_info(laufey::fedcm_capabilities())
+  }
+
+  fn set_fedcm_handler(&self, enabled: bool) -> bool {
+    if !fedcm_capabilities_info(laufey::fedcm_capabilities()).supported() {
+      return false;
+    }
+    if !enabled {
+      // laufey rejects every unanswered request with NotAllowedError.
+      laufey::clear_fedcm_handler();
+      return true;
+    }
+    // laufey API 68: the backend calls the handler on its UI thread for each
+    // request and keeps it until it is cleared, so it holds the queue weakly
+    // (as a binding's handler does) and never blocks (try_send). A request
+    // the runtime can't take (the queue closed, or full of events that are
+    // never dropped) is cancelled at once, from the handler, which laufey
+    // allows: the page gets NotAllowedError instead of waiting. The event is
+    // never logged: it carries the user's accounts (names, emails).
+    let tx = self.event_tx.downgrade();
+    laufey::set_fedcm_handler(move |event: laufey::FedcmEvent| {
+      let (event, request_id) = fedcm_event(event);
+      let sent = tx.upgrade().is_some_and(|tx| tx.try_send(event).is_ok());
+      if let (false, Some(id)) = (sent, request_id) {
+        laufey::fedcm_respond(
+          id,
+          deno_runtime::ops::desktop::FEDCM_CANCEL_ANSWER,
+        );
+      }
+    });
+    true
+  }
+
+  fn fedcm_respond(&self, request_id: u64, answer_json: &str) -> bool {
+    laufey::fedcm_respond(request_id, answer_json)
+  }
+
   fn menu_snapshot(
     &self,
     kind: deno_runtime::ops::desktop::MenuSnapshotKind,
@@ -3321,6 +3361,35 @@ fn autofill_respond_status(
     Err(laufey::AutofillRespondError::Invalid) => S::Invalid,
     Err(laufey::AutofillRespondError::Refused) => S::NotAllowed,
     Err(laufey::AutofillRespondError::Unsupported) => S::Unsupported,
+  }
+}
+
+fn fedcm_capabilities_info(
+  support: laufey::FedcmSupport,
+) -> deno_runtime::ops::desktop::FedcmCapabilitiesInfo {
+  deno_runtime::ops::desktop::FedcmCapabilitiesInfo {
+    isolated_world: support == laufey::FedcmSupport::Isolated,
+    main_world: support == laufey::FedcmSupport::MainWorld,
+  }
+}
+
+/// laufey's FedCM event as the desktop event the runtime queues, and the
+/// id of a request (to cancel when the queue can't take it).
+fn fedcm_event(
+  event: laufey::FedcmEvent,
+) -> (deno_runtime::ops::desktop::DesktopEvent, Option<u64>) {
+  use deno_runtime::ops::desktop::DesktopEvent;
+  match event {
+    laufey::FedcmEvent::Request { id, json } => (
+      DesktopEvent::FedcmRequest {
+        request_id: id,
+        json,
+      },
+      Some(id),
+    ),
+    laufey::FedcmEvent::Cancel { id } => {
+      (DesktopEvent::FedcmCancel { request_id: id }, None)
+    }
   }
 }
 
@@ -5862,6 +5931,39 @@ mod tests {
       autofill_respond_status(Err(laufey::AutofillRespondError::Unsupported)),
       S::Unsupported
     );
+  }
+
+  #[test]
+  fn fedcm_maps_from_laufey() {
+    use deno_runtime::ops::desktop::DesktopEvent;
+
+    use super::fedcm_capabilities_info;
+    use super::fedcm_event;
+    // LAUFEY_FEDCM_* one to one.
+    let isolated = fedcm_capabilities_info(laufey::FedcmSupport::Isolated);
+    assert!(isolated.isolated_world && !isolated.main_world);
+    assert!(isolated.supported());
+    let main = fedcm_capabilities_info(laufey::FedcmSupport::MainWorld);
+    assert!(main.main_world && !main.isolated_world);
+    assert!(main.supported());
+    assert!(
+      !fedcm_capabilities_info(laufey::FedcmSupport::Unsupported).supported()
+    );
+    // A request keeps laufey's document and is cancelled when it can't be
+    // queued; a cancel needs no answer.
+    let (event, id) = fedcm_event(laufey::FedcmEvent::Request {
+      id: 9,
+      json: r#"{"id":9,"kind":"choose"}"#.into(),
+    });
+    assert!(matches!(
+      event,
+      DesktopEvent::FedcmRequest { request_id: 9, ref json }
+        if json == r#"{"id":9,"kind":"choose"}"#
+    ));
+    assert_eq!(id, Some(9));
+    let (event, id) = fedcm_event(laufey::FedcmEvent::Cancel { id: 9 });
+    assert!(matches!(event, DesktopEvent::FedcmCancel { request_id: 9 }));
+    assert_eq!(id, None);
   }
 
   #[test]

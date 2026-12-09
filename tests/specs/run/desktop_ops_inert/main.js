@@ -323,6 +323,12 @@ const cases = {
     ops.op_desktop_set_autofill_handler(true),
   op_desktop_autofill_respond: () =>
     ops.op_desktop_autofill_respond(1, '{"kind":"none"}'),
+  // FedCM (laufey API 68): no backend, so no request ever reaches a
+  // handler and none can be answered.
+  op_desktop_fedcm_capabilities: () => ops.op_desktop_fedcm_capabilities(),
+  op_desktop_set_fedcm_handler: () => ops.op_desktop_set_fedcm_handler(true),
+  op_desktop_fedcm_respond: () =>
+    ops.op_desktop_fedcm_respond(1, '{"cancel":true}'),
   // The updater ops (desktop_update_ops_inert has the detail).
   op_desktop_app_update_info: () => ops.op_desktop_app_update_info().configured,
   op_desktop_app_update_check: () =>

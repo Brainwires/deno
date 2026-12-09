@@ -3560,6 +3560,13 @@ declare namespace Deno {
       /** The answer an autofill handler gave was refused as one the event
        * can't take (see {@linkcode setAutofillHandler}). */
       autofillrefused: CustomEvent<AutofillRefusedDetail>;
+      /** The answer a FedCM handler gave was refused; the request still
+       * waits for another (see {@linkcode setFedcmHandler}). */
+      fedcmrefused: CustomEvent<FedcmRefusedDetail>;
+      /** A FedCM request ended unanswered (the page aborted or navigated,
+       * the view closed): close its account chooser (see
+       * {@linkcode setFedcmHandler}). */
+      fedcmcancel: CustomEvent<FedcmCancelDetail>;
     }
 
     /** The links the app was launched with: the arguments of this process
@@ -5356,6 +5363,264 @@ declare namespace Deno {
      * @experimental
      */
     export function autofillCapabilities(): AutofillCapabilities;
+
+    /** A FedCM request's `kind`:
+     *
+     * - `"choose"`: show the `accounts` in an account chooser; answer with
+     *   the one the user picked (`{ accountId }`) or `{ cancel: true }`.
+     * - `"signin-needed"`: the identity provider has no account for this
+     *   request; the app may open `loginUrl` (in a popup or tab of the
+     *   same partition) and answer `{ retry: true }` while `canRetry` is
+     *   true, or `{ cancel: true }`.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export type FedcmRequestKind = "choose" | "signin-needed";
+
+    /** The page's `mode`: `"active"` needs the user's click (transient
+     * activation), `"passive"` doesn't.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export type FedcmMode = "passive" | "active";
+
+    /** The page's `context`, for the chooser's wording.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export type FedcmContext = "signin" | "signup" | "use" | "continue";
+
+    /** The relying party: the requesting page's origin as the engine
+     * reports it, never the page's own say.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface FedcmRelyingParty {
+      origin: string;
+      /** The top-level document's origin. */
+      topOrigin: string;
+    }
+
+    /** The identity provider, from its config file and the relying party's
+     * client metadata. The members besides `configURL` and `origin` appear
+     * only when the provider gave them. The runtime never fetches
+     * `iconUrl`: an app that shows it fetches it itself, uncredentialed.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface FedcmIdentityProvider {
+      configURL: string;
+      origin: string;
+      name?: string;
+      iconUrl?: string;
+      brandColor?: string;
+      /** The relying party's terms of service. */
+      termsUrl?: string;
+      /** The relying party's privacy policy. */
+      privacyUrl?: string;
+    }
+
+    /** An account the identity provider offers. Each member besides `id`
+     * and `returning` appears only when the provider gave it. The runtime
+     * never fetches `pictureUrl`: an app that shows it fetches it itself,
+     * uncredentialed.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface FedcmAccount {
+      /** What `{ accountId }` answers with. */
+      id: string;
+      name?: string;
+      email?: string;
+      tel?: string;
+      username?: string;
+      givenName?: string;
+      pictureUrl?: string;
+      /** The account has used this relying party before. */
+      returning: boolean;
+      loginHints?: string[];
+      domainHints?: string[];
+    }
+
+    /** What every FedCM request carries.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface FedcmRequestBase {
+      /** The request's id. */
+      id: number;
+      /** The web view ({@linkcode WebView.id}). */
+      webviewId: number;
+      /** The window. */
+      windowId: number;
+      /** The view's partition (`""` when it has none). */
+      partition: string;
+      rp: FedcmRelyingParty;
+      idp: FedcmIdentityProvider;
+      mode: FedcmMode;
+      context: FedcmContext;
+      /** Answers the request (also after the handler returned
+       * `undefined`, or after a refused answer). `true` when it was taken;
+       * `false` when it was refused (reported as `"fedcmrefused"`; the
+       * request still waits) or the request is no longer waiting. */
+      respond(answer: FedcmAnswer): boolean;
+    }
+
+    /** A page's FedCM request, as the FedCM handler receives it (laufey's
+     * event document, parsed, plus `respond`).
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export type FedcmRequest =
+      | FedcmRequestBase & { kind: "choose"; accounts: FedcmAccount[] }
+      | FedcmRequestBase & {
+        kind: "signin-needed";
+        /** The provider's login page, with the page's login and domain
+         * hints. */
+        loginUrl: string;
+        /** `false` once the one retry was used: only `{ cancel: true }`
+         * is taken then. */
+        canRetry: boolean;
+      };
+
+    /** A FedCM handler's answer: `{ accountId }` (one of a `"choose"`
+     * request's accounts; `disclosureTextShown: true` when the app showed
+     * the relying party's terms and privacy links for a new account),
+     * `{ retry: true }` (a `"signin-needed"` request whose `canRetry` is
+     * true: the accounts are fetched once more, and a new request
+     * follows) or `{ cancel: true }` (the page's promise rejects
+     * `NotAllowedError`).
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export type FedcmAnswer =
+      | { accountId: string; disclosureTextShown?: boolean }
+      | { retry: true }
+      | { cancel: true };
+
+    /** The handler {@linkcode setFedcmHandler} installs: an answer, or
+     * `undefined` to answer later with `request.respond()`.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export type FedcmHandler = (
+      request: FedcmRequest,
+    ) =>
+      | FedcmAnswer
+      | undefined
+      | void
+      | Promise<FedcmAnswer | undefined | void>;
+
+    /** The `detail` of the `"fedcmrefused"` event.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface FedcmRefusedDetail {
+      /** The request's id. */
+      id: number;
+      /** The request's kind. */
+      kind: FedcmRequestKind;
+    }
+
+    /** The `detail` of the `"fedcmcancel"` event.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface FedcmCancelDetail {
+      /** The request's id. */
+      id: number;
+    }
+
+    /** Where FedCM works (both `false`: requests never reach the handler
+     * here).
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface FedcmCapabilities {
+      /** The page's shim forwards to the runtime's own script world, which
+       * adds what the page must not be able to say: its origin and user
+       * activation (WKWebView on macOS 11+, WebKitGTK 2.40+). */
+      isolatedWorld: boolean;
+      /** The same shim in the page's own world (reserved for WebView2; no
+       * engine reports it yet). */
+      mainWorld: boolean;
+    }
+
+    /** Makes the app the browser UI of its web views' FedCM: a page's
+     * `navigator.credentials.get({ identity })` is carried out by the
+     * runtime, which makes every request to the identity provider itself
+     * under FedCM's privacy rules, and `handler` only shows the account
+     * chooser. Without a handler a page's request rejects
+     * `NotAllowedError` before anything is fetched. `null` removes the
+     * handler.
+     *
+     * What the handler returns or resolves goes back as the answer;
+     * `undefined` leaves the request waiting for `request.respond()`. A
+     * throw or a rejection cancels it. An answer the request doesn't take
+     * (an account it didn't offer, `retry` on a chooser or after the one
+     * retry, another shape) is refused and reported as the
+     * `"fedcmrefused"` event on `Deno.desktop`; the request still waits,
+     * so `request.respond()` may answer again. A request the page ends
+     * first (an abort, a navigation, the view closing) fires
+     * `"fedcmcancel"` with its id, and answers to it are dropped. The
+     * requests the handler hasn't answered when it is replaced or removed
+     * are cancelled.
+     *
+     * The runtime never fetches `pictureUrl` or `iconUrl`, and never logs
+     * a request or an answer.
+     *
+     * Returns `true` where the backend has FedCM
+     * ({@linkcode fedcmCapabilities}: WKWebView on macOS 11+, WebKitGTK
+     * 2.40+), `false` elsewhere (WebView2, CEF, outside a desktop app),
+     * where the handler is kept but never called. Throws a `TypeError` for
+     * a handler that is neither a function nor `null`.
+     *
+     * ```ts
+     * Deno.desktop.setFedcmHandler((request) => {
+     *   if (request.kind === "signin-needed") {
+     *     // Retry once the user closed the provider's login tab.
+     *     openLoginTab(request.loginUrl, request.partition, () =>
+     *       request.respond(
+     *         request.canRetry ? { retry: true } : { cancel: true },
+     *       ));
+     *     return;
+     *   }
+     *   chooser.show(request.idp, request.accounts, (accountId) =>
+     *     request.respond(accountId ? { accountId } : { cancel: true }));
+     * });
+     * Deno.desktop.addEventListener("fedcmcancel", (e) => {
+     *   chooser.close(e.detail.id);
+     * });
+     * ```
+     *
+     * Not available in workers.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export function setFedcmHandler(handler: FedcmHandler | null): boolean;
+
+    /** Where FedCM works here (both `false` outside a desktop app).
+     *
+     * Not available in workers.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export function fedcmCapabilities(): FedcmCapabilities;
     /** What this session provides: the tray host, the Secret Service, the
      * notification server, the session type, the xdg-desktop-portal
      * versions and the cookie store. Resolves to `null` outside a desktop

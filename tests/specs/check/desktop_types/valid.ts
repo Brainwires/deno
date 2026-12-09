@@ -290,11 +290,63 @@ function autofill() {
   console.log(where, hooked);
 }
 
+// DENEXT.md item 659: FedCM, the browser role (laufey API 68).
+function fedcm() {
+  const caps: Deno.desktop.FedcmCapabilities = d.fedcmCapabilities();
+  const where: boolean = caps.isolatedWorld || caps.mainWorld;
+  const hooked: boolean = d.setFedcmHandler(async (request) => {
+    const rp: string = request.rp.origin + request.rp.topOrigin;
+    const idp: string | undefined = request.idp.name ?? request.idp.iconUrl;
+    const mode: Deno.desktop.FedcmMode = request.mode;
+    const context: Deno.desktop.FedcmContext = request.context;
+    const partition: string = request.partition;
+    const ids: number = request.webviewId + request.windowId + request.id;
+    console.log(rp, idp, mode, context, partition, ids);
+    switch (request.kind) {
+      case "choose": {
+        const first: Deno.desktop.FedcmAccount | undefined =
+          request.accounts[0];
+        if (first === undefined) return { cancel: true };
+        const shown: string | undefined = first.email ?? first.pictureUrl;
+        const returning: boolean = first.returning;
+        console.log(shown, returning);
+        return { accountId: first.id, disclosureTextShown: !returning };
+      }
+      case "signin-needed": {
+        const login: string = request.loginUrl;
+        console.log(login);
+        if (!request.canRetry) return { cancel: true };
+        setTimeout(() => {
+          const taken: boolean = request.respond({ retry: true });
+          console.log(taken);
+        }, 0);
+        return undefined;
+      }
+    }
+  });
+  d.setFedcmHandler(() => ({ cancel: true }));
+  d.setFedcmHandler((request) => {
+    request.respond({ accountId: "1" });
+  });
+  d.setFedcmHandler(null);
+  d.addEventListener("fedcmrefused", (e) => {
+    const kind: Deno.desktop.FedcmRequestKind = e.detail.kind;
+    const id: number = e.detail.id;
+    console.log(kind, id);
+  });
+  d.addEventListener("fedcmcancel", (e) => {
+    const id: number = e.detail.id;
+    console.log(id);
+  });
+  console.log(where, hooked);
+}
+
 export {
   authSession,
   autofill,
   backdrop,
   contentBlocking,
+  fedcm,
   laufey014,
   platformFeatures,
   runOnMainThread,

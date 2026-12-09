@@ -617,6 +617,22 @@ pub enum DesktopEvent {
   /// Never logged: a `"submit"` event carries the fields' values.
   #[serde(rename_all = "camelCase")]
   Autofill { event_id: u64, json: String },
+  /// A page's FedCM request for the app's account chooser (laufey API 68,
+  /// `LAUFEY_FEDCM_EVENT_REQUEST`): `json` is laufey's whole event document
+  /// (`id`, `kind` `"choose"` or `"signin-needed"`, `webviewId`,
+  /// `windowId`, `partition`, `rp`, `idp`, `mode`, `context`, and
+  /// `accounts` or `loginUrl` / `canRetry`), passed through unparsed;
+  /// DESKTOP_JS parses it for the handler `Deno.desktop.setFedcmHandler()`
+  /// installed and answers once with `op_desktop_fedcm_respond(request_id,
+  /// …)`. Never logged: it carries the user's accounts (names, emails).
+  #[serde(rename_all = "camelCase")]
+  FedcmRequest { request_id: u64, json: String },
+  /// FedCM request `request_id` ended unanswered (the page aborted or
+  /// navigated, the view closed; `LAUFEY_FEDCM_EVENT_CANCEL`): an answer to
+  /// it is refused, and DESKTOP_JS dispatches `"fedcmcancel"` so the app
+  /// closes its chooser.
+  #[serde(rename_all = "camelCase")]
+  FedcmCancel { request_id: u64 },
 }
 
 /// How many events may wait in the desktop event queue before the ones that
@@ -2782,6 +2798,38 @@ impl AutofillRespondStatus {
 /// smaller, so a longer one is malformed.
 pub const AUTOFILL_ANSWER_MAX_BYTES: usize = 1024 * 1024;
 
+/// What `Deno.desktop.fedcmCapabilities()` returns (laufey API 68,
+/// `fedcm_capabilities`: `LAUFEY_FEDCM_UNSUPPORTED`, `_ISOLATED` or
+/// `_MAIN_WORLD`; both false: FedCM requests never reach the handler here).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FedcmCapabilitiesInfo {
+  /// The page-world shim forwards to glue in laufey's own script world,
+  /// which adds the page's origin and user activation (WKWebView on macOS
+  /// 11+, WebKitGTK 2.40+).
+  pub isolated_world: bool,
+  /// The same shim in the page's own world (WebView2, reserved: no engine
+  /// reports it yet).
+  pub main_world: bool,
+}
+
+impl FedcmCapabilitiesInfo {
+  /// FedCM requests reach the handler on this backend.
+  pub fn supported(&self) -> bool {
+    self.isolated_world || self.main_world
+  }
+}
+
+/// The longest answer document `op_desktop_fedcm_respond` passes on:
+/// laufey's answers are an account id and two flags, so a longer one is
+/// malformed.
+pub const FEDCM_ANSWER_MAX_BYTES: usize = 64 * 1024;
+
+/// The answer that cancels a FedCM request (the page's promise rejects
+/// `NotAllowedError`): what the runtime sends for a request no handler
+/// can take.
+pub const FEDCM_CANCEL_ANSWER: &str = r#"{"cancel":true}"#;
+
 /// Whether a web view may load `url` (create / navigate): `http:` and
 /// `https:` only, and nothing laufey's C strings can't carry.
 pub fn webview_url_allowed(url: &str) -> bool {
@@ -4405,6 +4453,27 @@ pub trait DesktopApi: Send + Sync + 'static {
     _answer_json: &str,
   ) -> AutofillRespondStatus {
     AutofillRespondStatus::Unsupported
+  }
+  /// Where FedCM runs (laufey API 68, `fedcm_capabilities`).
+  fn fedcm_capabilities(&self) -> FedcmCapabilitiesInfo {
+    FedcmCapabilitiesInfo::default()
+  }
+  /// Receive (`true`) or stop receiving (`false`) the FedCM requests of
+  /// every web view (laufey API 68): each then arrives as
+  /// [`DesktopEvent::FedcmRequest`] and waits for one accepted
+  /// [`DesktopApi::fedcm_respond`]; one that ends first arrives as
+  /// [`DesktopEvent::FedcmCancel`]. Stopping rejects the unanswered ones
+  /// with `NotAllowedError`. `false` where the backend has no FedCM
+  /// ([`FedcmCapabilitiesInfo::supported`]).
+  fn set_fedcm_handler(&self, _enabled: bool) -> bool {
+    false
+  }
+  /// Answer FedCM request `request_id` with laufey's answer document
+  /// (`{"accountId",…}`, `{"retry":true}` or `{"cancel":true}`); `false`
+  /// for an id that isn't waiting, an answer the request doesn't take
+  /// (which leaves it waiting) or a backend without FedCM.
+  fn fedcm_respond(&self, _request_id: u64, _answer_json: &str) -> bool {
+    false
   }
   /// The application menu of `window_id` (0 on macOS: the menu bar as it is
   /// now) or the Dock menu, read back from the OS as a JSON array of items
@@ -7796,6 +7865,43 @@ fn op_desktop_autofill_respond(
   status.as_str().to_string()
 }
 
+/// `Deno.desktop.fedcmCapabilities()` (laufey API 68).
+#[op2]
+#[serde]
+fn op_desktop_fedcm_capabilities(state: &mut OpState) -> FedcmCapabilitiesInfo {
+  state
+    .try_borrow::<Arc<dyn DesktopApi>>()
+    .map(|api| api.fedcm_capabilities())
+    .unwrap_or_default()
+}
+
+/// `Deno.desktop.setFedcmHandler(handler | null)` (laufey API 68): receive
+/// (`enabled`) or stop receiving FedCM requests; `false` where the backend
+/// has no FedCM. The handler itself stays in DESKTOP_JS, which answers each
+/// [`DesktopEvent::FedcmRequest`] through `op_desktop_fedcm_respond`.
+#[op2(fast)]
+fn op_desktop_set_fedcm_handler(state: &mut OpState, enabled: bool) -> bool {
+  state
+    .try_borrow::<Arc<dyn DesktopApi>>()
+    .is_some_and(|api| api.set_fedcm_handler(enabled))
+}
+
+/// Answer a FedCM request (laufey API 68); `false` when it is not waiting
+/// (answered, cancelled, unknown), the answer is one it doesn't take (it
+/// still waits), or there is no FedCM. The answer is never logged: it
+/// names the account the user picked.
+#[op2(fast)]
+fn op_desktop_fedcm_respond(
+  state: &mut OpState,
+  #[number] request_id: u64,
+  #[string] answer_json: &str,
+) -> bool {
+  answer_json.len() <= FEDCM_ANSWER_MAX_BYTES
+    && state
+      .try_borrow::<Arc<dyn DesktopApi>>()
+      .is_some_and(|api| api.fedcm_respond(request_id, answer_json))
+}
+
 fn desktop_authenticator(
   state: &std::rc::Rc<std::cell::RefCell<OpState>>,
 ) -> Option<Arc<dyn DesktopAuthenticator>> {
@@ -10372,6 +10478,9 @@ deno_core::extension!(
     op_desktop_autofill_capabilities,
     op_desktop_set_autofill_handler,
     op_desktop_autofill_respond,
+    op_desktop_fedcm_capabilities,
+    op_desktop_set_fedcm_handler,
+    op_desktop_fedcm_respond,
   ],
   objects = [BrowserWindow, Dock, Tray, Notification],
 );
@@ -11449,6 +11558,17 @@ mod tests {
         json: "{}".into(),
       }),
       "autofill"
+    );
+    assert_eq!(
+      kind_of(DesktopEvent::FedcmRequest {
+        request_id: 0,
+        json: "{}".into(),
+      }),
+      "fedcmRequest"
+    );
+    assert_eq!(
+      kind_of(DesktopEvent::FedcmCancel { request_id: 0 }),
+      "fedcmCancel"
     );
     assert_eq!(
       kind_of(DesktopEvent::ContextMenuClick {
@@ -14450,6 +14570,77 @@ mod tests {
     assert_eq!(S::Invalid.as_str(), "invalid");
     assert_eq!(S::NotAllowed.as_str(), "not_allowed");
     assert_eq!(S::Unsupported.as_str(), "unsupported");
+  }
+
+  #[test]
+  fn fedcm_events_wire_shape_and_delivery() {
+    use super::DesktopEvent;
+    use super::EventDelivery;
+    // laufey API 68: the request document passes through unparsed
+    // (DESKTOP_JS parses it for the handler), the id as a JS number.
+    let request = || DesktopEvent::FedcmRequest {
+      request_id: 4,
+      json: r#"{"id":4,"kind":"choose","accounts":[]}"#.to_string(),
+    };
+    assert_eq!(
+      serde_json::to_value(request()).unwrap(),
+      json!({
+        "kind": "fedcmRequest",
+        "requestId": 4,
+        "json": "{\"id\":4,\"kind\":\"choose\",\"accounts\":[]}",
+      })
+    );
+    assert_eq!(
+      serde_json::to_value(DesktopEvent::FedcmCancel { request_id: 4 })
+        .unwrap(),
+      json!({ "kind": "fedcmCancel", "requestId": 4 })
+    );
+    // Never dropped or folded into another: a lost request would leave the
+    // page waiting, a lost cancel the app's chooser open.
+    assert_eq!(request().delivery(), EventDelivery::Always);
+    assert_eq!(
+      DesktopEvent::FedcmCancel { request_id: 4 }.delivery(),
+      EventDelivery::Always
+    );
+    let mut first = request();
+    assert!(first.coalesce(request()).is_some());
+    let mut cancel = DesktopEvent::FedcmCancel { request_id: 4 };
+    assert!(
+      cancel
+        .coalesce(DesktopEvent::FedcmCancel { request_id: 4 })
+        .is_some()
+    );
+  }
+
+  #[test]
+  fn fedcm_capabilities_and_answers() {
+    use super::FEDCM_ANSWER_MAX_BYTES;
+    use super::FEDCM_CANCEL_ANSWER;
+    use super::FedcmCapabilitiesInfo;
+    assert_eq!(
+      serde_json::to_value(FedcmCapabilitiesInfo::default()).unwrap(),
+      json!({ "isolatedWorld": false, "mainWorld": false })
+    );
+    assert!(!FedcmCapabilitiesInfo::default().supported());
+    assert!(
+      FedcmCapabilitiesInfo {
+        isolated_world: true,
+        ..Default::default()
+      }
+      .supported()
+    );
+    assert!(
+      FedcmCapabilitiesInfo {
+        main_world: true,
+        ..Default::default()
+      }
+      .supported()
+    );
+    // laufey's cancel answer, as a JSON object.
+    let cancel: serde_json::Value =
+      serde_json::from_str(FEDCM_CANCEL_ANSWER).unwrap();
+    assert_eq!(cancel, json!({ "cancel": true }));
+    assert!(FEDCM_CANCEL_ANSWER.len() < FEDCM_ANSWER_MAX_BYTES);
   }
 
   #[test]

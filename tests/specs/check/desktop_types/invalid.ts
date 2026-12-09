@@ -28,3 +28,6 @@ const action: Deno.desktop.ContentRuleAction = "block-cookie";
 const autofillKind: Deno.desktop.AutofillEventKind = "keyicon";
 console.log(action, autofillKind);
 d.contentRules.set("view", null);
+// Not a FedCM request kind (DENEXT.md item 659).
+const fedcmKind: Deno.desktop.FedcmRequestKind = "signin_needed";
+console.log(fedcmKind);

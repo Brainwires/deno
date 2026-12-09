@@ -26360,6 +26360,78 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        desktop-window job.
      - Node tests enabled: none.
 
+659. **`feat(desktop)`: laufey API 68: FedCM in web views, the browser role**
+     (runtime; laufey development-denext `b8695019`, API 68;
+     `cli/rt_desktop/Cargo.toml`, `Cargo.lock`,
+     `.github/workflows/denext_runtime.yml`, `cli/rt_desktop/lib.rs`,
+     `runtime/ops/desktop.rs`, `cli/rt/desktop.rs`, `runtime/js/99_main.js`,
+     `cli/tsc/dts/lib.deno.desktop.d.ts`).
+     - The laufey pin moves from development-denext `05c550c6` (item 657) to
+       `b8695019` (FedCM merged; the crate still says 0.14.2): the `rev` in
+       `cli/rt_desktop/Cargo.toml`, `LAUFEY_SHA` in
+       `.github/workflows/denext_runtime.yml`, the laufey package's source in
+       `Cargo.lock`, and the `LAUFEY_API_VERSION` guard in
+       `cli/rt_desktop/lib.rs` (68). `cli/laufey_sums.lock` stays at v0.14.2
+       (`TODO(laufey-api-68)` in `cli/rt_desktop/Cargo.toml`): the pin moves to
+       the next release tag's commit and the sums are regenerated once it is
+       out; `cli/build.rs` refuses this rev until then.
+     - `Deno.desktop.setFedcmHandler(handler | null)` → `boolean` makes the app
+       the browser UI of its web views' FedCM over laufey's `set_fedcm_handler`:
+       a page's `navigator.credentials.get({ identity })` is carried out by
+       laufey (every request to the identity provider, under FedCM's privacy
+       rules), and the handler only shows the account chooser (WKWebView on
+       macOS 11+ and WebKitGTK 2.40+; `false` on WebView2, CEF and outside a
+       desktop app, where the handler is kept but never called). Each request
+       reaches it as laufey's event document parsed (`id`, `kind` `"choose"` or
+       `"signin-needed"`, `webviewId`, `windowId`, `partition`,
+       `rp: { origin, topOrigin }`,
+       `idp: { configURL, origin, name?,
+       iconUrl?, brandColor?, termsUrl?, privacyUrl? }`,
+       `mode`, `context`, and `accounts` or `loginUrl` / `canRetry`, camelCase
+       as laufey sends them) plus `respond(answer)` → `boolean`. What the
+       handler returns or resolves (`{ accountId, disclosureTextShown? }`,
+       `{ retry: true }` or `{ cancel: true }`; DESKTOP_JS sends laufey a
+       canonical document with exactly one of them) goes back through
+       `fedcm_respond`; `undefined` leaves the request waiting for `respond()`;
+       a throw or a rejection cancels it. An answer laufey refuses (`INVALID`:
+       an account it didn't offer, `retry` on a chooser or after the one retry)
+       or one of no shape laufey takes is reported as a `"fedcmrefused"`
+       `CustomEvent` on `Deno.desktop` (`{ id, kind }`, never the answer), and
+       the request still waits, so `respond()` may answer again. laufey's
+       `CANCEL` (the page aborted or navigated, the view closed) is a
+       `"fedcmcancel"` event (`{ id }`) so the app closes its chooser, and later
+       answers are dropped. Replacing or removing the handler cancels the
+       requests it holds (`{"cancel":true}`) before the new one sees anything (a
+       per-dispatch token in the pending map); `null` also clears laufey's
+       handler, which rejects what is still waiting. `pictureUrl` and `iconUrl`
+       are never fetched by the runtime (nor by laufey).
+     - `Deno.desktop.fedcmCapabilities()` → `{ isolatedWorld, mainWorld }`
+       (`LAUFEY_FEDCM_ISOLATED` / `_MAIN_WORLD`; both false for `_UNSUPPORTED`).
+     - Plumbing: laufey calls the handler on its UI thread, so `rt_desktop`
+       forwards each event through the desktop event queue
+       (`DesktopEvent::FedcmRequest { request_id, json }` and
+       `FedcmCancel { request_id }`, always delivered, never coalesced) with a
+       weak handle; a request the queue can't take is cancelled at once from
+       laufey's handler (`FEDCM_CANCEL_ANSWER`), so the page gets
+       `NotAllowedError` instead of waiting. `DesktopApi::fedcm_capabilities` /
+       `set_fedcm_handler(enabled)` / `fedcm_respond(id, json)` → `bool` (an
+       answer over 64 KiB is refused without reaching laufey). The handler and
+       the pending map live in DESKTOP_JS. No request or answer is ever logged:
+       they carry the user's accounts (names, emails).
+     - Ops: `op_desktop_fedcm_capabilities`, `op_desktop_set_fedcm_handler` and
+       `op_desktop_fedcm_respond`, main-scope only (NOT_IMPORTED_OPS and
+       WORKER_EXCLUDED_OPS; `ops_test` counts 174 / 17).
+     - Tests: `fedcm_events_wire_shape_and_delivery`,
+       `fedcm_capabilities_and_answers` and the kind names in
+       `every_variant_has_camelcase_kind` (runtime); `fedcm_maps_from_laufey`
+       (rt_desktop: the support values and the event mapping);
+       `desktop_js_installs_fedcm_handler` (cli/rt); the `desktop_ops_inert`
+       spec (no FedCM outside an app), the `desktop_types` spec (`fedcm()` in
+       `valid.ts`, a mistyped `FedcmRequestKind` (TS2820) in `invalid.ts`). A
+       real FedCM request needs a page and an identity provider in a WKWebView /
+       WebKitGTK view: CI's desktop-window job.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

@@ -146,6 +146,9 @@ pub const DESKTOP_JS: &str = r#"
     op_desktop_autofill_capabilities,
     op_desktop_set_autofill_handler,
     op_desktop_autofill_respond,
+    op_desktop_fedcm_capabilities,
+    op_desktop_set_fedcm_handler,
+    op_desktop_fedcm_respond,
   } = internals.core.ops;
   const BrowserWindowPrototype = BrowserWindow.prototype;
   Object.setPrototypeOf(BrowserWindowPrototype, EventTarget.prototype);
@@ -2857,6 +2860,128 @@ pub const DESKTOP_JS: &str = r#"
     enumerable: true,
   });
 
+  // FedCM, the browser role (laufey API 68): a page's
+  // navigator.credentials.get({ identity }) is carried out by the backend,
+  // which makes every request to the identity provider itself, and the app
+  // only shows the account chooser. Each request reaches the handler
+  // setFedcmHandler() installed as laufey's event document, parsed, plus a
+  // respond(answer) function; what the handler returns or resolves (an
+  // answer object) goes back through fedcm_respond, and undefined leaves the
+  // request waiting for respond(). A throw or a rejection cancels it. An
+  // answer laufey refuses (an account it didn't offer, retry on a chooser,
+  // another shape) is reported as a "fedcmrefused" event on Deno.desktop and
+  // the request still waits, so respond() may answer again. A request the
+  // page ended first (an abort, a navigation, the view closing) is a
+  // "fedcmcancel" event, and its answers are dropped. The requests the old
+  // handler holds are cancelled when it is replaced or removed. No event or
+  // answer is ever logged: they carry the user's accounts. Picture and icon
+  // URLs are never fetched by the runtime.
+  const FEDCM_CANCEL = '{"cancel":true}';
+  let fedcmHandler = null;
+  // Requests waiting for an answer: laufey's id -> the token of the
+  // dispatch that owns it. An entry is what makes an answer current.
+  const pendingFedcm = new Map();
+  // laufey's answer document for `value`, or null for a value of no shape
+  // laufey takes (exactly one of accountId, cancel: true, retry: true).
+  function fedcmAnswerJson(value) {
+    if (value === null || typeof value !== "object") return null;
+    const account = value.accountId !== undefined;
+    const cancel = value.cancel === true;
+    const retry = value.retry === true;
+    if (account + cancel + retry !== 1) return null;
+    if (cancel) return FEDCM_CANCEL;
+    if (retry) return '{"retry":true}';
+    if (typeof value.accountId !== "string") return null;
+    const shown = value.disclosureTextShown;
+    if (shown !== undefined && typeof shown !== "boolean") return null;
+    return JSON.stringify(
+      shown === undefined
+        ? { accountId: value.accountId }
+        : { accountId: value.accountId, disclosureTextShown: shown },
+    );
+  }
+  function answerFedcm(id, kind, token, value) {
+    // Answered, cancelled, or held by a replaced handler: dropped.
+    if (pendingFedcm.get(id) !== token) return false;
+    const json = fedcmAnswerJson(value);
+    if (json !== null && op_desktop_fedcm_respond(id, json)) {
+      pendingFedcm.delete(id);
+      return true;
+    }
+    // Refused: the request still waits for another answer.
+    desktop.dispatchEvent(new CustomEvent("fedcmrefused", {
+      detail: { id, kind },
+    }));
+    return false;
+  }
+  function cancelPendingFedcm() {
+    for (const id of pendingFedcm.keys()) {
+      op_desktop_fedcm_respond(id, FEDCM_CANCEL);
+    }
+    pendingFedcm.clear();
+  }
+  async function runFedcmHandler(handler, event, id, kind, token) {
+    let answer;
+    try {
+      answer = await handler(event);
+    } catch {
+      answer = { cancel: true }; // a throw or a rejection cancels
+    }
+    if (answer === undefined) return; // waits for event.respond()
+    answerFedcm(id, kind, token, answer);
+  }
+  function dispatchFedcmRequest(ev) {
+    const handler = fedcmHandler;
+    let event = null;
+    if (handler !== null) {
+      try {
+        event = JSON.parse(ev.json);
+      } catch {
+        event = null;
+      }
+    }
+    if (event === null || typeof event !== "object") {
+      op_desktop_fedcm_respond(ev.requestId, FEDCM_CANCEL);
+      return;
+    }
+    const id = ev.requestId;
+    const kind = event.kind;
+    const token = {};
+    pendingFedcm.set(id, token);
+    event.respond = (answer) => answerFedcm(id, kind, token, answer);
+    runFedcmHandler(handler, event, id, kind, token);
+  }
+  function dispatchFedcmCancel(ev) {
+    if (!pendingFedcm.delete(ev.requestId)) return;
+    desktop.dispatchEvent(new CustomEvent("fedcmcancel", {
+      detail: { id: ev.requestId },
+    }));
+  }
+  function setFedcmHandler(handler) {
+    if (handler !== null && typeof handler !== "function") {
+      throw new TypeError("handler must be a function or null");
+    }
+    // The requests the old handler holds are its: cancelled before the new
+    // one (or none) sees anything.
+    cancelPendingFedcm();
+    fedcmHandler = handler;
+    return op_desktop_set_fedcm_handler(handler !== null);
+  }
+  Object.defineProperty(desktop, "setFedcmHandler", {
+    value: setFedcmHandler,
+    writable: true,
+    configurable: true,
+    enumerable: true,
+  });
+  Object.defineProperty(desktop, "fedcmCapabilities", {
+    value: function fedcmCapabilities() {
+      return op_desktop_fedcm_capabilities();
+    },
+    writable: true,
+    configurable: true,
+    enumerable: true,
+  });
+
   // OS auth sessions (laufey API 42): ASWebAuthenticationSession on macOS,
   // a sign-in that ends at a callback URL with a real "cancelled" when the
   // user closes the sheet. Windows and Linux have none (RFC 8252: the system
@@ -4842,6 +4967,17 @@ pub const DESKTOP_JS: &str = r#"
             dispatchAutofill(ev);
             break;
           }
+          case "fedcmRequest": {
+            // laufey API 68: a FedCM request for the app's account chooser,
+            // answered through op_desktop_fedcm_respond (cancelled at once
+            // when there is no handler).
+            dispatchFedcmRequest(ev);
+            break;
+          }
+          case "fedcmCancel": {
+            dispatchFedcmCancel(ev);
+            break;
+          }
           case "contextMenuClick": {
             const target = windows.get(ev.windowId);
             if (!target) break;
@@ -6458,6 +6594,90 @@ mod tests {
     assert!(
       DESKTOP_JS
         .contains("return op_desktop_set_autofill_handler(handler !== null);")
+    );
+  }
+
+  #[test]
+  fn desktop_js_installs_fedcm_handler() {
+    // laufey API 68: the handler and the pending map live in DESKTOP_JS;
+    // the ops only forward.
+    assert!(
+      DESKTOP_JS
+        .contains(r#"Object.defineProperty(desktop, "setFedcmHandler""#)
+    );
+    assert!(
+      DESKTOP_JS
+        .contains(r#"Object.defineProperty(desktop, "fedcmCapabilities""#)
+    );
+    assert!(DESKTOP_JS.contains("return op_desktop_fedcm_capabilities();"));
+    for case in ["fedcmRequest", "fedcmCancel"] {
+      assert!(
+        DESKTOP_JS.contains(&format!("case \"{case}\": {{")),
+        "{case}"
+      );
+    }
+    // No handler (or a document that doesn't parse): cancelled at once.
+    let dispatch = DESKTOP_JS
+      .split("function dispatchFedcmRequest(ev) {")
+      .nth(1)
+      .expect("dispatchFedcmRequest");
+    let dispatch = &dispatch[..dispatch.find("\n  }\n").unwrap()];
+    assert!(
+      dispatch
+        .contains("op_desktop_fedcm_respond(ev.requestId, FEDCM_CANCEL);")
+    );
+    assert!(dispatch.contains("pendingFedcm.set(id, token);"));
+    assert!(dispatch.contains(
+      "event.respond = (answer) => answerFedcm(id, kind, token, answer);"
+    ));
+    // An answer counts only while its dispatch is current; a refused one is
+    // reported and leaves the request waiting.
+    let answer = DESKTOP_JS
+      .split("function answerFedcm(id, kind, token, value) {")
+      .nth(1)
+      .expect("answerFedcm");
+    let answer = &answer[..answer.find("\n  }\n").unwrap()];
+    assert!(
+      answer.contains("if (pendingFedcm.get(id) !== token) return false;")
+    );
+    assert!(
+      answer
+        .contains("if (json !== null && op_desktop_fedcm_respond(id, json)) {")
+    );
+    assert!(answer.contains("new CustomEvent(\"fedcmrefused\""));
+    assert!(answer.contains("detail: { id, kind },"));
+    // laufey's shapes: exactly one of accountId, cancel, retry.
+    assert!(
+      DESKTOP_JS.contains("if (account + cancel + retry !== 1) return null;")
+    );
+    // undefined waits for respond(); a throw cancels.
+    let run = DESKTOP_JS
+      .split(
+        "async function runFedcmHandler(handler, event, id, kind, token) {",
+      )
+      .nth(1)
+      .expect("runFedcmHandler");
+    let run = &run[..run.find("\n  }\n").unwrap()];
+    assert!(run.contains("answer = { cancel: true };"));
+    assert!(run.contains("if (answer === undefined) return;"));
+    // A request the page ended is reported so the app closes its chooser.
+    let cancel = DESKTOP_JS
+      .split("function dispatchFedcmCancel(ev) {")
+      .nth(1)
+      .expect("dispatchFedcmCancel");
+    let cancel = &cancel[..cancel.find("\n  }\n").unwrap()];
+    assert!(cancel.contains("if (!pendingFedcm.delete(ev.requestId)) return;"));
+    assert!(cancel.contains("new CustomEvent(\"fedcmcancel\""));
+    // Replacing or removing the handler cancels what the old one holds
+    // before the new one sees anything.
+    assert!(
+      DESKTOP_JS.contains("cancelPendingFedcm();\n    fedcmHandler = handler;")
+    );
+    assert!(DESKTOP_JS.contains("op_desktop_fedcm_respond(id, FEDCM_CANCEL);"));
+    assert!(DESKTOP_JS.contains(r#"const FEDCM_CANCEL = '{"cancel":true}';"#));
+    assert!(
+      DESKTOP_JS
+        .contains("return op_desktop_set_fedcm_handler(handler !== null);")
     );
   }
 
