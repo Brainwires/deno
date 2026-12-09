@@ -27,9 +27,9 @@ panic-trace = ["deno_runtime/panic-trace", "denort/panic-trace"]
 # rev that has it (branch `feat/native-tree-gpui`); without it every backend
 # reports no native tree.
 # TODO(gpui/b1): bump the laufey rev to feat/native-tree-gpui once it is
-# released (a rebase past laufey v0.14.0, whose default browser and
-# browsing-data clearing took API 65: lib.rs's `LAUFEY_API_VERSION == 65`
-# guard moves with it),
+# released (a rebase past laufey's content blocking and autofill hook,
+# which took API 66 and 67: lib.rs's `LAUFEY_API_VERSION == 67` guard moves
+# with it),
 # then make this unconditional (drop the feature and its cfgs).
 native-tree = []
 
@@ -113,11 +113,19 @@ denort = { path = "../rt", default-features = false }
 # dispositions for modifier / middle clicks, `webview_clear_data`, and
 # `default_browser_status` / `set_default_browser`; laufey v0.14.1, API 65:
 # the macOS window-button position measured from the window's top; laufey
-# v0.14.2: Windows shows a notification for now at once),
+# v0.14.2: Windows shows a notification for now at once; laufey
+# development-denext after v0.14.2, API 67: content blocking with Safari
+# content-blocker rule lists, `webview_content_rules_*` and `webview_content_rule_actions` (API 66), and
+# the autofill hook, `set_autofill_handler` / `autofill_respond` /
+# `autofill_capabilities` (API 67)),
 # pinned to a commit of the Brainwires/laufey fork's development-denext
 # or a release branch cut from it (release/0.8.1 for v0.8.1,
 # train/laufey-0.8.2 for v0.8.2, train/laufey-0.9.0 for v0.9.0).
-# 16bf6ce8 is the v0.14.2 release tag's commit.
+# 05c550c6 is a commit of Brainwires/laufey development-denext (unreleased:
+# content blocking and the autofill hook merged; the crate still says
+# 0.14.2):
+# TODO(laufey-api-67): move it to the next release tag's commit and
+# regenerate cli/laufey_sums.lock (cli/build.rs refuses this rev until then).
 # Pin release tag commits only:
 # cli/build.rs requires the rev to be the `v<crate version>` tag's commit
 # (cli/laufey_sums.lock records it) and cli/laufey_sums.lock to pin that
@@ -125,7 +133,7 @@ denort = { path = "../rt", default-features = false }
 # The host built from the same commit must be used with it (the API version
 # check is exact); .github/workflows/denext_runtime.yml's LAUFEY_SHA moves with
 # this rev (tag_gate.py checks both).
-laufey = { git = "https://github.com/Brainwires/laufey", rev = "16bf6ce8c3a162218d2b40d2d777edb73ed1092f" }
+laufey = { git = "https://github.com/Brainwires/laufey", rev = "05c550c68875775f3460dbf37a0fec97e5b0ed7f" }
 libsui.workspace = true
 
 bytes.workspace = true
