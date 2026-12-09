@@ -50,7 +50,7 @@ const browserResult: Deno.desktop.DefaultBrowserSetResult = "settings";
       ~~~~~~~~~~~~~
     at file:///[WILDCARD]/invalid.ts:22:7
 
-TS2322 [ERROR]: Type '"cookie"' is not assignable to type 'ClearBrowsingDataKind'.
+TS2820 [ERROR]: Type '"cookie"' is not assignable to type 'ClearBrowsingDataKind'. Did you mean '"cookies"'?
 const clearKind: Deno.desktop.ClearBrowsingDataKind = "cookie";
       ~~~~~~~~~
     at file:///[WILDCARD]/invalid.ts:23:7
