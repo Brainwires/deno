@@ -136,6 +136,16 @@ pub const DESKTOP_JS: &str = r#"
     op_desktop_webview_clear_data,
     op_desktop_default_browser_status,
     op_desktop_set_default_browser,
+    op_desktop_content_rule_actions,
+    op_desktop_content_rules_compile,
+    op_desktop_content_rules_remove,
+    op_desktop_content_rules_set,
+    op_desktop_content_rules_set_partition,
+    op_desktop_content_rules_allow_sites,
+    op_desktop_content_rules_blocked_count,
+    op_desktop_autofill_capabilities,
+    op_desktop_set_autofill_handler,
+    op_desktop_autofill_respond,
   } = internals.core.ops;
   const BrowserWindowPrototype = BrowserWindow.prototype;
   Object.setPrototypeOf(BrowserWindowPrototype, EventTarget.prototype);
@@ -2641,6 +2651,212 @@ pub const DESKTOP_JS: &str = r#"
     enumerable: true,
   });
 
+  // Content blocking (laufey API 66): rule lists in Safari's
+  // content-blocker JSON format, compiled and installed under an
+  // identifier, then applied to a web view or to every view of a
+  // partition. Refusals are WebViewErrors; a list refused because of one
+  // rule carries its 0-based `ruleIndex`. Lists live until removed or the
+  // process ends. Nothing of a list is ever logged.
+  const CONTENT_RULES_MAX_JSON_BYTES = 32 * 1024 * 1024;
+  const CONTENT_RULES_MAX_APPLIED = 16;
+  const CONTENT_RULES_MAX_ALLOWED_SITES = 1024;
+  function contentRulesIdentifier(identifier, name) {
+    if (
+      typeof identifier !== "string" || !WEBVIEW_PARTITION.test(identifier)
+    ) {
+      throw webViewInvalid(
+        `${name} must be 1 to 64 characters of [A-Za-z0-9._:-], the first alphanumeric`,
+      );
+    }
+    return identifier;
+  }
+  function contentRulesIdentifiers(identifiers, name) {
+    if (
+      !Array.isArray(identifiers) ||
+      identifiers.length > CONTENT_RULES_MAX_APPLIED
+    ) {
+      throw webViewInvalid(
+        `${name} must be an array of at most 16 rule list identifiers`,
+      );
+    }
+    const list = identifiers.map((id) => contentRulesIdentifier(id, name));
+    if (new Set(list).size !== list.length) {
+      throw webViewInvalid(`${name} lists an identifier twice`);
+    }
+    return list;
+  }
+  function contentRulesWebViewId(webviewId) {
+    if (
+      !Number.isInteger(webviewId) || webviewId <= 0 || webviewId > 0xffffffff
+    ) {
+      throw webViewInvalid("webviewId must be a web view's id");
+    }
+    return webviewId;
+  }
+  function contentRulesFailure(outcome) {
+    const error = webViewError(outcome.code, outcome.message);
+    if (outcome.ruleIndex != null) error.ruleIndex = outcome.ruleIndex;
+    return error;
+  }
+  const contentRules = Object.freeze({
+    async compile(identifier, json) {
+      contentRulesIdentifier(identifier, "identifier");
+      // At most 32 MiB of UTF-8: the op checks the bytes exactly.
+      if (typeof json !== "string" || json.length > CONTENT_RULES_MAX_JSON_BYTES) {
+        throw webViewInvalid("json must be a rule list of at most 32 MiB");
+      }
+      const outcome = await op_desktop_content_rules_compile(identifier, json);
+      if (!outcome.ok) throw contentRulesFailure(outcome);
+      return { unenforced: outcome.unenforced };
+    },
+    async remove(identifier) {
+      contentRulesIdentifier(identifier, "identifier");
+      const outcome = await op_desktop_content_rules_remove(identifier);
+      if (!outcome.ok) throw contentRulesFailure(outcome);
+    },
+    set(webviewId, identifiers) {
+      const id = contentRulesWebViewId(webviewId);
+      // null: the view follows its partition's lists again.
+      const list = identifiers === null
+        ? null
+        : contentRulesIdentifiers(identifiers, "identifiers");
+      const outcome = op_desktop_content_rules_set(id, list);
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+    },
+    setForPartition(partition, identifiers) {
+      if (typeof partition !== "string" || !WEBVIEW_PARTITION.test(partition)) {
+        throw webViewInvalid(
+          "partition must be 1 to 64 characters of [A-Za-z0-9._:-], the first alphanumeric",
+        );
+      }
+      const list = contentRulesIdentifiers(identifiers, "identifiers");
+      const outcome = op_desktop_content_rules_set_partition(partition, list);
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+    },
+    allowSites(webviewId, hosts) {
+      const id = contentRulesWebViewId(webviewId);
+      if (
+        !Array.isArray(hosts) || hosts.length > CONTENT_RULES_MAX_ALLOWED_SITES ||
+        !hosts.every((h) => typeof h === "string")
+      ) {
+        throw webViewInvalid("hosts must be an array of at most 1024 host names");
+      }
+      const outcome = op_desktop_content_rules_allow_sites(id, [...hosts]);
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+    },
+    blockedCount(webviewId) {
+      const count = op_desktop_content_rules_blocked_count(
+        contentRulesWebViewId(webviewId),
+      );
+      return count < 0 ? null : count;
+    },
+    actions() {
+      return op_desktop_content_rule_actions();
+    },
+  });
+  Object.defineProperty(desktop, "contentRules", {
+    value: contentRules,
+    writable: false,
+    configurable: true,
+    enumerable: true,
+  });
+
+  // The autofill hook (laufey API 67): the app as its pages' password
+  // manager. Each event of a page's login forms (found, focused, the key
+  // icon or a chooser entry clicked, submitted) reaches the handler
+  // setAutofillHandler() installed as laufey's event document, parsed, and
+  // what it returns or resolves (an answer object) goes back once through
+  // autofill_respond; undefined, a throw, a rejection or a value of another
+  // shape is no answer, which the event needs none of. A "submit" takes no
+  // answer. An answer laufey refuses as one the event can't take
+  // (not_allowed: values in an offer, a fill to anything but a user's
+  // click) is reported as an "autofillrefused" event on Deno.desktop. The
+  // events the old handler holds are released (answered "none") when it is
+  // replaced or removed, and its late answers dropped. No event or answer
+  // is ever logged: a "submit" and a "fill" carry the fields' values.
+  const AUTOFILL_NONE = '{"kind":"none"}';
+  const AUTOFILL_ANSWER_KINDS = ["offer", "fill", "none"];
+  let autofillHandler = null;
+  // Events waiting for the handler's answer: laufey's id -> the token of
+  // the dispatch that owns it. An entry is what makes an answer current.
+  const pendingAutofill = new Map();
+  function releasePendingAutofill() {
+    for (const id of pendingAutofill.keys()) {
+      op_desktop_autofill_respond(id, AUTOFILL_NONE);
+    }
+    pendingAutofill.clear();
+  }
+  async function runAutofillHandler(handler, event, id, token) {
+    let answer;
+    try {
+      answer = await handler(event);
+    } catch {
+      return; // a throw or a rejection: no answer
+    }
+    // A "submit", or answered meanwhile by the handler's replacement.
+    if (token === null || pendingAutofill.get(id) !== token) return;
+    if (
+      answer === null || typeof answer !== "object" ||
+      !AUTOFILL_ANSWER_KINDS.includes(answer.kind)
+    ) {
+      return; // undefined or another shape: no answer
+    }
+    let json;
+    try {
+      json = JSON.stringify(answer);
+    } catch {
+      return;
+    }
+    pendingAutofill.delete(id);
+    const status = op_desktop_autofill_respond(id, json);
+    if (status === "not_allowed") {
+      desktop.dispatchEvent(new CustomEvent("autofillrefused", {
+        detail: { id, kind: event.kind, answer: answer.kind },
+      }));
+    }
+  }
+  function dispatchAutofill(ev) {
+    const handler = autofillHandler;
+    if (handler === null) return; // the event needs no answer
+    let event = null;
+    try {
+      event = JSON.parse(ev.json);
+    } catch {
+      return;
+    }
+    if (event === null || typeof event !== "object") return;
+    let token = null;
+    if (event.kind !== "submit") {
+      token = {};
+      pendingAutofill.set(ev.eventId, token);
+    }
+    runAutofillHandler(handler, event, ev.eventId, token);
+  }
+  function setAutofillHandler(handler) {
+    if (handler !== null && typeof handler !== "function") {
+      throw new TypeError("handler must be a function or null");
+    }
+    // The events the old handler holds are its: released before the new
+    // one (or none) sees anything.
+    releasePendingAutofill();
+    autofillHandler = handler;
+    return op_desktop_set_autofill_handler(handler !== null);
+  }
+  Object.defineProperty(desktop, "setAutofillHandler", {
+    value: setAutofillHandler,
+    writable: true,
+    configurable: true,
+    enumerable: true,
+  });
+  Object.defineProperty(desktop, "autofillCapabilities", {
+    value: function autofillCapabilities() {
+      return op_desktop_autofill_capabilities();
+    },
+    writable: true,
+    configurable: true,
+    enumerable: true,
+  });
+
   // OS auth sessions (laufey API 42): ASWebAuthenticationSession on macOS,
   // a sign-in that ends at a callback URL with a real "cancelled" when the
   // user closes the sheet. Windows and Linux have none (RFC 8252: the system
@@ -4619,6 +4835,13 @@ pub const DESKTOP_JS: &str = r#"
             dispatchWebAuthnCancel(ev);
             break;
           }
+          case "autofill": {
+            // laufey API 67: an event of a page's login forms for the app's
+            // autofill handler, answered at most once through
+            // op_desktop_autofill_respond (never without a handler).
+            dispatchAutofill(ev);
+            break;
+          }
           case "contextMenuClick": {
             const target = windows.get(ev.windowId);
             if (!target) break;
@@ -6133,6 +6356,109 @@ mod tests {
     assert!(DESKTOP_JS.contains(
       "return { result: outcome.result, status: JSON.parse(outcome.status) };"
     ));
+  }
+
+  #[test]
+  fn desktop_js_installs_content_rules() {
+    // laufey API 66: Deno.desktop.contentRules over the op_desktop_content_rules_*
+    // ops; refusals are WebViewErrors, a rule at fault named by ruleIndex.
+    assert!(
+      DESKTOP_JS.contains(r#"Object.defineProperty(desktop, "contentRules""#)
+    );
+    let rules = DESKTOP_JS
+      .split("const contentRules = Object.freeze({")
+      .nth(1)
+      .expect("contentRules");
+    let rules = &rules[..rules.find("\n  });\n").unwrap()];
+    for call in [
+      "await op_desktop_content_rules_compile(identifier, json);",
+      "await op_desktop_content_rules_remove(identifier);",
+      "op_desktop_content_rules_set(id, list);",
+      "op_desktop_content_rules_set_partition(partition, list);",
+      "op_desktop_content_rules_allow_sites(id, [...hosts]);",
+      "op_desktop_content_rules_blocked_count(",
+      "return op_desktop_content_rule_actions();",
+    ] {
+      assert!(rules.contains(call), "{call}");
+    }
+    assert!(rules.contains("return { unenforced: outcome.unenforced };"));
+    // null follows the partition again; -1 is no count.
+    assert!(
+      rules.contains("const list = identifiers === null\n        ? null")
+    );
+    assert!(rules.contains("return count < 0 ? null : count;"));
+    assert!(DESKTOP_JS.contains(
+      "if (outcome.ruleIndex != null) error.ruleIndex = outcome.ruleIndex;"
+    ));
+    // Identifiers take the partition rule, at most 16, none twice.
+    assert!(
+      DESKTOP_JS.contains("identifiers.length > CONTENT_RULES_MAX_APPLIED")
+    );
+    assert!(DESKTOP_JS.contains("if (new Set(list).size !== list.length) {"));
+  }
+
+  #[test]
+  fn desktop_js_installs_autofill_handler() {
+    // laufey API 67: the handler and the pending map live in DESKTOP_JS;
+    // the ops only forward.
+    assert!(
+      DESKTOP_JS
+        .contains(r#"Object.defineProperty(desktop, "setAutofillHandler""#)
+    );
+    assert!(
+      DESKTOP_JS
+        .contains(r#"Object.defineProperty(desktop, "autofillCapabilities""#)
+    );
+    assert!(DESKTOP_JS.contains("return op_desktop_autofill_capabilities();"));
+    let case = DESKTOP_JS
+      .split("case \"autofill\": {")
+      .nth(1)
+      .expect("an autofill case");
+    assert!(case.contains("dispatchAutofill(ev);"));
+    // No handler: nothing is answered. A submit takes no answer.
+    let dispatch = DESKTOP_JS
+      .split("function dispatchAutofill(ev) {")
+      .nth(1)
+      .expect("dispatchAutofill");
+    let dispatch = &dispatch[..dispatch.find("\n  }\n").unwrap()];
+    assert!(dispatch.contains("if (handler === null) return;"));
+    assert!(dispatch.contains("if (event.kind !== \"submit\") {"));
+    assert!(dispatch.contains("pendingAutofill.set(ev.eventId, token);"));
+    // An answer goes back at most once, only while its dispatch is current;
+    // undefined, a throw or another shape is no answer.
+    let run = DESKTOP_JS
+      .split("async function runAutofillHandler(handler, event, id, token) {")
+      .nth(1)
+      .expect("runAutofillHandler");
+    let run = &run[..run.find("\n  }\n").unwrap()];
+    assert!(run.contains(
+      "if (token === null || pendingAutofill.get(id) !== token) return;"
+    ));
+    assert!(run.contains("!AUTOFILL_ANSWER_KINDS.includes(answer.kind)"));
+    assert!(run.contains("pendingAutofill.delete(id);"));
+    assert!(
+      run.contains("const status = op_desktop_autofill_respond(id, json);")
+    );
+    // A refused answer is reported back.
+    assert!(run.contains("if (status === \"not_allowed\") {"));
+    assert!(run.contains("new CustomEvent(\"autofillrefused\""));
+    assert!(
+      run.contains("detail: { id, kind: event.kind, answer: answer.kind },")
+    );
+    // Replacing or removing the handler releases what the old one holds
+    // before the new one sees anything.
+    assert!(
+      DESKTOP_JS
+        .contains("releasePendingAutofill();\n    autofillHandler = handler;")
+    );
+    assert!(
+      DESKTOP_JS.contains("op_desktop_autofill_respond(id, AUTOFILL_NONE);")
+    );
+    assert!(DESKTOP_JS.contains(r#"const AUTOFILL_NONE = '{"kind":"none"}';"#));
+    assert!(
+      DESKTOP_JS
+        .contains("return op_desktop_set_autofill_handler(handler !== null);")
+    );
   }
 
   #[test]

@@ -302,6 +302,27 @@ const cases = {
   op_desktop_default_browser_status: () =>
     ops.op_desktop_default_browser_status(),
   op_desktop_set_default_browser: () => ops.op_desktop_set_default_browser(),
+  // Content blocking and the autofill hook (laufey API 66 and 67): no
+  // backend, so no engine to compile or apply a rule list and no hook.
+  op_desktop_content_rule_actions: () => ops.op_desktop_content_rule_actions(),
+  op_desktop_content_rules_compile: () =>
+    ops.op_desktop_content_rules_compile("ads", "[]"),
+  op_desktop_content_rules_remove: () =>
+    ops.op_desktop_content_rules_remove("ads"),
+  op_desktop_content_rules_set: () =>
+    ops.op_desktop_content_rules_set(1, ["ads"]),
+  op_desktop_content_rules_set_partition: () =>
+    ops.op_desktop_content_rules_set_partition("webview:default", []),
+  op_desktop_content_rules_allow_sites: () =>
+    ops.op_desktop_content_rules_allow_sites(1, ["example.com"]),
+  op_desktop_content_rules_blocked_count: () =>
+    ops.op_desktop_content_rules_blocked_count(1),
+  op_desktop_autofill_capabilities: () =>
+    ops.op_desktop_autofill_capabilities(),
+  op_desktop_set_autofill_handler: () =>
+    ops.op_desktop_set_autofill_handler(true),
+  op_desktop_autofill_respond: () =>
+    ops.op_desktop_autofill_respond(1, '{"kind":"none"}'),
   // The updater ops (desktop_update_ops_inert has the detail).
   op_desktop_app_update_info: () => ops.op_desktop_app_update_info().configured,
   op_desktop_app_update_check: () =>

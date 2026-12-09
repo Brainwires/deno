@@ -22,3 +22,9 @@ console.log(verification);
 const browserResult: Deno.desktop.DefaultBrowserSetResult = "settings";
 const clearKind: Deno.desktop.ClearBrowsingDataKind = "cookie";
 console.log(browserResult, clearKind);
+// Not a content rule action or an autofill event kind, and a web view is
+// named by its id (DENEXT.md items 657 and 658).
+const action: Deno.desktop.ContentRuleAction = "block-cookie";
+const autofillKind: Deno.desktop.AutofillEventKind = "keyicon";
+console.log(action, autofillKind);
+d.contentRules.set("view", null);

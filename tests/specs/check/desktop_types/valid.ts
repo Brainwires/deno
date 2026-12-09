@@ -219,9 +219,82 @@ async function laufey014(win: Deno.BrowserWindow) {
   console.log(popups, where, owner, left, why, each, reason, result, after);
 }
 
+// DENEXT.md items 657 and 658: content blocking and the autofill hook
+// (laufey API 66 and 67).
+async function contentBlocking(view: Deno.WebView) {
+  const caps = d.webViewCapabilities();
+  const blocking: boolean = caps.contentBlocking && caps.contentBlockedCount;
+  const json = JSON.stringify([{
+    trigger: { "url-filter": "ads\\.example\\.com" },
+    action: { type: "block" },
+  }]);
+  const compiled: Deno.desktop.ContentRulesCompileResult = await d.contentRules
+    .compile("ads", json);
+  const unenforced: Deno.desktop.ContentRuleAction[] = compiled.unenforced;
+  try {
+    await d.contentRules.compile("bad", "[{}]");
+  } catch (e) {
+    const index: number | undefined = (e as Deno.desktop.ContentRulesError)
+      .ruleIndex;
+    console.log(index);
+  }
+  d.contentRules.set(view.id, ["ads"]);
+  d.contentRules.set(view.id, null);
+  d.contentRules.setForPartition("persist:browser", ["ads"]);
+  d.contentRules.allowSites(view.id, ["example.org"]);
+  const blocked: number | null = d.contentRules.blockedCount(view.id);
+  const enforced: Deno.desktop.ContentRuleAction[] = d.contentRules.actions();
+  await d.contentRules.remove("ads");
+  console.log(blocking, unenforced, blocked, enforced);
+}
+
+function autofill() {
+  const caps: Deno.desktop.AutofillCapabilities = d.autofillCapabilities();
+  const where: boolean = caps.isolatedWorld && caps.mainWorld &&
+    caps.sameOriginFrames && caps.crossOriginFrames;
+  const hooked: boolean = d.setAutofillHandler(async (event) => {
+    const origin: string = event.frame.origin;
+    const partition: string | null = event.partition;
+    switch (event.kind) {
+      case "form-found": {
+        const fields = event.forms.flatMap((f) => f.fields.map((x) => x.id));
+        return {
+          kind: "offer",
+          fields,
+          accounts: [{ id: "a1", label: "me@example.com", site: origin }],
+          generate: true,
+        };
+      }
+      case "pick":
+        if (event.userActivation && event.accountId !== "generate") {
+          return { kind: "fill", values: { [event.formId]: "secret" } };
+        }
+        return { kind: "none" };
+      case "submit": {
+        const values: Record<string, string> = event.values;
+        console.log(values, partition);
+        return;
+      }
+      default:
+        return undefined;
+    }
+  });
+  d.setAutofillHandler(() => ({ kind: "none" }));
+  d.setAutofillHandler(null);
+  d.addEventListener("autofillrefused", (e) => {
+    const kind: Deno.desktop.AutofillEventKind = e.detail.kind;
+    const answer: "offer" | "fill" | "none" = e.detail.answer;
+    const id: number = e.detail.id;
+    console.log(kind, answer, id);
+  });
+  console.log(where, hooked);
+}
+
 export {
   authSession,
+  autofill,
   backdrop,
+  contentBlocking,
   laufey014,
   platformFeatures,
   runOnMainThread,

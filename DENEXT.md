@@ -26242,6 +26242,124 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `unconfirmed_second_launch_rolls_back_and_rejects`.
      - Node tests enabled: none.
 
+657. **`feat(desktop)`: laufey API 66: content blocking in web views** (runtime;
+     laufey development-denext `05c550c6`, API 67; `cli/rt_desktop/Cargo.toml`,
+     `Cargo.lock`, `.github/workflows/denext_runtime.yml`,
+     `cli/rt_desktop/lib.rs`, `runtime/ops/desktop.rs`, `cli/rt/desktop.rs`,
+     `runtime/js/99_main.js`, `cli/tsc/dts/lib.deno.desktop.d.ts`).
+     - The laufey pin moves from `v0.14.2` (`16bf6ce8`) to Brainwires/laufey
+       development-denext `05c550c6` (unreleased: content blocking and the
+       autofill hook merged; the crate still says 0.14.2): the `rev` in
+       `cli/rt_desktop/Cargo.toml`, `LAUFEY_SHA` in
+       `.github/workflows/denext_runtime.yml`, the laufey package's source in
+       `Cargo.lock`, and the `LAUFEY_API_VERSION` guard in
+       `cli/rt_desktop/lib.rs` (67). `cli/laufey_sums.lock` stays at v0.14.2
+       (`TODO(laufey-api-67)` in `cli/rt_desktop/Cargo.toml`): the pin moves to
+       the next release tag's commit and the sums are regenerated once it is
+       out; `cli/build.rs` refuses this rev until then.
+     - `Deno.desktop.contentRules` over laufey's `webview_content_rules_*`
+       (`LAUFEY_WEBVIEW_CAP_CONTENT_BLOCKING`, bit 30, as
+       `webViewCapabilities().contentBlocking`): rule lists in Safari's
+       content-blocker JSON format. `compile(identifier, json)` →
+       `{ unenforced }` (the actions the list uses that this engine does not
+       enforce: WebView2's `"block-cookies"`) installs a list under an
+       identifier, replacing one of that name; a refused list rejects with a
+       `WebViewError` `invalid` carrying `ruleIndex` (laufey's 0-based index of
+       the rule at fault, absent for a whole-list fault), `limit` (64 lists),
+       `unsupported` or `failed`. `remove(identifier)`;
+       `set(webviewId, identifiers | null)` (`null`: the view follows its
+       partition again); `setForPartition(partition, identifiers)` (views of the
+       partition, now and later); `allowSites(webviewId, hosts)` (on those
+       sites' pages none of the view's lists act); `blockedCount(webviewId)` → a
+       number, or `null` where the engine can't count
+       (`LAUFEY_WEBVIEW_CAP_CONTENT_BLOCKED_COUNT`, bit 31, as
+       `contentBlockedCount`: WebView2 and CEF; WKWebView and WebKitGTK block
+       inside WebKit) or the view is unknown; `actions()` → the
+       `ContentRuleAction` names this engine enforces
+       (`webview_content_rule_actions`).
+     - Checks in JS and again in the op, so bad arguments never reach the
+       engine: identifiers are a partition name's rule (1 to 64 of
+       `[A-Za-z0-9._:-]`, the first alphanumeric), at most 16 applied and none
+       twice; a list at most 32 MiB; at most 1024 sites, each at most 255 bytes
+       of host-name characters. Whether an identifier is installed, a rule is
+       valid or a host is a domain is laufey's to say. `compile` and `remove`
+       resolve from laufey's one-shot callback through a oneshot channel
+       (`DesktopApi::content_rules_add` / `_remove`; a dropped callback is
+       `failed`; `ContentRulesResult` / `ContentRulesFailure` name the result
+       types); `set`, `setForPartition` and `allowSites` answer at once
+       (laufey's `no_window` is `closed`). No list, rule or URL is logged. No
+       permission beyond the other web view calls: the lists act only on the
+       app's own views.
+     - Ops: `op_desktop_content_rule_actions`,
+       `op_desktop_content_rules_compile`, `_remove`, `_set`, `_set_partition`,
+       `_allow_sites` and `_blocked_count`, main-scope only (NOT_IMPORTED_OPS
+       and WORKER_EXCLUDED_OPS; with item 658, `ops_test` counts 171 / 17).
+     - Tests: `content_rule_actions_and_checks`,
+       `content_rules_outcome_wire_shape` and `webview_capabilities_wire_shape`
+       (runtime); `content_rules_and_autofill_map_from_laufey` (rt_desktop: the
+       action bits equal laufey's, its failures mapped, a dropped callback);
+       `desktop_js_installs_content_rules` (cli/rt); the `desktop_ops_inert`
+       spec (every op unsupported outside an app), the `desktop_types` spec
+       (`contentBlocking()` in `valid.ts`, a mistyped `ContentRuleAction`
+       (TS2820) and a string web view id (TS2345) in `invalid.ts`) and the
+       desktop e2e `webview` app's capability-shape check. Real blocking needs a
+       packaged app: CI's desktop-window job.
+     - Node tests enabled: none.
+
+658. **`feat(desktop)`: laufey API 67: the autofill hook** (runtime;
+     `cli/rt_desktop/lib.rs`, `runtime/ops/desktop.rs`, `cli/rt/desktop.rs`,
+     `runtime/js/99_main.js`, `cli/tsc/dts/lib.deno.desktop.d.ts`).
+     - `Deno.desktop.setAutofillHandler(handler | null)` → `boolean` makes the
+       app its pages' password manager over laufey's `set_autofill_handler`
+       (WKWebView on macOS 11+ and WebKitGTK 2.40+; `false` on WebView2, CEF and
+       outside a desktop app, where the handler is kept but never called). Each
+       event of a page's login forms (`"form-found"`, `"focus"`, `"key-icon"`,
+       `"pick"`, `"submit"`) reaches the handler as laufey's event document
+       parsed (`id`, `kind`, `webviewId`, `windowId`, `partition`,
+       `frame: { origin, topOrigin, sameOriginWithAncestors }` and the kind's
+       members, camelCase as laufey sends them), and what it returns or resolves
+       (`{ kind: "offer", fields, accounts, generate? }`,
+       `{ kind: "fill", values }` or `{ kind: "none" }`) goes back once through
+       `autofill_respond`. `undefined`, a throw, a rejection or a value of
+       another shape is no answer (laufey needs none); a `"submit"` takes none.
+       An answer laufey refuses as one the event can't take (`NOT_ALLOWED`:
+       values in an offer, a fill to anything but a user's click) is reported as
+       an `"autofillrefused"` `CustomEvent` on `Deno.desktop`
+       (`{ id, kind, answer }`, never a value). Replacing or removing the
+       handler answers the events it holds `{"kind":"none"}` before the new one
+       sees anything, and drops the old one's late answers (a per-dispatch token
+       in the pending map). `null` also clears laufey's handler, which drops
+       what is still waiting.
+     - `Deno.desktop.autofillCapabilities()` →
+       `{ isolatedWorld, mainWorld, sameOriginFrames, crossOriginFrames }`
+       (`LAUFEY_AUTOFILL_CAP_*`).
+     - Plumbing: laufey calls the handler on its UI thread, so `rt_desktop`
+       forwards each event through the desktop event queue
+       (`DesktopEvent::Autofill { event_id, json }`, always delivered, never
+       coalesced: a lost `"submit"` would lose credentials to save) with a weak
+       handle; an event the queue can't take simply goes unanswered.
+       `DesktopApi::autofill_capabilities` / `set_autofill_handler(enabled)` /
+       `autofill_respond(id, json)` → `AutofillRespondStatus` (`ok`, `invalid`,
+       `not_allowed`, `unsupported`; an answer over 1 MiB is `invalid` without
+       reaching laufey). The handler and the pending map live in DESKTOP_JS. No
+       event or answer is ever logged: a `"submit"` and a `"fill"` carry the
+       fields' values.
+     - Ops: `op_desktop_autofill_capabilities`,
+       `op_desktop_set_autofill_handler` and `op_desktop_autofill_respond`,
+       main-scope only (NOT_IMPORTED_OPS and WORKER_EXCLUDED_OPS; `ops_test`
+       counts 171 / 17 with item 657).
+     - Tests: `autofill_events_wire_shape_and_delivery`,
+       `autofill_capabilities_and_respond_statuses` and the kind names in
+       `every_variant_has_camelcase_kind` (runtime);
+       `content_rules_and_autofill_map_from_laufey` (rt_desktop: the capability
+       bits and laufey's respond errors mapped);
+       `desktop_js_installs_autofill_handler` (cli/rt); the `desktop_ops_inert`
+       spec (no hook outside an app), the `desktop_types` spec (`autofill()` in
+       `valid.ts`, a mistyped `AutofillEventKind` (TS2820) in `invalid.ts`). A
+       real login form needs a page in a WKWebView / WebKitGTK view: CI's
+       desktop-window job.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

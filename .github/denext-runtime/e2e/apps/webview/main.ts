@@ -269,6 +269,8 @@ r.check(
       "webauthnProvider",
       "popupWindows",
       "clearData",
+      "contentBlocking",
+      "contentBlockedCount",
     ]
       .every((k) => typeof caps[k] === "boolean") &&
     [false, "platform", "security-key"].includes(caps.webauthn) &&

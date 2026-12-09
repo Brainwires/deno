@@ -2163,6 +2163,8 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
       webauthn_provider: c.webauthn_provider(),
       popup_windows: c.popup_windows(),
       clear_data: c.clear_data(),
+      content_blocking: c.content_blocking(),
+      content_blocked_count: c.content_blocked_count(),
     }
   }
 
@@ -2464,6 +2466,126 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
     Box::pin(
       async move { rx.await.unwrap_or_else(|_| default_browser_dropped()) },
     )
+  }
+
+  fn content_rule_actions(&self) -> u32 {
+    laufey::webview_content_rule_actions().0
+  }
+
+  fn content_rules_add(
+    &self,
+    identifier: String,
+    json: String,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<
+    deno_runtime::ops::desktop::ContentRulesResult,
+  > {
+    // laufey API 66: `done` runs exactly once, on any thread (maybe before
+    // webview_content_rules_add returns), once the list is compiled and
+    // applied wherever it is assigned; a refused call answers at once. The
+    // list is never logged: its rules name the sites the user visits.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    laufey::webview_content_rules_add(&identifier, &json, move |result| {
+      let _ =
+        tx.send(content_rules_result(result.map(|unenforced| unenforced.0)));
+    });
+    Box::pin(async move {
+      rx.await.unwrap_or_else(|_| Err(content_rules_dropped()))
+    })
+  }
+
+  fn content_rules_remove(
+    &self,
+    identifier: String,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<
+    deno_runtime::ops::desktop::ContentRulesResult,
+  > {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    laufey::webview_content_rules_remove(&identifier, move |result| {
+      let _ = tx.send(content_rules_result(result.map(|()| 0)));
+    });
+    Box::pin(async move {
+      rx.await.unwrap_or_else(|_| Err(content_rules_dropped()))
+    })
+  }
+
+  fn content_rules_set(
+    &self,
+    webview_id: u32,
+    identifiers: Option<&[String]>,
+  ) -> Result<(), &'static str> {
+    let names = identifiers.map(str_refs);
+    laufey::WebView::from_id(webview_id)
+      .set_content_rules(names.as_deref())
+      .map_err(|e| e.code())
+  }
+
+  fn content_rules_set_partition(
+    &self,
+    partition: &str,
+    identifiers: &[String],
+  ) -> Result<(), &'static str> {
+    laufey::webview_content_rules_set_partition(
+      Some(partition),
+      &str_refs(identifiers),
+    )
+    .map_err(|e| e.code())
+  }
+
+  fn content_rules_allow_sites(
+    &self,
+    webview_id: u32,
+    hosts: &[String],
+  ) -> Result<(), &'static str> {
+    laufey::WebView::from_id(webview_id)
+      .allow_content_rules_sites(&str_refs(hosts))
+      .map_err(|e| e.code())
+  }
+
+  fn content_blocked_count(&self, webview_id: u32) -> Option<u64> {
+    laufey::WebView::from_id(webview_id).content_blocked_count()
+  }
+
+  fn autofill_capabilities(
+    &self,
+  ) -> deno_runtime::ops::desktop::AutofillCapabilitiesInfo {
+    autofill_capabilities_info(laufey::autofill_capabilities())
+  }
+
+  fn set_autofill_handler(&self, enabled: bool) -> bool {
+    if !laufey::autofill_capabilities().supported() {
+      return false;
+    }
+    if !enabled {
+      // laufey drops the events the handler hasn't answered; pages need no
+      // answer.
+      laufey::clear_autofill_handler();
+      return true;
+    }
+    // laufey API 67: the backend calls the handler on its UI thread for each
+    // event and keeps it until it is cleared, so it holds the queue weakly
+    // (as a binding's handler does) and never blocks (try_send). An event
+    // the runtime can't take needs no answer: it waits unanswered, as laufey
+    // allows. The event is never logged: a "submit" carries the fields'
+    // values.
+    let tx = self.event_tx.downgrade();
+    laufey::set_autofill_handler(move |event: laufey::AutofillEvent| {
+      if let Some(tx) = tx.upgrade() {
+        let _ =
+          tx.try_send(deno_runtime::ops::desktop::DesktopEvent::Autofill {
+            event_id: event.id,
+            json: event.json,
+          });
+      }
+    });
+    true
+  }
+
+  fn autofill_respond(
+    &self,
+    event_id: u64,
+    answer_json: &str,
+  ) -> deno_runtime::ops::desktop::AutofillRespondStatus {
+    autofill_respond_status(laufey::autofill_respond(event_id, answer_json))
   }
 
   fn menu_snapshot(
@@ -3148,6 +3270,57 @@ fn clear_data_result(
   match result {
     Ok(outcome) => Ok((outcome.unsupported.0, outcome.reason)),
     Err(failure) => Err((failure.code, failure.message)),
+  }
+}
+
+/// laufey's content rule list answer as the runtime's: the actions the
+/// list uses that this engine does not enforce (a `LAUFEY_CONTENT_RULE_*`
+/// mask), or the error code, the rule at fault and laufey's message.
+fn content_rules_result(
+  result: Result<u32, laufey::ContentRulesError>,
+) -> deno_runtime::ops::desktop::ContentRulesResult {
+  result.map_err(|error| deno_runtime::ops::desktop::ContentRulesFailure {
+    code: error.code,
+    rule_index: error.rule_index.map(|index| index as u64),
+    message: error.message,
+  })
+}
+
+/// What a content rule list call resolves with when the backend dropped its
+/// callback without calling it (it promises exactly one call).
+fn content_rules_dropped() -> deno_runtime::ops::desktop::ContentRulesFailure {
+  deno_runtime::ops::desktop::ContentRulesFailure {
+    code: "failed",
+    rule_index: None,
+    message: "the backend dropped the request".to_string(),
+  }
+}
+
+/// The `&str`s laufey's list arguments take.
+fn str_refs(strings: &[String]) -> Vec<&str> {
+  strings.iter().map(String::as_str).collect()
+}
+
+fn autofill_capabilities_info(
+  caps: laufey::AutofillCapabilities,
+) -> deno_runtime::ops::desktop::AutofillCapabilitiesInfo {
+  deno_runtime::ops::desktop::AutofillCapabilitiesInfo {
+    isolated_world: caps.isolated_world(),
+    main_world: caps.main_world(),
+    same_origin_frames: caps.same_origin_frames(),
+    cross_origin_frames: caps.cross_origin_frames(),
+  }
+}
+
+fn autofill_respond_status(
+  result: Result<(), laufey::AutofillRespondError>,
+) -> deno_runtime::ops::desktop::AutofillRespondStatus {
+  use deno_runtime::ops::desktop::AutofillRespondStatus as S;
+  match result {
+    Ok(()) => S::Ok,
+    Err(laufey::AutofillRespondError::Invalid) => S::Invalid,
+    Err(laufey::AutofillRespondError::Refused) => S::NotAllowed,
+    Err(laufey::AutofillRespondError::Unsupported) => S::Unsupported,
   }
 }
 
@@ -5606,6 +5779,89 @@ mod tests {
       };
       assert_eq!(bit, laufey_bit.0, "{name}");
     }
+  }
+
+  #[test]
+  fn content_rules_and_autofill_map_from_laufey() {
+    use deno_runtime::ops::desktop::AutofillRespondStatus as S;
+    use deno_runtime::ops::desktop::ContentRulesFailure;
+
+    use super::autofill_capabilities_info;
+    use super::autofill_respond_status;
+    use super::content_rules_dropped;
+    use super::content_rules_result;
+    use super::str_refs;
+    // The action bits the runtime names are laufey's.
+    for (name, bit) in deno_runtime::ops::desktop::CONTENT_RULE_ACTIONS {
+      let laufey_bit = match name {
+        "block" => laufey::ContentRuleActions::BLOCK,
+        "block-cookies" => laufey::ContentRuleActions::BLOCK_COOKIES,
+        "css-display-none" => laufey::ContentRuleActions::CSS_DISPLAY_NONE,
+        "ignore-previous-rules" => {
+          laufey::ContentRuleActions::IGNORE_PREVIOUS_RULES
+        }
+        "make-https" => laufey::ContentRuleActions::MAKE_HTTPS,
+        other => panic!("unknown action {other}"),
+      };
+      assert_eq!(bit, laufey_bit.0, "{name}");
+    }
+    assert_eq!(laufey::ContentRuleActions::ALL.0, 0x1f);
+    // The answer: the unenforced actions, or laufey's code, rule and message.
+    assert_eq!(content_rules_result(Ok(2)), Ok(2));
+    assert_eq!(
+      content_rules_result(Err(laufey::ContentRulesError {
+        code: "invalid",
+        rule_index: Some(3),
+        message: "rule 3: bad".into(),
+      })),
+      Err(ContentRulesFailure {
+        code: "invalid",
+        rule_index: Some(3),
+        message: "rule 3: bad".into(),
+      })
+    );
+    assert_eq!(
+      content_rules_result(Err(laufey::ContentRulesError {
+        code: "limit",
+        rule_index: None,
+        message: String::new(),
+      }))
+      .unwrap_err()
+      .rule_index,
+      None
+    );
+    let dropped = content_rules_dropped();
+    assert_eq!((dropped.code, dropped.rule_index), ("failed", None));
+    assert_eq!(
+      str_refs(&["a".to_string(), "b".to_string()]),
+      vec!["a", "b"]
+    );
+    // LAUFEY_AUTOFILL_CAP_* one to one.
+    // ISOLATED_WORLD | SAME_ORIGIN_FRAMES | CROSS_ORIGIN_FRAMES (bits 0, 2, 3).
+    let caps =
+      autofill_capabilities_info(laufey::AutofillCapabilities(1 | 4 | 8));
+    assert!(caps.isolated_world && !caps.main_world);
+    assert!(caps.same_origin_frames && caps.cross_origin_frames);
+    assert!(caps.supported());
+    let none = autofill_capabilities_info(laufey::AutofillCapabilities(0));
+    assert!(!none.supported());
+    assert!(
+      autofill_capabilities_info(laufey::AutofillCapabilities(2)).main_world
+    );
+    // autofill_respond's errors: a refusal is NOT_ALLOWED.
+    assert_eq!(autofill_respond_status(Ok(())), S::Ok);
+    assert_eq!(
+      autofill_respond_status(Err(laufey::AutofillRespondError::Invalid)),
+      S::Invalid
+    );
+    assert_eq!(
+      autofill_respond_status(Err(laufey::AutofillRespondError::Refused)),
+      S::NotAllowed
+    );
+    assert_eq!(
+      autofill_respond_status(Err(laufey::AutofillRespondError::Unsupported)),
+      S::Unsupported
+    );
   }
 
   #[test]

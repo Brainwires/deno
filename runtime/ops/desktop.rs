@@ -608,6 +608,15 @@ pub enum DesktopEvent {
   /// answer to it is refused, and DESKTOP_JS aborts the handler's `signal`.
   #[serde(rename_all = "camelCase")]
   WebAuthnCancel { request_id: u64 },
+  /// What a page's login forms did, for the app's autofill handler (laufey
+  /// API 67, `set_autofill_handler`): `json` is laufey's whole event
+  /// document (`id`, `kind`, `webviewId`, `windowId`, `partition`, `frame`,
+  /// and the kind's members), passed through unparsed; DESKTOP_JS parses it
+  /// for the handler `Deno.desktop.setAutofillHandler()` installed and
+  /// answers at most once with `op_desktop_autofill_respond(event_id, …)`.
+  /// Never logged: a `"submit"` event carries the fields' values.
+  #[serde(rename_all = "camelCase")]
+  Autofill { event_id: u64, json: String },
 }
 
 /// How many events may wait in the desktop event queue before the ones that
@@ -2238,6 +2247,14 @@ pub struct WebViewCapabilitiesInfo {
   /// `Deno.desktop.clearBrowsingData()` works (laufey API 65,
   /// `LAUFEY_WEBVIEW_CAP_CLEAR_DATA`).
   pub clear_data: bool,
+  /// `Deno.desktop.contentRules` works (laufey API 66,
+  /// `LAUFEY_WEBVIEW_CAP_CONTENT_BLOCKING`); which rule actions this engine
+  /// enforces: `contentRules.actions()`.
+  pub content_blocking: bool,
+  /// `contentRules.blockedCount()` counts the requests a view's rule lists
+  /// blocked (laufey API 66, `LAUFEY_WEBVIEW_CAP_CONTENT_BLOCKED_COUNT`:
+  /// WebView2 and CEF, not WKWebView or WebKitGTK).
+  pub content_blocked_count: bool,
 }
 
 /// `Some(s)` as the string `s`, `None` as `false` (a capability that is
@@ -2511,6 +2528,259 @@ impl From<(DefaultBrowserResult, String)> for DefaultBrowserOutcome {
     }
   }
 }
+
+/// The content rule actions (`"action": {"type": ...}` in a Safari
+/// content-blocker rule list) by name, and their `LAUFEY_CONTENT_RULE_*`
+/// bits (laufey API 66), in bit order.
+pub const CONTENT_RULE_ACTIONS: [(&str, u32); 5] = [
+  ("block", 1 << 0),
+  ("block-cookies", 1 << 1),
+  ("css-display-none", 1 << 2),
+  ("ignore-previous-rules", 1 << 3),
+  ("make-https", 1 << 4),
+];
+
+/// The most bytes of JSON one rule list holds
+/// (`LAUFEY_CONTENT_RULES_MAX_JSON_BYTES`).
+pub const CONTENT_RULES_MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
+/// The most rule lists one web view or partition applies
+/// (`LAUFEY_CONTENT_RULES_MAX_APPLIED`).
+pub const CONTENT_RULES_MAX_APPLIED: usize = 16;
+/// The most sites one web view allows
+/// (`LAUFEY_CONTENT_RULES_MAX_ALLOWED_SITES`).
+pub const CONTENT_RULES_MAX_ALLOWED_SITES: usize = 1024;
+/// The longest host `contentRules.allowSites()` takes (a DNS name, plus a
+/// leading `*.`).
+pub const CONTENT_RULES_MAX_HOST_BYTES: usize = 255;
+
+/// The names of the actions in `mask`, in bit order (unknown bits dropped).
+pub fn content_rule_action_names(mask: u32) -> Vec<&'static str> {
+  CONTENT_RULE_ACTIONS
+    .iter()
+    .filter(|(_, bit)| mask & bit != 0)
+    .map(|(name, _)| *name)
+    .collect()
+}
+
+/// A rule list identifier as laufey takes it: 1 to 64 characters of
+/// `[A-Za-z0-9._:-]`, the first alphanumeric (a partition name's rule).
+pub fn content_rules_identifier_valid(identifier: &str) -> bool {
+  webview_partition_valid(identifier)
+}
+
+const CONTENT_RULES_IDENTIFIER_MESSAGE: &str = "a content rule list identifier must be 1 to 64 characters of [A-Za-z0-9._:-], the first alphanumeric";
+
+/// The identifiers a view or partition applies, checked as laufey would:
+/// at most 16, each a valid identifier, none twice. Whether each is
+/// installed is laufey's to say (`invalid`).
+pub fn content_rules_identifiers_check(
+  identifiers: &[String],
+) -> Result<(), &'static str> {
+  if identifiers.len() > CONTENT_RULES_MAX_APPLIED {
+    return Err("at most 16 content rule lists apply to a view or partition");
+  }
+  for (i, identifier) in identifiers.iter().enumerate() {
+    if !content_rules_identifier_valid(identifier) {
+      return Err(CONTENT_RULES_IDENTIFIER_MESSAGE);
+    }
+    if identifiers[..i].contains(identifier) {
+      return Err("a content rule list identifier is listed twice");
+    }
+  }
+  Ok(())
+}
+
+/// The sites a view allows, checked before laufey: at most 1024, each 1 to
+/// 255 bytes of what a domain (punycode for an IDN) with a leading `*.` or
+/// `.` is made of. Whether each is a domain is laufey's to say (`invalid`).
+pub fn content_rules_hosts_check(hosts: &[String]) -> Result<(), &'static str> {
+  if hosts.len() > CONTENT_RULES_MAX_ALLOWED_SITES {
+    return Err("a web view allows at most 1024 sites");
+  }
+  let host_valid = |host: &String| {
+    !host.is_empty()
+      && host.len() <= CONTENT_RULES_MAX_HOST_BYTES
+      && host.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'*')
+      })
+  };
+  if !hosts.iter().all(host_valid) {
+    return Err(
+      "each site must be a host name of at most 255 ASCII characters (punycode for an IDN)",
+    );
+  }
+  Ok(())
+}
+
+/// The message of a refused content rule call, by laufey's error code.
+pub fn content_rules_error_message(code: &str) -> &'static str {
+  match code {
+    "unsupported" => "this web view engine has no content blocking",
+    "invalid" => {
+      "refused: an identifier that is not installed or is listed twice, more than 16 lists, or a site that is not a domain"
+    }
+    "limit" => "64 content rule lists are installed already",
+    "no_window" | "closed" => "the web view is closed",
+    _ => "the web view engine failed",
+  }
+}
+
+/// A content rule list call that failed (laufey API 66): `code` is a
+/// `WebViewError` code (`invalid`, `limit`, `unsupported`, `failed`),
+/// `rule_index` the 0-based index of the rule at fault when the list was
+/// refused because of one, `message` laufey's (the engine's compiler's).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContentRulesFailure {
+  pub code: &'static str,
+  pub rule_index: Option<u64>,
+  pub message: String,
+}
+
+/// How a content rule list was installed or removed: the
+/// `LAUFEY_CONTENT_RULE_*` actions the list uses that this engine does not
+/// enforce (always 0 for a removal), or the failure.
+pub type ContentRulesResult = Result<u32, ContentRulesFailure>;
+
+/// What `contentRules.compile()` / `.remove()`'s ops answer with:
+/// `{ ok: true, unenforced? }` (compile: the actions this engine does not
+/// enforce, by name) or `{ ok: false, code, message, ruleIndex? }`, which
+/// DESKTOP_JS turns into a `WebViewError` (with `ruleIndex` when the list
+/// was refused because of one rule).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentRulesOutcome {
+  pub ok: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub unenforced: Option<Vec<&'static str>>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub code: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub message: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub rule_index: Option<u64>,
+}
+
+impl ContentRulesOutcome {
+  /// Installed; `unenforced` (a mask) names the actions without effect here.
+  pub fn compiled(unenforced: u32) -> Self {
+    Self {
+      ok: true,
+      unenforced: Some(content_rule_action_names(unenforced)),
+      code: None,
+      message: None,
+      rule_index: None,
+    }
+  }
+
+  /// Removed.
+  pub fn removed() -> Self {
+    Self {
+      ok: true,
+      unenforced: None,
+      code: None,
+      message: None,
+      rule_index: None,
+    }
+  }
+
+  pub fn error(code: &str, message: impl Into<String>) -> Self {
+    Self {
+      ok: false,
+      unenforced: None,
+      code: Some(code.to_string()),
+      message: Some(message.into()),
+      rule_index: None,
+    }
+  }
+
+  /// laufey's failure; its own message, or the code's when it gave none.
+  pub fn failure(failure: ContentRulesFailure) -> Self {
+    let message = if failure.message.is_empty() {
+      content_rules_error_message(failure.code).to_string()
+    } else {
+      failure.message
+    };
+    Self {
+      rule_index: failure.rule_index,
+      ..Self::error(failure.code, message)
+    }
+  }
+}
+
+/// A refused content rule call that answers at once (`set`,
+/// `setForPartition`, `allowSites`), as a [`WebViewOutcome`]: laufey's
+/// `no_window` is the public `closed`.
+fn content_rules_outcome(result: Result<(), &'static str>) -> WebViewOutcome {
+  match result {
+    Ok(()) => WebViewOutcome::ok(),
+    Err(code) => {
+      let public = if code == "no_window" {
+        WEBVIEW_CLOSED
+      } else {
+        code
+      };
+      WebViewOutcome::error(public, content_rules_error_message(code))
+    }
+  }
+}
+
+/// What `Deno.desktop.autofillCapabilities()` returns (laufey API 67,
+/// `LAUFEY_AUTOFILL_CAP_*`; all false: the hook never fires here).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutofillCapabilitiesInfo {
+  /// The hook's script and message handler run in a script world of
+  /// laufey's own: page script can neither post events nor read answers
+  /// (WKWebView on macOS 11+, WebKitGTK 2.40+).
+  pub isolated_world: bool,
+  /// The hook's script shares the page's world (reserved; no engine reports
+  /// it yet).
+  pub main_world: bool,
+  /// Forms in iframes same-origin with every ancestor are reported.
+  pub same_origin_frames: bool,
+  /// Forms in cross-origin iframes are reported too, with the engine's
+  /// origin for the frame.
+  pub cross_origin_frames: bool,
+}
+
+impl AutofillCapabilitiesInfo {
+  /// The hook fires on this backend.
+  pub fn supported(&self) -> bool {
+    self.isolated_world || self.main_world
+  }
+}
+
+/// How `autofill_respond` took an answer (laufey API 67).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutofillRespondStatus {
+  /// The event is answered.
+  Ok,
+  /// No such event is waiting (answered, dropped, a submit, unknown), or
+  /// the answer is malformed.
+  Invalid,
+  /// An answer the event can't take (values in an offer, a fill to
+  /// anything but a user's click); the event still waits.
+  NotAllowed,
+  /// The backend has no autofill hook.
+  Unsupported,
+}
+
+impl AutofillRespondStatus {
+  /// The name `op_desktop_autofill_respond` answers with.
+  pub fn as_str(self) -> &'static str {
+    match self {
+      AutofillRespondStatus::Ok => "ok",
+      AutofillRespondStatus::Invalid => "invalid",
+      AutofillRespondStatus::NotAllowed => "not_allowed",
+      AutofillRespondStatus::Unsupported => "unsupported",
+    }
+  }
+}
+
+/// The longest answer document `op_desktop_autofill_respond` passes on:
+/// laufey's largest (64 fields of 4096 bytes, or 64 accounts) is far
+/// smaller, so a longer one is malformed.
+pub const AUTOFILL_ANSWER_MAX_BYTES: usize = 1024 * 1024;
 
 /// Whether a web view may load `url` (create / navigate): `http:` and
 /// `https:` only, and nothing laufey's C strings can't carry.
@@ -4039,6 +4309,102 @@ pub trait DesktopApi: Send + Sync + 'static {
         DEFAULT_BROWSER_UNSUPPORTED_STATUS.to_string(),
       )
     })
+  }
+  /// The `LAUFEY_CONTENT_RULE_*` actions this engine enforces (laufey API
+  /// 66, `webview_content_rule_actions`; 0: none, or no content blocking).
+  fn content_rule_actions(&self) -> u32 {
+    0
+  }
+  /// Compile `json` (a Safari content-blocker rule list) and install it as
+  /// `identifier`, replacing the list of that name (laufey API 66,
+  /// `webview_content_rules_add`). Resolves exactly once: the actions the
+  /// list uses that this engine does not enforce (a mask), or the failure.
+  fn content_rules_add(
+    &self,
+    _identifier: String,
+    _json: String,
+  ) -> DesktopFuture<ContentRulesResult> {
+    Box::pin(async {
+      Err(ContentRulesFailure {
+        code: WEBVIEW_UNSUPPORTED,
+        rule_index: None,
+        message: content_rules_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+      })
+    })
+  }
+  /// Remove the list installed as `identifier` from every view and
+  /// partition (laufey API 66, `webview_content_rules_remove`). Resolves
+  /// exactly once (`Ok(0)` when removed).
+  fn content_rules_remove(
+    &self,
+    _identifier: String,
+  ) -> DesktopFuture<ContentRulesResult> {
+    Box::pin(async {
+      Err(ContentRulesFailure {
+        code: WEBVIEW_UNSUPPORTED,
+        rule_index: None,
+        message: content_rules_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+      })
+    })
+  }
+  /// The lists web view `webview_id` applies, in order (`None`: its
+  /// partition's again; laufey API 66, `webview_content_rules_set`). The
+  /// error is laufey's code.
+  fn content_rules_set(
+    &self,
+    _webview_id: u32,
+    _identifiers: Option<&[String]>,
+  ) -> Result<(), &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// The lists the views of `partition` apply when they have none of their
+  /// own, now and when created later (laufey API 66,
+  /// `webview_content_rules_set_partition`).
+  fn content_rules_set_partition(
+    &self,
+    _partition: &str,
+    _identifiers: &[String],
+  ) -> Result<(), &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// The sites on whose pages none of web view `webview_id`'s lists act
+  /// (laufey API 66, `webview_content_rules_allow_sites`).
+  fn content_rules_allow_sites(
+    &self,
+    _webview_id: u32,
+    _hosts: &[String],
+  ) -> Result<(), &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// The requests web view `webview_id`'s lists blocked since its last
+  /// top-level navigation started; `None` for an unknown view or where the
+  /// engine can't count them (laufey API 66,
+  /// `webview_content_rules_blocked_count`).
+  fn content_blocked_count(&self, _webview_id: u32) -> Option<u64> {
+    None
+  }
+  /// Where the autofill hook fires (laufey API 67, `autofill_capabilities`).
+  fn autofill_capabilities(&self) -> AutofillCapabilitiesInfo {
+    AutofillCapabilitiesInfo::default()
+  }
+  /// Receive (`true`) or stop receiving (`false`) the autofill events of
+  /// every web view and window page (laufey API 67): each then arrives as
+  /// [`DesktopEvent::Autofill`] and waits (but for a `"submit"`) for at
+  /// most one [`DesktopApi::autofill_respond`]; an unanswered one needs
+  /// none. Stopping drops the unanswered ones. `false` where the backend has
+  /// no hook ([`AutofillCapabilitiesInfo::supported`]).
+  fn set_autofill_handler(&self, _enabled: bool) -> bool {
+    false
+  }
+  /// Answer autofill event `event_id` at most once with laufey's answer
+  /// document (`{"kind":"offer",…}`, `{"kind":"fill",…}` or
+  /// `{"kind":"none"}`).
+  fn autofill_respond(
+    &self,
+    _event_id: u64,
+    _answer_json: &str,
+  ) -> AutofillRespondStatus {
+    AutofillRespondStatus::Unsupported
   }
   /// The application menu of `window_id` (0 on macOS: the menu bar as it is
   /// now) or the Dock menu, read back from the OS as a JSON array of items
@@ -7226,6 +7592,210 @@ async fn op_desktop_set_default_browser(
   Ok(api.set_default_browser().await.into())
 }
 
+/// `Deno.desktop.contentRules.actions()` (laufey API 66): the rule actions
+/// this engine enforces, by name (none outside a desktop app).
+#[op2]
+#[serde]
+fn op_desktop_content_rule_actions(state: &mut OpState) -> Vec<&'static str> {
+  let mask = state
+    .try_borrow::<Arc<dyn DesktopApi>>()
+    .map(|api| api.content_rule_actions())
+    .unwrap_or(0);
+  content_rule_action_names(mask)
+}
+
+/// `Deno.desktop.contentRules.compile(identifier, json)` (laufey API 66):
+/// installed (with the actions this engine does not enforce) or the error
+/// outcome (`invalid` with the rule's index, `limit`, `unsupported`,
+/// `failed`), never an exception. The identifier and the size are checked
+/// here first, so they never reach the engine; the rules themselves are
+/// laufey's to check. No permission beyond the other web view calls: the
+/// lists act only on the app's own web views. The list is never logged.
+#[op2]
+#[serde]
+async fn op_desktop_content_rules_compile(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[string] identifier: String,
+  #[string] json: String,
+) -> ContentRulesOutcome {
+  if !content_rules_identifier_valid(&identifier) {
+    return ContentRulesOutcome::error(
+      WEBVIEW_INVALID,
+      CONTENT_RULES_IDENTIFIER_MESSAGE,
+    );
+  }
+  if json.len() > CONTENT_RULES_MAX_JSON_BYTES || json.contains('\0') {
+    return ContentRulesOutcome::error(
+      WEBVIEW_INVALID,
+      "a content rule list must be at most 32 MiB of JSON",
+    );
+  }
+  let Some(api) = desktop_api(&state) else {
+    return ContentRulesOutcome::error(
+      WEBVIEW_UNSUPPORTED,
+      content_rules_error_message(WEBVIEW_UNSUPPORTED),
+    );
+  };
+  match api.content_rules_add(identifier, json).await {
+    Ok(unenforced) => ContentRulesOutcome::compiled(unenforced),
+    Err(failure) => ContentRulesOutcome::failure(failure),
+  }
+}
+
+/// `Deno.desktop.contentRules.remove(identifier)` (laufey API 66): removed,
+/// or the error outcome (`invalid`: no list of that name).
+#[op2]
+#[serde]
+async fn op_desktop_content_rules_remove(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[string] identifier: String,
+) -> ContentRulesOutcome {
+  if !content_rules_identifier_valid(&identifier) {
+    return ContentRulesOutcome::error(
+      WEBVIEW_INVALID,
+      CONTENT_RULES_IDENTIFIER_MESSAGE,
+    );
+  }
+  let Some(api) = desktop_api(&state) else {
+    return ContentRulesOutcome::error(
+      WEBVIEW_UNSUPPORTED,
+      content_rules_error_message(WEBVIEW_UNSUPPORTED),
+    );
+  };
+  match api.content_rules_remove(identifier).await {
+    Ok(_) => ContentRulesOutcome::removed(),
+    Err(failure) => ContentRulesOutcome::failure(failure),
+  }
+}
+
+/// `Deno.desktop.contentRules.set(webviewId, identifiers | null)` (laufey
+/// API 66): `null` makes the view follow its partition's lists again.
+#[op2]
+#[serde]
+fn op_desktop_content_rules_set(
+  state: &mut OpState,
+  #[smi] webview_id: u32,
+  #[serde] identifiers: Option<Vec<String>>,
+) -> WebViewOutcome {
+  if let Some(identifiers) = &identifiers
+    && let Err(message) = content_rules_identifiers_check(identifiers)
+  {
+    return WebViewOutcome::error(WEBVIEW_INVALID, message);
+  }
+  let Some(api) = state.try_borrow::<Arc<dyn DesktopApi>>() else {
+    return content_rules_outcome(Err(WEBVIEW_UNSUPPORTED));
+  };
+  content_rules_outcome(
+    api.content_rules_set(webview_id, identifiers.as_deref()),
+  )
+}
+
+/// `Deno.desktop.contentRules.setForPartition(partition, identifiers)`
+/// (laufey API 66): the lists the partition's views apply when they have
+/// none of their own.
+#[op2]
+#[serde]
+fn op_desktop_content_rules_set_partition(
+  state: &mut OpState,
+  #[string] partition: &str,
+  #[serde] identifiers: Vec<String>,
+) -> WebViewOutcome {
+  if !webview_partition_valid(partition) {
+    return WebViewOutcome::error(
+      WEBVIEW_INVALID,
+      "partition must be 1 to 64 characters of [A-Za-z0-9._:-], the first alphanumeric",
+    );
+  }
+  if let Err(message) = content_rules_identifiers_check(&identifiers) {
+    return WebViewOutcome::error(WEBVIEW_INVALID, message);
+  }
+  let Some(api) = state.try_borrow::<Arc<dyn DesktopApi>>() else {
+    return content_rules_outcome(Err(WEBVIEW_UNSUPPORTED));
+  };
+  content_rules_outcome(
+    api.content_rules_set_partition(partition, &identifiers),
+  )
+}
+
+/// `Deno.desktop.contentRules.allowSites(webviewId, hosts)` (laufey API 66):
+/// the sites on whose pages none of the view's lists act.
+#[op2]
+#[serde]
+fn op_desktop_content_rules_allow_sites(
+  state: &mut OpState,
+  #[smi] webview_id: u32,
+  #[serde] hosts: Vec<String>,
+) -> WebViewOutcome {
+  if let Err(message) = content_rules_hosts_check(&hosts) {
+    return WebViewOutcome::error(WEBVIEW_INVALID, message);
+  }
+  let Some(api) = state.try_borrow::<Arc<dyn DesktopApi>>() else {
+    return content_rules_outcome(Err(WEBVIEW_UNSUPPORTED));
+  };
+  content_rules_outcome(api.content_rules_allow_sites(webview_id, &hosts))
+}
+
+/// `Deno.desktop.contentRules.blockedCount(webviewId)` (laufey API 66): the
+/// count, or -1 (DESKTOP_JS's `null`) for an unknown view and where the
+/// engine can't count.
+#[op2(fast)]
+fn op_desktop_content_rules_blocked_count(
+  state: &mut OpState,
+  #[smi] webview_id: u32,
+) -> f64 {
+  state
+    .try_borrow::<Arc<dyn DesktopApi>>()
+    .and_then(|api| api.content_blocked_count(webview_id))
+    .map_or(-1.0, |count| count as f64)
+}
+
+/// `Deno.desktop.autofillCapabilities()` (laufey API 67).
+#[op2]
+#[serde]
+fn op_desktop_autofill_capabilities(
+  state: &mut OpState,
+) -> AutofillCapabilitiesInfo {
+  state
+    .try_borrow::<Arc<dyn DesktopApi>>()
+    .map(|api| api.autofill_capabilities())
+    .unwrap_or_default()
+}
+
+/// `Deno.desktop.setAutofillHandler(handler | null)` (laufey API 67):
+/// receive (`enabled`) or stop receiving autofill events; `false` where the
+/// backend has no hook. The handler itself stays in DESKTOP_JS, which
+/// answers each [`DesktopEvent::Autofill`] through
+/// `op_desktop_autofill_respond`.
+#[op2(fast)]
+fn op_desktop_set_autofill_handler(state: &mut OpState, enabled: bool) -> bool {
+  state
+    .try_borrow::<Arc<dyn DesktopApi>>()
+    .is_some_and(|api| api.set_autofill_handler(enabled))
+}
+
+/// Answer an autofill event at most once (laufey API 67): `"ok"`,
+/// `"invalid"` (not waiting, or a malformed answer), `"not_allowed"` (an
+/// answer the event can't take; it still waits) or `"unsupported"`. The
+/// answer is never logged: a fill carries the values.
+#[op2]
+#[string]
+fn op_desktop_autofill_respond(
+  state: &mut OpState,
+  #[number] event_id: u64,
+  #[string] answer_json: &str,
+) -> String {
+  let status = if answer_json.len() > AUTOFILL_ANSWER_MAX_BYTES {
+    AutofillRespondStatus::Invalid
+  } else {
+    state
+      .try_borrow::<Arc<dyn DesktopApi>>()
+      .map_or(AutofillRespondStatus::Unsupported, |api| {
+        api.autofill_respond(event_id, answer_json)
+      })
+  };
+  status.as_str().to_string()
+}
+
 fn desktop_authenticator(
   state: &std::rc::Rc<std::cell::RefCell<OpState>>,
 ) -> Option<Arc<dyn DesktopAuthenticator>> {
@@ -9792,6 +10362,16 @@ deno_core::extension!(
     op_desktop_webview_clear_data,
     op_desktop_default_browser_status,
     op_desktop_set_default_browser,
+    op_desktop_content_rule_actions,
+    op_desktop_content_rules_compile,
+    op_desktop_content_rules_remove,
+    op_desktop_content_rules_set,
+    op_desktop_content_rules_set_partition,
+    op_desktop_content_rules_allow_sites,
+    op_desktop_content_rules_blocked_count,
+    op_desktop_autofill_capabilities,
+    op_desktop_set_autofill_handler,
+    op_desktop_autofill_respond,
   ],
   objects = [BrowserWindow, Dock, Tray, Notification],
 );
@@ -10862,6 +11442,13 @@ mod tests {
     assert_eq!(
       kind_of(DesktopEvent::WebAuthnCancel { request_id: 0 }),
       "webAuthnCancel"
+    );
+    assert_eq!(
+      kind_of(DesktopEvent::Autofill {
+        event_id: 0,
+        json: "{}".into(),
+      }),
+      "autofill"
     );
     assert_eq!(
       kind_of(DesktopEvent::ContextMenuClick {
@@ -13664,6 +14251,208 @@ mod tests {
   }
 
   #[test]
+  fn content_rule_actions_and_checks() {
+    use super::CONTENT_RULE_ACTIONS;
+    use super::content_rule_action_names;
+    use super::content_rules_hosts_check;
+    use super::content_rules_identifier_valid;
+    use super::content_rules_identifiers_check;
+    let names =
+      |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    // LAUFEY_CONTENT_RULE_* bit for bit, in bit order.
+    assert_eq!(
+      CONTENT_RULE_ACTIONS,
+      [
+        ("block", 1),
+        ("block-cookies", 2),
+        ("css-display-none", 4),
+        ("ignore-previous-rules", 8),
+        ("make-https", 16),
+      ]
+    );
+    assert_eq!(
+      content_rule_action_names(0x1f),
+      vec![
+        "block",
+        "block-cookies",
+        "css-display-none",
+        "ignore-previous-rules",
+        "make-https"
+      ]
+    );
+    assert_eq!(
+      content_rule_action_names(2 | 16 | 0x100),
+      vec!["block-cookies", "make-https"]
+    );
+    assert!(content_rule_action_names(0).is_empty());
+    // Identifiers: a partition name's rule.
+    assert!(content_rules_identifier_valid("ads"));
+    assert!(content_rules_identifier_valid("easylist:2026.12-a_b"));
+    assert!(content_rules_identifier_valid(&"x".repeat(64)));
+    assert!(!content_rules_identifier_valid(""));
+    assert!(!content_rules_identifier_valid(&"x".repeat(65)));
+    assert!(!content_rules_identifier_valid(".ads"));
+    assert!(!content_rules_identifier_valid("a b"));
+    assert!(!content_rules_identifier_valid("a/b"));
+    // What a view or partition applies: at most 16, none twice.
+    assert_eq!(content_rules_identifiers_check(&[]), Ok(()));
+    assert_eq!(
+      content_rules_identifiers_check(&names(&["ads", "trackers"])),
+      Ok(())
+    );
+    assert!(content_rules_identifiers_check(&names(&["ads", "ads"])).is_err());
+    assert!(content_rules_identifiers_check(&names(&["a b"])).is_err());
+    let sixteen = (0..16).map(|i| format!("l{i}")).collect::<Vec<_>>();
+    assert_eq!(content_rules_identifiers_check(&sixteen), Ok(()));
+    let seventeen = (0..17).map(|i| format!("l{i}")).collect::<Vec<_>>();
+    assert!(content_rules_identifiers_check(&seventeen).is_err());
+    // Allowed sites: host names (laufey decides what is a domain).
+    assert_eq!(content_rules_hosts_check(&[]), Ok(()));
+    assert_eq!(
+      content_rules_hosts_check(&names(&[
+        "example.com",
+        "*.news.example",
+        ".xn--bcher-kva.example",
+        "Example.COM",
+      ])),
+      Ok(())
+    );
+    for bad in ["", "a b", "https://example.com/", "a\0b", "é.example"] {
+      assert!(content_rules_hosts_check(&names(&[bad])).is_err(), "{bad}");
+    }
+    assert!(content_rules_hosts_check(&names(&[&"a".repeat(256)])).is_err());
+    let many = (0..1025)
+      .map(|i| format!("h{i}.example"))
+      .collect::<Vec<_>>();
+    assert!(content_rules_hosts_check(&many).is_err());
+    assert_eq!(content_rules_hosts_check(&many[..1024]), Ok(()));
+  }
+
+  #[test]
+  fn content_rules_outcome_wire_shape() {
+    use super::ContentRulesFailure;
+    use super::ContentRulesOutcome;
+    use super::content_rules_error_message;
+    use super::content_rules_outcome;
+    assert_eq!(
+      serde_json::to_value(ContentRulesOutcome::compiled(0)).unwrap(),
+      json!({ "ok": true, "unenforced": [] })
+    );
+    assert_eq!(
+      serde_json::to_value(ContentRulesOutcome::compiled(2)).unwrap(),
+      json!({ "ok": true, "unenforced": ["block-cookies"] })
+    );
+    assert_eq!(
+      serde_json::to_value(ContentRulesOutcome::removed()).unwrap(),
+      json!({ "ok": true })
+    );
+    // A list refused because of one rule names its index.
+    assert_eq!(
+      serde_json::to_value(ContentRulesOutcome::failure(ContentRulesFailure {
+        code: "invalid",
+        rule_index: Some(3),
+        message: "rule 3: unknown action type".into(),
+      }))
+      .unwrap(),
+      json!({
+        "ok": false,
+        "code": "invalid",
+        "message": "rule 3: unknown action type",
+        "ruleIndex": 3,
+      })
+    );
+    // A whole-list fault has no index; an empty message takes the code's.
+    assert_eq!(
+      serde_json::to_value(ContentRulesOutcome::failure(ContentRulesFailure {
+        code: "limit",
+        rule_index: None,
+        message: String::new(),
+      }))
+      .unwrap(),
+      json!({
+        "ok": false,
+        "code": "limit",
+        "message": content_rules_error_message("limit"),
+      })
+    );
+    // set / setForPartition / allowSites: laufey's no_window is closed.
+    assert_eq!(content_rules_outcome(Ok(())), super::WebViewOutcome::ok());
+    let closed = content_rules_outcome(Err("no_window"));
+    assert_eq!(closed.code.as_deref(), Some("closed"));
+    let invalid = content_rules_outcome(Err("invalid"));
+    assert_eq!(invalid.code.as_deref(), Some("invalid"));
+    assert_eq!(
+      invalid.message.as_deref(),
+      Some(content_rules_error_message("invalid"))
+    );
+    assert_eq!(
+      content_rules_error_message("unsupported"),
+      "this web view engine has no content blocking"
+    );
+  }
+
+  #[test]
+  fn autofill_events_wire_shape_and_delivery() {
+    use super::DesktopEvent;
+    use super::EventDelivery;
+    // laufey API 67: the event document passes through unparsed (DESKTOP_JS
+    // parses it for the handler), the id as a JS number.
+    let event = || DesktopEvent::Autofill {
+      event_id: 12,
+      json: r#"{"id":12,"kind":"focus","formId":"m1","fieldId":"i2"}"#
+        .to_string(),
+    };
+    assert_eq!(
+      serde_json::to_value(event()).unwrap(),
+      json!({
+        "kind": "autofill",
+        "eventId": 12,
+        "json": "{\"id\":12,\"kind\":\"focus\",\"formId\":\"m1\",\"fieldId\":\"i2\"}",
+      })
+    );
+    // Never dropped or folded into another: a lost "submit" would lose the
+    // credentials the app was to save.
+    assert_eq!(event().delivery(), EventDelivery::Always);
+    let mut first = event();
+    assert!(first.coalesce(event()).is_some());
+  }
+
+  #[test]
+  fn autofill_capabilities_and_respond_statuses() {
+    use super::AutofillCapabilitiesInfo;
+    use super::AutofillRespondStatus as S;
+    assert_eq!(
+      serde_json::to_value(AutofillCapabilitiesInfo::default()).unwrap(),
+      json!({
+        "isolatedWorld": false,
+        "mainWorld": false,
+        "sameOriginFrames": false,
+        "crossOriginFrames": false,
+      })
+    );
+    assert!(!AutofillCapabilitiesInfo::default().supported());
+    let mac = AutofillCapabilitiesInfo {
+      isolated_world: true,
+      same_origin_frames: true,
+      cross_origin_frames: true,
+      ..Default::default()
+    };
+    assert!(mac.supported());
+    assert!(
+      AutofillCapabilitiesInfo {
+        main_world: true,
+        ..Default::default()
+      }
+      .supported()
+    );
+    // The names DESKTOP_JS checks.
+    assert_eq!(S::Ok.as_str(), "ok");
+    assert_eq!(S::Invalid.as_str(), "invalid");
+    assert_eq!(S::NotAllowed.as_str(), "not_allowed");
+    assert_eq!(S::Unsupported.as_str(), "unsupported");
+  }
+
+  #[test]
   fn webauthn_provider_events_wire_shape_and_delivery() {
     use super::DesktopEvent;
     use super::EventDelivery;
@@ -13961,6 +14750,8 @@ mod tests {
         "webauthnProvider": false,
         "popupWindows": false,
         "clearData": false,
+        "contentBlocking": false,
+        "contentBlockedCount": false,
       })
     );
     let caps = WebViewCapabilitiesInfo {
@@ -13976,9 +14767,13 @@ mod tests {
       webauthn_provider: true,
       popup_windows: true,
       clear_data: true,
+      content_blocking: true,
+      content_blocked_count: true,
       ..Default::default()
     };
     let v = serde_json::to_value(caps).unwrap();
+    assert_eq!(v["contentBlocking"], true);
+    assert_eq!(v["contentBlockedCount"], true);
     assert_eq!(v["popupWindows"], true);
     assert_eq!(v["clearData"], true);
     assert_eq!(v["forwardKeysBeforeMenu"], true);

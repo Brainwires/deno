@@ -50,6 +50,21 @@ const clearKind: Deno.desktop.ClearBrowsingDataKind = "cookie";
       ~~~~~~~~~
     at [WILDCARD]invalid.ts:23:7
 
-Found 9 errors.
+TS2820 [ERROR]: Type '"block-cookie"' is not assignable to type 'ContentRuleAction'. Did you mean '"block-cookies"'?
+const action: Deno.desktop.ContentRuleAction = "block-cookie";
+      ~~~~~~
+    at [WILDCARD]invalid.ts:27:7
+
+TS2820 [ERROR]: Type '"keyicon"' is not assignable to type 'AutofillEventKind'. Did you mean '"key-icon"'?
+const autofillKind: Deno.desktop.AutofillEventKind = "keyicon";
+      ~~~~~~~~~~~~
+    at [WILDCARD]invalid.ts:28:7
+
+TS2345 [ERROR]: Argument of type 'string' is not assignable to parameter of type 'number'.
+d.contentRules.set("view", null);
+                   ~~~~~~
+    at [WILDCARD]invalid.ts:30:20
+
+Found 12 errors.
 
 error: Type checking failed.

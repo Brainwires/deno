@@ -1641,6 +1641,13 @@ declare namespace Deno {
     popupWindows: boolean;
     /** {@linkcode Deno.desktop.clearBrowsingData} works. */
     clearData: boolean;
+    /** {@linkcode Deno.desktop.contentRules} works; which rule actions this
+     * engine enforces: `contentRules.actions()`. */
+    contentBlocking: boolean;
+    /** `contentRules.blockedCount()` counts the requests a view's rule
+     * lists blocked (WebView2, CEF; WKWebView and WebKitGTK block inside
+     * WebKit and report nothing). */
+    contentBlockedCount: boolean;
   }
 
   /** A permission a page in a {@linkcode WebView} asked for
@@ -3550,6 +3557,9 @@ declare namespace Deno {
       /** A click on one of the app's notifications that no live
        * `Notification` owns (see {@linkcode NotificationResponseDetail}). */
       notificationresponse: CustomEvent<NotificationResponseDetail>;
+      /** The answer an autofill handler gave was refused as one the event
+       * can't take (see {@linkcode setAutofillHandler}). */
+      autofillrefused: CustomEvent<AutofillRefusedDetail>;
     }
 
     /** The links the app was launched with: the arguments of this process
@@ -4968,6 +4978,384 @@ declare namespace Deno {
         { result: DefaultBrowserSetResult; status: DefaultBrowserStatus }
       >;
     };
+
+    /** A content rule action (`"action": { "type": ... }` in a rule list):
+     * `"block"` (the request is not made), `"block-cookies"` (it is made
+     * without cookies, and sets none), `"css-display-none"` (the rule's
+     * `selector` is hidden), `"ignore-previous-rules"` (the list's earlier
+     * matching rules don't act) and `"make-https"` (an `http:` URL is loaded
+     * over `https:`).
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export type ContentRuleAction =
+      | "block"
+      | "block-cookies"
+      | "css-display-none"
+      | "ignore-previous-rules"
+      | "make-https";
+
+    /** What `contentRules.compile()` resolves with.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface ContentRulesCompileResult {
+      /** The actions the list uses that this engine does not enforce
+       * (WebView2: `"block-cookies"`): those rules are kept but have no
+       * effect here. Empty when every rule acts. */
+      unenforced: ContentRuleAction[];
+    }
+
+    /** How `contentRules.compile()` rejects when the list is refused: a
+     * {@linkcode WebViewError} with code `"invalid"`, and `ruleIndex` when
+     * one rule is at fault.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface ContentRulesError extends WebViewError {
+      /** The 0-based index of the rule at fault; absent when the fault is
+       * the whole list's (not JSON, not an array, too many rules) or the
+       * engine's compiler gave no index. */
+      ruleIndex?: number;
+    }
+
+    /** Content blocking in the app's {@linkcode WebView}s: rule lists in
+     * Safari's content-blocker JSON format (`[{ "trigger": { "url-filter",
+     * ... }, "action": { "type", ... } }]`), compiled and installed under an
+     * identifier, then applied to one view or to every view of a
+     * partition. Every engine checks a list the same way first (no
+     * `load-context`, `if-frame-url`, `request-method`, `notify`,
+     * `redirect` or unknown fields: they are refused, never ignored). The
+     * views' next requests and documents see a change; a page already
+     * loaded keeps what it has until it reloads.
+     *
+     * Where `webViewCapabilities().contentBlocking` is `false` (and
+     * outside a desktop app) every call rejects or throws a
+     * {@linkcode WebViewError} with code `"unsupported"`, `actions()` is
+     * empty and `blockedCount()` is `null`. Identifiers are 1 to 64
+     * characters of `[A-Za-z0-9._:-]`, the first alphanumeric.
+     *
+     * ```ts
+     * const { unenforced } = await Deno.desktop.contentRules.compile(
+     *   "ads",
+     *   JSON.stringify([{
+     *     trigger: { "url-filter": "ads\\.example\\.com" },
+     *     action: { type: "block" },
+     *   }]),
+     * );
+     * Deno.desktop.contentRules.setForPartition("persist:browser", ["ads"]);
+     * Deno.desktop.contentRules.allowSites(view.id, ["example.org"]);
+     * ```
+     *
+     * Not available in workers.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export const contentRules: {
+      /** Compiles `json` (at most 150,000 rules in at most 32 MiB) and
+       * installs it as `identifier`, replacing the list of that name (the
+       * views and partitions using it switch to the new one). Resolves once
+       * it is applied wherever it is assigned. Rejects with a
+       * {@linkcode ContentRulesError} (`invalid`), or a
+       * {@linkcode WebViewError}: `limit` (64 lists are installed already),
+       * `unsupported`, `failed` (the previous list of that name stays). */
+      compile(
+        identifier: string,
+        json: string,
+      ): Promise<ContentRulesCompileResult>;
+      /** Removes the list installed as `identifier` from every view and
+       * partition. Rejects with a {@linkcode WebViewError}: `invalid` (no
+       * list of that name), `unsupported`, `failed`. */
+      remove(identifier: string): Promise<void>;
+      /** The lists web view `webviewId` ({@linkcode WebView.id}) applies, in
+       * order, instead of its partition's (`[]`: none); `null`: its
+       * partition's again, as a new view does. A popup view starts with its
+       * opener's. Throws a {@linkcode WebViewError}: `invalid` (a list not
+       * installed, one listed twice, more than 16), `closed`,
+       * `unsupported`. */
+      set(webviewId: number, identifiers: string[] | null): void;
+      /** The lists the views of `partition` ({@linkcode WebViewOptions.partition};
+       * `"webview:default"` for the default) apply when they have none of
+       * their own, now and when created later (`[]`: none). Throws as
+       * {@linkcode contentRules.set} does. */
+      setForPartition(partition: string, identifiers: string[]): void;
+      /** The sites the user trusts in web view `webviewId`: on a page whose
+       * top-level host is one of `hosts` or a subdomain of one, none of the
+       * view's lists act (`[]`: none). Hosts are ASCII domains (punycode
+       * for an IDN; a leading `*.` or `.` is the same site), at most 1024.
+       * From the view's next top-level navigation. Throws a
+       * {@linkcode WebViewError}: `invalid` (a host that is not a domain),
+       * `closed`, `unsupported`. */
+      allowSites(webviewId: number, hosts: string[]): void;
+      /** The requests web view `webviewId`'s lists blocked since its last
+       * top-level navigation started; `null` for an unknown view and where
+       * the engine can't count them
+       * (`webViewCapabilities().contentBlockedCount`). */
+      blockedCount(webviewId: number): number | null;
+      /** The actions this engine enforces (empty: none, or no content
+       * blocking). */
+      actions(): ContentRuleAction[];
+    };
+
+    /** An autofill event's `kind`:
+     *
+     * - `"form-found"`: login forms appeared or changed (`forms`); answer
+     *   with an `offer` or `none`.
+     * - `"focus"`: a reported field got focus; answer with an `offer` or
+     *   `none`.
+     * - `"key-icon"`: the user clicked a field's key icon; answer with a
+     *   `fill` (only when `userActivation` is true) or `none`.
+     * - `"pick"`: the user picked a chooser entry (an offered account's
+     *   `id`, or `"generate"`); answer with a `fill` (only when
+     *   `userActivation` is true) or `none`.
+     * - `"submit"`: a form was submitted, with its `values`; takes no
+     *   answer.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export type AutofillEventKind =
+      | "form-found"
+      | "focus"
+      | "key-icon"
+      | "pick"
+      | "submit";
+
+    /** The frame an autofill event comes from, as the engine reports it
+     * (never the page's own say).
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface AutofillFrame {
+      /** The frame's origin. */
+      origin: string;
+      /** The origin of the top-level document. */
+      topOrigin: string;
+      /** The frame is same-origin with every ancestor. */
+      sameOriginWithAncestors: boolean;
+    }
+
+    /** A fillable input of a login form. Ids are the hook's: opaque, stable
+     * for the element's life.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface AutofillField {
+      id: string;
+      /** The input's `type`. */
+      type: string;
+      /** The raw `autocomplete` attribute. */
+      autocomplete?: string;
+      minLength?: number;
+      maxLength?: number;
+      pattern?: string;
+    }
+
+    /** A login form (or the document's inputs outside a form).
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface AutofillForm {
+      formId: string;
+      fields: AutofillField[];
+    }
+
+    /** What every autofill event carries.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface AutofillEventBase {
+      /** The event's id (answered at most once). */
+      id: number;
+      /** The web view ({@linkcode WebView.id}); `0` for a window's own
+       * page. */
+      webviewId: number;
+      /** The window. */
+      windowId: number;
+      /** The view's partition; `null` for a window's own page. */
+      partition: string | null;
+      frame: AutofillFrame;
+    }
+
+    /** An event of a page's login forms, as the autofill handler receives
+     * it (laufey's event document, parsed). No event but `"submit"`
+     * carries a field's value, and none carries the page's URL (only
+     * origins).
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export type AutofillEvent =
+      | AutofillEventBase & { kind: "form-found"; forms: AutofillForm[] }
+      | AutofillEventBase & { kind: "focus"; formId: string; fieldId: string }
+      | AutofillEventBase & {
+        kind: "key-icon";
+        formId: string;
+        fieldId: string;
+        /** A trusted click while the document had transient activation. */
+        userActivation: boolean;
+      }
+      | AutofillEventBase & {
+        kind: "pick";
+        formId: string;
+        /** An offered account's `id`, or `"generate"`. */
+        accountId: string;
+        userActivation: boolean;
+      }
+      | AutofillEventBase & {
+        kind: "submit";
+        formId: string;
+        /** The form's non-empty fields' values, by field id. */
+        values: Record<string, string>;
+        userActivation: boolean;
+      };
+
+    /** An account an `offer` lists in the chooser (only `label` is shown).
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface AutofillAccount {
+      /** Non-empty, and not `"generate"`. */
+      id: string;
+      /** Non-empty. */
+      label: string;
+      site?: string;
+    }
+
+    /** An autofill handler's answer:
+     *
+     * - `offer` (to `"form-found"` / `"focus"`): a key icon at the end of
+     *   each of `fields`, opening a chooser of the `accounts` (at most 64;
+     *   plus "Suggest a strong password" when `generate`). No values.
+     * - `fill` (to `"key-icon"` / `"pick"` whose `userActivation` is true):
+     *   the fields' values, by field id (at most 64, each at most 4096
+     *   bytes).
+     * - `none` (to any but `"submit"`): clears the event's forms' offers.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export type AutofillAnswer =
+      | {
+        kind: "offer";
+        fields: string[];
+        accounts: AutofillAccount[];
+        generate?: boolean;
+      }
+      | { kind: "fill"; values: Record<string, string> }
+      | { kind: "none" };
+
+    /** The handler {@linkcode setAutofillHandler} installs: an answer, or
+     * `undefined` for none.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export type AutofillHandler = (
+      event: AutofillEvent,
+    ) =>
+      | AutofillAnswer
+      | undefined
+      | void
+      | Promise<AutofillAnswer | undefined | void>;
+
+    /** The `detail` of the `"autofillrefused"` event.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface AutofillRefusedDetail {
+      /** The event's id. */
+      id: number;
+      /** The event's kind. */
+      kind: AutofillEventKind;
+      /** The kind of answer refused. */
+      answer: AutofillAnswer["kind"];
+    }
+
+    /** Where the autofill hook works (all `false`: it never fires here).
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export interface AutofillCapabilities {
+      /** The hook's script and message handler run in a script world of
+       * their own: page script can neither post events nor read offers or
+       * fills (WKWebView on macOS 11+, WebKitGTK 2.40+). */
+      isolatedWorld: boolean;
+      /** The hook's script shares the page's world (reserved; no engine
+       * reports it yet). */
+      mainWorld: boolean;
+      /** Forms in iframes same-origin with every ancestor are reported. */
+      sameOriginFrames: boolean;
+      /** Forms in cross-origin iframes are reported too (WKWebView), with
+       * the frame's own origin and `sameOriginWithAncestors: false`. */
+      crossOriginFrames: boolean;
+    }
+
+    /** Makes the app its pages' password manager: `handler` receives what
+     * the login forms of every web view's and window's page do (in every
+     * partition, ephemeral ones included: each event names its partition),
+     * and its answer (returned or resolved) goes back once. The runtime
+     * draws the key icon and the account chooser and fills the fields; the
+     * app only decides. Pages loaded after the first call run the hook.
+     * `null` removes the handler.
+     *
+     * `undefined`, a throw, a rejection or a value of another shape is no
+     * answer, which the event needs none of; a `"submit"` takes none. An
+     * answer the event can't take (values in an `offer`, a `fill` to
+     * anything but a user's click) is refused and reported as the
+     * `"autofillrefused"` event on `Deno.desktop`. The events the handler
+     * hasn't answered when it is replaced or removed are answered `none`,
+     * and its late answers dropped.
+     *
+     * Returns `true` where the backend has the hook
+     * ({@linkcode autofillCapabilities}: WKWebView on macOS 11+, WebKitGTK
+     * 2.40+), `false` elsewhere (WebView2, CEF, outside a desktop app),
+     * where the handler is kept but never called. Throws a `TypeError` for
+     * a handler that is neither a function nor `null`.
+     *
+     * ```ts
+     * Deno.desktop.setAutofillHandler(async (event) => {
+     *   if (event.kind === "form-found") {
+     *     const accounts = await vault.accountsFor(event.frame.origin);
+     *     const fields = event.forms.flatMap((f) => f.fields.map((x) => x.id));
+     *     return { kind: "offer", fields, accounts, generate: true };
+     *   }
+     *   if (event.kind === "pick" && event.userActivation) {
+     *     return { kind: "fill", values: await vault.fill(event) };
+     *   }
+     *   if (event.kind === "submit") await vault.offerToSave(event);
+     * });
+     * ```
+     *
+     * Not available in workers.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export function setAutofillHandler(
+      handler: AutofillHandler | null,
+    ): boolean;
+
+    /** Where the autofill hook works here (all `false` outside a desktop
+     * app).
+     *
+     * Not available in workers.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export function autofillCapabilities(): AutofillCapabilities;
     /** What this session provides: the tray host, the Secret Service, the
      * notification server, the session type, the xdg-desktop-portal
      * versions and the cookie store. Resolves to `null` outside a desktop
