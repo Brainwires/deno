@@ -55,6 +55,11 @@ runs:
     # other rustc jobs was OOM-killed in the linux-arm64 pool's container
     # (6 CPUs, 6 GB + 2 GB swap): run 43880087120, and again when measured on
     # 2026-11-17 (killed 169 s in); with lld the same build finished in 174 s.
+    # Pass -Wl,--no-relax: LLD's AArch64 R_AARCH64_ADR_GOT_PAGE relaxation
+    # miscompiles GCC 11's shared-adrp across basic blocks in aws-lc-sys's
+    # SHA512_Update (relaxing the second adrp+ldr to adrp+add while leaving the
+    # first unrelaxed, so the branch reads random .got bytes as OPENSSL_armcap_P
+    # and jumps into sha512su0 -> SIGILL on ARMv8.2 CPUs without SHA-512).
     # The flags join .cargo/config.toml's target.'cfg(all())' ones (checked in
     # the build's fingerprints). Our pool's image has ld.lld (a missing one is
     # an error there); a GitHub image without it keeps its default linker.
@@ -65,7 +70,7 @@ runs:
         set -euo pipefail
         if command -v ld.lld >/dev/null 2>&1; then
           ld.lld --version
-          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >>"$GITHUB_ENV"
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld -C link-arg=-Wl,--no-relax" >>"$GITHUB_ENV"
         elif [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
           echo "::error::no ld.lld on this runner: GNU ld does not fit the arm64 debug link in the pool's memory"; exit 1
         else
