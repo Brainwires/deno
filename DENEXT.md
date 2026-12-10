@@ -26432,6 +26432,22 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        WebKitGTK view: CI's desktop-window job.
      - Node tests enabled: none.
 
+660. **`chore(deps)`: rtci-host 0.6.0 / rtci 0.8.0** (`Cargo.toml`, `Cargo.lock`).
+     - The WebRTC host (`rtci-host`) moves from `0.4` (`0.4.0`, on `rtci ^0.6`)
+       to `0.6` (`0.6.0`, on `rtci ^0.8`), bringing `rtci 0.8.0` into
+       `ext/webrtc`. No `ext/webrtc` code changes.
+     - `rtci 0.7.0` + `0.8.0` cut idle peer-connection memory by ~76% (~299 KiB
+       → ~71.5 KiB/peer) and DTLS 1.3 + hybrid post-quantum (`X25519MLKEM768`)
+       setup latency by ~73%, defer default media interceptor construction until
+       first media activity, eliminate per-packet heap allocations across the
+       DTLS, SRTP, SCTP, ICE, RTP, and RTCP hot paths, and add the libwebrtc
+       GCC Trendline filter, L4S Prague ECN-CE, Chrome RTP header extensions,
+       and SDP-less `DirectApi`.
+     - Tests: `cargo test -p deno_webrtc --lib` (12/12) and `cargo clippy -p
+       deno_webrtc --all-targets -- -D warnings` clean locally; full WebRTC unit
+       and WPT tests run on the `.44` gate.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
