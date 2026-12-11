@@ -527,6 +527,7 @@ mod os {
   use std::ffi::c_void;
 
   use deno_lib::standalone::scheme_handler::OwnerStatus;
+  use deno_lib::standalone::scheme_handler::SchemeOwner;
   use deno_lib::standalone::scheme_handler::SchemeRegistry;
   use deno_lib::standalone::scheme_handler::macos as logic;
 
@@ -728,6 +729,19 @@ mod os {
             "LSSetDefaultHandlerForURLScheme failed (OSStatus {status})"
           ));
         }
+      }
+      // `LSRegisterURL` and `LSSetDefaultHandlerForURLScheme` hand off the
+      // update to `lsd` asynchronously; on a busy system (or right after boot)
+      // `LSCopyDefaultHandlerForURLScheme` can transiently observe the
+      // pre-registration state before `lsd` commits it. Poll briefly until
+      // LaunchServices reports this bundle so the caller's immediate
+      // post-write `owner()` check sees the committed state.
+      let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(2);
+      while self.owner(scheme).owner != SchemeOwner::This
+        && std::time::Instant::now() < deadline
+      {
+        std::thread::sleep(std::time::Duration::from_millis(25));
       }
       Ok(())
     }

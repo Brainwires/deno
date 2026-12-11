@@ -1269,7 +1269,19 @@ jobs:
         run: sleep 30
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_1_retry
         if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_1.outcome == 'failure'
+        continue-on-error: true
+        with:
+          subject-path: symbols/*.tar.gz
+
+      - name: Wait before final attestation retry
+        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_1.outcome == 'failure' && steps.attest_1_retry.outcome == 'failure'
+        shell: bash
+        run: sleep 90
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_1.outcome == 'failure' && steps.attest_1_retry.outcome == 'failure'
         with:
           subject-path: symbols/*.tar.gz
 
@@ -1575,7 +1587,19 @@ jobs:
         run: sleep 30
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_2_retry
         if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_2.outcome == 'failure'
+        continue-on-error: true
+        with:
+          subject-path: symbols/*.tar.gz
+
+      - name: Wait before final attestation retry
+        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_2.outcome == 'failure' && steps.attest_2_retry.outcome == 'failure'
+        shell: bash
+        run: sleep 90
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_2.outcome == 'failure' && steps.attest_2_retry.outcome == 'failure'
         with:
           subject-path: symbols/*.tar.gz
 
@@ -1619,7 +1643,19 @@ jobs:
         run: sleep 30
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_3_retry
         if: steps.attest_3.outcome == 'failure'
+        continue-on-error: true
+        with:
+          subject-path: dist/*.zip
+
+      - name: Wait before final attestation retry
+        if: steps.attest_3.outcome == 'failure' && steps.attest_3_retry.outcome == 'failure'
+        shell: bash
+        run: sleep 90
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.attest_3.outcome == 'failure' && steps.attest_3_retry.outcome == 'failure'
         with:
           subject-path: dist/*.zip
 
@@ -1982,7 +2018,19 @@ jobs:
         run: sleep 30
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_4_retry
         if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_4.outcome == 'failure'
+        continue-on-error: true
+        with:
+          subject-path: symbols/*.tar.gz
+
+      - name: Wait before final attestation retry
+        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_4.outcome == 'failure' && steps.attest_4_retry.outcome == 'failure'
+        shell: bash
+        run: sleep 90
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_4.outcome == 'failure' && steps.attest_4_retry.outcome == 'failure'
         with:
           subject-path: symbols/*.tar.gz
 
@@ -2106,7 +2154,21 @@ jobs:
         run: sleep 30
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_5_retry
         if: steps.attest_5.outcome == 'failure'
+        continue-on-error: true
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+
+      - name: Wait before final attestation retry
+        if: steps.attest_5.outcome == 'failure' && steps.attest_5_retry.outcome == 'failure'
+        shell: bash
+        run: sleep 90
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.attest_5.outcome == 'failure' && steps.attest_5_retry.outcome == 'failure'
         with:
           subject-path: |
             dist/*.tar.gz
@@ -2475,7 +2537,21 @@ jobs:
         run: sleep 30
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_6_retry
         if: steps.attest_6.outcome == 'failure'
+        continue-on-error: true
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+
+      - name: Wait before final attestation retry
+        if: steps.attest_6.outcome == 'failure' && steps.attest_6_retry.outcome == 'failure'
+        shell: bash
+        run: sleep 90
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.attest_6.outcome == 'failure' && steps.attest_6_retry.outcome == 'failure'
         with:
           subject-path: |
             dist/*.tar.gz
@@ -2814,7 +2890,22 @@ jobs:
         run: sleep 30
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_7_retry
         if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/denext-runtime-v')) && steps.attest_7.outcome == 'failure'
+        continue-on-error: true
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+            symbols/*.tar.gz
+
+      - name: Wait before final attestation retry
+        if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/denext-runtime-v')) && steps.attest_7.outcome == 'failure' && steps.attest_7_retry.outcome == 'failure'
+        shell: bash
+        run: sleep 90
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/denext-runtime-v')) && steps.attest_7.outcome == 'failure' && steps.attest_7_retry.outcome == 'failure'
         with:
           subject-path: |
             dist/*.tar.gz
