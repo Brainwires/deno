@@ -26361,20 +26361,18 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Node tests enabled: none.
 
 659. **`feat(desktop)`: laufey API 68: FedCM in web views, the browser role**
-     (runtime; laufey development-denext `b8695019`, API 68;
-     `cli/rt_desktop/Cargo.toml`, `Cargo.lock`,
+     (runtime; laufey `v0.15.0` `c62599f`, API 68;
+     `cli/rt_desktop/Cargo.toml`, `Cargo.lock`, `cli/laufey_sums.lock`,
      `.github/workflows/denext_runtime.yml`, `cli/rt_desktop/lib.rs`,
      `runtime/ops/desktop.rs`, `cli/rt/desktop.rs`, `runtime/js/99_main.js`,
      `cli/tsc/dts/lib.deno.desktop.d.ts`).
-     - The laufey pin moves from development-denext `05c550c6` (item 657) to
-       `b8695019` (FedCM merged; the crate still says 0.14.2): the `rev` in
+     - The laufey pin moves to `v0.15.0` (`c62599f`, API 66–68: content
+       blocking, autofill hook, FedCM): the `rev` in
        `cli/rt_desktop/Cargo.toml`, `LAUFEY_SHA` in
-       `.github/workflows/denext_runtime.yml`, the laufey package's source in
-       `Cargo.lock`, and the `LAUFEY_API_VERSION` guard in
-       `cli/rt_desktop/lib.rs` (68). `cli/laufey_sums.lock` stays at v0.14.2
-       (`TODO(laufey-api-68)` in `cli/rt_desktop/Cargo.toml`): the pin moves to
-       the next release tag's commit and the sums are regenerated once it is
-       out; `cli/build.rs` refuses this rev until then.
+       `.github/workflows/denext_runtime.yml`, the laufey package's version and
+       source in `Cargo.lock`, `cli/laufey_sums.lock` (regenerated for
+       `v0.15.0`), and the `LAUFEY_API_VERSION` guard in
+       `cli/rt_desktop/lib.rs` (68).
      - `Deno.desktop.setFedcmHandler(handler | null)` → `boolean` makes the app
        the browser UI of its web views' FedCM over laufey's `set_fedcm_handler`:
        a page's `navigator.credentials.get({ identity })` is carried out by
