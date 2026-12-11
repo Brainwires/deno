@@ -26361,8 +26361,8 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Node tests enabled: none.
 
 659. **`feat(desktop)`: laufey API 68: FedCM in web views, the browser role**
-     (runtime; laufey `v0.15.0` `c62599f`, API 68;
-     `cli/rt_desktop/Cargo.toml`, `Cargo.lock`, `cli/laufey_sums.lock`,
+     (runtime; laufey `v0.15.0` `c62599f`, API 68; `cli/rt_desktop/Cargo.toml`,
+     `Cargo.lock`, `cli/laufey_sums.lock`,
      `.github/workflows/denext_runtime.yml`, `cli/rt_desktop/lib.rs`,
      `runtime/ops/desktop.rs`, `cli/rt/desktop.rs`, `runtime/js/99_main.js`,
      `cli/tsc/dts/lib.deno.desktop.d.ts`).
@@ -26371,8 +26371,8 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `cli/rt_desktop/Cargo.toml`, `LAUFEY_SHA` in
        `.github/workflows/denext_runtime.yml`, the laufey package's version and
        source in `Cargo.lock`, `cli/laufey_sums.lock` (regenerated for
-       `v0.15.0`), and the `LAUFEY_API_VERSION` guard in
-       `cli/rt_desktop/lib.rs` (68).
+       `v0.15.0`), and the `LAUFEY_API_VERSION` guard in `cli/rt_desktop/lib.rs`
+       (68).
      - `Deno.desktop.setFedcmHandler(handler | null)` → `boolean` makes the app
        the browser UI of its web views' FedCM over laufey's `set_fedcm_handler`:
        a page's `navigator.credentials.get({ identity })` is carried out by
@@ -26430,7 +26430,8 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        WebKitGTK view: CI's desktop-window job.
      - Node tests enabled: none.
 
-660. **`chore(deps)`: rtci-host 0.6.0 / rtci 0.8.0** (`Cargo.toml`, `Cargo.lock`).
+660. **`chore(deps)`: rtci-host 0.6.0 / rtci 0.8.0** (`Cargo.toml`,
+     `Cargo.lock`).
      - The WebRTC host (`rtci-host`) moves from `0.4` (`0.4.0`, on `rtci ^0.6`)
        to `0.6` (`0.6.0`, on `rtci ^0.8`), bringing `rtci 0.8.0` into
        `ext/webrtc`. No `ext/webrtc` code changes.
@@ -26438,12 +26439,24 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        → ~71.5 KiB/peer) and DTLS 1.3 + hybrid post-quantum (`X25519MLKEM768`)
        setup latency by ~73%, defer default media interceptor construction until
        first media activity, eliminate per-packet heap allocations across the
-       DTLS, SRTP, SCTP, ICE, RTP, and RTCP hot paths, and add the libwebrtc
-       GCC Trendline filter, L4S Prague ECN-CE, Chrome RTP header extensions,
-       and SDP-less `DirectApi`.
-     - Tests: `cargo test -p deno_webrtc --lib` (12/12) and `cargo clippy -p
-       deno_webrtc --all-targets -- -D warnings` clean locally; full WebRTC unit
-       and WPT tests run on the `.44` gate.
+       DTLS, SRTP, SCTP, ICE, RTP, and RTCP hot paths, and add the libwebrtc GCC
+       Trendline filter, L4S Prague ECN-CE, Chrome RTP header extensions, and
+       SDP-less `DirectApi`.
+     - Tests: `cargo test -p deno_webrtc --lib` (12/12) and
+       `cargo clippy -p
+       deno_webrtc --all-targets -- -D warnings` clean
+       locally; full WebRTC unit and WPT tests run on the `.44` gate.
+     - Node tests enabled: none.
+
+661. **`fix(deps)`: p521 0.14.1 (`RUSTSEC-2026-0662`)** (`Cargo.toml`,
+     `Cargo.lock`).
+     - `p521` moves from `0.14.0` (yanked) to `0.14.1` (along with
+       `ecdsa
+       0.17.1` and `elliptic-curve 0.14.3`), fixing
+       `RUSTSEC-2026-0662` (private key leak in P-521 digest/prehash signing
+       APIs).
+     - Tests: `deno_crypto` and `deno_node_crypto` unit tests (including the
+       P-521 EC golden tests) and `cargo audit`.
      - Node tests enabled: none.
 
 ## Permissions: least-privilege guardrails
