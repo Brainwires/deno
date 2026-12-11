@@ -714,12 +714,18 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
           HOMEBREW_NO_ANALYTICS: '1'
         run: |
-          # What the image has already is not fetched again; the rest with
-          # retries, a backoff and a time bound (perl's alarm: macOS has no
-          # timeout(1)).
+          # Homebrew dropped Intel macOS bottles (Tier 3), so `brew install llvm`
+          # on macos-15-intel compiles 11 formulae + LLVM from source (4.5h+).
+          # laufey only needs libclang.dylib (for bindgen), which Xcode and CLT
+          # already ship, and ninja is pre-installed on GitHub's macOS images.
           missing=()
-          for f in llvm ninja; do brew list --versions "$f" >/dev/null 2>&1 || missing+=("$f"); done
-          if [ "${#missing[@]}" -eq 0 ]; then echo "llvm and ninja are installed"; exit 0; fi
+          if [ ! -f "$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib/libclang.dylib" ] \
+            && [ ! -f "/Library/Developer/CommandLineTools/usr/lib/libclang.dylib" ] \
+            && [ ! -f "$(brew --prefix 2>/dev/null)/opt/llvm/lib/libclang.dylib" ]; then
+            missing+=(llvm)
+          fi
+          command -v ninja >/dev/null 2>&1 || missing+=(ninja)
+          if [ "${#missing[@]}" -eq 0 ]; then echo "libclang.dylib and ninja are available"; exit 0; fi
           delay=15
           for try in 1 2 3 4; do
             if perl -e 'alarm shift; exec @ARGV' 1200 brew install "${missing[@]}"; then exit 0; fi
