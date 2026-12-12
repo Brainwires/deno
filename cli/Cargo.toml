@@ -2,7 +2,7 @@
 
 [package]
 name = "deno"
-version = "3.0.0-denext.44"
+version = "3.0.0-denext.45"
 authors.workspace = true
 default-run = "deno"
 edition.workspace = true

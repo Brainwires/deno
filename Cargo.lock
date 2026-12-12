@@ -2372,7 +2372,7 @@ dependencies = [
 
 [[package]]
 name = "deno"
-version = "3.0.0-denext.44"
+version = "3.0.0-denext.45"
 dependencies = [
  "anstream",
  "ar_archive_writer",
@@ -4406,7 +4406,7 @@ dependencies = [
 
 [[package]]
 name = "denort"
-version = "3.0.0-denext.44"
+version = "3.0.0-denext.45"
 dependencies = [
  "async-trait",
  "bincode",
@@ -7257,8 +7257,8 @@ dependencies = [
 
 [[package]]
 name = "laufey"
-version = "0.15.0"
-source = "git+https://github.com/Brainwires/laufey?rev=5cd1d2c6c1dfa9c01baa5051a70cd95c5b84ca04#5cd1d2c6c1dfa9c01baa5051a70cd95c5b84ca04"
+version = "0.16.0"
+source = "git+https://github.com/Brainwires/laufey?rev=3795e4927e4a4d211a730da4624c12dfea6ee441#3795e4927e4a4d211a730da4624c12dfea6ee441"
 dependencies = [
  "bindgen 0.72.1",
  "tokio",
@@ -11251,7 +11251,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "52d1cfed4120b4d927bf7c0f86d2087a4a7d6027c906d9f9d525a80573b9be51"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -11364,7 +11364,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "psm",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -12854,7 +12854,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -14837,7 +14837,7 @@ dependencies = [
  "memchr",
  "nix 0.31.3",
  "typed-path",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
