@@ -957,6 +957,8 @@ jobs:
     name: denort / ${{ matrix.target }}
     needs: setup
     if: ${{ !needs.setup.outputs.reuse_denort && !inputs.cli_only }}
+    # Scopes signing secrets (APPLE_DEVELOPER_ID_CERT, …) to release tags and admin-only release-branch dispatches; all other runs use the secretless `ci` environment.
+    environment: ${{ ((github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (github.event_name == 'workflow_dispatch' && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'train/') || startsWith(github.ref_name, 'rel/')))) && 'release' || 'ci' }}
     # matrix.runs_on.<job>: the self-hosted runner the repository variables
     # name (matrix.runner) while its pool has a free slot this job would not
     # wait for, else the image (the overflow, plan_matrix.py); the image on a
@@ -1314,6 +1316,8 @@ jobs:
     name: denort bin / ${{ matrix.target }}
     needs: setup
     if: ${{ !needs.setup.outputs.reuse_denort_bin }}
+    # Scopes signing secrets (APPLE_DEVELOPER_ID_CERT, …) to release tags and admin-only release-branch dispatches; all other runs use the secretless `ci` environment.
+    environment: ${{ ((github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (github.event_name == 'workflow_dispatch' && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'train/') || startsWith(github.ref_name, 'rel/')))) && 'release' || 'ci' }}
     # matrix.runs_on.<job>: the self-hosted runner the repository variables
     # name (matrix.runner) while its pool has a free slot this job would not
     # wait for, else the image (the overflow, plan_matrix.py); the image on a
@@ -1671,6 +1675,8 @@ jobs:
     # !cancelled() (not success()): it builds on a reused denort bin (setup's
     # reuse_denort_bin). Not always(): a cancelled run must not start it.
     if: ${{ !cancelled() && needs.setup.result == 'success' && !needs.setup.outputs.reuse_cli && (needs.denort_bin.result == 'success' || (needs.denort_bin.result == 'skipped' && needs.setup.outputs.reuse_denort_bin != '')) }}
+    # Scopes signing secrets (APPLE_DEVELOPER_ID_CERT, …) to release tags and admin-only release-branch dispatches; all other runs use the secretless `ci` environment.
+    environment: ${{ ((github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (github.event_name == 'workflow_dispatch' && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'train/') || startsWith(github.ref_name, 'rel/')))) && 'release' || 'ci' }}
     # matrix.runs_on.<job>: the self-hosted runner the repository variables
     # name (matrix.runner) while its pool has a free slot this job would not
     # wait for, else the image (the overflow, plan_matrix.py); the image on a
