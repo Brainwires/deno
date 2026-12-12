@@ -292,8 +292,7 @@ const cases = {
     ops.op_desktop_webview_cert_error_respond(1, 1, false),
   op_desktop_webview_terminate_process: () =>
     ops.op_desktop_webview_terminate_process(1),
-  op_desktop_webview_process_info: () =>
-    ops.op_desktop_webview_process_info(1),
+  op_desktop_webview_process_info: () => ops.op_desktop_webview_process_info(1),
   op_desktop_webview_set_privacy_policy: () =>
     ops.op_desktop_webview_set_privacy_policy({
       blockThirdPartyCookies: true,
