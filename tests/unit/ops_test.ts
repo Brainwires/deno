@@ -15,13 +15,14 @@
 // WebAuthn provider and the platform authenticator (laufey API 63 and 64),
 // clearing web view browsing data and the default browser (laufey API 65),
 // content blocking and the autofill hook (laufey API 66 and 67), FedCM
-// (laufey API 68), and
+// (laufey API 68), embedded web view file:// / TLS / process / privacy /
+// inspectability / PDF APIs (laufey API 69), and
 // op_desktop_alert_async, which the uncaught-error handler needs). The desktop JS that cli/rt evaluates
 // after bootstrap reaches them through `core.ops`, so they survive
 // removeImportedOps() like upstream's own desktop ops.
 // Plus 9 for Vitest compatibility (`deno test`, item 23):
 // op_test_set_import_meta_proto and the eight op_vitest_* ops.
-const EXPECTED_OP_COUNT = 174;
+const EXPECTED_OP_COUNT = 183;
 // The main scope minus WORKER_EXCLUDED_OPS in 99_main.js: upstream strips the
 // two text-clipboard ops from workers, and the fork strips every new
 // main-scope-only desktop op (114), the native classes that need the
