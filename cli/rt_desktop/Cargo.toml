@@ -129,7 +129,7 @@ denort = { path = "../rt", default-features = false }
 # The host built from the same commit must be used with it (the API version
 # check is exact); .github/workflows/denext_runtime.yml's LAUFEY_SHA moves with
 # this rev (tag_gate.py checks both).
-laufey = { git = "https://github.com/Brainwires/laufey", rev = "c62599fca69ea399528d5387fd7d8b92f433b539" }
+laufey = { git = "https://github.com/Brainwires/laufey", rev = "5cd1d2c6c1dfa9c01baa5051a70cd95c5b84ca04" }
 libsui.workspace = true
 
 bytes.workspace = true

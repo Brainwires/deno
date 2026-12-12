@@ -58,7 +58,7 @@ use denort::run::RunOptions;
 /// makes the failure mode obvious instead of "the desktop app silently won't
 /// launch".
 const _: () = assert!(
-  laufey::LAUFEY_API_VERSION == 68,
+  laufey::LAUFEY_API_VERSION == 69,
   "LAUFEY_API_VERSION mismatch: update this assert and the prebuilt backend release pin in cli/tools/desktop.rs when laufey bumps its API version",
 );
 
@@ -2126,6 +2126,7 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
     &self,
   ) -> deno_runtime::ops::desktop::WebViewCapabilitiesInfo {
     let c = laufey::webview_capabilities();
+    let ex = laufey::webview_capabilities_ex();
     deno_runtime::ops::desktop::WebViewCapabilitiesInfo {
       supported: c.supported(),
       engine: if c.supported() {
@@ -2165,6 +2166,17 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
       clear_data: c.clear_data(),
       content_blocking: c.content_blocking(),
       content_blocked_count: c.content_blocked_count(),
+      file_url: ex.file_url(),
+      tls_info: ex.tls_info(),
+      cert_error: ex.cert_error(),
+      process_lifecycle: ex.process_lifecycle(),
+      process_responsive: ex.process_responsive(),
+      process_info: ex.process_info(),
+      third_party_cookies: ex.third_party_cookies(),
+      gpc_js: ex.gpc_js(),
+      gpc_header: ex.gpc_header(),
+      inspectable: ex.inspectable(),
+      print_to_pdf: ex.print_to_pdf(),
     }
   }
 
@@ -2307,6 +2319,129 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
 
   fn webview_stop_find(&self, webview_id: u32) -> bool {
     laufey::WebView::from_id(webview_id).stop_find()
+  }
+
+  fn webview_load_file(
+    &self,
+    webview_id: u32,
+    file_url: &str,
+    read_access_url: &str,
+  ) -> Result<(), &'static str> {
+    laufey::WebView::from_id(webview_id)
+      .load_file(file_url, read_access_url)
+      .map_err(|e| e.code())
+  }
+
+  fn webview_security_info(
+    &self,
+    webview_id: u32,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<
+    Result<String, (&'static str, String)>,
+  > {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    laufey::WebView::from_id(webview_id).security_info(move |result| {
+      let _ = tx.send(
+        result
+          .map(|raw| enrich_security_json(&raw))
+          .map_err(|f| (f.code, f.message)),
+      );
+    });
+    Box::pin(async move {
+      rx.await.unwrap_or_else(|_| Err(webview_request_dropped()))
+    })
+  }
+
+  fn webview_cert_error_respond(
+    &self,
+    webview_id: u32,
+    request_id: u64,
+    allow: bool,
+  ) -> Result<(), &'static str> {
+    laufey::WebView::from_id(webview_id)
+      .cert_error_respond(request_id, allow)
+      .map_err(|e| e.code())
+  }
+
+  fn webview_terminate_process(
+    &self,
+    webview_id: u32,
+  ) -> Result<(), &'static str> {
+    laufey::WebView::from_id(webview_id)
+      .terminate_process()
+      .map_err(|e| e.code())
+  }
+
+  fn webview_process_info(
+    &self,
+    webview_id: u32,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<
+    Result<String, (&'static str, String)>,
+  > {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    laufey::WebView::from_id(webview_id).process_info(move |result| {
+      let _ = tx.send(result.map_err(|f| (f.code, f.message)));
+    });
+    Box::pin(async move {
+      rx.await.unwrap_or_else(|_| Err(webview_request_dropped()))
+    })
+  }
+
+  fn webview_set_privacy_policy(
+    &self,
+    partition: Option<String>,
+    policy_json: String,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<
+    Result<(), (&'static str, String)>,
+  > {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    laufey::webview_set_privacy_policy(
+      partition.as_deref(),
+      &policy_json,
+      move |result| {
+        let _ = tx.send(result.map_err(|f| (f.code, f.message)));
+      },
+    );
+    Box::pin(async move {
+      rx.await.unwrap_or_else(|_| Err(webview_request_dropped()))
+    })
+  }
+
+  fn webview_set_inspectable(
+    &self,
+    webview_id: u32,
+    inspectable: bool,
+  ) -> Result<(), &'static str> {
+    laufey::WebView::from_id(webview_id)
+      .set_inspectable(inspectable)
+      .map_err(|e| e.code())
+  }
+
+  fn webview_is_inspectable(
+    &self,
+    webview_id: u32,
+  ) -> Result<bool, &'static str> {
+    laufey::WebView::from_id(webview_id)
+      .is_inspectable()
+      .map_err(|e| e.code())
+  }
+
+  fn webview_print_to_pdf(
+    &self,
+    webview_id: u32,
+    options_json: Option<String>,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<
+    Result<Vec<u8>, (&'static str, String)>,
+  > {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    laufey::WebView::from_id(webview_id).print_to_pdf(
+      options_json.as_deref(),
+      move |result| {
+        let _ = tx.send(result.map_err(|f| (f.code, f.message)));
+      },
+    );
+    Box::pin(async move {
+      rx.await.unwrap_or_else(|_| Err(webview_request_dropped()))
+    })
   }
 
   fn webview_open_devtools(&self, webview_id: u32) -> Result<(), &'static str> {
@@ -3219,6 +3354,11 @@ fn laufey_webview_options(
     clipboard_read: options.clipboard_read,
     clipboard_write: options.clipboard_write,
     forward_keys: options.forward_keys,
+    inspectable: options.inspectable,
+    file_url: options.file_url,
+    read_access_url: options.read_access_url,
+    block_third_party_cookies: options.block_third_party_cookies,
+    global_privacy_control: options.global_privacy_control,
   }
 }
 
@@ -3233,15 +3373,80 @@ fn laufey_webview_bounds(
   }
 }
 
+/// Enriches a security-info or certificate-error JSON object from laufey by
+/// decoding `chainDerB64` (base64 X.509 DER certificates) with
+/// `laufey::parse_der_certificate` into structured `certificate` (leaf) and
+/// `chain` objects (`subject`, `issuer`, `validFromMs`, `validToMs`,
+/// `sha256Fingerprint`, `pem`) identically across all 4 WebView engines.
+fn enrich_security_json(raw: &str) -> String {
+  let Ok(mut val) = serde_json::from_str::<serde_json::Value>(raw) else {
+    return raw.to_string();
+  };
+  let Some(obj) = val.as_object_mut() else {
+    return raw.to_string();
+  };
+  let Some(der_list) = obj.remove("chainDerB64") else {
+    return raw.to_string();
+  };
+  let mut chain = Vec::new();
+  if let Some(arr) = der_list.as_array() {
+    for entry in arr {
+      let Some(b64) = entry.as_str() else {
+        continue;
+      };
+      let Some(der) = laufey::base64_decode(b64) else {
+        continue;
+      };
+      if let Some(parsed) = laufey::parse_der_certificate(&der) {
+        let mut cert_obj = serde_json::Map::new();
+        cert_obj
+          .insert("subject".into(), serde_json::Value::String(parsed.subject));
+        cert_obj
+          .insert("issuer".into(), serde_json::Value::String(parsed.issuer));
+        cert_obj.insert(
+          "validFromMs".into(),
+          serde_json::Value::Number(parsed.valid_from_ms.into()),
+        );
+        cert_obj.insert(
+          "validToMs".into(),
+          serde_json::Value::Number(parsed.valid_to_ms.into()),
+        );
+        cert_obj.insert(
+          "sha256Fingerprint".into(),
+          serde_json::Value::String(parsed.sha256_fingerprint),
+        );
+        cert_obj.insert("pem".into(), serde_json::Value::String(parsed.pem));
+        chain.push(serde_json::Value::Object(cert_obj));
+      }
+    }
+  }
+  if let Some(leaf) = chain.first().cloned() {
+    obj.insert("certificate".into(), leaf);
+  }
+  if !chain.is_empty() {
+    obj.insert("chain".into(), serde_json::Value::Array(chain));
+  }
+  serde_json::Value::Object(obj.clone()).to_string()
+}
+
 /// A laufey web view event as the runtime's: the event name DESKTOP_JS
-/// dispatches on the `Deno.WebView` and its detail JSON, passed through.
+/// dispatches on the `Deno.WebView` and its detail JSON, passed through
+/// (with `security-changed` and `certificate-error` DER chains parsed into
+/// structured certificate objects).
 fn webview_desktop_event(
   event: laufey::WebViewEvent,
 ) -> deno_runtime::ops::desktop::DesktopEvent {
+  let detail = match event.kind {
+    laufey::WebViewEventKind::SecurityChanged
+    | laufey::WebViewEventKind::CertError => {
+      enrich_security_json(&event.detail_json)
+    }
+    _ => event.detail_json,
+  };
   deno_runtime::ops::desktop::DesktopEvent::WebView {
     web_view_id: event.web_view_id,
     event: event.kind.name().to_string(),
-    detail: event.detail_json,
+    detail,
   }
 }
 
@@ -6373,7 +6578,17 @@ mod tests {
       clipboard_read: Some(true),
       clipboard_write: Some(false),
       forward_keys: Some(vec!["CmdOrCtrl+1".into()]),
+      file_url: Some("file:///tmp/index.html".into()),
+      read_access_url: Some("file:///tmp".into()),
+      inspectable: Some(true),
+      block_third_party_cookies: Some(true),
+      global_privacy_control: Some(false),
     });
+    assert_eq!(o.file_url.as_deref(), Some("file:///tmp/index.html"));
+    assert_eq!(o.read_access_url.as_deref(), Some("file:///tmp"));
+    assert_eq!(o.inspectable, Some(true));
+    assert_eq!(o.block_third_party_cookies, Some(true));
+    assert_eq!(o.global_privacy_control, Some(false));
     assert_eq!(o.url, "https://example.com/");
     assert_eq!(
       o.bounds,

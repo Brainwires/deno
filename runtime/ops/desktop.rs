@@ -2271,6 +2271,33 @@ pub struct WebViewCapabilitiesInfo {
   /// blocked (laufey API 66, `LAUFEY_WEBVIEW_CAP_CONTENT_BLOCKED_COUNT`:
   /// WebView2 and CEF, not WKWebView or WebKitGTK).
   pub content_blocked_count: bool,
+  /// Native `file://` loading with scoped read access (laufey API 69).
+  pub file_url: bool,
+  /// TLS / certificate inspection (`securityInfo()`, `security-changed`,
+  /// laufey API 69).
+  pub tls_info: bool,
+  /// Interceptable `certificate-error` events + `respondToCertificateError()`
+  /// (laufey API 69).
+  pub cert_error: bool,
+  /// Per-view process termination events (`process-terminated`) and
+  /// `terminate()` (laufey API 69).
+  pub process_lifecycle: bool,
+  /// Hang / recovery reporting (`responsive` event, laufey API 69).
+  pub process_responsive: bool,
+  /// Per-view renderer process info (`processInfo()` PID/memory, laufey API 69).
+  pub process_info: bool,
+  /// Per-partition third-party cookie blocking (laufey API 69).
+  pub third_party_cookies: bool,
+  /// Global Privacy Control `navigator.globalPrivacyControl = true` JS signal
+  /// (laufey API 69).
+  pub gpc_js: bool,
+  /// Global Privacy Control `Sec-GPC: 1` HTTP header injection (laufey API 69).
+  pub gpc_header: bool,
+  /// Runtime per-view inspectability (`setInspectable()` / `isInspectable()`,
+  /// laufey API 69).
+  pub inspectable: bool,
+  /// Save page as PDF (`printToPdf()`, laufey API 69).
+  pub print_to_pdf: bool,
 }
 
 /// `Some(s)` as the string `s`, `None` as `false` (a capability that is
@@ -2302,6 +2329,7 @@ pub struct WebViewBoundsInfo {
 #[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebViewOptionsInfo {
+  #[serde(default)]
   pub url: String,
   pub bounds: WebViewBoundsInfo,
   pub partition: Option<String>,
@@ -2325,6 +2353,19 @@ pub struct WebViewOptionsInfo {
   /// Accelerators (`"CmdOrCtrl+1"`) whose keys go to the app as "key"
   /// events instead of the page ([`webview_forward_keys_valid`]).
   pub forward_keys: Option<Vec<String>>,
+  /// Local `file://` URL to load on creation (laufey API 69; requires
+  /// `read_access_url`).
+  pub file_url: Option<String>,
+  /// Scoped `file://` ancestor directory (or equal file URL) granted read
+  /// access when `file_url` is set (laufey API 69).
+  pub read_access_url: Option<String>,
+  /// Initial runtime DevTools / Web Inspector inspectability for this view
+  /// (laufey API 69).
+  pub inspectable: Option<bool>,
+  /// Per-view override for third-party cookie blocking (laufey API 69).
+  pub block_third_party_cookies: Option<bool>,
+  /// Per-view override for Global Privacy Control (laufey API 69).
+  pub global_privacy_control: Option<bool>,
 }
 
 /// The web view error codes (`WebViewError.code` in DESKTOP_JS).
@@ -2935,13 +2976,91 @@ pub fn validate_webview_options(
       "userAgent must not contain NUL, CR or LF characters",
     ));
   }
-  if !webview_url_allowed(&options.url) {
+  if let Some(file_url) = &options.file_url {
+    let Some(read_access_url) = &options.read_access_url else {
+      return Err((
+        WEBVIEW_INVALID,
+        "readAccessUrl is required when fileUrl is set",
+      ));
+    };
+    if !webview_file_url_allowed(file_url, read_access_url) {
+      return Err((
+        WEBVIEW_NOT_ALLOWED_URL,
+        "fileUrl must be a valid file: URL contained within readAccessUrl",
+      ));
+    }
+  } else if !webview_url_allowed(&options.url) {
     return Err((
       WEBVIEW_NOT_ALLOWED_URL,
       webview_error_message(WEBVIEW_NOT_ALLOWED_URL),
     ));
   }
   Ok(())
+}
+
+/// Validates a `file://` URL and checks it is contained within
+/// `read_access_url` (matching laufey's `IsAllowedWebViewFileUrl`).
+pub fn webview_file_url_allowed(file_url: &str, read_access_url: &str) -> bool {
+  fn extract_file_path(raw: &str) -> Option<String> {
+    if raw.is_empty()
+      || raw.bytes().any(|b| b <= 0x20 || b == 0x7f)
+      || raw.contains('\\')
+    {
+      return None;
+    }
+    let parsed = url::Url::parse(raw).ok()?;
+    if parsed.scheme() != "file" {
+      return None;
+    }
+    if let Some(host) = parsed.host_str()
+      && !host.is_empty()
+      && !host.eq_ignore_ascii_case("localhost")
+    {
+      return None;
+    }
+    let path = parsed.path();
+    if path.is_empty() || !path.starts_with('/') {
+      return None;
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("%00") || lower.contains("%2f") || lower.contains("%5c") {
+      return None;
+    }
+    for seg in path.split('/') {
+      let sl = seg.to_ascii_lowercase();
+      if seg == ".." || sl == "%2e%2e" || sl == ".%2e" || sl == "%2e." {
+        return None;
+      }
+    }
+    let mut trimmed = path.to_string();
+    while trimmed.len() > 1 && trimmed.ends_with('/') {
+      trimmed.pop();
+    }
+    Some(trimmed)
+  }
+  let (Some(file_path), Some(root_path)) = (
+    extract_file_path(file_url),
+    extract_file_path(read_access_url),
+  ) else {
+    return false;
+  };
+  if file_path == root_path {
+    return true;
+  }
+  if root_path == "/" {
+    return file_path.starts_with('/');
+  }
+  file_path.starts_with(&root_path)
+    && file_path.as_bytes().get(root_path.len()) == Some(&b'/')
+}
+
+/// `Deno.desktop.setWebViewPrivacyPolicy(options)` (laufey API 69).
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebViewPrivacyPolicyRequest {
+  pub partition: Option<String>,
+  pub block_third_party_cookies: Option<bool>,
+  pub global_privacy_control: Option<bool>,
 }
 
 /// What the web view ops answer with: `{ ok: true, id? }` or
@@ -4430,6 +4549,99 @@ pub trait DesktopApi: Send + Sync + 'static {
   /// `webview_content_rules_blocked_count`).
   fn content_blocked_count(&self, _webview_id: u32) -> Option<u64> {
     None
+  }
+  /// `WebView.loadFile(fileUrl, readAccessUrl)` (laufey API 69).
+  fn webview_load_file(
+    &self,
+    _webview_id: u32,
+    _file_url: &str,
+    _read_access_url: &str,
+  ) -> Result<(), &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// `WebView.securityInfo()` (laufey API 69): returns JSON with `state`,
+  /// optional `protocol`/`cipher`/`errors`/`certificate`/`chain`.
+  fn webview_security_info(
+    &self,
+    _webview_id: u32,
+  ) -> DesktopFuture<Result<String, (&'static str, String)>> {
+    Box::pin(async {
+      Err((
+        WEBVIEW_UNSUPPORTED,
+        webview_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+      ))
+    })
+  }
+  /// `WebView.respondToCertificateError(id, allow)` (laufey API 69).
+  fn webview_cert_error_respond(
+    &self,
+    _webview_id: u32,
+    _request_id: u64,
+    _allow: bool,
+  ) -> Result<(), &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// `WebView.terminate()` (laufey API 69).
+  fn webview_terminate_process(
+    &self,
+    _webview_id: u32,
+  ) -> Result<(), &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// `WebView.processInfo()` (laufey API 69): returns JSON with optional
+  /// `pid` and `memoryBytes`.
+  fn webview_process_info(
+    &self,
+    _webview_id: u32,
+  ) -> DesktopFuture<Result<String, (&'static str, String)>> {
+    Box::pin(async {
+      Err((
+        WEBVIEW_UNSUPPORTED,
+        webview_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+      ))
+    })
+  }
+  /// `Deno.desktop.setWebViewPrivacyPolicy(options)` (laufey API 69).
+  fn webview_set_privacy_policy(
+    &self,
+    _partition: Option<String>,
+    _policy_json: String,
+  ) -> DesktopFuture<Result<(), (&'static str, String)>> {
+    Box::pin(async {
+      Err((
+        WEBVIEW_UNSUPPORTED,
+        webview_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+      ))
+    })
+  }
+  /// `WebView.setInspectable(inspectable)` (laufey API 69).
+  fn webview_set_inspectable(
+    &self,
+    _webview_id: u32,
+    _inspectable: bool,
+  ) -> Result<(), &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// `WebView.isInspectable()` (laufey API 69).
+  fn webview_is_inspectable(
+    &self,
+    _webview_id: u32,
+  ) -> Result<bool, &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// `WebView.printToPdf(options)` (laufey API 69): renders the view to raw
+  /// PDF bytes.
+  fn webview_print_to_pdf(
+    &self,
+    _webview_id: u32,
+    _options_json: Option<String>,
+  ) -> DesktopFuture<Result<Vec<u8>, (&'static str, String)>> {
+    Box::pin(async {
+      Err((
+        WEBVIEW_UNSUPPORTED,
+        webview_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+      ))
+    })
   }
   /// Where the autofill hook fires (laufey API 67, `autofill_capabilities`).
   fn autofill_capabilities(&self) -> AutofillCapabilitiesInfo {
@@ -7540,6 +7752,218 @@ fn op_desktop_webview_permission_respond(
   }
 }
 
+/// `WebView.loadFile(fileUrl, readAccessUrl)` (laufey API 69).
+#[op2]
+#[serde]
+fn op_desktop_webview_load_file(
+  state: &mut OpState,
+  #[smi] webview_id: u32,
+  #[string] file_url: &str,
+  #[string] read_access_url: &str,
+) -> WebViewOutcome {
+  if !webview_file_url_allowed(file_url, read_access_url) {
+    return WebViewOutcome::error(
+      WEBVIEW_NOT_ALLOWED_URL,
+      "fileUrl must be a valid file: URL contained within readAccessUrl",
+    );
+  }
+  let Some(api) = state.try_borrow::<Arc<dyn DesktopApi>>() else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_load_file(webview_id, file_url, read_access_url) {
+    Ok(()) => WebViewOutcome::ok(),
+    Err(code) => WebViewOutcome::code(code),
+  }
+}
+
+/// `WebView.securityInfo()` (laufey API 69).
+#[op2]
+#[serde]
+async fn op_desktop_webview_security_info(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[smi] webview_id: u32,
+) -> WebViewOutcome {
+  let Some(api) = desktop_api(&state) else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_security_info(webview_id).await {
+    Ok(json) => WebViewOutcome {
+      value: Some(json),
+      ..WebViewOutcome::ok()
+    },
+    Err((code, message)) => WebViewOutcome::error(code, message),
+  }
+}
+
+/// `WebView.respondToCertificateError(id, allow)` (laufey API 69).
+#[op2]
+#[serde]
+fn op_desktop_webview_cert_error_respond(
+  state: &mut OpState,
+  #[smi] webview_id: u32,
+  #[number] request_id: u64,
+  allow: bool,
+) -> WebViewOutcome {
+  let Some(api) = state.try_borrow::<Arc<dyn DesktopApi>>() else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_cert_error_respond(webview_id, request_id, allow) {
+    Ok(()) => WebViewOutcome::ok(),
+    Err(code) => WebViewOutcome::error(code, webview_control_message(code)),
+  }
+}
+
+/// `WebView.terminate()` (laufey API 69).
+#[op2]
+#[serde]
+fn op_desktop_webview_terminate_process(
+  state: &mut OpState,
+  #[smi] webview_id: u32,
+) -> WebViewOutcome {
+  let Some(api) = state.try_borrow::<Arc<dyn DesktopApi>>() else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_terminate_process(webview_id) {
+    Ok(()) => WebViewOutcome::ok(),
+    Err(code) => WebViewOutcome::code(code),
+  }
+}
+
+/// `WebView.processInfo()` (laufey API 69).
+#[op2]
+#[serde]
+async fn op_desktop_webview_process_info(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[smi] webview_id: u32,
+) -> WebViewOutcome {
+  let Some(api) = desktop_api(&state) else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_process_info(webview_id).await {
+    Ok(json) => WebViewOutcome {
+      value: Some(json),
+      ..WebViewOutcome::ok()
+    },
+    Err((code, message)) => WebViewOutcome::error(code, message),
+  }
+}
+
+/// `Deno.desktop.setWebViewPrivacyPolicy(options)` (laufey API 69).
+#[op2]
+#[serde]
+async fn op_desktop_webview_set_privacy_policy(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[serde] request: WebViewPrivacyPolicyRequest,
+) -> WebViewOutcome {
+  if let Some(partition) = &request.partition
+    && !webview_partition_valid(partition)
+  {
+    return WebViewOutcome::error(
+      WEBVIEW_INVALID,
+      "partition must be 1 to 64 characters of [A-Za-z0-9._:-], the first alphanumeric",
+    );
+  }
+  let mut obj = serde_json::Map::new();
+  if let Some(v) = request.block_third_party_cookies {
+    obj.insert(
+      "blockThirdPartyCookies".to_string(),
+      serde_json::Value::Bool(v),
+    );
+  }
+  if let Some(v) = request.global_privacy_control {
+    obj.insert(
+      "globalPrivacyControl".to_string(),
+      serde_json::Value::Bool(v),
+    );
+  }
+  let Some(api) = desktop_api(&state) else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  let json = serde_json::Value::Object(obj).to_string();
+  match api
+    .webview_set_privacy_policy(request.partition, json)
+    .await
+  {
+    Ok(()) => WebViewOutcome::ok(),
+    Err((code, message)) => WebViewOutcome::error(code, message),
+  }
+}
+
+/// `WebView.setInspectable(inspectable)` (laufey API 69).
+#[op2]
+#[serde]
+fn op_desktop_webview_set_inspectable(
+  state: &mut OpState,
+  #[smi] webview_id: u32,
+  inspectable: bool,
+) -> WebViewOutcome {
+  let Some(api) = state.try_borrow::<Arc<dyn DesktopApi>>() else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_set_inspectable(webview_id, inspectable) {
+    Ok(()) => WebViewOutcome::ok(),
+    Err(code) => WebViewOutcome::code(code),
+  }
+}
+
+/// `WebView.isInspectable()` (laufey API 69).
+#[op2]
+#[serde]
+fn op_desktop_webview_is_inspectable(
+  state: &mut OpState,
+  #[smi] webview_id: u32,
+) -> WebViewOutcome {
+  let Some(api) = state.try_borrow::<Arc<dyn DesktopApi>>() else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_is_inspectable(webview_id) {
+    Ok(flag) => WebViewOutcome {
+      value: Some(if flag { "true" } else { "false" }.to_string()),
+      ..WebViewOutcome::ok()
+    },
+    Err(code) => WebViewOutcome::code(code),
+  }
+}
+
+/// `WebView.printToPdf(optionsJson)` (laufey API 69).
+#[op2]
+#[serde]
+async fn op_desktop_webview_print_to_pdf(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[smi] webview_id: u32,
+  #[string] options_json: Option<String>,
+) -> WebViewCaptureOutcome {
+  let refused = |code: &str, message: String| WebViewCaptureOutcome {
+    ok: false,
+    data: None,
+    code: Some(code.to_string()),
+    message: Some(message),
+  };
+  if let Some(ref s) = options_json
+    && s.contains('\0')
+  {
+    return refused(
+      WEBVIEW_INVALID,
+      "PDF options must not contain a NUL character".to_string(),
+    );
+  }
+  let Some(api) = desktop_api(&state) else {
+    return refused(
+      WEBVIEW_UNSUPPORTED,
+      webview_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+    );
+  };
+  match api.webview_print_to_pdf(webview_id, options_json).await {
+    Ok(bytes) => WebViewCaptureOutcome {
+      ok: true,
+      data: Some(deno_core::ToJsBuffer::from(bytes)),
+      code: None,
+      message: None,
+    },
+    Err((code, message)) => refused(code, message),
+  }
+}
+
 /// `Deno.desktop.setWebAuthnProvider(handler | null, flags)` (laufey API
 /// 63): become (`enabled`) or stop being the provider; `false` where the
 /// backend has no hook. The handler itself stays in DESKTOP_JS, which
@@ -10459,6 +10883,15 @@ deno_core::extension!(
     op_desktop_webview_set_forward_keys,
     op_desktop_webview_download_control,
     op_desktop_webview_permission_respond,
+    op_desktop_webview_load_file,
+    op_desktop_webview_security_info,
+    op_desktop_webview_cert_error_respond,
+    op_desktop_webview_terminate_process,
+    op_desktop_webview_process_info,
+    op_desktop_webview_set_privacy_policy,
+    op_desktop_webview_set_inspectable,
+    op_desktop_webview_is_inspectable,
+    op_desktop_webview_print_to_pdf,
     op_desktop_menu_snapshot,
     op_desktop_set_webauthn_provider,
     op_desktop_webauthn_provider_respond,
@@ -14943,6 +15376,17 @@ mod tests {
         "clearData": false,
         "contentBlocking": false,
         "contentBlockedCount": false,
+        "fileUrl": false,
+        "tlsInfo": false,
+        "certError": false,
+        "processLifecycle": false,
+        "processResponsive": false,
+        "processInfo": false,
+        "thirdPartyCookies": false,
+        "gpcJs": false,
+        "gpcHeader": false,
+        "inspectable": false,
+        "printToPdf": false,
       })
     );
     let caps = WebViewCapabilitiesInfo {

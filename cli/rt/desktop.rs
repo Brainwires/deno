@@ -126,6 +126,15 @@ pub const DESKTOP_JS: &str = r#"
     op_desktop_webview_print,
     op_desktop_webview_download_control,
     op_desktop_webview_permission_respond,
+    op_desktop_webview_load_file,
+    op_desktop_webview_security_info,
+    op_desktop_webview_cert_error_respond,
+    op_desktop_webview_terminate_process,
+    op_desktop_webview_process_info,
+    op_desktop_webview_set_privacy_policy,
+    op_desktop_webview_set_inspectable,
+    op_desktop_webview_is_inspectable,
+    op_desktop_webview_print_to_pdf,
     op_desktop_menu_snapshot,
     op_desktop_webview_set_forward_keys,
     op_desktop_set_webauthn_provider,
@@ -1166,6 +1175,21 @@ pub const DESKTOP_JS: &str = r#"
     }
     return url;
   }
+  function webViewFileUrl(url, name) {
+    if (typeof url !== "string") {
+      throw webViewInvalid(`${name} must be a string`);
+    }
+    let protocol = "";
+    try {
+      protocol = new URL(url).protocol;
+    } catch {
+      // Not a URL: refused like any other scheme.
+    }
+    if (protocol !== "file:") {
+      throw webViewError("not_allowed_url", `${name} must be a file: URL`);
+    }
+    return url;
+  }
   function webViewBounds(bounds, name) {
     if (bounds === null || typeof bounds !== "object") {
       throw webViewInvalid(`${name} must be an object { x, y, width, height }`);
@@ -1268,7 +1292,34 @@ pub const DESKTOP_JS: &str = r#"
       }
       out.userAgent = options.userAgent;
     }
-    out.url = webViewUrl(options.url, "options.url");
+    for (
+      const key of [
+        "inspectable",
+        "blockThirdPartyCookies",
+        "globalPrivacyControl",
+      ]
+    ) {
+      if (options[key] === undefined) continue;
+      if (typeof options[key] !== "boolean") {
+        throw webViewInvalid(`options.${key} must be a boolean`);
+      }
+      out[key] = options[key];
+    }
+    if (options.fileUrl !== undefined) {
+      out.fileUrl = webViewFileUrl(options.fileUrl, "options.fileUrl");
+      if (options.readAccessUrl === undefined) {
+        throw webViewInvalid(
+          "options.readAccessUrl is required when options.fileUrl is set",
+        );
+      }
+      out.readAccessUrl = webViewFileUrl(
+        options.readAccessUrl,
+        "options.readAccessUrl",
+      );
+      out.url = "";
+    } else {
+      out.url = webViewUrl(options.url, "options.url");
+    }
     return out;
   }
   // Every web view not yet closed, by id; a view leaves it with its
@@ -1545,6 +1596,137 @@ pub const DESKTOP_JS: &str = r#"
     // The OS print dialog. False where unsupported and once closed.
     print() {
       return !this.#closed && op_desktop_webview_print(this.#id);
+    }
+    // Load a local file:// URL with read access restricted to readAccessUrl
+    // (laufey API 69).
+    loadFile(fileUrl, readAccessUrl) {
+      if (this.#closed) throw webViewError("closed", "the web view is closed");
+      webViewFileUrl(fileUrl, "fileUrl");
+      webViewFileUrl(readAccessUrl, "readAccessUrl");
+      const outcome = op_desktop_webview_load_file(
+        this.#id,
+        fileUrl,
+        readAccessUrl,
+      );
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+    }
+    // Current TLS / certificate security state (laufey API 69).
+    async securityInfo() {
+      if (this.#closed) throw webViewError("closed", "the web view is closed");
+      const outcome = await op_desktop_webview_security_info(this.#id);
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+      return JSON.parse(outcome.value);
+    }
+    // Answer a pending "certificate-error" event (laufey API 69).
+    respondToCertificateError(id, allow) {
+      if (
+        typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0
+      ) {
+        throw webViewInvalid("id must be a positive safe integer");
+      }
+      if (typeof allow !== "boolean") {
+        throw webViewInvalid("allow must be a boolean");
+      }
+      if (this.#closed) throw webViewError("closed", "the web view is closed");
+      const outcome = op_desktop_webview_cert_error_respond(
+        this.#id,
+        id,
+        allow,
+      );
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+    }
+    // Terminate this view's web content / renderer process (laufey API 69).
+    terminate() {
+      if (this.#closed) throw webViewError("closed", "the web view is closed");
+      const outcome = op_desktop_webview_terminate_process(this.#id);
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+    }
+    // Renderer process info (optional pid / memoryBytes, laufey API 69).
+    async processInfo() {
+      if (this.#closed) throw webViewError("closed", "the web view is closed");
+      const outcome = await op_desktop_webview_process_info(this.#id);
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+      return JSON.parse(outcome.value);
+    }
+    // Toggle runtime DevTools / Web Inspector inspectability (laufey API 69).
+    setInspectable(inspectable) {
+      if (typeof inspectable !== "boolean") {
+        throw webViewInvalid("inspectable must be a boolean");
+      }
+      if (this.#closed) throw webViewError("closed", "the web view is closed");
+      const outcome = op_desktop_webview_set_inspectable(
+        this.#id,
+        inspectable,
+      );
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+    }
+    // Whether this view is currently inspectable (laufey API 69).
+    isInspectable() {
+      if (this.#closed) throw webViewError("closed", "the web view is closed");
+      const outcome = op_desktop_webview_is_inspectable(this.#id);
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+      return outcome.value === "true";
+    }
+    // Render this view's current page to raw PDF bytes (laufey API 69).
+    async printToPdf(options = undefined) {
+      if (
+        options !== undefined &&
+        (options === null || typeof options !== "object")
+      ) {
+        throw webViewInvalid("options must be an object");
+      }
+      let optionsJson = null;
+      if (options !== undefined) {
+        const clean = {};
+        if (options.landscape !== undefined) {
+          if (typeof options.landscape !== "boolean") {
+            throw webViewInvalid("options.landscape must be a boolean");
+          }
+          clean.landscape = options.landscape;
+        }
+        if (options.printBackground !== undefined) {
+          if (typeof options.printBackground !== "boolean") {
+            throw webViewInvalid("options.printBackground must be a boolean");
+          }
+          clean.printBackground = options.printBackground;
+        }
+        for (
+          const key of [
+            "scale",
+            "paperWidthIn",
+            "paperHeightIn",
+            "marginTopIn",
+            "marginBottomIn",
+            "marginLeftIn",
+            "marginRightIn",
+          ]
+        ) {
+          if (options[key] === undefined) continue;
+          if (
+            typeof options[key] !== "number" || !Number.isFinite(options[key])
+          ) {
+            throw webViewInvalid(`options.${key} must be a finite number`);
+          }
+          clean[key] = options[key];
+        }
+        if (options.pageRanges !== undefined) {
+          if (
+            typeof options.pageRanges !== "string" ||
+            options.pageRanges.includes("\0")
+          ) {
+            throw webViewInvalid("options.pageRanges must be a string");
+          }
+          clean.pageRanges = options.pageRanges;
+        }
+        optionsJson = JSON.stringify(clean);
+      }
+      if (this.#closed) throw webViewError("closed", "the web view is closed");
+      const outcome = await op_desktop_webview_print_to_pdf(
+        this.#id,
+        optionsJson,
+      );
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+      return outcome.data;
     }
     // Idempotent; "closed" fires once, when the backend reports it (at once
     // when it no longer knows the view).
@@ -2621,6 +2803,50 @@ pub const DESKTOP_JS: &str = r#"
   }
   Object.defineProperty(desktop, "clearBrowsingData", {
     value: clearBrowsingData,
+    writable: true,
+    configurable: true,
+    enumerable: true,
+  });
+
+  // Per-partition privacy controls: 3rd-party cookie blocking and Global
+  // Privacy Control (laufey API 69, webview_set_privacy_policy).
+  async function setWebViewPrivacyPolicy(options) {
+    if (options === null || typeof options !== "object") {
+      throw webViewInvalid("options must be an object");
+    }
+    const request = {};
+    if (options.partition !== undefined) {
+      if (
+        typeof options.partition !== "string" ||
+        !WEBVIEW_PARTITION.test(options.partition)
+      ) {
+        throw webViewInvalid(
+          "options.partition must be 1 to 64 characters of [A-Za-z0-9._:-], the first alphanumeric",
+        );
+      }
+      request.partition = options.partition;
+    }
+    if (options.blockThirdPartyCookies !== undefined) {
+      if (typeof options.blockThirdPartyCookies !== "boolean") {
+        throw webViewInvalid(
+          "options.blockThirdPartyCookies must be a boolean",
+        );
+      }
+      request.blockThirdPartyCookies = options.blockThirdPartyCookies;
+    }
+    if (options.globalPrivacyControl !== undefined) {
+      if (typeof options.globalPrivacyControl !== "boolean") {
+        throw webViewInvalid(
+          "options.globalPrivacyControl must be a boolean",
+        );
+      }
+      request.globalPrivacyControl = options.globalPrivacyControl;
+    }
+    const outcome = await op_desktop_webview_set_privacy_policy(request);
+    if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+  }
+  Object.defineProperty(desktop, "setWebViewPrivacyPolicy", {
+    value: setWebViewPrivacyPolicy,
     writable: true,
     configurable: true,
     enumerable: true,

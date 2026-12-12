@@ -280,6 +280,31 @@ const cases = {
     ops.op_desktop_webview_download_control(1, 1, "cancel", null),
   op_desktop_webview_permission_respond: () =>
     ops.op_desktop_webview_permission_respond(1, 1, true),
+  op_desktop_webview_load_file: () =>
+    ops.op_desktop_webview_load_file(
+      1,
+      "file:///tmp/index.html",
+      "file:///tmp",
+    ),
+  op_desktop_webview_security_info: () =>
+    ops.op_desktop_webview_security_info(1),
+  op_desktop_webview_cert_error_respond: () =>
+    ops.op_desktop_webview_cert_error_respond(1, 1, false),
+  op_desktop_webview_terminate_process: () =>
+    ops.op_desktop_webview_terminate_process(1),
+  op_desktop_webview_process_info: () =>
+    ops.op_desktop_webview_process_info(1),
+  op_desktop_webview_set_privacy_policy: () =>
+    ops.op_desktop_webview_set_privacy_policy({
+      blockThirdPartyCookies: true,
+      globalPrivacyControl: true,
+    }),
+  op_desktop_webview_set_inspectable: () =>
+    ops.op_desktop_webview_set_inspectable(1, false),
+  op_desktop_webview_is_inspectable: () =>
+    ops.op_desktop_webview_is_inspectable(1),
+  op_desktop_webview_print_to_pdf: () =>
+    ops.op_desktop_webview_print_to_pdf(1, null),
   op_desktop_menu_snapshot: () => ops.op_desktop_menu_snapshot(0, 0),
   // The WebAuthn provider (laufey API 63) and the platform authenticator
   // (laufey API 64): no backend, so no hook, nothing to verify or sign.
