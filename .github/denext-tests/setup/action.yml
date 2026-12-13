@@ -169,7 +169,25 @@ runs:
         target=$(rustc -vV | sed -n 's/^host: //p')
         python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "$target" --dest "$RUNNER_TEMP/rusty_v8" --github-env
 
+    # denext: prefer IPv4 (self-hosted Linux/macOS pools block IPv6 outbound)
+    # and retry once after a short pause on a transient dl.deno.land blip.
     - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+      id: setup-deno
+      continue-on-error: true
+      env:
+        NODE_OPTIONS: --dns-result-order=ipv4first
+      with:
+        deno-version: ${{ env.TOOLS_DENO_VERSION }}
+
+    - name: Pause before setup-deno retry
+      if: steps.setup-deno.outcome == 'failure'
+      shell: bash
+      run: sleep 15
+
+    - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+      if: steps.setup-deno.outcome == 'failure'
+      env:
+        NODE_OPTIONS: --dns-result-order=ipv4first
       with:
         deno-version: ${{ env.TOOLS_DENO_VERSION }}
 

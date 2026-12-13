@@ -576,6 +576,8 @@ jobs:
             runtime/ops/desktop_update/updater.js
           sparse-checkout-cone-mode: false
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        env:
+          NODE_OPTIONS: --dns-result-order=ipv4first
         with:
           deno-version: ${{ env.STOCK_DENO_VERSION }}
       # Type-check every e2e module (the runner, the areas and the test apps):
@@ -2272,6 +2274,8 @@ jobs:
             sway libgtk-layer-shell0
 
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        env:
+          NODE_OPTIONS: --dns-result-order=ipv4first
         with:
           deno-version: ${{ env.STOCK_DENO_VERSION }}
 
@@ -2647,6 +2651,8 @@ jobs:
 
       # The stock CLI runs the harness (run.ts); the fork's packages.
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        env:
+          NODE_OPTIONS: --dns-result-order=ipv4first
         with:
           deno-version: ${{ env.STOCK_DENO_VERSION }}
 
@@ -2731,6 +2737,8 @@ jobs:
           name: runtime-${{ matrix.target }}
           path: dist
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        env:
+          NODE_OPTIONS: --dns-result-order=ipv4first
         with:
           deno-version: ${{ env.STOCK_DENO_VERSION }}
       - name: Install rpmbuild
