@@ -26487,7 +26487,11 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        uncovered).
      - Version moved to `3.0.0-denext.46` (`.45` tag's `tag_gate` refused
        `818c8c7f13` due to earlier Mini disk-floor failed attempts on run
-       `49010261378` before disk cleanup).
+       `49010261378` before disk cleanup). Also includes two CI flake fixes:
+       `libs/core/tasks.rs` (`runtime_drop_releases_queued_blocking_callbacks`
+       timeout 100 ms → 5 s under parallel CI load) and
+       `tests/util/lib/test_runner.rs` (1 s / 2 s backoff on isolated flaky
+       retries so brief hosted DNS blips clear).
      - Node tests enabled: none.
 
 ## Permissions: least-privilege guardrails
