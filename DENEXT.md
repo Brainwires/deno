@@ -26459,6 +26459,37 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        P-521 EC golden tests) and `cargo audit`.
      - Node tests enabled: none.
 
+662. **`feat(desktop)`: laufey API 69 (`v0.16.0`): WebView `file://`, TLS/cert
+     errors, process lifecycle, privacy policy, inspectability, and PDF**
+     (runtime; laufey `v0.16.0` `3795e49`, API 69; `cli/rt_desktop/Cargo.toml`,
+     `Cargo.lock`, `cli/laufey_sums.lock`,
+     `.github/workflows/denext_runtime.yml`, `cli/rt_desktop/lib.rs`,
+     `runtime/ops/desktop.rs`, `cli/rt/desktop.rs`, `runtime/js/99_main.js`,
+     `tests/specs/run/desktop_ops_inert/`, `tests/unit/ops_test.ts`).
+     - The laufey pin moves to `v0.16.0` (`3795e49`, API 69): `loadFile` /
+       `fileUrl`+`readAccessUrl`, TLS `securityInfo` / `security-changed` /
+       `certificate-error` / `respondToCertificateError` (with uniform pure-Rust
+       X.509 DER parsing via `laufey::parse_der_certificate`), process lifecycle
+       (`process-terminated`, `responsive`, `terminate`, `processInfo`),
+       per-partition privacy controls (`setWebViewPrivacyPolicy` for 3rd-party
+       cookie blocking and GPC), runtime per-view inspectability
+       (`setInspectable`, `isInspectable`, `openDevTools`), and native PDF
+       export (`printToPdf`).
+     - Ops: 9 new main-scope-only ops (`op_desktop_webview_load_file`,
+       `op_desktop_webview_security_info`,
+       `op_desktop_webview_cert_error_respond`,
+       `op_desktop_webview_terminate_process`,
+       `op_desktop_webview_process_info`,
+       `op_desktop_webview_set_privacy_policy`,
+       `op_desktop_webview_set_inspectable`,
+       `op_desktop_webview_is_inspectable`, `op_desktop_webview_print_to_pdf`;
+       `ops_test` counts 183 / 17; `desktop_ops_inert` 149 exposed, 0
+       uncovered).
+     - Version moved to `3.0.0-denext.46` (`.45` tag's `tag_gate` refused
+       `818c8c7f13` due to earlier Mini disk-floor failed attempts on run
+       `49010261378` before disk cleanup).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
