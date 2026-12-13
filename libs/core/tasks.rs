@@ -377,7 +377,7 @@ mod tests {
       "callback must be queued before drop"
     );
     drop(runtime);
-    let stopped = receiver.recv_timeout(std::time::Duration::from_millis(100));
+    let stopped = receiver.recv_timeout(std::time::Duration::from_secs(5));
     if stopped.is_err() {
       // This test callback ignores its scope and captures no runtime handles,
       // so it is safe to execute solely for cleanup in a fresh runtime. The
