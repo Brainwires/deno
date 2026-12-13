@@ -336,13 +336,15 @@ pub fn run_maybe_flaky_test(
       colors::gray(test_name)
     );
 
-    for _ in 0..2 {
+    for i in 0..2 {
       let result = action();
       if !result.is_failed() {
         return result;
       }
       flaky_test_tracker.record_flaky(test_name);
-      std::thread::sleep(Duration::from_millis(100));
+      // denext: back off 1s, 2s on isolated retries so a brief GitHub-hosted
+      // DNS/network blip clears instead of burning all 5 attempts in <1.5s.
+      std::thread::sleep(Duration::from_secs(1 << i));
     }
 
     Some(guard)
