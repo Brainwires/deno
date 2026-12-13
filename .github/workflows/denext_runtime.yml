@@ -802,9 +802,19 @@ jobs:
       # Never on a tag: a cache any branch or pull request run could have
       # written must not reach a signed release (the production audit's P9).
       # A tag's build downloads CEF afresh and writes no cache.
-      - name: Cache CEF
-        if: github.ref_type != 'tag' && !inputs.release_version
+      # Self-hosted pools only restore (never upload ~1 GB CEF over home
+      # uplink — `Post Cache CEF` hit the job timeout on win-arm64 in run
+      # 49084156810). GitHub-hosted runners still restore and save.
+      - name: Cache CEF (GitHub-hosted)
+        if: github.ref_type != 'tag' && !inputs.release_version && runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: laufey/vendor/cef
+          key: cef-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('laufey/Makefile') }}
+
+      - name: Restore CEF cache (self-hosted)
+        if: github.ref_type != 'tag' && !inputs.release_version && runner.environment != 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: laufey/vendor/cef
           key: cef-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('laufey/Makefile') }}

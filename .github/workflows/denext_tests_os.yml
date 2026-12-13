@@ -536,6 +536,12 @@ jobs:
           # the harness has drained every other test (run 44246923840 job
           # 134771714979: 10173 ms on the isolated retry).
           for k in ${keys[@]+"${keys[@]}"}; do
+            # macos-x64 runs 2 bare-metal slots sharing one macOS network
+            # namespace: keep test_server-spawning suites (unit_node,
+            # node_compat_*, specs_*, unit, integration_*) on isolated GitHub
+            # macos-15-intel VMs so concurrent slots never collide on fixed
+            # test ports (AddrInUse, run 49059464191).
+            if [ "$POOL" = macos-x64 ] && [ "$k" != libs ]; then continue; fi
             p=$POOL
             if [ "$POOL" = windows-x64 ] && { [[ "$k" == specs_* ]] || [[ "$k" == node_compat_* ]] || [ "$k" = libs ]; }; then p=windows-x64-fast; fi
             jobs="$jobs $k=$p@$OS"
@@ -543,6 +549,7 @@ jobs:
           echo "jobs=${jobs# }" >>"$GITHUB_OUTPUT"
           echo "jobs: ${jobs# }"
       - id: pick
+        if: steps.keys.outputs.jobs != ''
         uses: Brainwires/.github/actions/pick-runners@8a0cb356b969132668442f9539b75d3173d59b3e # pick-runners (ETA overflow)
         with:
           jobs: ${{ steps.keys.outputs.jobs }}
