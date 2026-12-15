@@ -90,10 +90,25 @@ async function platformFeatures() {
 function backdrop(win: Deno.BrowserWindow) {
   const caps = d.windowCapabilities();
   const exact: boolean = caps.vibrancyState && caps.vibrancyCornerRadius;
+  const childSupported: boolean = caps.childWindow;
   const state: Deno.VibrancyState = "active";
   const applied: boolean = win.setVibrancy("hud", { state, cornerRadius: 12 });
   const options: Deno.BackdropOptions = { cornerRadius: 8 };
-  console.log(exact, applied, win.setBackgroundMaterial("mica", options));
+  const childOpts: Deno.BrowserWindowOptions = {
+    parent: win,
+    frameless: true,
+    transparent: true,
+    noActivate: true,
+  };
+  const byIdOpts: Deno.BrowserWindowOptions = { parent: win.windowId };
+  console.log(
+    exact,
+    childSupported,
+    applied,
+    childOpts,
+    byIdOpts,
+    win.setBackgroundMaterial("mica", options),
+  );
 }
 
 // DENEXT.md item 651: the app as its web views' WebAuthn provider, and the
