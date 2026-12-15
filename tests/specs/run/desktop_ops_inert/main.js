@@ -237,6 +237,12 @@ const cases = {
   op_desktop_speak: () => ops.op_desktop_speak({ text: "hello" }),
   op_desktop_stop_speaking: () => ops.op_desktop_stop_speaking(),
   op_desktop_speech_voices: () => ops.op_desktop_speech_voices(),
+  op_desktop_speech_recognition_start: () =>
+    ops.op_desktop_speech_recognition_start(null, false, true),
+  op_desktop_speech_recognition_stop: () =>
+    ops.op_desktop_speech_recognition_stop(),
+  op_desktop_speech_recognition_locales: () =>
+    ops.op_desktop_speech_recognition_locales(),
   op_desktop_quit: () => ops.op_desktop_quit(),
   op_desktop_answer_quit_request: () =>
     ops.op_desktop_answer_quit_request(false),
@@ -304,6 +310,25 @@ const cases = {
     ops.op_desktop_webview_is_inspectable(1),
   op_desktop_webview_print_to_pdf: () =>
     ops.op_desktop_webview_print_to_pdf(1, null),
+  op_desktop_webview_set_muted: () => ops.op_desktop_webview_set_muted(1, true),
+  op_desktop_webview_is_muted: () => ops.op_desktop_webview_is_muted(1),
+  op_desktop_webview_toggle_pip: () => ops.op_desktop_webview_toggle_pip(1),
+  op_desktop_webview_get_media_state: () =>
+    ops.op_desktop_webview_get_media_state(1),
+  op_desktop_webview_enable_cdp: () => ops.op_desktop_webview_enable_cdp(1),
+  op_desktop_webview_disable_cdp: () => ops.op_desktop_webview_disable_cdp(1),
+  op_desktop_webview_extension_load: () =>
+    ops.op_desktop_webview_extension_load(null, "/tmp/ext"),
+  op_desktop_webview_extension_list: () =>
+    ops.op_desktop_webview_extension_list(null),
+  op_desktop_webview_extension_set_enabled: () =>
+    ops.op_desktop_webview_extension_set_enabled(null, "ext-1", true),
+  op_desktop_webview_extension_remove: () =>
+    ops.op_desktop_webview_extension_remove(null, "ext-1"),
+  op_desktop_webview_extension_open_popup: () =>
+    ops.op_desktop_webview_extension_open_popup(null, "ext-1", 1),
+  op_desktop_webview_extension_respond_permission: () =>
+    ops.op_desktop_webview_extension_respond_permission(1, false),
   op_desktop_menu_snapshot: () => ops.op_desktop_menu_snapshot(0, 0),
   // The WebAuthn provider (laufey API 63) and the platform authenticator
   // (laufey API 64): no backend, so no hook, nothing to verify or sign.

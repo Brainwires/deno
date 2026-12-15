@@ -69,13 +69,16 @@ op_desktop_query_notification_permission -> "unsupported"
 op_desktop_screens -> []
 op_desktop_window_order -> null
 op_desktop_pointer -> null
-op_desktop_window_capabilities -> {"state":false,"stateEvents":false,"sizeConstraints":false,"screens":false,"displayEvents":false,"titleBarHidden":false,"titleBarHiddenInset":false,"windowButtonPosition":false,"mica":false,"acrylic":false,"tabbed":false,"vibrancy":false,"vibrancyState":false,"vibrancyCornerRadius":false,"normalBounds":false,"keepAlive":false,"setPosition":false,"fileDrop":false,"fileDropEnterPaths":false,"fileDragOut":false,"fileDialogs":false,"fileDialogFilesAndDirectories":false,"fileDialogModal":false,"messageDialogs":false,"blur":false,"clickThrough":false,"clickThroughForward":false,"hitRegion":false,"visibleOnAllWorkspaces":false,"visibleOnFullScreen":false,"skipTaskbar":false,"alwaysOnTopLevels":false,"transparent":false,"layerShell":false,"layerShellEdgeAnchor":false,"activationPolicy":false,"nonActivating":false,"textToSpeech":false,"titleVisibility":false,"toolbarStyle":false,"windowOrder":false,"pointer":false,"nativeTree":null,"childWindow":false}
+op_desktop_window_capabilities -> {"state":false,"stateEvents":false,"sizeConstraints":false,"screens":false,"displayEvents":false,"titleBarHidden":false,"titleBarHiddenInset":false,"windowButtonPosition":false,"mica":false,"acrylic":false,"tabbed":false,"vibrancy":false,"vibrancyState":false,"vibrancyCornerRadius":false,"normalBounds":false,"keepAlive":false,"setPosition":false,"fileDrop":false,"fileDropEnterPaths":false,"fileDragOut":false,"fileDialogs":false,"fileDialogFilesAndDirectories":false,"fileDialogModal":false,"messageDialogs":false,"blur":false,"clickThrough":false,"clickThroughForward":false,"hitRegion":false,"visibleOnAllWorkspaces":false,"visibleOnFullScreen":false,"skipTaskbar":false,"alwaysOnTopLevels":false,"transparent":false,"layerShell":false,"layerShellEdgeAnchor":false,"activationPolicy":false,"nonActivating":false,"textToSpeech":false,"titleVisibility":false,"toolbarStyle":false,"windowOrder":false,"pointer":false,"nativeTree":null,"childWindow":false,"speechRecognition":false}
 op_desktop_native_tree_commit throws NotSupported: this backend has no native tree (see Deno.desktop.windowCapabilities().nativeTree)
 op_desktop_tray_capabilities -> {"click":false,"doubleClick":false,"rightClick":false,"middleClick":false,"hover":false,"modifiers":false,"position":false,"popUpMenu":false}
 op_desktop_window_level_code -> 2
 op_desktop_speak -> {"outcome":"unsupported","message":null}
 op_desktop_stop_speaking -> null
 op_desktop_speech_voices -> "[]"
+op_desktop_speech_recognition_start -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
+op_desktop_speech_recognition_stop -> null
+op_desktop_speech_recognition_locales -> "[]"
 op_desktop_quit -> null
 op_desktop_answer_quit_request -> null
 op_desktop_quit_request_pending -> false
@@ -84,7 +87,7 @@ op_desktop_close_reply -> null
 op_desktop_set_will_navigate -> false
 op_desktop_answer_will_navigate -> false
 op_desktop_set_app_menu -> false
-op_desktop_webview_capabilities -> {"supported":false,"engine":null,"capture":false,"evaluate":false,"persistentPartitions":false,"permissionPrompts":false,"zOrder":false,"zoom":false,"find":false,"devTools":false,"contextMenu":false,"print":false,"clipboard":false,"menuAccelerators":false,"unhandledKeys":false,"forwardKeys":false,"blur":false,"keyUp":false,"forwardKeysBeforeMenu":false,"downloadEvents":false,"downloadPause":false,"permissionRequests":false,"webauthn":false,"webauthnProvider":false,"popupWindows":false,"clearData":false,"contentBlocking":false,"contentBlockedCount":false,"fileUrl":false,"tlsInfo":false,"certError":false,"processLifecycle":false,"processResponsive":false,"processInfo":false,"thirdPartyCookies":false,"gpcJs":false,"gpcHeader":false,"inspectable":false,"printToPdf":false}
+op_desktop_webview_capabilities -> {"supported":false,"engine":null,"capture":false,"evaluate":false,"persistentPartitions":false,"permissionPrompts":false,"zOrder":false,"zoom":false,"find":false,"devTools":false,"contextMenu":false,"print":false,"clipboard":false,"menuAccelerators":false,"unhandledKeys":false,"forwardKeys":false,"blur":false,"keyUp":false,"forwardKeysBeforeMenu":false,"downloadEvents":false,"downloadPause":false,"permissionRequests":false,"webauthn":false,"webauthnProvider":false,"popupWindows":false,"clearData":false,"contentBlocking":false,"contentBlockedCount":false,"fileUrl":false,"tlsInfo":false,"certError":false,"processLifecycle":false,"processResponsive":false,"processInfo":false,"thirdPartyCookies":false,"gpcJs":false,"gpcHeader":false,"inspectable":false,"printToPdf":false,"pictureInPicture":false,"mediaControls":false,"mediaSession":false,"cdp":false,"cdpNative":false,"extensions":false}
 op_desktop_webview_set_bounds -> false
 op_desktop_webview_set_visible -> false
 op_desktop_webview_navigate -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
@@ -112,6 +115,18 @@ op_desktop_webview_set_privacy_policy -> {"ok":false,"code":"unsupported","messa
 op_desktop_webview_set_inspectable -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
 op_desktop_webview_is_inspectable -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
 op_desktop_webview_print_to_pdf -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
+op_desktop_webview_set_muted -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
+op_desktop_webview_is_muted -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
+op_desktop_webview_toggle_pip -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
+op_desktop_webview_get_media_state -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
+op_desktop_webview_enable_cdp -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
+op_desktop_webview_disable_cdp -> false
+op_desktop_webview_extension_load -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
+op_desktop_webview_extension_list -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
+op_desktop_webview_extension_set_enabled -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
+op_desktop_webview_extension_remove -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
+op_desktop_webview_extension_open_popup -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
+op_desktop_webview_extension_respond_permission -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
 op_desktop_menu_snapshot -> null
 op_desktop_set_webauthn_provider -> false
 op_desktop_webauthn_provider_respond -> false

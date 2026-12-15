@@ -58,7 +58,7 @@ use denort::run::RunOptions;
 /// makes the failure mode obvious instead of "the desktop app silently won't
 /// launch".
 const _: () = assert!(
-  laufey::LAUFEY_API_VERSION == 70,
+  laufey::LAUFEY_API_VERSION == 71,
   "LAUFEY_API_VERSION mismatch: update this assert and the prebuilt backend release pin in cli/tools/desktop.rs when laufey bumps its API version",
 );
 
@@ -1555,6 +1555,8 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
       native_tree: native_tree_capability(&c),
       // OS-attached child windows (laufey API 70).
       child_window: c.child_window(),
+      // Native OS speech recognition (laufey API 71).
+      speech_recognition: c.speech_recognition(),
     }
   }
 
@@ -1715,6 +1717,48 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
       let _ = tx.send(laufey::speech_voices_json());
+    });
+    Box::pin(async move { rx.await.unwrap_or_else(|_| "[]".to_string()) })
+  }
+
+  fn speech_recognition_start(
+    &self,
+    lang: Option<String>,
+    on_device_only: bool,
+    interim_results: bool,
+  ) -> Result<(), &'static str> {
+    let tx = self.event_tx.downgrade();
+    let code = laufey::speech_recognition_start(
+      lang.as_deref(),
+      on_device_only,
+      interim_results,
+      move |payload| {
+        if let Some(tx) = tx.upgrade() {
+          let _ = tx.try_send(
+            deno_runtime::ops::desktop::DesktopEvent::SpeechRecognition {
+              payload,
+            },
+          );
+        }
+      },
+    );
+    match code {
+      Ok(()) => Ok(()),
+      Err(laufey::SpeechOutcome::Unsupported) => Err("unsupported"),
+      Err(_) => Err("failed"),
+    }
+  }
+
+  fn speech_recognition_stop(&self) {
+    laufey::speech_recognition_stop();
+  }
+
+  fn speech_recognition_locales(
+    &self,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+      let _ = tx.send(laufey::speech_recognition_locales_json());
     });
     Box::pin(async move { rx.await.unwrap_or_else(|_| "[]".to_string()) })
   }
@@ -2226,6 +2270,14 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
       gpc_header: ex.gpc_header(),
       inspectable: ex.inspectable(),
       print_to_pdf: ex.print_to_pdf(),
+      picture_in_picture: ex.picture_in_picture(),
+      media_controls: ex.media_controls(),
+      media_session: ex.media_session(),
+      // Local token-gated Rust CDP server works on every engine that supports
+      // web views (native on WebView2/CEF, bridge on WKWebView/WebKitGTK).
+      cdp: c.supported(),
+      cdp_native: ex.cdp_native(),
+      extensions: ex.extensions(),
     }
   }
 
@@ -2491,6 +2543,193 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
     Box::pin(async move {
       rx.await.unwrap_or_else(|_| Err(webview_request_dropped()))
     })
+  }
+
+  fn webview_set_muted(
+    &self,
+    webview_id: u32,
+    muted: bool,
+  ) -> Result<(), &'static str> {
+    laufey::WebView::from_id(webview_id)
+      .set_muted(muted)
+      .map_err(|e| e.code())
+  }
+
+  fn webview_is_muted(&self, webview_id: u32) -> Result<bool, &'static str> {
+    laufey::WebView::from_id(webview_id)
+      .is_muted()
+      .map_err(|e| e.code())
+  }
+
+  fn webview_toggle_pip(
+    &self,
+    webview_id: u32,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<
+    Result<String, (&'static str, String)>,
+  > {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    laufey::WebView::from_id(webview_id).toggle_pip(move |result| {
+      let _ = tx.send(result.map_err(|f| (f.code, f.message)));
+    });
+    Box::pin(async move {
+      rx.await.unwrap_or_else(|_| Err(webview_request_dropped()))
+    })
+  }
+
+  fn webview_get_media_state(
+    &self,
+    webview_id: u32,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<
+    Result<String, (&'static str, String)>,
+  > {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    laufey::WebView::from_id(webview_id).get_media_state(move |result| {
+      let _ = tx.send(result.map_err(|f| (f.code, f.message)));
+    });
+    Box::pin(async move {
+      rx.await.unwrap_or_else(|_| Err(webview_request_dropped()))
+    })
+  }
+
+  fn webview_cdp_send(
+    &self,
+    webview_id: u32,
+    method: &str,
+    params_json: &str,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<
+    Result<String, (&'static str, String)>,
+  > {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    laufey::WebView::from_id(webview_id).cdp_send(
+      method,
+      params_json,
+      move |result| {
+        let _ = tx.send(result.map_err(|f| (f.code, f.message)));
+      },
+    );
+    Box::pin(async move {
+      rx.await.unwrap_or_else(|_| Err(webview_request_dropped()))
+    })
+  }
+
+  fn webview_cdp_subscribe(
+    &self,
+    webview_id: u32,
+    event_name: &str,
+  ) -> Result<(), &'static str> {
+    laufey::WebView::from_id(webview_id)
+      .cdp_subscribe(event_name)
+      .map_err(|e| e.code())
+  }
+
+  fn webview_cdp_unsubscribe(
+    &self,
+    webview_id: u32,
+    event_name: &str,
+  ) -> Result<(), &'static str> {
+    laufey::WebView::from_id(webview_id)
+      .cdp_unsubscribe(event_name)
+      .map_err(|e| e.code())
+  }
+
+  fn webview_extension_load(
+    &self,
+    partition: Option<String>,
+    path: String,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<
+    Result<String, (&'static str, String)>,
+  > {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    laufey::webview_extension_load(
+      partition.as_deref(),
+      &path,
+      move |result| {
+        let _ = tx.send(result.map_err(|f| (f.code, f.message)));
+      },
+    );
+    Box::pin(async move {
+      rx.await.unwrap_or_else(|_| Err(webview_request_dropped()))
+    })
+  }
+
+  fn webview_extension_list(
+    &self,
+    partition: Option<String>,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<
+    Result<String, (&'static str, String)>,
+  > {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    laufey::webview_extension_list(partition.as_deref(), move |result| {
+      let _ = tx.send(result.map_err(|f| (f.code, f.message)));
+    });
+    Box::pin(async move {
+      rx.await.unwrap_or_else(|_| Err(webview_request_dropped()))
+    })
+  }
+
+  fn webview_extension_set_enabled(
+    &self,
+    partition: Option<String>,
+    extension_id: String,
+    enabled: bool,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<
+    Result<(), (&'static str, String)>,
+  > {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    laufey::webview_extension_set_enabled(
+      partition.as_deref(),
+      &extension_id,
+      enabled,
+      move |result| {
+        let _ = tx.send(result.map(|_| ()).map_err(|f| (f.code, f.message)));
+      },
+    );
+    Box::pin(async move {
+      rx.await.unwrap_or_else(|_| Err(webview_request_dropped()))
+    })
+  }
+
+  fn webview_extension_remove(
+    &self,
+    partition: Option<String>,
+    extension_id: String,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<
+    Result<(), (&'static str, String)>,
+  > {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    laufey::webview_extension_remove(
+      partition.as_deref(),
+      &extension_id,
+      move |result| {
+        let _ = tx.send(result.map(|_| ()).map_err(|f| (f.code, f.message)));
+      },
+    );
+    Box::pin(async move {
+      rx.await.unwrap_or_else(|_| Err(webview_request_dropped()))
+    })
+  }
+
+  fn webview_extension_open_popup(
+    &self,
+    partition: Option<String>,
+    extension_id: &str,
+    webview_id: u32,
+  ) -> Result<(), &'static str> {
+    laufey::webview_extension_open_popup(
+      partition.as_deref(),
+      extension_id,
+      webview_id,
+    )
+    .map_err(|e| e.code())
+  }
+
+  fn webview_extension_respond_permission(
+    &self,
+    request_id: u64,
+    allow: bool,
+  ) -> Result<(), &'static str> {
+    laufey::webview_extension_respond_permission(request_id, allow)
+      .map_err(|e| e.code())
   }
 
   fn webview_open_devtools(&self, webview_id: u32) -> Result<(), &'static str> {
@@ -3485,6 +3724,46 @@ fn enrich_security_json(raw: &str) -> String {
 fn webview_desktop_event(
   event: laufey::WebViewEvent,
 ) -> deno_runtime::ops::desktop::DesktopEvent {
+  match event.kind {
+    laufey::WebViewEventKind::Closed => {
+      deno_runtime::ops::desktop_cdp::unregister_webview(event.web_view_id);
+    }
+    laufey::WebViewEventKind::CdpEvent => {
+      if let Ok(v) =
+        serde_json::from_str::<serde_json::Value>(&event.detail_json)
+        && let Some(method) = v.get("method").and_then(|m| m.as_str())
+      {
+        let params = v
+          .get("params")
+          .map(|p| p.to_string())
+          .unwrap_or_else(|| "{}".to_string());
+        deno_runtime::ops::desktop_cdp::publish_cdp_event(
+          event.web_view_id,
+          method.to_string(),
+          params,
+        );
+      }
+    }
+    laufey::WebViewEventKind::Console => {
+      if let Ok(v) =
+        serde_json::from_str::<serde_json::Value>(&event.detail_json)
+      {
+        let level = v.get("level").and_then(|l| l.as_str()).unwrap_or("log");
+        let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or("");
+        let params = serde_json::json!({
+          "type": level,
+          "args": [{ "type": "string", "value": msg }],
+        })
+        .to_string();
+        deno_runtime::ops::desktop_cdp::publish_cdp_event(
+          event.web_view_id,
+          "Runtime.consoleAPICalled".to_string(),
+          params,
+        );
+      }
+    }
+    _ => {}
+  }
   let detail = match event.kind {
     laufey::WebViewEventKind::SecurityChanged
     | laufey::WebViewEventKind::CertError => {

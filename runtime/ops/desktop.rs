@@ -633,6 +633,9 @@ pub enum DesktopEvent {
   /// closes its chooser.
   #[serde(rename_all = "camelCase")]
   FedcmCancel { request_id: u64 },
+  /// Live speech recognition event JSON from the OS engine (laufey API 71).
+  #[serde(rename_all = "camelCase")]
+  SpeechRecognition { payload: String },
 }
 
 /// How many events may wait in the desktop event queue before the ones that
@@ -2098,6 +2101,10 @@ pub struct WindowCapabilitiesInfo {
   /// work with z-ordering above the parent and positioning: macOS, Windows,
   /// Linux on X11.
   pub child_window: bool,
+  /// Native OS speech recognition (`Deno.desktop.speechRecognition`, laufey
+  /// API 71): `SFSpeechRecognizer` on macOS, WinRT `SpeechRecognizer` on
+  /// Windows.
+  pub speech_recognition: bool,
 }
 
 /// `setVibrancy` / `setBackgroundMaterial`'s options (laufey API 62's
@@ -2302,6 +2309,22 @@ pub struct WebViewCapabilitiesInfo {
   pub inspectable: bool,
   /// Save page as PDF (`printToPdf()`, laufey API 69).
   pub print_to_pdf: bool,
+  /// Picture-in-Picture (`togglePictureInPicture()`, laufey API 71).
+  pub picture_in_picture: bool,
+  /// Per-view audio mute and playback state (`setMuted()`, `isMuted()`,
+  /// `"media-state"`, laufey API 71).
+  pub media_controls: bool,
+  /// OS Now Playing & hardware media keys integration (laufey API 71).
+  pub media_session: bool,
+  /// Local token-gated Chrome DevTools Protocol server (`enableCdp()`,
+  /// `disableCdp()`, `openDevTools({ mode: "cdp" })`, laufey API 71).
+  pub cdp: bool,
+  /// Native engine CDP passthrough (WebView2 / CEF) vs WebKit CDP bridge
+  /// (WKWebView / WebKitGTK) (laufey API 71).
+  pub cdp_native: bool,
+  /// Per-partition browser extensions (`loadWebViewExtension()`, etc.,
+  /// laufey API 71: macOS 15.4+ WKWebExtension, Windows WebView2).
+  pub extensions: bool,
 }
 
 /// `Some(s)` as the string `s`, `None` as `false` (a capability that is
@@ -4669,6 +4692,157 @@ pub trait DesktopApi: Send + Sync + 'static {
         webview_error_message(WEBVIEW_UNSUPPORTED).to_string(),
       ))
     })
+  }
+  /// `WebView.setMuted(muted)` (laufey API 71).
+  fn webview_set_muted(
+    &self,
+    _webview_id: u32,
+    _muted: bool,
+  ) -> Result<(), &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// `WebView.isMuted()` (laufey API 71).
+  fn webview_is_muted(&self, _webview_id: u32) -> Result<bool, &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// `WebView.togglePictureInPicture()` (laufey API 71): returns JSON
+  /// `{"pip": bool}`.
+  fn webview_toggle_pip(
+    &self,
+    _webview_id: u32,
+  ) -> DesktopFuture<Result<String, (&'static str, String)>> {
+    Box::pin(async {
+      Err((
+        WEBVIEW_UNSUPPORTED,
+        webview_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+      ))
+    })
+  }
+  /// `WebView.mediaState()` (laufey API 71): returns `MEDIA_STATE` JSON.
+  fn webview_get_media_state(
+    &self,
+    _webview_id: u32,
+  ) -> DesktopFuture<Result<String, (&'static str, String)>> {
+    Box::pin(async {
+      Err((
+        WEBVIEW_UNSUPPORTED,
+        webview_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+      ))
+    })
+  }
+  /// Native CDP command passthrough (WebView2 / CEF, laufey API 71).
+  fn webview_cdp_send(
+    &self,
+    _webview_id: u32,
+    _method: &str,
+    _params_json: &str,
+  ) -> DesktopFuture<Result<String, (&'static str, String)>> {
+    Box::pin(async {
+      Err((
+        WEBVIEW_UNSUPPORTED,
+        webview_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+      ))
+    })
+  }
+  /// Native CDP event subscribe (WebView2 / CEF, laufey API 71).
+  fn webview_cdp_subscribe(
+    &self,
+    _webview_id: u32,
+    _event_name: &str,
+  ) -> Result<(), &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// Native CDP event unsubscribe (WebView2 / CEF, laufey API 71).
+  fn webview_cdp_unsubscribe(
+    &self,
+    _webview_id: u32,
+    _event_name: &str,
+  ) -> Result<(), &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// Load an unpacked browser extension into `partition` (laufey API 71).
+  fn webview_extension_load(
+    &self,
+    _partition: Option<String>,
+    _path: String,
+  ) -> DesktopFuture<Result<String, (&'static str, String)>> {
+    Box::pin(async {
+      Err((
+        WEBVIEW_UNSUPPORTED,
+        webview_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+      ))
+    })
+  }
+  /// List loaded browser extensions for `partition` (laufey API 71).
+  fn webview_extension_list(
+    &self,
+    _partition: Option<String>,
+  ) -> DesktopFuture<Result<String, (&'static str, String)>> {
+    Box::pin(async {
+      Err((
+        WEBVIEW_UNSUPPORTED,
+        webview_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+      ))
+    })
+  }
+  /// Enable or disable a browser extension (laufey API 71).
+  fn webview_extension_set_enabled(
+    &self,
+    _partition: Option<String>,
+    _extension_id: String,
+    _enabled: bool,
+  ) -> DesktopFuture<Result<(), (&'static str, String)>> {
+    Box::pin(async {
+      Err((
+        WEBVIEW_UNSUPPORTED,
+        webview_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+      ))
+    })
+  }
+  /// Remove a browser extension from `partition` (laufey API 71).
+  fn webview_extension_remove(
+    &self,
+    _partition: Option<String>,
+    _extension_id: String,
+  ) -> DesktopFuture<Result<(), (&'static str, String)>> {
+    Box::pin(async {
+      Err((
+        WEBVIEW_UNSUPPORTED,
+        webview_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+      ))
+    })
+  }
+  /// Open an extension action popup anchored to `webview_id` (laufey API 71).
+  fn webview_extension_open_popup(
+    &self,
+    _partition: Option<String>,
+    _extension_id: &str,
+    _webview_id: u32,
+  ) -> Result<(), &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// Respond to a pending extension permission request (laufey API 71).
+  fn webview_extension_respond_permission(
+    &self,
+    _request_id: u64,
+    _allow: bool,
+  ) -> Result<(), &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// Start live OS speech recognition (laufey API 71).
+  fn speech_recognition_start(
+    &self,
+    _lang: Option<String>,
+    _on_device_only: bool,
+    _interim_results: bool,
+  ) -> Result<(), &'static str> {
+    Err("unsupported")
+  }
+  /// Stop active OS speech recognition (laufey API 71).
+  fn speech_recognition_stop(&self) {}
+  /// Supported BCP-47 speech recognition locales JSON array (laufey API 71).
+  fn speech_recognition_locales(&self) -> DesktopFuture<String> {
+    Box::pin(async { "[]".to_string() })
   }
   /// Where the autofill hook fires (laufey API 67, `autofill_capabilities`).
   fn autofill_capabilities(&self) -> AutofillCapabilitiesInfo {
@@ -7460,11 +7634,18 @@ fn create_webview_outcome(
       WEBVIEW_POPUP_WINDOWS_UNSUPPORTED,
     );
   }
+  let partition = options
+    .partition
+    .clone()
+    .unwrap_or_else(|| "webview:default".to_string());
   match api.create_webview(window_id, options) {
-    Ok(id) => WebViewOutcome {
-      id: Some(id),
-      ..WebViewOutcome::ok()
-    },
+    Ok(id) => {
+      super::desktop_cdp::register_webview_partition(id, &partition);
+      WebViewOutcome {
+        id: Some(id),
+        ..WebViewOutcome::ok()
+      }
+    }
     Err(code) => WebViewOutcome::code(code),
   }
 }
@@ -7644,6 +7825,7 @@ fn op_desktop_webview_close(
   state: &mut OpState,
   #[smi] webview_id: u32,
 ) -> bool {
+  super::desktop_cdp::unregister_webview(webview_id);
   state
     .try_borrow::<Arc<dyn DesktopApi>>()
     .is_some_and(|api| api.webview_close(webview_id))
@@ -8031,6 +8213,236 @@ async fn op_desktop_webview_print_to_pdf(
       message: None,
     },
     Err((code, message)) => refused(code, message),
+  }
+}
+
+/// `WebView.setMuted(muted)` (laufey API 71).
+#[op2]
+#[serde]
+fn op_desktop_webview_set_muted(
+  state: &mut OpState,
+  #[smi] webview_id: u32,
+  muted: bool,
+) -> WebViewOutcome {
+  let Some(api) = state.try_borrow::<Arc<dyn DesktopApi>>() else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_set_muted(webview_id, muted) {
+    Ok(()) => WebViewOutcome::ok(),
+    Err(code) => WebViewOutcome::code(code),
+  }
+}
+
+/// `WebView.isMuted()` (laufey API 71).
+#[op2]
+#[serde]
+fn op_desktop_webview_is_muted(
+  state: &mut OpState,
+  #[smi] webview_id: u32,
+) -> WebViewOutcome {
+  let Some(api) = state.try_borrow::<Arc<dyn DesktopApi>>() else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_is_muted(webview_id) {
+    Ok(flag) => WebViewOutcome {
+      value: Some(if flag { "true" } else { "false" }.to_string()),
+      ..WebViewOutcome::ok()
+    },
+    Err(code) => WebViewOutcome::code(code),
+  }
+}
+
+/// `WebView.togglePictureInPicture()` (laufey API 71).
+#[op2]
+#[serde]
+async fn op_desktop_webview_toggle_pip(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[smi] webview_id: u32,
+) -> WebViewOutcome {
+  let Some(api) = desktop_api(&state) else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_toggle_pip(webview_id).await {
+    Ok(json) => WebViewOutcome {
+      value: Some(json),
+      ..WebViewOutcome::ok()
+    },
+    Err((code, message)) => WebViewOutcome::error(code, message),
+  }
+}
+
+/// `WebView.mediaState()` (laufey API 71).
+#[op2]
+#[serde]
+async fn op_desktop_webview_get_media_state(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[smi] webview_id: u32,
+) -> WebViewOutcome {
+  let Some(api) = desktop_api(&state) else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_get_media_state(webview_id).await {
+    Ok(json) => WebViewOutcome {
+      value: Some(json),
+      ..WebViewOutcome::ok()
+    },
+    Err((code, message)) => WebViewOutcome::error(code, message),
+  }
+}
+
+/// `WebView.enableCdp()` (laufey API 71): starts a local loopback token-gated
+/// CDP server for `webview_id` (refused on private/ephemeral partitions).
+#[op2]
+#[serde]
+async fn op_desktop_webview_enable_cdp(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[smi] webview_id: u32,
+) -> WebViewOutcome {
+  let Some(api) = desktop_api(&state) else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match super::desktop_cdp::enable_cdp(webview_id, api).await {
+    Ok(info) => WebViewOutcome {
+      value: Some(
+        serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
+      ),
+      ..WebViewOutcome::ok()
+    },
+    Err((code, message)) => WebViewOutcome::error(code, message),
+  }
+}
+
+/// `WebView.disableCdp()` (laufey API 71): stops the local CDP server for
+/// `webview_id`.
+#[op2(fast)]
+fn op_desktop_webview_disable_cdp(#[smi] webview_id: u32) -> bool {
+  super::desktop_cdp::disable_cdp(webview_id)
+}
+
+/// `Deno.desktop.loadWebViewExtension(partition, path)` (laufey API 71).
+#[op2]
+#[serde]
+async fn op_desktop_webview_extension_load(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[string] partition: Option<String>,
+  #[string] path: String,
+) -> WebViewOutcome {
+  if path.is_empty() || path.contains('\0') {
+    return WebViewOutcome::error(
+      WEBVIEW_INVALID,
+      "extension path must be a non-empty string without NUL bytes",
+    );
+  }
+  let Some(api) = desktop_api(&state) else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_extension_load(partition, path).await {
+    Ok(json) => WebViewOutcome {
+      value: Some(json),
+      ..WebViewOutcome::ok()
+    },
+    Err((code, message)) => WebViewOutcome::error(code, message),
+  }
+}
+
+/// `Deno.desktop.listWebViewExtensions(partition)` (laufey API 71).
+#[op2]
+#[serde]
+async fn op_desktop_webview_extension_list(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[string] partition: Option<String>,
+) -> WebViewOutcome {
+  let Some(api) = desktop_api(&state) else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_extension_list(partition).await {
+    Ok(json) => WebViewOutcome {
+      value: Some(json),
+      ..WebViewOutcome::ok()
+    },
+    Err((code, message)) => WebViewOutcome::error(code, message),
+  }
+}
+
+/// `Deno.desktop.setWebViewExtensionEnabled(partition, id, enabled)` (API 71).
+#[op2]
+#[serde]
+async fn op_desktop_webview_extension_set_enabled(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[string] partition: Option<String>,
+  #[string] extension_id: String,
+  enabled: bool,
+) -> WebViewOutcome {
+  if extension_id.is_empty() || extension_id.contains('\0') {
+    return WebViewOutcome::error(WEBVIEW_INVALID, "invalid extension id");
+  }
+  let Some(api) = desktop_api(&state) else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api
+    .webview_extension_set_enabled(partition, extension_id, enabled)
+    .await
+  {
+    Ok(()) => WebViewOutcome::ok(),
+    Err((code, message)) => WebViewOutcome::error(code, message),
+  }
+}
+
+/// `Deno.desktop.removeWebViewExtension(partition, id)` (laufey API 71).
+#[op2]
+#[serde]
+async fn op_desktop_webview_extension_remove(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[string] partition: Option<String>,
+  #[string] extension_id: String,
+) -> WebViewOutcome {
+  if extension_id.is_empty() || extension_id.contains('\0') {
+    return WebViewOutcome::error(WEBVIEW_INVALID, "invalid extension id");
+  }
+  let Some(api) = desktop_api(&state) else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_extension_remove(partition, extension_id).await {
+    Ok(()) => WebViewOutcome::ok(),
+    Err((code, message)) => WebViewOutcome::error(code, message),
+  }
+}
+
+/// `Deno.desktop.openWebViewExtensionPopup(partition, id, viewId)` (API 71).
+#[op2]
+#[serde]
+fn op_desktop_webview_extension_open_popup(
+  state: &mut OpState,
+  #[string] partition: Option<String>,
+  #[string] extension_id: &str,
+  #[smi] webview_id: u32,
+) -> WebViewOutcome {
+  if extension_id.is_empty() || extension_id.contains('\0') {
+    return WebViewOutcome::error(WEBVIEW_INVALID, "invalid extension id");
+  }
+  let Some(api) = state.try_borrow::<Arc<dyn DesktopApi>>() else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_extension_open_popup(partition, extension_id, webview_id) {
+    Ok(()) => WebViewOutcome::ok(),
+    Err(code) => WebViewOutcome::code(code),
+  }
+}
+
+/// `Deno.desktop.respondWebViewExtensionPermission(requestId, allow)` (API 71).
+#[op2]
+#[serde]
+fn op_desktop_webview_extension_respond_permission(
+  state: &mut OpState,
+  #[number] request_id: u64,
+  allow: bool,
+) -> WebViewOutcome {
+  let Some(api) = state.try_borrow::<Arc<dyn DesktopApi>>() else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_extension_respond_permission(request_id, allow) {
+    Ok(()) => WebViewOutcome::ok(),
+    Err(code) => WebViewOutcome::code(code),
   }
 }
 
@@ -8590,6 +9002,52 @@ async fn op_desktop_speech_voices(
 ) -> String {
   match desktop_api(&state) {
     Some(api) => api.speech_voices().await,
+    None => "[]".to_string(),
+  }
+}
+
+/// `Deno.desktop.speechRecognition.start(...)` (laufey API 71).
+#[op2]
+#[serde]
+fn op_desktop_speech_recognition_start(
+  state: &mut OpState,
+  #[string] lang: Option<String>,
+  on_device_only: bool,
+  interim_results: bool,
+) -> WebViewOutcome {
+  if let Some(ref s) = lang
+    && s.contains('\0')
+  {
+    return WebViewOutcome::error(
+      WEBVIEW_INVALID,
+      "locale must not contain a NUL character",
+    );
+  }
+  let Some(api) = state.try_borrow::<Arc<dyn DesktopApi>>() else {
+    return WebViewOutcome::code("unsupported");
+  };
+  match api.speech_recognition_start(lang, on_device_only, interim_results) {
+    Ok(()) => WebViewOutcome::ok(),
+    Err(code) => WebViewOutcome::code(code),
+  }
+}
+
+/// `Deno.desktop.speechRecognition.stop()` (laufey API 71).
+#[op2(fast)]
+fn op_desktop_speech_recognition_stop(state: &mut OpState) {
+  if let Some(api) = state.try_borrow::<Arc<dyn DesktopApi>>() {
+    api.speech_recognition_stop();
+  }
+}
+
+/// `Deno.desktop.speechRecognition.locales()` (laufey API 71).
+#[op2]
+#[string]
+async fn op_desktop_speech_recognition_locales(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+) -> String {
+  match desktop_api(&state) {
+    Some(api) => api.speech_recognition_locales().await,
     None => "[]".to_string(),
   }
 }
@@ -10926,6 +11384,9 @@ deno_core::extension!(
     op_desktop_speak,
     op_desktop_stop_speaking,
     op_desktop_speech_voices,
+    op_desktop_speech_recognition_start,
+    op_desktop_speech_recognition_stop,
+    op_desktop_speech_recognition_locales,
     op_desktop_quit,
     op_desktop_answer_quit_request,
     op_desktop_quit_request_pending,
@@ -10962,6 +11423,18 @@ deno_core::extension!(
     op_desktop_webview_set_inspectable,
     op_desktop_webview_is_inspectable,
     op_desktop_webview_print_to_pdf,
+    op_desktop_webview_set_muted,
+    op_desktop_webview_is_muted,
+    op_desktop_webview_toggle_pip,
+    op_desktop_webview_get_media_state,
+    op_desktop_webview_enable_cdp,
+    op_desktop_webview_disable_cdp,
+    op_desktop_webview_extension_load,
+    op_desktop_webview_extension_list,
+    op_desktop_webview_extension_set_enabled,
+    op_desktop_webview_extension_remove,
+    op_desktop_webview_extension_open_popup,
+    op_desktop_webview_extension_respond_permission,
     op_desktop_menu_snapshot,
     op_desktop_set_webauthn_provider,
     op_desktop_webauthn_provider_respond,

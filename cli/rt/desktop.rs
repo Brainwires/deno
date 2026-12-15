@@ -100,6 +100,9 @@ pub const DESKTOP_JS: &str = r#"
     op_desktop_speak,
     op_desktop_stop_speaking,
     op_desktop_speech_voices,
+    op_desktop_speech_recognition_start,
+    op_desktop_speech_recognition_stop,
+    op_desktop_speech_recognition_locales,
     op_desktop_quit,
     op_desktop_answer_quit_request,
     op_desktop_quit_request_pending,
@@ -135,6 +138,18 @@ pub const DESKTOP_JS: &str = r#"
     op_desktop_webview_set_inspectable,
     op_desktop_webview_is_inspectable,
     op_desktop_webview_print_to_pdf,
+    op_desktop_webview_set_muted,
+    op_desktop_webview_is_muted,
+    op_desktop_webview_toggle_pip,
+    op_desktop_webview_get_media_state,
+    op_desktop_webview_enable_cdp,
+    op_desktop_webview_disable_cdp,
+    op_desktop_webview_extension_load,
+    op_desktop_webview_extension_list,
+    op_desktop_webview_extension_set_enabled,
+    op_desktop_webview_extension_remove,
+    op_desktop_webview_extension_open_popup,
+    op_desktop_webview_extension_respond_permission,
     op_desktop_menu_snapshot,
     op_desktop_webview_set_forward_keys,
     op_desktop_set_webauthn_provider,
@@ -1550,10 +1565,26 @@ pub const DESKTOP_JS: &str = r#"
     stopFind() {
       return !this.#closed && op_desktop_webview_stop_find(this.#id);
     }
-    // The engine's DevTools for the view, only where the app's own are on
-    // (a packaged app needs inspectable: true): else code "not_allowed".
-    openDevTools() {
+    // The engine's DevTools for the view, or the bundled CDP DevTools frontend
+    // when `{ mode: "cdp" }` is passed (laufey API 71).
+    openDevTools(options = undefined) {
       if (this.#closed) throw webViewError("closed", "the web view is closed");
+      const mode = options?.mode ?? "native";
+      if (mode !== "native" && mode !== "cdp") {
+        throw webViewInvalid('mode must be "native" or "cdp"');
+      }
+      if (mode === "cdp") {
+        return (async () => {
+          const info = await this.enableCdp();
+          const win = new BrowserWindow({
+            url: info.inspectorUrl,
+            width: 1024,
+            height: 700,
+            title: `DevTools — WebView #${this.#id}`,
+          });
+          return win;
+        })();
+      }
       const outcome = op_desktop_webview_open_devtools(this.#id);
       if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
     }
@@ -1746,6 +1777,44 @@ pub const DESKTOP_JS: &str = r#"
       );
       if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
       return outcome.data;
+    }
+    // Wave 2 (laufey API 71): mute / unmute, PiP, and media state.
+    setMuted(muted) {
+      if (typeof muted !== "boolean") {
+        throw webViewInvalid("muted must be a boolean");
+      }
+      if (this.#closed) throw webViewError("closed", "the web view is closed");
+      const outcome = op_desktop_webview_set_muted(this.#id, muted);
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+    }
+    isMuted() {
+      if (this.#closed) throw webViewError("closed", "the web view is closed");
+      const outcome = op_desktop_webview_is_muted(this.#id);
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+      return outcome.value === "true";
+    }
+    async togglePictureInPicture() {
+      if (this.#closed) throw webViewError("closed", "the web view is closed");
+      const outcome = await op_desktop_webview_toggle_pip(this.#id);
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+      const parsed = JSON.parse(outcome.value);
+      return Boolean(parsed.pip);
+    }
+    async mediaState() {
+      if (this.#closed) throw webViewError("closed", "the web view is closed");
+      const outcome = await op_desktop_webview_get_media_state(this.#id);
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+      return JSON.parse(outcome.value);
+    }
+    // Wave 3 (laufey API 71): local token-gated Chrome DevTools Protocol.
+    async enableCdp() {
+      if (this.#closed) throw webViewError("closed", "the web view is closed");
+      const outcome = await op_desktop_webview_enable_cdp(this.#id);
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+      return JSON.parse(outcome.value);
+    }
+    disableCdp() {
+      return op_desktop_webview_disable_cdp(this.#id);
     }
     // Idempotent; "closed" fires once, when the backend reports it (at once
     // when it no longer knows the view).
@@ -2870,6 +2939,90 @@ pub const DESKTOP_JS: &str = r#"
     configurable: true,
     enumerable: true,
   });
+
+  // Wave 4 (laufey API 71): per-partition browser extensions.
+  async function loadWebViewExtension(partition, path) {
+    if (typeof path !== "string" || path.length === 0) {
+      throw webViewInvalid("path must be a non-empty string");
+    }
+    const part = partition == null || partition === "" ? null : String(partition);
+    const outcome = await op_desktop_webview_extension_load(part, path);
+    if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+    return JSON.parse(outcome.value);
+  }
+  async function listWebViewExtensions(partition = null) {
+    const part = partition == null || partition === "" ? null : String(partition);
+    const outcome = await op_desktop_webview_extension_list(part);
+    if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+    return JSON.parse(outcome.value);
+  }
+  async function setWebViewExtensionEnabled(partition, id, enabled) {
+    if (typeof id !== "string" || id.length === 0) {
+      throw webViewInvalid("id must be a non-empty string");
+    }
+    if (typeof enabled !== "boolean") {
+      throw webViewInvalid("enabled must be a boolean");
+    }
+    const part = partition == null || partition === "" ? null : String(partition);
+    const outcome = await op_desktop_webview_extension_set_enabled(
+      part,
+      id,
+      enabled,
+    );
+    if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+  }
+  async function removeWebViewExtension(partition, id) {
+    if (typeof id !== "string" || id.length === 0) {
+      throw webViewInvalid("id must be a non-empty string");
+    }
+    const part = partition == null || partition === "" ? null : String(partition);
+    const outcome = await op_desktop_webview_extension_remove(part, id);
+    if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+  }
+  function openWebViewExtensionPopup(partition, id, viewId) {
+    if (typeof id !== "string" || id.length === 0) {
+      throw webViewInvalid("id must be a non-empty string");
+    }
+    if (!Number.isInteger(viewId) || viewId <= 0) {
+      throw webViewInvalid("viewId must be a positive integer");
+    }
+    const part = partition == null || partition === "" ? null : String(partition);
+    const outcome = op_desktop_webview_extension_open_popup(part, id, viewId);
+    if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+  }
+  function respondWebViewExtensionPermission(requestId, allow) {
+    if (!Number.isInteger(requestId) || requestId <= 0) {
+      throw webViewInvalid("requestId must be a positive integer");
+    }
+    if (typeof allow !== "boolean") {
+      throw webViewInvalid("allow must be a boolean");
+    }
+    const outcome = op_desktop_webview_extension_respond_permission(
+      requestId,
+      allow,
+    );
+    if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+  }
+  for (
+    const [name, fn] of [
+      ["loadWebViewExtension", loadWebViewExtension],
+      ["listWebViewExtensions", listWebViewExtensions],
+      ["setWebViewExtensionEnabled", setWebViewExtensionEnabled],
+      ["removeWebViewExtension", removeWebViewExtension],
+      ["openWebViewExtensionPopup", openWebViewExtensionPopup],
+      ["respondWebViewExtensionPermission", respondWebViewExtensionPermission],
+    ]
+  ) {
+    Object.defineProperty(desktop, name, {
+      value: fn,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
+  }
+
+  // Native OS speech recognition listeners (laufey API 71).
+  const speechRecognitionListeners = new Set();
 
   // The default web browser (laufey API 65): whether the app handles http
   // and https, and asking to become that handler (macOS confirms with the
@@ -4330,6 +4483,48 @@ pub const DESKTOP_JS: &str = r#"
       configurable: true,
       enumerable: true,
     },
+    // Native OS speech recognition (laufey API 71): SFSpeechRecognizer on
+    // macOS, WinRT SpeechRecognizer on Windows.
+    speechRecognition: {
+      value: Object.freeze({
+        start(options = {}) {
+          const lang = options?.lang != null ? String(options.lang) : null;
+          const onDeviceOnly = Boolean(options?.onDeviceOnly);
+          const interimResults = options?.interimResults !== false;
+          const outcome = op_desktop_speech_recognition_start(
+            lang,
+            onDeviceOnly,
+            interimResults,
+          );
+          if (!outcome.ok) {
+            if (outcome.code === "unsupported") {
+              throw new Deno.errors.NotSupported(
+                "native speech recognition is not supported on this platform",
+              );
+            }
+            throw new Error(outcome.message ?? "speech recognition failed");
+          }
+        },
+        stop() {
+          op_desktop_speech_recognition_stop();
+        },
+        async locales() {
+          return JSON.parse(await op_desktop_speech_recognition_locales());
+        },
+        onEvent(listener) {
+          if (typeof listener !== "function") {
+            throw new TypeError("listener must be a function");
+          }
+          speechRecognitionListeners.add(listener);
+          return () => {
+            speechRecognitionListeners.delete(listener);
+          };
+        },
+      }),
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    },
     quitOnLastWindowClosed: {
       get() { return quitOnLastWindowClosed; },
       set(value) {
@@ -5221,6 +5416,22 @@ pub const DESKTOP_JS: &str = r#"
           }
           case "fedcmCancel": {
             dispatchFedcmCancel(ev);
+            break;
+          }
+          case "speechRecognition": {
+            let parsed = null;
+            try {
+              parsed = JSON.parse(ev.payload);
+            } catch {
+              break;
+            }
+            for (const fn of speechRecognitionListeners) {
+              try {
+                fn(parsed);
+              } catch (e) {
+                console.error("speechRecognition listener error:", e);
+              }
+            }
             break;
           }
           case "contextMenuClick": {

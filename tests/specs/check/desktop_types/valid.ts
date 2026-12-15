@@ -356,6 +356,40 @@ function fedcm() {
   console.log(where, hooked);
 }
 
+// API 71: Wave 2 media/PiP, Wave 3 CDP, Wave 4 extensions, Speech Recognition.
+async function waves2To4AndSpeech(view: Deno.WebView) {
+  const wc = d.webViewCapabilities();
+  const capsOk: boolean = wc.pictureInPicture && wc.mediaControls &&
+    wc.mediaSession && wc.cdp && wc.cdpNative && wc.extensions;
+  const sttOk: boolean = d.windowCapabilities().speechRecognition;
+  view.setMuted(true);
+  const muted: boolean = view.isMuted();
+  const pip: boolean = await view.togglePictureInPicture();
+  const ms: Deno.WebViewMediaState = await view.mediaState();
+  const cdp: Deno.WebViewCdpSession = await view.enableCdp();
+  const stoppedCdp: boolean = view.disableCdp();
+  view.openDevTools({ mode: "cdp" });
+  const ext: Deno.WebViewExtensionInfo = await d.loadWebViewExtension(
+    "webview:default",
+    "/tmp/ext",
+  );
+  const exts: Deno.WebViewExtensionInfo[] = await d.listWebViewExtensions(
+    "webview:default",
+  );
+  await d.setWebViewExtensionEnabled("webview:default", ext.id, false);
+  d.openWebViewExtensionPopup("webview:default", ext.id, view.id);
+  d.respondWebViewExtensionPermission(1, true);
+  await d.removeWebViewExtension("webview:default", ext.id);
+  const off = d.speechRecognition.onEvent((ev) => {
+    if (ev.type === "result") console.log(ev.transcript, ev.isFinal);
+  });
+  d.speechRecognition.start({ lang: "en-US", onDeviceOnly: true });
+  const locales: string[] = await d.speechRecognition.locales();
+  d.speechRecognition.stop();
+  off();
+  console.log(capsOk, sttOk, muted, pip, ms, cdp, stoppedCdp, exts, locales);
+}
+
 export {
   authSession,
   autofill,
@@ -367,5 +401,6 @@ export {
   runOnMainThread,
   system,
   updater,
+  waves2To4AndSpeech,
   webAuthn,
 };

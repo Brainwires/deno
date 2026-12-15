@@ -1655,6 +1655,40 @@ declare namespace Deno {
      * lists blocked (WebView2, CEF; WKWebView and WebKitGTK block inside
      * WebKit and report nothing). */
     contentBlockedCount: boolean;
+    /** Native `file://` loading with explicit read-access scope. */
+    fileUrl?: boolean;
+    /** Live TLS / certificate inspection (`securityInfo()`, `"security-changed"`). */
+    tlsInfo?: boolean;
+    /** Interceptable `"certificate-error"` events and `respondToCertificateError()`. */
+    certError?: boolean;
+    /** Per-view process termination events and `terminate()`. */
+    processLifecycle?: boolean;
+    /** Hang / recovery reporting (`"responsive"`). */
+    processResponsive?: boolean;
+    /** Per-view renderer process info (`processInfo()`). */
+    processInfo?: boolean;
+    /** Per-partition third-party cookie blocking. */
+    thirdPartyCookies?: boolean;
+    /** Per-partition `navigator.globalPrivacyControl = true` JS signal. */
+    gpcJs?: boolean;
+    /** Per-partition `Sec-GPC: 1` HTTP request header injection. */
+    gpcHeader?: boolean;
+    /** Runtime per-view inspectability toggle (`setInspectable()` / `isInspectable()`). */
+    inspectable?: boolean;
+    /** Save page as PDF (`printToPdf()`). */
+    printToPdf?: boolean;
+    /** Picture-in-Picture (`togglePictureInPicture()`). */
+    pictureInPicture: boolean;
+    /** Per-view audio mute and playback state (`setMuted()`, `isMuted()`, `"media-state"`). */
+    mediaControls: boolean;
+    /** OS Now Playing & hardware media keys integration. */
+    mediaSession: boolean;
+    /** Local token-gated Chrome DevTools Protocol server (`enableCdp()`, `disableCdp()`). */
+    cdp: boolean;
+    /** Native engine CDP passthrough (WebView2 / CEF) vs WebKit CDP bridge. */
+    cdpNative: boolean;
+    /** Per-partition browser extensions (`loadWebViewExtension()`, etc.). */
+    extensions: boolean;
   }
 
   /** A permission a page in a {@linkcode WebView} asked for
@@ -2040,7 +2074,80 @@ declare namespace Deno {
     download: WebViewDownload;
     /** A permission request of a view created with `permissions: "app"`. */
     "permission-request": WebViewPermissionRequest;
+    /** Media playback / mute / Picture-in-Picture / MediaSession state change. */
+    "media-state": WebViewMediaState;
+    /** Native Chrome DevTools Protocol event from a subscribed domain. */
+    "cdp-event": { method: string; params: Record<string, unknown> };
+    /** Browser extension action update or permission prompt in this view's partition. */
+    "extension-event": WebViewExtensionEvent;
   }
+
+  /** Media playback state of a {@linkcode WebView}.
+   *
+   * @category Desktop
+   * @experimental
+   */
+  export interface WebViewMediaState {
+    playing: boolean;
+    audible: boolean;
+    muted: boolean;
+    pip: boolean;
+    title?: string;
+    artist?: string;
+    artwork?: string;
+  }
+
+  /** Active local CDP session returned by {@linkcode WebView.enableCdp}.
+   *
+   * @category Desktop
+   * @experimental
+   */
+  export interface WebViewCdpSession {
+    wsUrl: string;
+    httpUrl: string;
+    inspectorUrl: string;
+    token: string;
+    native: boolean;
+    unsupportedDomains: string[];
+  }
+
+  /** Loaded browser extension metadata for a {@linkcode WebView} partition.
+   *
+   * @category Desktop
+   * @experimental
+   */
+  export interface WebViewExtensionInfo {
+    id: string;
+    name: string;
+    version: string;
+    enabled: boolean;
+    partition: string;
+    path?: string;
+    hasPopup: boolean;
+  }
+
+  /** Extension action or permission prompt event emitted on a {@linkcode WebView}.
+   *
+   * @category Desktop
+   * @experimental
+   */
+  export type WebViewExtensionEvent =
+    | {
+      kind: "action-updated";
+      partition: string;
+      extensionId: string;
+      enabled: boolean;
+      badgeText?: string;
+      title?: string;
+    }
+    | {
+      kind: "permission-request";
+      requestId: number;
+      partition: string;
+      extensionId: string;
+      permissions: string[];
+      origins: string[];
+    };
 
   /** The events of a {@linkcode WebView}.
    *
@@ -2157,11 +2264,26 @@ declare namespace Deno {
     /** Clear the find highlight. `false` where unsupported or once
      * closed. */
     stopFind(): boolean;
-    /** Open the engine's DevTools for the view. Throws a
-     * {@linkcode WebViewError}: `not_allowed` (the app's DevTools are off:
-     * a packaged app needs `inspectable: true`), `unsupported`,
-     * `closed`. */
-    openDevTools(): void;
+    /** Open DevTools for the view. With `mode: "native"` (default), opens the
+     * engine's native inspector. With `mode: "cdp"`, starts the local token-gated
+     * CDP server and opens the bundled DevTools frontend in a window. Throws a
+     * {@linkcode WebViewError}: `not_allowed`, `unsupported`, `closed`. */
+    openDevTools(
+      options?: { mode?: "native" | "cdp" },
+    ): void | Promise<BrowserWindow<any>>;
+    /** Mute or unmute audio playback in this view. */
+    setMuted(muted: boolean): void;
+    /** Whether audio playback is currently muted in this view. */
+    isMuted(): boolean;
+    /** Toggle Picture-in-Picture mode for the active video in this view. */
+    togglePictureInPicture(): Promise<boolean>;
+    /** Query the current media playback, mute, PiP, and MediaSession state. */
+    mediaState(): Promise<WebViewMediaState>;
+    /** Start a local loopback token-gated CDP server for this view. Refused on
+     * private / ephemeral partitions. */
+    enableCdp(): Promise<WebViewCdpSession>;
+    /** Stop the local CDP server for this view, if running. */
+    disableCdp(): boolean;
     /** Replace the accelerators the view hands to the app as `"key"`
      * events (see {@linkcode WebViewOptions.forwardKeys}). `false` where
      * unsupported (`webViewCapabilities().forwardKeys`) or once closed. */
@@ -2904,6 +3026,10 @@ declare namespace Deno {
        * z-ordering above the parent and positioning: macOS, Windows, and
        * Linux on X11 (false on Wayland where clients cannot position windows). */
       childWindow: boolean;
+      /** Native OS speech recognition ({@linkcode Deno.desktop.speechRecognition})
+       * is supported on this platform (macOS `SFSpeechRecognizer`, Windows WinRT
+       * `SpeechRecognizer`). */
+      speechRecognition: boolean;
       /** **denext extension** (Brainwires/deno, not upstream Deno):
        * {@linkcode BrowserWindow.nativeTree} works, and the batch format
        * version it takes (`1`: "NTB1"); `null` on a backend without a
@@ -2965,6 +3091,42 @@ declare namespace Deno {
       stop(): void;
       /** The installed voices. */
       voices(): Promise<SpeechVoice[]>;
+    };
+
+    /** Streaming event from {@linkcode Deno.desktop.speechRecognition}.
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export type SpeechRecognitionEvent =
+      | {
+        type: "result";
+        transcript: string;
+        isFinal: boolean;
+        confidence?: number;
+      }
+      | { type: "error"; code: string; message: string }
+      | { type: "end" };
+
+    /** Native OS speech-to-text recognition (`SFSpeechRecognizer` on macOS,
+     * WinRT `SpeechRecognizer` on Windows).
+     *
+     * @category Desktop
+     * @experimental
+     */
+    export const speechRecognition: {
+      /** Start live speech recognition. */
+      start(options?: {
+        lang?: string;
+        onDeviceOnly?: boolean;
+        interimResults?: boolean;
+      }): void;
+      /** Stop active speech recognition. */
+      stop(): void;
+      /** Supported BCP-47 locales. */
+      locales(): Promise<string[]>;
+      /** Subscribe to streaming transcript / error / end events. Returns an unsubscribe function. */
+      onEvent(listener: (event: SpeechRecognitionEvent) => void): () => void;
     };
 
     /** A file-type filter of a file dialog: a label and extensions without
@@ -4839,6 +5001,37 @@ declare namespace Deno {
     /** Whether {@linkcode BrowserWindow.createWebView} works here, the
      * engine, and what its {@linkcode WebView}s can do. */
     export function webViewCapabilities(): WebViewCapabilities;
+    /** Load an unpacked browser extension into a {@linkcode WebView} partition. */
+    export function loadWebViewExtension(
+      partition: string | null,
+      path: string,
+    ): Promise<WebViewExtensionInfo>;
+    /** List loaded browser extensions for a {@linkcode WebView} partition. */
+    export function listWebViewExtensions(
+      partition?: string | null,
+    ): Promise<WebViewExtensionInfo[]>;
+    /** Enable or disable a loaded browser extension in a partition. */
+    export function setWebViewExtensionEnabled(
+      partition: string | null,
+      id: string,
+      enabled: boolean,
+    ): Promise<void>;
+    /** Remove a loaded browser extension from a partition. */
+    export function removeWebViewExtension(
+      partition: string | null,
+      id: string,
+    ): Promise<void>;
+    /** Open an extension action popup anchored to `viewId`. */
+    export function openWebViewExtensionPopup(
+      partition: string | null,
+      id: string,
+      viewId: number,
+    ): void;
+    /** Answer a pending extension permission prompt `requestId`. */
+    export function respondWebViewExtensionPermission(
+      requestId: number,
+      allow: boolean,
+    ): void;
 
     /** A kind of browsing data {@linkcode Deno.desktop.clearBrowsingData}
      * clears: `"cookies"`; `"cache"` (the HTTP cache and the engine's other

@@ -26520,6 +26520,43 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Version moved to `3.0.0-denext.47`.
      - Node tests enabled: none.
 
+664. **`feat(desktop)`: laufey API 71 (`v0.18.0`): WebView media/PiP/Now Playing,
+     local token-gated CDP server + DevTools UI, WebView extensions, and OS
+     speech recognition**
+     (runtime; laufey `v0.18.0`, API 71; `runtime/ops/desktop_cdp.rs`,
+     `runtime/ops/desktop.rs`, `runtime/ops/mod.rs`, `runtime/js/99_main.js`,
+     `cli/rt_desktop/lib.rs`, `cli/rt/desktop.rs`,
+     `cli/tsc/dts/lib.deno.desktop.d.ts`, `tests/unit/ops_test.ts`,
+     `tests/specs/run/desktop_ops_inert/main.js`,
+     `tests/specs/check/desktop_types/valid.ts`).
+     - Wave 2 (Media / PiP / Now Playing): exposes `setMuted`, `isMuted`,
+       `togglePictureInPicture`, `mediaState`, and `"media-state"` events on
+       `Deno.WebView` plus `pictureInPicture`, `mediaControls`, `mediaSession`
+       on `webViewCapabilities()`.
+     - Wave 3 (Local token-gated CDP server + bundled DevTools UI): adds
+       `runtime/ops/desktop_cdp.rs` serving a loopback-only (`127.0.0.1:0`),
+       256-bit CSPRNG token-gated HTTP + WebSocket CDP server (unconditionally
+       refused on ephemeral/private partitions) with native CDP passthrough on
+       WebView2/CEF (`cdpNative: true`) and a Rust WebKit CDP bridge (`Browser`,
+       `Target`, `Page`, `Runtime`, `Console`, `Log`, `DOM`, `CSS`, `Network`,
+       `Input`, `Overlay`, returning JSON-RPC `-32601` for unsupported WebKit
+       domains) plus a self-contained bundled DevTools HTML frontend at
+       `/devtools/inspector.html`. Exposes `enableCdp`, `disableCdp`, and
+       `openDevTools({ mode?: "native" | "cdp" })`.
+     - Wave 4 (Browser extensions): exposes `loadWebViewExtension`,
+       `listWebViewExtensions`, `setWebViewExtensionEnabled`,
+       `removeWebViewExtension`, `openWebViewExtensionPopup`,
+       `respondWebViewExtensionPermission`, `"extension-event"`, and
+       `webViewCapabilities().extensions` (macOS 15.4+ `WKWebExtension`,
+       Windows WebView2 `ICoreWebView2Profile7`, Linux `false`).
+     - Native OS Speech Recognition: exposes `Deno.desktop.speechRecognition`
+       (`start`, `stop`, `locales`, `onEvent`) and
+       `windowCapabilities().speechRecognition` (macOS `SFSpeechRecognizer`,
+       Windows WinRT `SpeechRecognizer`, Linux unsupported).
+     - Ops: +15 desktop ops (`EXPECTED_OP_COUNT = 198`).
+     - Version target: `3.0.0-denext.48`.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
