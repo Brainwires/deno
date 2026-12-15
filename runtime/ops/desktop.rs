@@ -15951,6 +15951,12 @@ mod tests {
         "gpcHeader": false,
         "inspectable": false,
         "printToPdf": false,
+        "pictureInPicture": false,
+        "mediaControls": false,
+        "mediaSession": false,
+        "cdp": false,
+        "cdpNative": false,
+        "extensions": false,
       })
     );
     let caps = WebViewCapabilitiesInfo {

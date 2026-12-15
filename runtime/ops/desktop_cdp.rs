@@ -402,7 +402,9 @@ async fn enable_cdp_with_backend(
                 let io = TokioIo(stream);
                 let svc = service_fn(move |req| {
                   let ctx = ctx.clone();
-                  async move { Ok::<_, std::convert::Infallible>(handle_http(req, ctx).await) }
+                  std::future::ready(Ok::<_, std::convert::Infallible>(
+                    handle_http(req, ctx),
+                  ))
                 });
                 let _ = http1::Builder::new()
                   .serve_connection(io, svc)
@@ -487,7 +489,7 @@ fn text_response(
     .unwrap()
 }
 
-async fn handle_http(
+fn handle_http(
   mut req: hyper::Request<Incoming>,
   ctx: Arc<ServerContext>,
 ) -> hyper::Response<Full<Bytes>> {

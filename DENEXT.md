@@ -26520,14 +26520,13 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Version moved to `3.0.0-denext.47`.
      - Node tests enabled: none.
 
-664. **`feat(desktop)`: laufey API 71 (`v0.18.0`): WebView media/PiP/Now Playing,
-     local token-gated CDP server + DevTools UI, WebView extensions, and OS
-     speech recognition**
-     (runtime; laufey `v0.18.0`, API 71; `runtime/ops/desktop_cdp.rs`,
-     `runtime/ops/desktop.rs`, `runtime/ops/mod.rs`, `runtime/js/99_main.js`,
-     `cli/rt_desktop/lib.rs`, `cli/rt/desktop.rs`,
-     `cli/tsc/dts/lib.deno.desktop.d.ts`, `tests/unit/ops_test.ts`,
-     `tests/specs/run/desktop_ops_inert/main.js`,
+664. **`feat(desktop)`: laufey API 71 (`v0.18.0`): WebView media/PiP/Now
+     Playing, local token-gated CDP server + DevTools UI, WebView extensions,
+     and OS speech recognition** (runtime; laufey `v0.18.0`, API 71;
+     `runtime/ops/desktop_cdp.rs`, `runtime/ops/desktop.rs`,
+     `runtime/ops/mod.rs`, `runtime/js/99_main.js`, `cli/rt_desktop/lib.rs`,
+     `cli/rt/desktop.rs`, `cli/tsc/dts/lib.deno.desktop.d.ts`,
+     `tests/unit/ops_test.ts`, `tests/specs/run/desktop_ops_inert/main.js`,
      `tests/specs/check/desktop_types/valid.ts`).
      - Wave 2 (Media / PiP / Now Playing): exposes `setMuted`, `isMuted`,
        `togglePictureInPicture`, `mediaState`, and `"media-state"` events on
@@ -26547,8 +26546,8 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `listWebViewExtensions`, `setWebViewExtensionEnabled`,
        `removeWebViewExtension`, `openWebViewExtensionPopup`,
        `respondWebViewExtensionPermission`, `"extension-event"`, and
-       `webViewCapabilities().extensions` (macOS 15.4+ `WKWebExtension`,
-       Windows WebView2 `ICoreWebView2Profile7`, Linux `false`).
+       `webViewCapabilities().extensions` (macOS 15.4+ `WKWebExtension`, Windows
+       WebView2 `ICoreWebView2Profile7`, Linux `false`).
      - Native OS Speech Recognition: exposes `Deno.desktop.speechRecognition`
        (`start`, `stop`, `locales`, `onEvent`) and
        `windowCapabilities().speechRecognition` (macOS `SFSpeechRecognizer`,
