@@ -766,7 +766,26 @@ pub const DESKTOP_JS: &str = r#"
   const windows = new Map();
   const nativeConstructor = BrowserWindow;
   const OrigBW = function(...args) {
-    const instance = new nativeConstructor(...args);
+    let ctorArgs = args;
+    if (args[0] != null && typeof args[0] === "object" && args[0].parent !== undefined) {
+      const p = args[0].parent;
+      let parentId;
+      if (typeof p === "number") {
+        if (!Number.isInteger(p) || p <= 0) {
+          throw new TypeError("BrowserWindow parent must be a positive window ID or open BrowserWindow");
+        }
+        parentId = p;
+      } else if (p != null && typeof p === "object" && typeof p.windowId === "number") {
+        if (typeof p.isClosed === "function" && p.isClosed()) {
+          throw new TypeError("Parent window is closed");
+        }
+        parentId = p.windowId;
+      } else {
+        throw new TypeError("BrowserWindow parent must be a positive window ID or open BrowserWindow");
+      }
+      ctorArgs = [{ ...args[0], parent: parentId }, ...args.slice(1)];
+    }
+    const instance = new nativeConstructor(...ctorArgs);
     const windowId = instance.windowId;
     windows.set(windowId, instance);
     applyWindowOptions(instance, args[0]);

@@ -2094,6 +2094,10 @@ pub struct WindowCapabilitiesInfo {
   /// format the backend takes, `null` where it has no native tree (every
   /// backend but `gpui`).
   pub native_tree: Option<NativeTreeCapabilityInfo>,
+  /// OS-attached child windows (`BrowserWindowOptions.parent`, laufey API 70)
+  /// work with z-ordering above the parent and positioning: macOS, Windows,
+  /// Linux on X11.
+  pub child_window: bool,
 }
 
 /// `setVibrancy` / `setBackgroundMaterial`'s options (laufey API 62's
@@ -4112,6 +4116,29 @@ pub trait DesktopApi: Send + Sync + 'static {
     background_throttling: bool,
     macos_hidden_order_out: bool,
   ) -> u32;
+  /// Create a window attached to `parent_window_id` as an OS child / owned
+  /// window ordered immediately above the parent (laufey API 70). Returns 0
+  /// if `parent_window_id` is unknown / closed or unsupported on this backend.
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per creation-time window property"
+  )]
+  fn create_child_window(
+    &self,
+    _parent_window_id: u32,
+    _width: i32,
+    _height: i32,
+    _frameless: bool,
+    _no_activate: bool,
+    _transparent_titlebar: bool,
+    _transparent: bool,
+    _hidden: bool,
+    _overlay: bool,
+    _background_throttling: bool,
+    _macos_hidden_order_out: bool,
+  ) -> u32 {
+    0
+  }
   /// Close a specific window.
   fn close_window(&self, window_id: u32);
   /// Returns true if the given window has been closed (either via
@@ -5248,6 +5275,9 @@ fn adopts_initial_window(
   let Some(o) = options else {
     return true;
   };
+  if o.parent.is_some() {
+    return false;
+  }
   let agrees = |asked: Option<bool>, has: bool| asked.is_none_or(|v| v == has);
   agrees(o.frameless, initial.frameless)
     && agrees(o.no_activate, initial.no_activate)
@@ -5503,11 +5533,19 @@ impl BrowserWindow {
     // Use the initial window if this is the first BrowserWindow whose
     // creation-time options it satisfies, otherwise create a new one (the
     // bootstrap window then stays available to a later BrowserWindow).
-    let window_id = state
+    let parent_id = options.as_ref().and_then(|o| o.parent);
+    if let Some(pid) = parent_id
+      && (pid == 0 || api.is_closed(pid))
+    {
+      return Err(JsErrorBox::type_error("Parent window is unknown or closed"));
+    }
+    let window_id = match state
       .try_borrow::<InitialWindowId>()
       .filter(|iw| adopts_initial_window(&iw.1, options.as_ref()))
       .and_then(|iw| iw.0.lock().unwrap().take())
-      .unwrap_or_else(|| {
+    {
+      Some(id) => id,
+      None => {
         let width = options.as_ref().and_then(|o| o.width).unwrap_or(800);
         let height = options.as_ref().and_then(|o| o.height).unwrap_or(600);
         let frameless =
@@ -5530,19 +5568,48 @@ impl BrowserWindow {
           .as_ref()
           .and_then(|o| o.background_throttling)
           .unwrap_or(true);
-        api.create_window(
-          width,
-          height,
-          frameless,
-          no_activate,
-          transparent_titlebar,
-          transparent,
-          hidden,
-          overlay,
-          background_throttling,
-          hidden_order_out,
-        )
-      });
+        if let Some(pid) = parent_id {
+          let id = api.create_child_window(
+            pid,
+            width,
+            height,
+            frameless,
+            no_activate,
+            transparent_titlebar,
+            transparent,
+            hidden,
+            overlay,
+            background_throttling,
+            hidden_order_out,
+          );
+          if id == 0 {
+            if !api.window_capabilities().child_window {
+              return Err(JsErrorBox::new(
+                "NotSupported",
+                "OS-attached child windows are not supported on this backend",
+              ));
+            }
+            return Err(JsErrorBox::type_error(
+              "Parent window is unknown or closed",
+            ));
+          }
+          id
+        } else {
+          api.create_window(
+            width,
+            height,
+            frameless,
+            no_activate,
+            transparent_titlebar,
+            transparent,
+            hidden,
+            overlay,
+            background_throttling,
+            hidden_order_out,
+          )
+        }
+      }
+    };
     // The adopted bootstrap window is created hidden: `show: false` keeps it
     // so (the app owns its visibility from here, no reveal on first load).
     if options.as_ref().and_then(|o| o.show) == Some(false) {
@@ -6355,6 +6422,9 @@ struct BrowserWindowOptions {
   /// How the window is hidden on macOS: `"invisible"` (the default) or
   /// `"orderOut"` (see [`macos_hidden_order_out`]). Creation time only.
   macos_hidden_mode: Option<String>,
+  /// Attach the new window to an open parent window's numeric ID as an OS
+  /// child / owned window ordered immediately above the parent (laufey API 70).
+  parent: Option<u32>,
 }
 
 /// The most rectangles `setHitRegion()` takes.
@@ -13749,15 +13819,18 @@ mod tests {
       serde_json::to_value(super::WindowCapabilitiesInfo::default()).unwrap();
     assert_eq!(caps["vibrancyState"], json!(false));
     assert_eq!(caps["vibrancyCornerRadius"], json!(false));
+    assert_eq!(caps["childWindow"], json!(false));
     let caps = serde_json::to_value(super::WindowCapabilitiesInfo {
       vibrancy: true,
       vibrancy_state: true,
       vibrancy_corner_radius: true,
+      child_window: true,
       ..Default::default()
     })
     .unwrap();
     assert_eq!(caps["vibrancyState"], json!(true));
     assert_eq!(caps["vibrancyCornerRadius"], json!(true));
+    assert_eq!(caps["childWindow"], json!(true));
   }
 
   #[test]
@@ -14298,6 +14371,24 @@ mod tests {
       &frameless,
       Some(&BrowserWindowOptions {
         frameless: Some(false),
+        ..Default::default()
+      })
+    ));
+    // A child window attached to a parent must never adopt the top-level
+    // initialWindow.
+    assert!(!adopts_initial_window(
+      &plain,
+      Some(&BrowserWindowOptions {
+        parent: Some(1),
+        ..Default::default()
+      })
+    ));
+    assert!(!adopts_initial_window(
+      &frameless,
+      Some(&BrowserWindowOptions {
+        frameless: Some(true),
+        no_activate: Some(true),
+        parent: Some(1),
         ..Default::default()
       })
     ));

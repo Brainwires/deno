@@ -58,7 +58,7 @@ use denort::run::RunOptions;
 /// makes the failure mode obvious instead of "the desktop app silently won't
 /// launch".
 const _: () = assert!(
-  laufey::LAUFEY_API_VERSION == 69,
+  laufey::LAUFEY_API_VERSION == 70,
   "LAUFEY_API_VERSION mismatch: update this assert and the prebuilt backend release pin in cli/tools/desktop.rs when laufey bumps its API version",
 );
 
@@ -960,6 +960,7 @@ impl WefDesktopApi {
           options.macos_hidden_mode
             == deno_lib::standalone::binary::MacosHiddenMode::OrderOut,
         ),
+        parent: None,
       },
     );
     let window =
@@ -1097,8 +1098,54 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
           laufey::BackgroundThrottling::None
         },
         macos_hidden_mode: laufey_macos_hidden_mode(macos_hidden_order_out),
+        parent: None,
       },
     );
+    let window = self.setup_window_events(window, None);
+    let id = window.id();
+    self.open_windows.lock().unwrap().insert(id);
+    id
+  }
+
+  fn create_child_window(
+    &self,
+    parent_window_id: u32,
+    width: i32,
+    height: i32,
+    frameless: bool,
+    no_activate: bool,
+    transparent_titlebar: bool,
+    transparent: bool,
+    hidden: bool,
+    overlay: bool,
+    background_throttling: bool,
+    macos_hidden_order_out: bool,
+  ) -> u32 {
+    if parent_window_id == 0 || self.is_closed(parent_window_id) {
+      return 0;
+    }
+    let window = laufey::Window::new_with_options(
+      width,
+      height,
+      laufey::WindowOptions {
+        frameless,
+        no_activate,
+        transparent_titlebar,
+        hidden,
+        transparent,
+        overlay,
+        background_throttling: if background_throttling {
+          laufey::BackgroundThrottling::Throttle
+        } else {
+          laufey::BackgroundThrottling::None
+        },
+        macos_hidden_mode: laufey_macos_hidden_mode(macos_hidden_order_out),
+        parent: Some(parent_window_id),
+      },
+    );
+    if window.id() == 0 {
+      return 0;
+    }
     let window = self.setup_window_events(window, None);
     let id = window.id();
     self.open_windows.lock().unwrap().insert(id);
@@ -1506,6 +1553,8 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
       pointer: c.pointer_state(),
       // The native tree (laufey API 61): the gpui backend's.
       native_tree: native_tree_capability(&c),
+      // OS-attached child windows (laufey API 70).
+      child_window: c.child_window(),
     }
   }
 

@@ -26494,6 +26494,32 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        retries so brief hosted DNS blips clear).
      - Node tests enabled: none.
 
+663. **`feat(desktop)`: laufey API 70 (`v0.17.0`): OS-attached child windows
+     (`parent` on `BrowserWindow`, `windowCapabilities().childWindow`)**
+     (runtime; laufey `v0.17.0` `cb371ca`, API 70; `cli/rt_desktop/Cargo.toml`,
+     `Cargo.lock`, `cli/laufey_sums.lock`,
+     `.github/workflows/denext_runtime.yml`, `cli/rt_desktop/lib.rs`,
+     `runtime/ops/desktop.rs`, `cli/rt/desktop.rs`,
+     `cli/tsc/dts/lib.deno.desktop.d.ts`).
+     - The laufey pin moves to `v0.17.0` (`cb371ca`, API 70): adds
+       `LAUFEY_WINDOW_CAP_CHILD_WINDOW` and `create_child_window` across macOS
+       (`addChildWindow:ordered:NSWindowAbove` with `hidesOnDeactivate = NO` for
+       non-activating panels, shared window level / parent level propagation,
+       and recursive child teardown on parent close), Windows (Win32 owned
+       top-level `HWND` with `WS_EX_NOACTIVATE` and no `WS_EX_TOPMOST`), and
+       Linux/X11 (`gtk_window_set_transient_for` +
+       `gtk_window_set_destroy_with_parent`; `childWindow: false` on Wayland and
+       CEF).
+     - `BrowserWindowOptions.parent?: BrowserWindow | number` attaches the new
+       window to an open parent window (never adopting `initialWindow`; rejects
+       unknown or closed parents with `TypeError` and unsupported backends with
+       `NotSupported`); `Deno.desktop.windowCapabilities().childWindow` exposes
+       feature detection.
+     - Ops: no new ops (extends `BrowserWindow` options and
+       `WindowCapabilitiesInfo`).
+     - Version moved to `3.0.0-denext.47`.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

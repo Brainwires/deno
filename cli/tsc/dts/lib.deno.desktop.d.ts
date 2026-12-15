@@ -544,6 +544,13 @@ declare namespace Deno {
      *
      * @default {"invisible"} */
     macosHiddenMode?: "invisible" | "orderOut";
+    /** Attach this window to an open parent window as an OS child / owned
+     * window ordered immediately above the parent (without requiring
+     * `alwaysOnTop`). Accepts an open {@linkcode BrowserWindow} instance or
+     * its numeric `windowId`. Throws if the parent is unknown/closed or if
+     * `Deno.desktop.windowCapabilities().childWindow` is `false`. Creation
+     * time only. */
+    parent?: BrowserWindow | number;
     /** Minimum size, applied with {@linkcode BrowserWindow.setMinimumSize}.
      * `0` (the default) is no limit. */
     minWidth?: number;
@@ -2893,6 +2900,10 @@ declare namespace Deno {
        * Wayland client learns where the pointer is only inside its own
        * windows). */
       pointer: boolean;
+      /** OS-attached child windows (`BrowserWindowOptions.parent`) work with
+       * z-ordering above the parent and positioning: macOS, Windows, and
+       * Linux on X11 (false on Wayland where clients cannot position windows). */
+      childWindow: boolean;
       /** **denext extension** (Brainwires/deno, not upstream Deno):
        * {@linkcode BrowserWindow.nativeTree} works, and the batch format
        * version it takes (`1`: "NTB1"); `null` on a backend without a
