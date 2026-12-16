@@ -26556,6 +26556,36 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Version target: `3.0.0-denext.48`.
      - Node tests enabled: none.
 
+665. **`feat(desktop)`: laufey API 72 (`v0.19.0`): native tab suspension, CPU %
+     in `processInfo()`, full-page/clipped screenshots, per-cookie inspection &
+     deletion, OS hardware media keys / Now Playing, and strict
+     `isolatedProcess`** (runtime; laufey `v0.19.0`, API 72;
+     `runtime/ops/desktop.rs`, `runtime/js/99_main.js`, `cli/rt_desktop/lib.rs`,
+     `cli/rt/desktop.rs`, `cli/tsc/dts/lib.deno.desktop.d.ts`,
+     `tests/unit/ops_test.ts`, `tests/specs/run/desktop_ops_inert/main.js`,
+     `tests/specs/run/desktop_ops_inert/main.out`,
+     `tests/specs/check/desktop_types/valid.ts`).
+     - Tab suspension & CPU metrics: exposes `setSuspended(suspended)` /
+       `isSuspended()` on `Deno.WebView`, `webViewCapabilities().suspend`, and
+       `cpuPercent?: number` on `WebViewProcessInfo` from `processInfo()`.
+     - Full-page & clipped screenshots: extends `WebView.capture(options)` with
+       `fullPage?: boolean` and `clip?: { x, y, width, height }` routed to
+       `op_desktop_webview_capture_ex`, plus `captureFullPage` and `captureClip`
+       on `webViewCapabilities()`.
+     - Per-partition cookie inspection & deletion: exposes
+       `Deno.desktop.listWebViewCookies(partition?, domain?)` and
+       `Deno.desktop.deleteWebViewCookie(partition, { name, domain, path? })`
+       (including `HttpOnly` cookies) plus `webViewCapabilities().cookies`.
+     - OS hardware media keys & Now Playing: exposes
+       `WebView.setNowPlaying(metadata | null)` and `"media-command"` events
+       (`play`, `pause`, `toggle`, `next`, `previous`, `stop`, `seek`).
+     - Strict per-tab process isolation: exposes `isolatedProcess?: boolean` on
+       `WebViewOptions` and `webViewCapabilities().isolatedProcess`.
+     - Ops: +6 desktop ops (`EXPECTED_OP_COUNT = 204`, `desktop_ops_inert` 170
+       exposed).
+     - Version target: `3.0.0-denext.49`.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

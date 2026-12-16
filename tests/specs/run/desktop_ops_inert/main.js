@@ -329,6 +329,20 @@ const cases = {
     ops.op_desktop_webview_extension_open_popup(null, "ext-1", 1),
   op_desktop_webview_extension_respond_permission: () =>
     ops.op_desktop_webview_extension_respond_permission(1, false),
+  op_desktop_webview_set_suspended: () =>
+    ops.op_desktop_webview_set_suspended(1, true),
+  op_desktop_webview_is_suspended: () => ops.op_desktop_webview_is_suspended(1),
+  op_desktop_webview_capture_ex: () =>
+    ops.op_desktop_webview_capture_ex(1, '{"fullPage":true}'),
+  op_desktop_webview_list_cookies: () =>
+    ops.op_desktop_webview_list_cookies(null, null),
+  op_desktop_webview_delete_cookie: () =>
+    ops.op_desktop_webview_delete_cookie(
+      null,
+      '{"name":"sid","domain":"example.com"}',
+    ),
+  op_desktop_webview_set_now_playing: () =>
+    ops.op_desktop_webview_set_now_playing(1, '{"title":"Track"}'),
   op_desktop_menu_snapshot: () => ops.op_desktop_menu_snapshot(0, 0),
   // The WebAuthn provider (laufey API 63) and the platform authenticator
   // (laufey API 64): no backend, so no hook, nothing to verify or sign.

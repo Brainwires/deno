@@ -1689,6 +1689,16 @@ declare namespace Deno {
     cdpNative: boolean;
     /** Per-partition browser extensions (`loadWebViewExtension()`, etc.). */
     extensions: boolean;
+    /** Native tab suspension (`setSuspended()` / `isSuspended()`). */
+    suspend: boolean;
+    /** Full-page screenshot capture beyond viewport (`capture({ fullPage: true })`). */
+    captureFullPage: boolean;
+    /** Clipped screenshot capture (`capture({ clip })`). */
+    captureClip: boolean;
+    /** Per-partition cookie inspection and deletion (`listWebViewCookies()`, `deleteWebViewCookie()`). */
+    cookies: boolean;
+    /** Strict per-tab process isolation (`isolatedProcess: true`). */
+    isolatedProcess: boolean;
   }
 
   /** A permission a page in a {@linkcode WebView} asked for
@@ -1888,6 +1898,9 @@ declare namespace Deno {
      * Where `webViewCapabilities().keyUp`, a forwarded keydown's keyup comes
      * as a `"key"` event with `type: "keyup"`. */
     forwardKeys?: string[];
+    /** Strict per-tab process isolation: unrelated tabs never coalesce onto a
+     * shared web content process (only `window.opener` popups share). */
+    isolatedProcess?: boolean;
   }
 
   /** A {@linkcode WebView}'s main-frame load state.
@@ -2080,6 +2093,94 @@ declare namespace Deno {
     "cdp-event": { method: string; params: Record<string, unknown> };
     /** Browser extension action update or permission prompt in this view's partition. */
     "extension-event": WebViewExtensionEvent;
+    /** OS hardware media key or Now Playing remote command for this view. */
+    "media-command": WebViewMediaCommand;
+  }
+
+  /** Clip rectangle in CSS pixels for {@linkcode WebView.capture}.
+   *
+   * @category Desktop
+   * @experimental
+   */
+  export interface WebViewCaptureClip {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }
+
+  /** Renderer process metrics returned by {@linkcode WebView.processInfo}.
+   *
+   * @category Desktop
+   * @experimental
+   */
+  export interface WebViewProcessInfo {
+    pid?: number;
+    memoryBytes?: number;
+    cpuPercent?: number;
+  }
+
+  /** A cookie entry returned by {@linkcode Deno.desktop.listWebViewCookies}.
+   *
+   * @category Desktop
+   * @experimental
+   */
+  export interface WebViewCookie {
+    name: string;
+    value: string;
+    domain: string;
+    path: string;
+    expires?: number;
+    httpOnly: boolean;
+    secure: boolean;
+    sameSite?: "none" | "lax" | "strict";
+    session: boolean;
+  }
+
+  /** Cookie selector passed to {@linkcode Deno.desktop.deleteWebViewCookie}.
+   *
+   * @category Desktop
+   * @experimental
+   */
+  export interface WebViewCookieDescriptor {
+    name: string;
+    domain: string;
+    path?: string;
+  }
+
+  /** System Now Playing metadata passed to {@linkcode WebView.setNowPlaying}.
+   *
+   * @category Desktop
+   * @experimental
+   */
+  export interface WebViewNowPlaying {
+    title?: string;
+    artist?: string;
+    album?: string;
+    artwork?: string;
+    playing?: boolean;
+    durationSec?: number;
+    positionSec?: number;
+    canNext?: boolean;
+    canPrevious?: boolean;
+    active?: boolean;
+  }
+
+  /** OS hardware media key / Now Playing remote command event payload.
+   *
+   * @category Desktop
+   * @experimental
+   */
+  export interface WebViewMediaCommand {
+    command:
+      | "play"
+      | "pause"
+      | "toggle"
+      | "next"
+      | "previous"
+      | "stop"
+      | "seek";
+    positionSec?: number;
   }
 
   /** Media playback state of a {@linkcode WebView}.
@@ -2228,7 +2329,13 @@ declare namespace Deno {
      * it. Rejects with a {@linkcode WebViewError} (`closed`,
      * `unsupported`, `failed`, `invalid`). */
     capture(
-      options?: { format?: "png" | "jpeg"; quality?: number; scale?: number },
+      options?: {
+        format?: "png" | "jpeg";
+        quality?: number;
+        scale?: number;
+        fullPage?: boolean;
+        clip?: WebViewCaptureClip;
+      },
     ): Promise<Uint8Array>;
     /** Run `script` as a classic script in an isolated world of the page
      * (it shares the DOM, not the page's globals) and resolve with its
@@ -2284,6 +2391,16 @@ declare namespace Deno {
     enableCdp(): Promise<WebViewCdpSession>;
     /** Stop the local CDP server for this view, if running. */
     disableCdp(): boolean;
+    /** Query renderer process metrics (PID, RAM bytes, CPU %) for this view. */
+    processInfo(): Promise<WebViewProcessInfo>;
+    /** Suspend (`true`) or resume (`false`) this view to reclaim RAM while
+     * preserving scroll position and form state. */
+    setSuspended(suspended: boolean): Promise<boolean>;
+    /** Whether this view is currently suspended. */
+    isSuspended(): boolean;
+    /** Update (or pass `null` to clear) OS Now Playing metadata and playback
+     * state for this view. */
+    setNowPlaying(metadata: WebViewNowPlaying | null): void;
     /** Replace the accelerators the view hands to the app as `"key"`
      * events (see {@linkcode WebViewOptions.forwardKeys}). `false` where
      * unsupported (`webViewCapabilities().forwardKeys`) or once closed. */
@@ -5032,6 +5149,18 @@ declare namespace Deno {
       requestId: number,
       allow: boolean,
     ): void;
+    /** List cookies in a {@linkcode WebView} partition (including `HttpOnly`),
+     * optionally filtered to `domain`. */
+    export function listWebViewCookies(
+      partition?: string | null,
+      domain?: string,
+    ): Promise<WebViewCookie[]>;
+    /** Delete matching cookie(s) in a {@linkcode WebView} partition; returns
+     * the number of deleted cookies. */
+    export function deleteWebViewCookie(
+      partition: string | null,
+      cookie: WebViewCookieDescriptor,
+    ): Promise<number>;
 
     /** A kind of browsing data {@linkcode Deno.desktop.clearBrowsingData}
      * clears: `"cookies"`; `"cache"` (the HTTP cache and the engine's other

@@ -390,7 +390,64 @@ async function waves2To4AndSpeech(view: Deno.WebView) {
   console.log(capsOk, sttOk, muted, pip, ms, cdp, stoppedCdp, exts, locales);
 }
 
+// API 72: tab suspension, CPU%, full-page/clipped capture, cookies, Now Playing, isolatedProcess.
+async function api72Features(win: Deno.BrowserWindow, view: Deno.WebView) {
+  const wc = d.webViewCapabilities();
+  const capsOk: boolean = wc.suspend && wc.captureFullPage && wc.captureClip &&
+    wc.cookies && wc.isolatedProcess;
+  const isoView = win.createWebView({
+    url: "https://example.com",
+    bounds: { x: 0, y: 0, width: 400, height: 300 },
+    isolatedProcess: true,
+  });
+  const suspended: boolean = await view.setSuspended(true);
+  const isSusp: boolean = view.isSuspended();
+  const pInfo: Deno.WebViewProcessInfo = await view.processInfo();
+  const cpu: number | undefined = pInfo.cpuPercent;
+  const fullPng: Uint8Array = await view.capture({ fullPage: true });
+  const clipPng: Uint8Array = await view.capture({
+    format: "png",
+    clip: { x: 10, y: 20, width: 200, height: 100 },
+  });
+  const cookies: Deno.WebViewCookie[] = await d.listWebViewCookies(
+    "webview:default",
+    "example.com",
+  );
+  const deleted: number = await d.deleteWebViewCookie("webview:default", {
+    name: "sid",
+    domain: "example.com",
+    path: "/",
+  });
+  view.setNowPlaying({
+    title: "Song",
+    artist: "Artist",
+    album: "Album",
+    playing: true,
+    durationSec: 180,
+    positionSec: 12,
+    canNext: true,
+    canPrevious: true,
+  });
+  view.setNowPlaying(null);
+  view.addEventListener("media-command", (ev) => {
+    const cmd: Deno.WebViewMediaCommand = ev.detail;
+    console.log(cmd.command, cmd.positionSec);
+  });
+  console.log(
+    capsOk,
+    isoView.id,
+    suspended,
+    isSusp,
+    cpu,
+    fullPng.byteLength,
+    clipPng.byteLength,
+    cookies.length,
+    deleted,
+  );
+}
+
 export {
+  api72Features,
   authSession,
   autofill,
   backdrop,

@@ -2325,6 +2325,18 @@ pub struct WebViewCapabilitiesInfo {
   /// Per-partition browser extensions (`loadWebViewExtension()`, etc.,
   /// laufey API 71: macOS 15.4+ WKWebExtension, Windows WebView2).
   pub extensions: bool,
+  /// Native tab suspension (`setSuspended()` / `isSuspended()`, laufey API 72).
+  pub suspend: bool,
+  /// Full-page screenshot capture beyond viewport (`capture({ fullPage: true })`,
+  /// laufey API 72).
+  pub capture_full_page: bool,
+  /// Clipped screenshot capture (`capture({ clip })`, laufey API 72).
+  pub capture_clip: bool,
+  /// Per-partition cookie inspection and deletion (`listWebViewCookies()`,
+  /// `deleteWebViewCookie()`, laufey API 72).
+  pub cookies: bool,
+  /// Strict per-tab process isolation (`isolatedProcess: true`, laufey API 72).
+  pub isolated_process: bool,
 }
 
 /// `Some(s)` as the string `s`, `None` as `false` (a capability that is
@@ -2393,6 +2405,9 @@ pub struct WebViewOptionsInfo {
   pub block_third_party_cookies: Option<bool>,
   /// Per-view override for Global Privacy Control (laufey API 69).
   pub global_privacy_control: Option<bool>,
+  /// Strict per-tab process isolation (laufey API 72): unrelated tabs never
+  /// share a web content process (only `window.opener` popups share).
+  pub isolated_process: Option<bool>,
 }
 
 /// The web view error codes (`WebViewError.code` in DESKTOP_JS).
@@ -4826,6 +4841,73 @@ pub trait DesktopApi: Send + Sync + 'static {
     &self,
     _request_id: u64,
     _allow: bool,
+  ) -> Result<(), &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// Suspend or resume web view `webview_id` (laufey API 72).
+  fn webview_set_suspended(
+    &self,
+    _webview_id: u32,
+    _suspended: bool,
+  ) -> DesktopFuture<Result<String, (&'static str, String)>> {
+    Box::pin(async {
+      Err((
+        WEBVIEW_UNSUPPORTED,
+        webview_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+      ))
+    })
+  }
+  /// Whether web view `webview_id` is currently suspended (laufey API 72).
+  fn webview_is_suspended(
+    &self,
+    _webview_id: u32,
+  ) -> Result<bool, &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// Extended screenshot capture (`fullPage` / `clip`, laufey API 72).
+  fn webview_capture_ex(
+    &self,
+    _webview_id: u32,
+    _options_json: &str,
+  ) -> DesktopFuture<Result<Vec<u8>, (&'static str, String)>> {
+    Box::pin(async {
+      Err((
+        WEBVIEW_UNSUPPORTED,
+        webview_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+      ))
+    })
+  }
+  /// List cookies in `partition`, optionally filtered to `domain` (API 72).
+  fn webview_list_cookies(
+    &self,
+    _partition: Option<String>,
+    _domain: Option<String>,
+  ) -> DesktopFuture<Result<String, (&'static str, String)>> {
+    Box::pin(async {
+      Err((
+        WEBVIEW_UNSUPPORTED,
+        webview_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+      ))
+    })
+  }
+  /// Delete matching cookie(s) in `partition` (laufey API 72).
+  fn webview_delete_cookie(
+    &self,
+    _partition: Option<String>,
+    _cookie_json: String,
+  ) -> DesktopFuture<Result<String, (&'static str, String)>> {
+    Box::pin(async {
+      Err((
+        WEBVIEW_UNSUPPORTED,
+        webview_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+      ))
+    })
+  }
+  /// Update or clear OS Now Playing metadata for `webview_id` (laufey API 72).
+  fn webview_set_now_playing(
+    &self,
+    _webview_id: u32,
+    _metadata_json: Option<&str>,
   ) -> Result<(), &'static str> {
     Err(WEBVIEW_UNSUPPORTED)
   }
@@ -8446,6 +8528,162 @@ fn op_desktop_webview_extension_respond_permission(
   }
 }
 
+/// `WebView.setSuspended(suspended)` (laufey API 72).
+#[op2]
+#[serde]
+async fn op_desktop_webview_set_suspended(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[smi] webview_id: u32,
+  suspended: bool,
+) -> WebViewOutcome {
+  let Some(api) = desktop_api(&state) else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_set_suspended(webview_id, suspended).await {
+    Ok(json) => WebViewOutcome {
+      value: Some(json),
+      ..WebViewOutcome::ok()
+    },
+    Err((code, message)) => WebViewOutcome::error(code, message),
+  }
+}
+
+/// `WebView.isSuspended()` (laufey API 72).
+#[op2]
+#[serde]
+fn op_desktop_webview_is_suspended(
+  state: &mut OpState,
+  #[smi] webview_id: u32,
+) -> WebViewOutcome {
+  let Some(api) = state.try_borrow::<Arc<dyn DesktopApi>>() else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_is_suspended(webview_id) {
+    Ok(v) => WebViewOutcome {
+      value: Some(if v { "true" } else { "false" }.to_string()),
+      ..WebViewOutcome::ok()
+    },
+    Err(code) => WebViewOutcome::code(code),
+  }
+}
+
+/// `WebView.capture({ fullPage, clip, ... })` (laufey API 72).
+#[op2]
+#[serde]
+async fn op_desktop_webview_capture_ex(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[smi] webview_id: u32,
+  #[string] options_json: String,
+) -> WebViewCaptureOutcome {
+  let refused = |code: &str, message: String| WebViewCaptureOutcome {
+    ok: false,
+    data: None,
+    code: Some(code.to_string()),
+    message: Some(message),
+  };
+  if options_json.contains('\0') {
+    return refused(
+      WEBVIEW_INVALID,
+      "capture options must not contain NUL bytes".to_string(),
+    );
+  }
+  let Some(api) = desktop_api(&state) else {
+    return refused(
+      WEBVIEW_UNSUPPORTED,
+      webview_error_message(WEBVIEW_UNSUPPORTED).to_string(),
+    );
+  };
+  match api.webview_capture_ex(webview_id, &options_json).await {
+    Ok(bytes) => WebViewCaptureOutcome {
+      ok: true,
+      data: Some(deno_core::ToJsBuffer::from(bytes)),
+      code: None,
+      message: None,
+    },
+    Err((code, message)) => refused(code, message),
+  }
+}
+
+/// `Deno.desktop.listWebViewCookies(partition?, domain?)` (laufey API 72).
+#[op2]
+#[serde]
+async fn op_desktop_webview_list_cookies(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[string] partition: Option<String>,
+  #[string] domain: Option<String>,
+) -> WebViewOutcome {
+  if partition.as_deref().is_some_and(|p| p.contains('\0'))
+    || domain.as_deref().is_some_and(|d| d.contains('\0'))
+  {
+    return WebViewOutcome::error(
+      WEBVIEW_INVALID,
+      "partition and domain must not contain NUL bytes",
+    );
+  }
+  let Some(api) = desktop_api(&state) else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_list_cookies(partition, domain).await {
+    Ok(json) => WebViewOutcome {
+      value: Some(json),
+      ..WebViewOutcome::ok()
+    },
+    Err((code, message)) => WebViewOutcome::error(code, message),
+  }
+}
+
+/// `Deno.desktop.deleteWebViewCookie(partition, cookie)` (laufey API 72).
+#[op2]
+#[serde]
+async fn op_desktop_webview_delete_cookie(
+  state: std::rc::Rc<std::cell::RefCell<OpState>>,
+  #[string] partition: Option<String>,
+  #[string] cookie_json: String,
+) -> WebViewOutcome {
+  if partition.as_deref().is_some_and(|p| p.contains('\0'))
+    || cookie_json.is_empty()
+    || cookie_json.contains('\0')
+  {
+    return WebViewOutcome::error(
+      WEBVIEW_INVALID,
+      "invalid partition or cookie descriptor",
+    );
+  }
+  let Some(api) = desktop_api(&state) else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_delete_cookie(partition, cookie_json).await {
+    Ok(json) => WebViewOutcome {
+      value: Some(json),
+      ..WebViewOutcome::ok()
+    },
+    Err((code, message)) => WebViewOutcome::error(code, message),
+  }
+}
+
+/// `WebView.setNowPlaying(metadata)` (laufey API 72).
+#[op2]
+#[serde]
+fn op_desktop_webview_set_now_playing(
+  state: &mut OpState,
+  #[smi] webview_id: u32,
+  #[string] metadata_json: Option<String>,
+) -> WebViewOutcome {
+  if metadata_json.as_deref().is_some_and(|m| m.contains('\0')) {
+    return WebViewOutcome::error(
+      WEBVIEW_INVALID,
+      "now-playing metadata must not contain NUL bytes",
+    );
+  }
+  let Some(api) = state.try_borrow::<Arc<dyn DesktopApi>>() else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_set_now_playing(webview_id, metadata_json.as_deref()) {
+    Ok(()) => WebViewOutcome::ok(),
+    Err(code) => WebViewOutcome::code(code),
+  }
+}
+
 /// `Deno.desktop.setWebAuthnProvider(handler | null, flags)` (laufey API
 /// 63): become (`enabled`) or stop being the provider; `false` where the
 /// backend has no hook. The handler itself stays in DESKTOP_JS, which
@@ -11435,6 +11673,12 @@ deno_core::extension!(
     op_desktop_webview_extension_remove,
     op_desktop_webview_extension_open_popup,
     op_desktop_webview_extension_respond_permission,
+    op_desktop_webview_set_suspended,
+    op_desktop_webview_is_suspended,
+    op_desktop_webview_capture_ex,
+    op_desktop_webview_list_cookies,
+    op_desktop_webview_delete_cookie,
+    op_desktop_webview_set_now_playing,
     op_desktop_menu_snapshot,
     op_desktop_set_webauthn_provider,
     op_desktop_webauthn_provider_respond,
@@ -15955,7 +16199,12 @@ mod tests {
         "mediaSession": false,
         "cdp": false,
         "cdpNative": false,
-        "extensions": false
+        "extensions": false,
+        "suspend": false,
+        "captureFullPage": false,
+        "captureClip": false,
+        "cookies": false,
+        "isolatedProcess": false
       }"#,
     )
     .unwrap();

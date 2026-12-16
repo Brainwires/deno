@@ -150,6 +150,12 @@ pub const DESKTOP_JS: &str = r#"
     op_desktop_webview_extension_remove,
     op_desktop_webview_extension_open_popup,
     op_desktop_webview_extension_respond_permission,
+    op_desktop_webview_set_suspended,
+    op_desktop_webview_is_suspended,
+    op_desktop_webview_capture_ex,
+    op_desktop_webview_list_cookies,
+    op_desktop_webview_delete_cookie,
+    op_desktop_webview_set_now_playing,
     op_desktop_menu_snapshot,
     op_desktop_webview_set_forward_keys,
     op_desktop_set_webauthn_provider,
@@ -1331,6 +1337,7 @@ pub const DESKTOP_JS: &str = r#"
         "inspectable",
         "blockThirdPartyCookies",
         "globalPrivacyControl",
+        "isolatedProcess",
       ]
     ) {
       if (options[key] === undefined) continue;
@@ -1485,13 +1492,49 @@ pub const DESKTOP_JS: &str = r#"
       ) {
         throw webViewInvalid("options.scale must be above 0 and at most 4");
       }
+      const hasFullPage = options?.fullPage !== undefined;
+      if (hasFullPage && typeof options.fullPage !== "boolean") {
+        throw webViewInvalid("options.fullPage must be a boolean");
+      }
+      const hasClip = options?.clip !== undefined;
+      let clip;
+      if (hasClip) {
+        const c = options.clip;
+        if (
+          c === null || typeof c !== "object" ||
+          typeof c.x !== "number" || !Number.isFinite(c.x) || c.x < 0 ||
+          c.x > 1e6 ||
+          typeof c.y !== "number" || !Number.isFinite(c.y) || c.y < 0 ||
+          c.y > 1e6 ||
+          typeof c.width !== "number" || !Number.isFinite(c.width) ||
+          c.width <= 0 || c.width > 16384 ||
+          typeof c.height !== "number" || !Number.isFinite(c.height) ||
+          c.height <= 0 || c.height > 16384
+        ) {
+          throw webViewInvalid(
+            "options.clip must have non-negative x/y and positive width/height <= 16384",
+          );
+        }
+        clip = { x: c.x, y: c.y, width: c.width, height: c.height };
+      }
       if (this.#closed) throw webViewError("closed", "the web view is closed");
-      const outcome = await op_desktop_webview_capture(
-        this.#id,
-        raw,
-        Math.round(quality),
-        scale,
-      );
+      const outcome = hasFullPage || hasClip
+        ? await op_desktop_webview_capture_ex(
+          this.#id,
+          JSON.stringify({
+            format,
+            quality: Math.round(quality),
+            scale,
+            ...(hasFullPage ? { fullPage: options.fullPage } : {}),
+            ...(clip ? { clip } : {}),
+          }),
+        )
+        : await op_desktop_webview_capture(
+          this.#id,
+          raw,
+          Math.round(quality),
+          scale,
+        );
       if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
       return outcome.data;
     }
@@ -1815,6 +1858,38 @@ pub const DESKTOP_JS: &str = r#"
     }
     disableCdp() {
       return op_desktop_webview_disable_cdp(this.#id);
+    }
+    // API 72: native tab suspension and OS Now Playing metadata.
+    async setSuspended(suspended) {
+      if (typeof suspended !== "boolean") {
+        throw webViewInvalid("suspended must be a boolean");
+      }
+      if (this.#closed) throw webViewError("closed", "the web view is closed");
+      const outcome = await op_desktop_webview_set_suspended(
+        this.#id,
+        suspended,
+      );
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+      const parsed = JSON.parse(outcome.value);
+      return Boolean(parsed.suspended);
+    }
+    isSuspended() {
+      if (this.#closed) throw webViewError("closed", "the web view is closed");
+      const outcome = op_desktop_webview_is_suspended(this.#id);
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+      return outcome.value === "true";
+    }
+    setNowPlaying(metadata) {
+      if (
+        metadata !== null && metadata !== undefined &&
+        (typeof metadata !== "object" || Array.isArray(metadata))
+      ) {
+        throw webViewInvalid("metadata must be an object or null");
+      }
+      if (this.#closed) throw webViewError("closed", "the web view is closed");
+      const json = metadata == null ? null : JSON.stringify(metadata);
+      const outcome = op_desktop_webview_set_now_playing(this.#id, json);
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
     }
     // Idempotent; "closed" fires once, when the backend reports it (at once
     // when it no longer knows the view).
@@ -3003,6 +3078,48 @@ pub const DESKTOP_JS: &str = r#"
     );
     if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
   }
+  // API 72: per-partition cookie inspection and deletion.
+  async function listWebViewCookies(partition = null, domain = undefined) {
+    if (domain !== undefined && typeof domain !== "string") {
+      throw webViewInvalid("domain must be a string");
+    }
+    const part = partition == null || partition === ""
+      ? null
+      : String(partition);
+    const dom = domain == null || domain === "" ? null : domain;
+    const outcome = await op_desktop_webview_list_cookies(part, dom);
+    if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+    return JSON.parse(outcome.value);
+  }
+  async function deleteWebViewCookie(partition, cookie) {
+    if (cookie === null || typeof cookie !== "object" || Array.isArray(cookie)) {
+      throw webViewInvalid("cookie must be an object with name and domain");
+    }
+    if (typeof cookie.name !== "string" || cookie.name.length === 0) {
+      throw webViewInvalid("cookie.name must be a non-empty string");
+    }
+    if (typeof cookie.domain !== "string" || cookie.domain.length === 0) {
+      throw webViewInvalid("cookie.domain must be a non-empty string");
+    }
+    if (cookie.path !== undefined && typeof cookie.path !== "string") {
+      throw webViewInvalid("cookie.path must be a string");
+    }
+    const part = partition == null || partition === ""
+      ? null
+      : String(partition);
+    const payload = {
+      name: cookie.name,
+      domain: cookie.domain,
+      ...(cookie.path !== undefined ? { path: cookie.path } : {}),
+    };
+    const outcome = await op_desktop_webview_delete_cookie(
+      part,
+      JSON.stringify(payload),
+    );
+    if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+    const parsed = JSON.parse(outcome.value);
+    return Number(parsed.deleted ?? 0);
+  }
   for (
     const [name, fn] of [
       ["loadWebViewExtension", loadWebViewExtension],
@@ -3011,6 +3128,8 @@ pub const DESKTOP_JS: &str = r#"
       ["removeWebViewExtension", removeWebViewExtension],
       ["openWebViewExtensionPopup", openWebViewExtensionPopup],
       ["respondWebViewExtensionPermission", respondWebViewExtensionPermission],
+      ["listWebViewCookies", listWebViewCookies],
+      ["deleteWebViewCookie", deleteWebViewCookie],
     ]
   ) {
     Object.defineProperty(desktop, name, {

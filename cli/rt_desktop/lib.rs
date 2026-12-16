@@ -58,7 +58,7 @@ use denort::run::RunOptions;
 /// makes the failure mode obvious instead of "the desktop app silently won't
 /// launch".
 const _: () = assert!(
-  laufey::LAUFEY_API_VERSION == 71,
+  laufey::LAUFEY_API_VERSION == 72,
   "LAUFEY_API_VERSION mismatch: update this assert and the prebuilt backend release pin in cli/tools/desktop.rs when laufey bumps its API version",
 );
 
@@ -2278,6 +2278,11 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
       cdp: c.supported(),
       cdp_native: ex.cdp_native(),
       extensions: ex.extensions(),
+      suspend: ex.suspend(),
+      capture_full_page: ex.capture_full_page(),
+      capture_clip: ex.capture_clip(),
+      cookies: ex.cookies(),
+      isolated_process: ex.isolated_process(),
     }
   }
 
@@ -2729,6 +2734,103 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
     allow: bool,
   ) -> Result<(), &'static str> {
     laufey::webview_extension_respond_permission(request_id, allow)
+      .map_err(|e| e.code())
+  }
+
+  fn webview_set_suspended(
+    &self,
+    webview_id: u32,
+    suspended: bool,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<
+    Result<String, (&'static str, String)>,
+  > {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    laufey::WebView::from_id(webview_id).set_suspended(
+      suspended,
+      move |result| {
+        let _ = tx.send(result.map_err(|f| (f.code, f.message)));
+      },
+    );
+    Box::pin(async move {
+      rx.await.unwrap_or_else(|_| Err(webview_request_dropped()))
+    })
+  }
+
+  fn webview_is_suspended(
+    &self,
+    webview_id: u32,
+  ) -> Result<bool, &'static str> {
+    laufey::WebView::from_id(webview_id)
+      .is_suspended()
+      .map_err(|e| e.code())
+  }
+
+  fn webview_capture_ex(
+    &self,
+    webview_id: u32,
+    options_json: &str,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<
+    Result<Vec<u8>, (&'static str, String)>,
+  > {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    laufey::WebView::from_id(webview_id).capture_ex(
+      Some(options_json),
+      move |result| {
+        let _ = tx.send(result.map_err(|f| (f.code, f.message)));
+      },
+    );
+    Box::pin(async move {
+      rx.await.unwrap_or_else(|_| Err(webview_request_dropped()))
+    })
+  }
+
+  fn webview_list_cookies(
+    &self,
+    partition: Option<String>,
+    domain: Option<String>,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<
+    Result<String, (&'static str, String)>,
+  > {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    laufey::webview_list_cookies(
+      partition.as_deref(),
+      domain.as_deref(),
+      move |result| {
+        let _ = tx.send(result.map_err(|f| (f.code, f.message)));
+      },
+    );
+    Box::pin(async move {
+      rx.await.unwrap_or_else(|_| Err(webview_request_dropped()))
+    })
+  }
+
+  fn webview_delete_cookie(
+    &self,
+    partition: Option<String>,
+    cookie_json: String,
+  ) -> deno_runtime::ops::desktop::DesktopFuture<
+    Result<String, (&'static str, String)>,
+  > {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    laufey::webview_delete_cookie(
+      partition.as_deref(),
+      &cookie_json,
+      move |result| {
+        let _ = tx.send(result.map_err(|f| (f.code, f.message)));
+      },
+    );
+    Box::pin(async move {
+      rx.await.unwrap_or_else(|_| Err(webview_request_dropped()))
+    })
+  }
+
+  fn webview_set_now_playing(
+    &self,
+    webview_id: u32,
+    metadata_json: Option<&str>,
+  ) -> Result<(), &'static str> {
+    laufey::WebView::from_id(webview_id)
+      .set_now_playing(metadata_json)
       .map_err(|e| e.code())
   }
 
@@ -3647,6 +3749,7 @@ fn laufey_webview_options(
     read_access_url: options.read_access_url,
     block_third_party_cookies: options.block_third_party_cookies,
     global_privacy_control: options.global_privacy_control,
+    isolated_process: options.isolated_process,
   }
 }
 
@@ -6911,12 +7014,14 @@ mod tests {
       inspectable: Some(true),
       block_third_party_cookies: Some(true),
       global_privacy_control: Some(false),
+      isolated_process: Some(true),
     });
     assert_eq!(o.file_url.as_deref(), Some("file:///tmp/index.html"));
     assert_eq!(o.read_access_url.as_deref(), Some("file:///tmp"));
     assert_eq!(o.inspectable, Some(true));
     assert_eq!(o.block_third_party_cookies, Some(true));
     assert_eq!(o.global_privacy_control, Some(false));
+    assert_eq!(o.isolated_process, Some(true));
     assert_eq!(o.url, "https://example.com/");
     assert_eq!(
       o.bounds,
