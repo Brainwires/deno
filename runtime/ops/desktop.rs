@@ -15909,9 +15909,8 @@ mod tests {
   #[test]
   fn webview_capabilities_wire_shape() {
     use super::WebViewCapabilitiesInfo;
-    assert_eq!(
-      serde_json::to_value(WebViewCapabilitiesInfo::default()).unwrap(),
-      json!({
+    let expected: serde_json::Value = serde_json::from_str(
+      r#"{
         "supported": false,
         "engine": null,
         "capture": false,
@@ -15956,8 +15955,13 @@ mod tests {
         "mediaSession": false,
         "cdp": false,
         "cdpNative": false,
-        "extensions": false,
-      })
+        "extensions": false
+      }"#,
+    )
+    .unwrap();
+    assert_eq!(
+      serde_json::to_value(WebViewCapabilitiesInfo::default()).unwrap(),
+      expected
     );
     let caps = WebViewCapabilitiesInfo {
       supported: true,
