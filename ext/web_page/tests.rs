@@ -1870,6 +1870,8 @@ fn test_response(method: &str, target: &str) -> String {
   let status = value(status_key).unwrap_or("200");
   let body = if preflight {
     ""
+  } else if value("secret_body").is_some() {
+    "classified-payload"
   } else {
     value("body").unwrap_or("")
   };
@@ -2108,7 +2110,7 @@ async fn fetch_shares_cross_origin_responses_by_cors_only() {
   // page's. The reason goes to the console, which a page cannot read.
   let _ = t.page.take_console_messages();
   assert_eq!(
-    t.eval(r#"await probe(u(OTHER, { id: "noacao", body: "secret", h: ["X-Secret: 1"] }))"#)
+    t.eval(r#"await probe(u(OTHER, { id: "noacao", secret_body: "1", h: ["X-Secret: 1"] }))"#)
       .await,
     blocked()
   );
@@ -2126,7 +2128,7 @@ async fn fetch_shares_cross_origin_responses_by_cors_only() {
       && console.contains("Access-Control-Allow-Origin"),
     "{console}"
   );
-  assert!(!console.contains("secret"), "{console}");
+  assert!(!console.contains("classified-payload"), "{console}");
 
   // The exact origin, or `*`: a CORS response, with the safelisted headers
   // only.
