@@ -31,6 +31,7 @@ import {
   op_web_page_document_node,
   op_web_page_element_name,
   op_web_page_get_attribute,
+  op_web_page_get_cookie,
   op_web_page_get_element_by_id,
   op_web_page_get_elements_by,
   op_web_page_has_attribute,
@@ -49,8 +50,11 @@ import {
   op_web_page_serialize,
   op_web_page_set_attribute,
   op_web_page_set_character_data,
+  op_web_page_set_cookie,
   op_web_page_set_inner_html,
+  op_web_page_set_mutation_recording,
   op_web_page_set_text_content,
+  op_web_page_take_mutation_records,
   op_web_page_text_content,
 } from "ext:core/ops";
 const {
@@ -62,18 +66,25 @@ const {
   ArrayPrototypeSplice,
   Function,
   FunctionPrototypeCall,
+  MapPrototypeDelete,
   MapPrototypeGet,
   MapPrototypeSet,
   ObjectDefineProperty,
   ObjectGetOwnPropertyDescriptors,
   ObjectPrototypeIsPrototypeOf,
+  Promise,
+  PromisePrototypeThen,
+  PromiseResolve,
   Proxy,
+  ReflectConstruct,
   ReflectHas,
   ReflectOwnKeys,
   RegExpPrototypeTest,
   SafeMap,
   SafeSet,
   SafeWeakMap,
+  SetPrototypeAdd,
+  SetPrototypeDelete,
   String,
   StringPrototypeCharCodeAt,
   StringPrototypeIndexOf,
@@ -155,6 +166,516 @@ let windowRef = null;
 let documentUrl = "about:blank";
 let readyState = "loading";
 let activeElement = null;
+let currentScript = null;
+
+// Pending `{ index, generation }` during custom element construction/upgrade.
+let pendingCustomElement = null;
+const customElementsByName = new SafeMap();
+const customElementsByCtor = new SafeMap();
+const customElementDeferred = new SafeMap();
+const upgradedElements = new SafeWeakMap();
+
+function setCurrentScript(hasNode, index, generation) {
+  currentScript = hasNode ? nodeFromId(index, generation) : null;
+  return true;
+}
+
+// --- MutationObserver delivery -----------------------------------------------
+
+const activeObservers = new SafeSet();
+let mutationFlushScheduled = false;
+
+function scheduleMutationFlush() {
+  if (activeObservers.size === 0 || mutationFlushScheduled) {
+    return;
+  }
+  mutationFlushScheduled = true;
+  PromisePrototypeThen(PromiseResolve(), flushMutationObservers);
+}
+
+function wrapTuple(tuple) {
+  return wrapNode(tuple[0], tuple[1], tuple[2], tuple[3]);
+}
+
+function drainDomMutations() {
+  if (activeObservers.size === 0) {
+    return;
+  }
+  const raw = op_web_page_take_mutation_records();
+  if (raw.length === 0) {
+    return;
+  }
+  for (let i = 0; i < raw.length; i++) {
+    const rec = raw[i];
+    const target = wrapTuple(rec.target);
+    const addedNodes = nodeList(wrapList(rec.addedNodes));
+    const removedNodes = nodeList(wrapList(rec.removedNodes));
+    const previousSibling = rec.previousSibling !== null
+      ? wrapTuple(rec.previousSibling)
+      : null;
+    const nextSibling = rec.nextSibling !== null
+      ? wrapTuple(rec.nextSibling)
+      : null;
+
+    // Collect target and its inclusive ancestors for subtree matching.
+    const chain = [target];
+    let cur = relative(target, REL_PARENT);
+    while (cur !== null) {
+      ArrayPrototypePush(chain, cur);
+      cur = relative(cur, REL_PARENT);
+    }
+
+    for (const observer of activeObservers) {
+      let matched = null;
+      for (let j = 0; j < observer._registrations.length; j++) {
+        const reg = observer._registrations[j];
+        const isDirect = reg.target === target;
+        if (!isDirect && !(reg.options.subtree && ArrayPrototypeIncludes(chain, reg.target))) {
+          continue;
+        }
+        if (rec.kind === "childList" && !reg.options.childList) {
+          continue;
+        }
+        if (rec.kind === "attributes") {
+          if (!reg.options.attributes) {
+            continue;
+          }
+          if (
+            reg.options.attributeFilter !== null &&
+            !ArrayPrototypeIncludes(reg.options.attributeFilter, rec.attributeName)
+          ) {
+            continue;
+          }
+        }
+        if (rec.kind === "characterData" && !reg.options.characterData) {
+          continue;
+        }
+        matched = reg;
+        break;
+      }
+      if (matched !== null) {
+        const wantsOld = (rec.kind === "attributes" && matched.options.attributeOldValue) ||
+          (rec.kind === "characterData" && matched.options.characterDataOldValue);
+        ArrayPrototypePush(
+          observer._queue,
+          new MutationRecord(
+            kConstruct,
+            rec.kind,
+            target,
+            addedNodes,
+            removedNodes,
+            previousSibling,
+            nextSibling,
+            rec.attributeName,
+            rec.attributeNamespace,
+            wantsOld ? rec.oldValue : null,
+          ),
+        );
+      }
+    }
+  }
+}
+
+function flushMutationObservers() {
+  mutationFlushScheduled = false;
+  drainDomMutations();
+  const snapshot = [];
+  for (const observer of activeObservers) {
+    if (observer._queue.length > 0) {
+      ArrayPrototypePush(snapshot, observer);
+    }
+  }
+  for (let i = 0; i < snapshot.length; i++) {
+    const observer = snapshot[i];
+    const records = observer.takeRecords();
+    if (records.length > 0) {
+      try {
+        FunctionPrototypeCall(observer._callback, observer, records, observer);
+      } catch (error) {
+        reportException(error);
+      }
+    }
+  }
+}
+
+class MutationRecord {
+  constructor(
+    key,
+    type,
+    target,
+    addedNodes,
+    removedNodes,
+    previousSibling,
+    nextSibling,
+    attributeName,
+    attributeNamespace,
+    oldValue,
+  ) {
+    if (key !== kConstruct) {
+      throw new TypeError("Illegal constructor");
+    }
+    this.type = type;
+    this.target = target;
+    this.addedNodes = addedNodes;
+    this.removedNodes = removedNodes;
+    this.previousSibling = previousSibling;
+    this.nextSibling = nextSibling;
+    this.attributeName = attributeName;
+    this.attributeNamespace = attributeNamespace;
+    this.oldValue = oldValue;
+  }
+}
+webidl.configureInterface(MutationRecord);
+
+class MutationObserver {
+  constructor(callback) {
+    if (typeof callback !== "function") {
+      throw new TypeError(
+        "Failed to construct 'MutationObserver': parameter 1 is not of type 'Function'.",
+      );
+    }
+    this._callback = callback;
+    this._registrations = [];
+    this._queue = [];
+  }
+
+  observe(target, options = {}) {
+    if (!isNode(target)) {
+      throw new TypeError(
+        "Failed to execute 'observe' on 'MutationObserver': parameter 1 is not of type 'Node'.",
+      );
+    }
+    const opts = options ?? {};
+    const attributeOldValue = !!opts.attributeOldValue;
+    const characterDataOldValue = !!opts.characterDataOldValue;
+    const attributeFilter = opts.attributeFilter !== undefined
+      ? [...opts.attributeFilter].map((a) => toStr(a))
+      : null;
+    const attributes = opts.attributes !== undefined
+      ? !!opts.attributes
+      : (attributeOldValue || attributeFilter !== null);
+    const characterData = opts.characterData !== undefined
+      ? !!opts.characterData
+      : characterDataOldValue;
+    const childList = !!opts.childList;
+    const subtree = !!opts.subtree;
+
+    if (!childList && !attributes && !characterData) {
+      throw new TypeError(
+        "Failed to execute 'observe' on 'MutationObserver': The options object must set at least one of 'attributes', 'characterData', or 'childList' to true.",
+      );
+    }
+
+    const parsed = {
+      __proto__: null,
+      childList,
+      attributes,
+      characterData,
+      subtree,
+      attributeOldValue,
+      characterDataOldValue,
+      attributeFilter,
+    };
+
+    let updated = false;
+    for (let i = 0; i < this._registrations.length; i++) {
+      if (this._registrations[i].target === target) {
+        this._registrations[i].options = parsed;
+        updated = true;
+        break;
+      }
+    }
+    if (!updated) {
+      ArrayPrototypePush(this._registrations, {
+        __proto__: null,
+        target,
+        options: parsed,
+      });
+    }
+    if (activeObservers.size === 0) {
+      op_web_page_set_mutation_recording(true);
+    }
+    SetPrototypeAdd(activeObservers, this);
+  }
+
+  disconnect() {
+    this._registrations.length = 0;
+    this._queue.length = 0;
+    SetPrototypeDelete(activeObservers, this);
+    if (activeObservers.size === 0) {
+      op_web_page_set_mutation_recording(false);
+    }
+  }
+
+  takeRecords() {
+    drainDomMutations();
+    const outRecords = this._queue;
+    this._queue = [];
+    return outRecords;
+  }
+}
+webidl.configureInterface(MutationObserver);
+
+// --- CustomElementRegistry (Web Components) ----------------------------------
+
+const VALID_CE_NAME = new SafeRegExp("^[a-z][a-z0-9._-]*-[a-z0-9._-]*$");
+const RESERVED_CE_NAMES = new SafeSet([
+  "annotation-xml",
+  "color-profile",
+  "font-face",
+  "font-face-src",
+  "font-face-uri",
+  "font-face-format",
+  "font-face-name",
+  "missing-glyph",
+]);
+
+function upgradeElementNode(index, generation, def) {
+  pendingCustomElement = { __proto__: null, index, generation };
+  let instance;
+  try {
+    instance = ReflectConstruct(def.ctor, []);
+  } finally {
+    pendingCustomElement = null;
+  }
+  upgradedElements.set(instance, def);
+  if (def.attributeChangedCallback !== null && def.observedAttributes.length > 0) {
+    for (let i = 0; i < def.observedAttributes.length; i++) {
+      const attrName = def.observedAttributes[i];
+      const val = op_web_page_get_attribute(index, generation, attrName);
+      if (val !== null) {
+        try {
+          FunctionPrototypeCall(
+            def.attributeChangedCallback,
+            instance,
+            attrName,
+            null,
+            val,
+          );
+        } catch (error) {
+          reportException(error);
+        }
+      }
+    }
+  }
+  if (def.connectedCallback !== null && op_web_page_is_connected(index, generation)) {
+    try {
+      FunctionPrototypeCall(def.connectedCallback, instance);
+    } catch (error) {
+      reportException(error);
+    }
+  }
+  return instance;
+}
+
+function notifySubtreeConnected(node) {
+  if (customElementsByName.size === 0) {
+    return;
+  }
+  const visit = (el) => {
+    const def = upgradedElements.get(el);
+    if (def !== undefined && def.connectedCallback !== null) {
+      try {
+        FunctionPrototypeCall(def.connectedCallback, el);
+      } catch (error) {
+        reportException(error);
+      }
+    }
+    const kids = wrapList(op_web_page_child_list(indexOf(el), generationOf(el), true));
+    for (let i = 0; i < kids.length; i++) {
+      visit(kids[i]);
+    }
+  };
+  if (isElement(node)) {
+    visit(node);
+  } else if (isDocumentFragment(node)) {
+    const kids = wrapList(op_web_page_child_list(indexOf(node), generationOf(node), true));
+    for (let i = 0; i < kids.length; i++) {
+      visit(kids[i]);
+    }
+  }
+}
+
+function notifySubtreeDisconnected(node) {
+  if (customElementsByName.size === 0) {
+    return;
+  }
+  const visit = (el) => {
+    const def = upgradedElements.get(el);
+    if (def !== undefined && def.disconnectedCallback !== null) {
+      try {
+        FunctionPrototypeCall(def.disconnectedCallback, el);
+      } catch (error) {
+        reportException(error);
+      }
+    }
+    const kids = wrapList(op_web_page_child_list(indexOf(el), generationOf(el), true));
+    for (let i = 0; i < kids.length; i++) {
+      visit(kids[i]);
+    }
+  };
+  if (isElement(node)) {
+    visit(node);
+  }
+}
+
+function notifyAttributeChanged(element, attrName, oldValue, newValue) {
+  if (oldValue === newValue) {
+    return;
+  }
+  const def = upgradedElements.get(element);
+  if (
+    def !== undefined &&
+    def.attributeChangedCallback !== null &&
+    ArrayPrototypeIncludes(def.observedAttributes, attrName)
+  ) {
+    try {
+      FunctionPrototypeCall(
+        def.attributeChangedCallback,
+        element,
+        attrName,
+        oldValue,
+        newValue,
+      );
+    } catch (error) {
+      reportException(error);
+    }
+  }
+}
+
+class CustomElementRegistry {
+  constructor(key = undefined) {
+    if (key !== kConstruct) {
+      throw new TypeError("Illegal constructor");
+    }
+  }
+
+  define(name, constructor, _options = undefined) {
+    name = toStr(name);
+    if (!RegExpPrototypeTest(VALID_CE_NAME, name) || RESERVED_CE_NAMES.has(name)) {
+      throw new DOMException(
+        `'${name}' is not a valid custom element name.`,
+        "SyntaxError",
+      );
+    }
+    if (MapPrototypeGet(customElementsByName, name) !== undefined) {
+      throw new DOMException(
+        `The name '${name}' has already been used with this registry.`,
+        "NotSupportedError",
+      );
+    }
+    if (typeof constructor !== "function") {
+      throw new TypeError(
+        "Failed to execute 'define' on 'CustomElementRegistry': parameter 2 is not a constructor.",
+      );
+    }
+    if (MapPrototypeGet(customElementsByCtor, constructor) !== undefined) {
+      throw new DOMException(
+        "This constructor has already been used with this registry.",
+        "NotSupportedError",
+      );
+    }
+    const proto = constructor.prototype;
+    const rawObserved = constructor.observedAttributes;
+    const observedAttributes = rawObserved !== undefined && rawObserved !== null
+      ? [...rawObserved].map((a) => StringPrototypeToLowerCase(toStr(a)))
+      : [];
+    const def = {
+      __proto__: null,
+      name,
+      ctor: constructor,
+      observedAttributes,
+      connectedCallback: typeof proto?.connectedCallback === "function"
+        ? proto.connectedCallback
+        : null,
+      disconnectedCallback: typeof proto?.disconnectedCallback === "function"
+        ? proto.disconnectedCallback
+        : null,
+      attributeChangedCallback: typeof proto?.attributeChangedCallback === "function"
+        ? proto.attributeChangedCallback
+        : null,
+    };
+    MapPrototypeSet(customElementsByName, name, def);
+    MapPrototypeSet(customElementsByCtor, constructor, def);
+
+    const deferred = MapPrototypeGet(customElementDeferred, name);
+    if (deferred !== undefined) {
+      MapPrototypeDelete(customElementDeferred, name);
+      deferred.resolve(constructor);
+    }
+
+    // Upgrade existing elements in the document in tree order.
+    const doc = documentNode(DOC_DOCUMENT);
+    if (doc !== null) {
+      const flat = op_web_page_get_elements_by(
+        indexOf(doc),
+        generationOf(doc),
+        false,
+        name,
+      );
+      for (let i = 0; i + 3 < flat.length; i += 4) {
+        if (flat[i + 3] === 2) {
+          upgradeElementNode(flat[i], flat[i + 1], def);
+        }
+      }
+    }
+  }
+
+  get(name) {
+    return MapPrototypeGet(customElementsByName, toStr(name))?.ctor;
+  }
+
+  getName(constructor) {
+    return MapPrototypeGet(customElementsByCtor, constructor)?.name ?? null;
+  }
+
+  upgrade(root) {
+    if (!isNode(root)) {
+      throw notANode("upgrade");
+    }
+    const flat = op_web_page_get_elements_by(
+      indexOf(root),
+      generationOf(root),
+      false,
+      "*",
+    );
+    for (let i = 0; i + 3 < flat.length; i += 4) {
+      if (flat[i + 3] !== 2) {
+        continue;
+      }
+      const localName = op_web_page_element_name(flat[i], flat[i + 1])[0];
+      const def = MapPrototypeGet(customElementsByName, localName);
+      if (def === undefined) {
+        continue;
+      }
+      const existing = MapPrototypeGet(wrappers, flat[i]);
+      if (existing !== undefined && upgradedElements.has(existing)) {
+        continue;
+      }
+      upgradeElementNode(flat[i], flat[i + 1], def);
+    }
+  }
+
+  whenDefined(name) {
+    name = toStr(name);
+    const existing = MapPrototypeGet(customElementsByName, name);
+    if (existing !== undefined) {
+      return Promise.resolve(existing.ctor);
+    }
+    let deferred = MapPrototypeGet(customElementDeferred, name);
+    if (deferred === undefined) {
+      let resolve;
+      const promise = new Promise((res) => {
+        resolve = res;
+      });
+      deferred = { __proto__: null, promise, resolve };
+      MapPrototypeSet(customElementDeferred, name, deferred);
+    }
+    return deferred.promise;
+  }
+}
+webidl.configureInterface(CustomElementRegistry);
+const customElements = new CustomElementRegistry(kConstruct);
 
 function setWindow(window, url) {
   windowRef = window;
@@ -224,6 +745,10 @@ function wrapNode(index, generation, type, flavor) {
     case ELEMENT_NODE: {
       if (flavor === 2) {
         const localName = op_web_page_element_name(index, generation)[0];
+        const ceDef = MapPrototypeGet(customElementsByName, localName);
+        if (ceDef !== undefined) {
+          return upgradeElementNode(index, generation, ceDef);
+        }
         const Interface = htmlInterfaces[localName] ?? defaultHtmlInterface;
         return new Interface(kConstruct, index, generation);
       }
@@ -296,6 +821,11 @@ function documentNode(which) {
 }
 
 function insertBefore(parent, node, reference) {
+  const wasConnected = isConnectedOf(node);
+  const parentConnected = isConnectedOf(parent);
+  const insertedList = isDocumentFragment(node)
+    ? wrapList(op_web_page_child_list(indexOf(node), generationOf(node), false))
+    : [node];
   if (reference === null) {
     op_web_page_insert_before(
       indexOf(parent),
@@ -316,6 +846,12 @@ function insertBefore(parent, node, reference) {
       indexOf(reference),
       generationOf(reference),
     );
+  }
+  scheduleMutationFlush();
+  if (parentConnected && !wasConnected) {
+    for (let i = 0; i < insertedList.length; i++) {
+      notifySubtreeConnected(insertedList[i]);
+    }
   }
 }
 
@@ -747,20 +1283,37 @@ function hasAttributeOf(element, name) {
 }
 
 function setAttributeOf(element, name, value) {
+  const old = upgradedElements.has(element)
+    ? op_web_page_get_attribute(indexOf(element), generationOf(element), name)
+    : null;
   op_web_page_set_attribute(
     indexOf(element),
     generationOf(element),
     name,
     value,
   );
+  scheduleMutationFlush();
+  if (upgradedElements.has(element)) {
+    notifyAttributeChanged(element, StringPrototypeToLowerCase(name), old, value);
+  }
 }
 
 function removeAttributeOf(element, name) {
-  return op_web_page_remove_attribute(
+  const old = upgradedElements.has(element)
+    ? op_web_page_get_attribute(indexOf(element), generationOf(element), name)
+    : null;
+  const removed = op_web_page_remove_attribute(
     indexOf(element),
     generationOf(element),
     name,
   );
+  if (removed) {
+    scheduleMutationFlush();
+    if (upgradedElements.has(element)) {
+      notifyAttributeChanged(element, StringPrototypeToLowerCase(name), old, null);
+    }
+  }
+  return removed;
 }
 
 /** `[localName, namespaceURI, prefix]` of an element. */
@@ -821,6 +1374,7 @@ function textOf(node) {
 
 function setTextOf(node, text) {
   op_web_page_set_text_content(indexOf(node), generationOf(node), text);
+  scheduleMutationFlush();
 }
 
 function isConnectedOf(node) {
@@ -1109,13 +1663,29 @@ class Node extends EventTarget {
   }
 
   constructor(key = undefined, index = 0, generation = 0) {
+    let directDef = null;
     if (key !== kConstruct) {
-      throw new TypeError("Illegal constructor");
+      if (pendingCustomElement !== null) {
+        index = pendingCustomElement.index;
+        generation = pendingCustomElement.generation;
+      } else {
+        const def = MapPrototypeGet(customElementsByCtor, new.target);
+        if (def === undefined) {
+          throw new TypeError("Illegal constructor");
+        }
+        op_web_page_create_element(def.name, out);
+        index = out[0];
+        generation = out[1];
+        directDef = def;
+      }
     }
     super();
     this.#index = index;
     this.#generation = generation;
     MapPrototypeSet(wrappers, index, this);
+    if (directDef !== null) {
+      upgradedElements.set(this, directDef);
+    }
   }
 
   get nodeType() {
@@ -1335,6 +1905,7 @@ class Node extends EventTarget {
       child.#index,
       child.#generation,
     );
+    scheduleMutationFlush();
     return child;
   }
 
@@ -1343,12 +1914,17 @@ class Node extends EventTarget {
     if (!isNode(child)) {
       throw notANode("removeChild");
     }
+    const wasConnected = isConnectedOf(child);
     op_web_page_remove_child(
       index,
       this.#generation,
       child.#index,
       child.#generation,
     );
+    scheduleMutationFlush();
+    if (wasConnected) {
+      notifySubtreeDisconnected(child);
+    }
     return child;
   }
 
@@ -1862,6 +2438,7 @@ class Element extends Node {
       generationOf(this),
       value === null ? "" : toStr(value),
     );
+    scheduleMutationFlush();
   }
 
   get outerHTML() {
@@ -1970,6 +2547,7 @@ class CharacterData extends Node {
       generationOf(this),
       value === null ? "" : toStr(value),
     );
+    scheduleMutationFlush();
   }
 
   get length() {
@@ -2267,14 +2845,14 @@ class Document extends Node {
     return "";
   }
 
-  // Cookies are not wired to the page's cookie jar in this cut.
   get cookie() {
     Document.#check(this);
-    return "";
+    return op_web_page_get_cookie();
   }
 
-  set cookie(_value) {
+  set cookie(value) {
     Document.#check(this);
+    op_web_page_set_cookie(toStr(value));
   }
 
   get hidden() {
@@ -2289,7 +2867,41 @@ class Document extends Node {
 
   get currentScript() {
     Document.#check(this);
-    return null;
+    return currentScript;
+  }
+
+  write(...args) {
+    Document.#check(this);
+    let markup = "";
+    for (let i = 0; i < args.length; i++) {
+      markup += toStr(args[i]);
+    }
+    if (markup === "") {
+      return;
+    }
+    if (currentScript !== null && isConnectedOf(currentScript)) {
+      const parent = relative(currentScript, REL_PARENT);
+      if (parent !== null && isElement(parent)) {
+        const frag = parseFragment(parent, markup);
+        const next = relative(currentScript, REL_NEXT_SIBLING);
+        insertBefore(parent, frag, next);
+        return;
+      }
+    }
+    const body = documentNode(DOC_BODY) ?? documentNode(DOC_DOCUMENT_ELEMENT);
+    if (body !== null) {
+      const frag = parseFragment(body, markup);
+      insertBefore(body, frag, null);
+    }
+  }
+
+  writeln(...args) {
+    Document.#check(this);
+    let markup = "";
+    for (let i = 0; i < args.length; i++) {
+      markup += toStr(args[i]);
+    }
+    this.write(markup + "\n");
   }
 
   get forms() {
@@ -2609,6 +3221,8 @@ export {
   containsOf,
   createDataset,
   createText,
+  CustomElementRegistry,
+  customElements,
   dispatchNodeEvent,
   Document,
   DocumentFragment,
@@ -2635,6 +3249,8 @@ export {
   isNode,
   kConstruct,
   matchesOf,
+  MutationObserver,
+  MutationRecord,
   NamedNodeMap,
   Node,
   nodeFromId,
@@ -2652,6 +3268,7 @@ export {
   setAttributeOf,
   setClickActivation,
   setCloneState,
+  setCurrentScript,
   setDefaultHtmlInterface,
   setDocumentUrl,
   setReadyState,

@@ -3,6 +3,7 @@
 //! `PageRuntime`: one page context.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
 use std::path::PathBuf;
@@ -14,12 +15,24 @@ use std::task::Poll;
 use std::time::Duration;
 
 use deno_core::JsRuntime;
+use deno_core::ModuleLoadOptions;
+use deno_core::ModuleLoadReferrer;
+use deno_core::ModuleLoadResponse;
+use deno_core::ModuleLoader;
+use deno_core::ModuleResolveResponse;
+use deno_core::ModuleSource;
+use deno_core::ModuleSourceCode;
+use deno_core::ModuleSpecifier;
+use deno_core::ModuleType;
 use deno_core::PollEventLoopOptions;
+use deno_core::RequestedModuleType;
+use deno_core::ResolutionKind;
 use deno_core::RuntimeOptions;
 use deno_core::error::CoreError;
 use deno_core::error::CoreErrorKind;
 use deno_core::error::JsError;
 use deno_core::v8;
+use deno_error::JsErrorBox;
 use deno_fetch::CreateHttpClientOptions;
 use deno_fetch::deny_addresses::AddressDenyList;
 use deno_permissions::Permissions;
@@ -229,6 +242,54 @@ enum Hook {
   FormState,
   Lifecycle,
   Serialize,
+  SetCurrentScript,
+  SetUrl,
+}
+
+/// Host-fed ES module loader for `<script type="module">`: resolves relative
+/// specifiers and serves only modules pre-verified and supplied by the host
+/// (never touches the filesystem or unguarded network).
+struct PageModuleLoader {
+  modules: Rc<RefCell<HashMap<String, String>>>,
+}
+
+impl ModuleLoader for PageModuleLoader {
+  fn resolve(
+    &self,
+    specifier: &str,
+    referrer: &str,
+    _kind: ResolutionKind,
+  ) -> ModuleResolveResponse {
+    deno_core::resolve_import(specifier, referrer)
+      .map_err(|e| JsErrorBox::type_error(e.to_string()))
+  }
+
+  fn load(
+    &self,
+    module_specifier: &ModuleSpecifier,
+    _maybe_referrer: Option<&ModuleLoadReferrer>,
+    options: ModuleLoadOptions,
+  ) -> ModuleLoadResponse {
+    let key = module_specifier.as_str();
+    let result = match self.modules.borrow().get(key) {
+      Some(code) => {
+        let module_type = match options.requested_module_type {
+          RequestedModuleType::Json => ModuleType::Json,
+          _ => ModuleType::JavaScript,
+        };
+        Ok(ModuleSource::new(
+          module_type,
+          ModuleSourceCode::String(code.clone().into()),
+          module_specifier,
+          None,
+        ))
+      }
+      None => Err(JsErrorBox::type_error(format!(
+        "Module not loaded by host: {key}"
+      ))),
+    };
+    ModuleLoadResponse::Sync(result)
+  }
 }
 
 enum HookArg<'a> {
@@ -260,6 +321,7 @@ pub struct PageRuntime {
   // Dropped before the runtime: these hold V8 handles.
   hooks: Rc<Hooks>,
   dom: Rc<RefCell<Document>>,
+  modules: Rc<RefCell<HashMap<String, String>>>,
   out_of_memory: Arc<AtomicBool>,
   uncaught: Vec<JsErrorInfo>,
   runtime: JsRuntime,
@@ -395,8 +457,13 @@ impl PageRuntime {
     let create_params = options
       .heap_limit_bytes
       .map(|limit| v8::CreateParams::default().heap_limits(0, limit));
+    let modules = Rc::new(RefCell::new(HashMap::new()));
+    let module_loader = Rc::new(PageModuleLoader {
+      modules: modules.clone(),
+    });
 
     let mut runtime = JsRuntime::try_new(RuntimeOptions {
+      module_loader: Some(module_loader),
       extensions: vec![
         deno_webidl::deno_webidl::init(),
         deno_web::deno_web::init(
@@ -463,10 +530,152 @@ impl PageRuntime {
     Ok(Self {
       hooks,
       dom,
+      modules,
       out_of_memory,
       uncaught: Vec::new(),
       runtime,
     })
+  }
+
+  /// Registers a host-verified ES module source under its resolved URL
+  /// specifier so static/dynamic `import` statements inside page modules can
+  /// resolve it.
+  pub fn add_module_source(&mut self, specifier: &str, source: String) {
+    self
+      .modules
+      .borrow_mut()
+      .insert(specifier.to_string(), source);
+  }
+
+  /// Executes an ES module (`<script type="module">`), supporting top-level
+  /// `await`, and waits up to `budget` for module evaluation to settle.
+  pub async fn execute_module(
+    &mut self,
+    specifier: &str,
+    source: String,
+    budget: Duration,
+  ) -> Result<(), PageError> {
+    self.ensure_alive()?;
+    if source.len() > MAX_SOURCE_BYTES {
+      return Err(PageError::SourceTooLarge);
+    }
+    let url = Url::parse(specifier).map_err(|e| {
+      PageError::InvalidOptions(format!("invalid module specifier: {e}"))
+    })?;
+    let mod_id = self
+      .runtime
+      .load_side_es_module_from_code(&url, source)
+      .await
+      .map_err(|err| match err.into_kind() {
+        CoreErrorKind::Js(js_err) => self.classify(*js_err),
+        other => PageError::Runtime(other.to_string()),
+      })?;
+    let mut eval = Box::pin(self.runtime.mod_evaluate(mod_id));
+    let deadline = tokio::time::Instant::now() + budget;
+    self.checkpoint()?;
+    loop {
+      enum Step {
+        Done(Result<(), CoreError>),
+        Idle,
+        LoopError(CoreError),
+      }
+      let step = tokio::time::timeout_at(
+        deadline,
+        std::future::poll_fn(|cx| {
+          if let Poll::Ready(res) = eval.as_mut().poll(cx) {
+            return Poll::Ready(Step::Done(res));
+          }
+          match self
+            .runtime
+            .poll_event_loop(cx, PollEventLoopOptions::default())
+          {
+            Poll::Ready(Ok(())) => match eval.as_mut().poll(cx) {
+              Poll::Ready(res) => Poll::Ready(Step::Done(res)),
+              Poll::Pending => Poll::Ready(Step::Idle),
+            },
+            Poll::Ready(Err(err)) => Poll::Ready(Step::LoopError(err)),
+            Poll::Pending => Poll::Pending,
+          }
+        }),
+      )
+      .await;
+      match step {
+        Err(_) => return Err(PageError::Timeout),
+        Ok(Step::Done(Ok(()))) => {
+          self.checkpoint()?;
+          return Ok(());
+        }
+        Ok(Step::Done(Err(err))) => {
+          return Err(match err.into_kind() {
+            CoreErrorKind::Js(js_err) => self.classify(*js_err),
+            other => PageError::Runtime(other.to_string()),
+          });
+        }
+        Ok(Step::Idle) => return Err(PageError::Stalled),
+        Ok(Step::LoopError(err)) => self.absorb_loop_error(err)?,
+      }
+    }
+  }
+
+  /// Runs a classic script while setting `document.currentScript` to `node`
+  /// (so `document.write()` inserts right after the `<script>` element), then
+  /// clears `document.currentScript`.
+  pub fn execute_script_for_node(
+    &mut self,
+    node: Option<NodeId>,
+    name: &str,
+    source: String,
+  ) -> Result<(), PageError> {
+    if let Some(id) = node {
+      let _ = self.call_hook(
+        Hook::SetCurrentScript,
+        &[
+          HookArg::Number(1),
+          HookArg::Number(id.index()),
+          HookArg::Number(id.generation()),
+        ],
+        Want::Bool,
+      );
+    }
+    let result = self.run_script(name, source).map(|_| ());
+    if node.is_some() {
+      let _ = self.call_hook(
+        Hook::SetCurrentScript,
+        &[HookArg::Number(0), HookArg::Number(0), HookArg::Number(0)],
+        Want::Bool,
+      );
+    }
+    result
+  }
+
+  /// Updates the `document.cookie` snapshot synced from the host cookie jar.
+  pub fn set_cookies(&mut self, cookie_header: String) {
+    self.host(|host| host.cookies = cookie_header);
+  }
+
+  /// Drains `document.cookie = ...` assignments written by page scripts since
+  /// the last call.
+  pub fn take_set_cookies(&mut self) -> Vec<String> {
+    self.host(|host| std::mem::take(&mut host.set_cookies))
+  }
+
+  /// Notifies the page that its URL changed in place (fragment jump or host
+  /// history update), updating `location` / `document.URL` and firing
+  /// `hashchange` if the fragment changed.
+  pub fn set_url(&mut self, url: &str) -> Result<(), PageError> {
+    self.ensure_alive()?;
+    self
+      .call_hook(Hook::SetUrl, &[HookArg::Text(url)], Want::Bool)
+      .map(|_| ())
+  }
+
+  /// Mutably borrows the page's live document (e.g. for renderer state flags
+  /// or clearing dirty bits). `f` must not call back into this runtime.
+  pub fn with_document_mut<R>(
+    &mut self,
+    f: impl FnOnce(&mut Document) -> R,
+  ) -> R {
+    f(&mut self.dom.borrow_mut())
   }
 
   /// Runs a classic script in the page's global scope, then the microtasks
@@ -921,6 +1130,8 @@ impl PageRuntime {
       Hook::FormState => &hooks.form_state,
       Hook::Lifecycle => &hooks.lifecycle,
       Hook::Serialize => &hooks.serialize,
+      Hook::SetCurrentScript => &hooks.set_current_script,
+      Hook::SetUrl => &hooks.set_url,
     };
     let result: Result<HookValue, Box<JsError>> = {
       deno_core::scope!(scope, self.runtime);

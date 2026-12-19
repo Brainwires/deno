@@ -281,6 +281,26 @@ function createWindowObjects(info) {
   };
 }
 
+function setUrlInPlace(newUrl) {
+  const prev = getDocumentUrl();
+  const next = resolve(newUrl);
+  setDocumentUrl(next);
+  setLocationHref(next);
+  const prevUrl = new URL(prev);
+  const nextUrl = new URL(next);
+  if (prevUrl.hash !== nextUrl.hash) {
+    const win = globalThis;
+    const { Event, dispatchTrusted } = core.loadExtScript(
+      "ext:deno_web/02_event.js",
+    );
+    const ev = new Event("hashchange");
+    ev.oldURL = prev;
+    ev.newURL = next;
+    dispatchTrusted(win, ev);
+  }
+  return true;
+}
+
 // There is no rendering, so a frame is a timer: 60 per second.
 function requestAnimationFrame(callback) {
   if (typeof callback !== "function") {
@@ -321,4 +341,5 @@ export {
   prompt,
   requestAnimationFrame,
   scrollTo,
+  setUrlInPlace,
 };

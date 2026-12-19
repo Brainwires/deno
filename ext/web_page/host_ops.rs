@@ -159,6 +159,8 @@ pub(crate) struct Hooks {
   pub form_state: v8::Global<v8::Function>,
   pub lifecycle: v8::Global<v8::Function>,
   pub serialize: v8::Global<v8::Function>,
+  pub set_current_script: v8::Global<v8::Function>,
+  pub set_url: v8::Global<v8::Function>,
 }
 
 /// Host-side state of one page, kept in `OpState`.
@@ -169,6 +171,10 @@ pub(crate) struct PageHost {
   /// Navigation requests with the sequence number each was made under.
   pub navigations: VecDeque<(u64, NavigationRequest)>,
   pub next_navigation: u64,
+  /// Cookie header (`name=value; name2=value2`) synced from the host jar.
+  pub cookies: String,
+  /// Raw `Set-Cookie`-style strings written by page scripts (`document.cookie = ...`).
+  pub set_cookies: Vec<String>,
 }
 
 impl PageHost {
@@ -179,6 +185,8 @@ impl PageHost {
       console: VecDeque::new(),
       navigations: VecDeque::new(),
       next_navigation: 0,
+      cookies: String::new(),
+      set_cookies: Vec::new(),
     }
   }
 }
@@ -222,6 +230,8 @@ pub fn op_web_page_register_hooks<'s>(
     form_state: hook(scope, hooks, "formState")?,
     lifecycle: hook(scope, hooks, "lifecycle")?,
     serialize: hook(scope, hooks, "serialize")?,
+    set_current_script: hook(scope, hooks, "setCurrentScript")?,
+    set_url: hook(scope, hooks, "setUrl")?,
   }));
   Ok(())
 }
@@ -298,4 +308,46 @@ pub fn op_web_page_navigate(
   let sequence = host.next_navigation;
   host.next_navigation += 1;
   host.navigations.push_back((sequence, request));
+}
+
+#[op2]
+#[string]
+pub fn op_web_page_get_cookie(state: &OpState) -> String {
+  state.borrow::<PageHost>().cookies.clone()
+}
+
+#[op2(fast)]
+pub fn op_web_page_set_cookie(state: &mut OpState, #[string] cookie: &str) {
+  let host = state.borrow_mut::<PageHost>();
+  let trimmed = cookie.trim();
+  if trimmed.is_empty() {
+    return;
+  }
+  host.set_cookies.push(trimmed.to_string());
+  // Update the in-memory `document.cookie` view immediately for same-script reads.
+  let pair = trimmed.split(';').next().unwrap_or("").trim();
+  if let Some((name, value)) = pair.split_once('=') {
+    let name = name.trim();
+    let value = value.trim();
+    if !name.is_empty() {
+      let mut entries: Vec<(String, String)> = host
+        .cookies
+        .split(';')
+        .filter_map(|part| {
+          let (k, v) = part.trim().split_once('=')?;
+          Some((k.trim().to_string(), v.trim().to_string()))
+        })
+        .collect();
+      if let Some(existing) = entries.iter_mut().find(|(k, _)| k == name) {
+        existing.1 = value.to_string();
+      } else {
+        entries.push((name.to_string(), value.to_string()));
+      }
+      host.cookies = entries
+        .into_iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    }
+  }
 }

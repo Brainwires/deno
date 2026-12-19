@@ -2793,3 +2793,154 @@ async fn a_page_without_a_tuple_origin_is_null() {
   );
   assert!(t.seen("same-origin").is_empty());
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn mutation_observer_delivers_records_in_microtask() {
+  let mut page = PageRuntime::new(PageOptions::new(
+    Url::parse("https://example.test/").unwrap(),
+    r#"<ul id="feed"></ul><p id="status">none</p>"#,
+  ))
+  .unwrap();
+  run(
+    &mut page,
+    r#"
+      const feed = document.getElementById('feed');
+      let added = 0;
+      new MutationObserver((records) => {
+        for (const r of records) added += r.addedNodes.length;
+        document.getElementById('status').textContent = added + ' items added';
+      }).observe(feed, { childList: true });
+      for (const text of ['a', 'b', 'c']) {
+        const li = document.createElement('li');
+        li.textContent = text;
+        feed.appendChild(li);
+      }
+    "#,
+  );
+  assert_eq!(
+    eval(&mut page, "document.getElementById('status').textContent"),
+    json!("3 items added")
+  );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn custom_elements_upgrade_create_and_lifecycle_callbacks() {
+  let mut page = PageRuntime::new(PageOptions::new(
+    Url::parse("https://example.test/").unwrap(),
+    r#"<user-card name="Ada" role="Analyst"></user-card>"#,
+  ))
+  .unwrap();
+  run(
+    &mut page,
+    r#"
+      class UserCard extends HTMLElement {
+        followers = 0;
+        static get observedAttributes() { return ['role']; }
+        connectedCallback() { this.render(); }
+        attributeChangedCallback() { if (this.isConnected) this.render(); }
+        render() {
+          this.textContent = this.getAttribute('name') + ':' + this.getAttribute('role') + ':' + this.followers;
+        }
+      }
+      customElements.define('user-card', UserCard);
+      const late = document.createElement('user-card');
+      late.setAttribute('name', 'Grace');
+      late.setAttribute('role', 'Admiral');
+      document.body.appendChild(late);
+      document.querySelector('user-card').setAttribute('role', 'Pioneer');
+    "#,
+  );
+  assert_eq!(
+    eval(
+      &mut page,
+      "Array.from(document.querySelectorAll('user-card'), e => e.textContent)"
+    ),
+    json!(["Ada:Pioneer:0", "Grace:Admiral:0"])
+  );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn document_write_inserts_after_current_script() {
+  let mut page = PageRuntime::new(PageOptions::new(
+    Url::parse("https://example.test/").unwrap(),
+    r#"<h1>Top</h1><script id="s"></script><p>Bottom</p>"#,
+  ))
+  .unwrap();
+  let script_node = page.with_document(|d| d.get_element_by_id("s")).unwrap();
+  page
+    .execute_script_for_node(
+      Some(script_node),
+      "inline.js",
+      r#"document.write('<p id="written">Middle</p>');"#.to_string(),
+    )
+    .unwrap();
+  assert_eq!(
+    eval(
+      &mut page,
+      "Array.from(document.body.querySelectorAll('h1, p'), e => e.textContent)"
+    ),
+    json!(["Top", "Middle", "Bottom"])
+  );
+  assert_eq!(eval(&mut page, "document.currentScript"), json!(null));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn execute_module_runs_esm_with_top_level_await_and_imports() {
+  let mut page = PageRuntime::new(PageOptions::new(
+    Url::parse("https://example.test/app.html").unwrap(),
+    r#"<main id="root"></main>"#,
+  ))
+  .unwrap();
+  page.add_module_source(
+    "https://example.test/helper.js",
+    "export const greeting = 'Module ready';".to_string(),
+  );
+  page
+    .execute_module(
+      "https://example.test/inline-0.mjs",
+      r#"
+        import { greeting } from './helper.js';
+        await Promise.resolve();
+        document.getElementById('root').textContent = greeting + ' after await';
+      "#
+      .to_string(),
+      Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+  assert_eq!(
+    eval(&mut page, "document.getElementById('root').textContent"),
+    json!("Module ready after await")
+  );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cookies_and_set_url_round_trip() {
+  let mut page = PageRuntime::new(PageOptions::new(
+    Url::parse("https://example.test/page").unwrap(),
+    "<p>hi</p>",
+  ))
+  .unwrap();
+  page.set_cookies("session=abc".to_string());
+  assert_eq!(eval(&mut page, "document.cookie"), json!("session=abc"));
+  run(&mut page, "document.cookie = 'theme=dark; Path=/';");
+  assert_eq!(
+    eval(&mut page, "document.cookie"),
+    json!("session=abc; theme=dark")
+  );
+  assert_eq!(page.take_set_cookies(), vec!["theme=dark; Path=/"]);
+
+  run(
+    &mut page,
+    "globalThis.hashes = []; window.addEventListener('hashchange', e => hashes.push([e.oldURL, e.newURL]));",
+  );
+  page.set_url("https://example.test/page#section").unwrap();
+  assert_eq!(eval(&mut page, "location.hash"), json!("#section"));
+  assert_eq!(
+    eval(&mut page, "hashes"),
+    json!([[
+      "https://example.test/page",
+      "https://example.test/page#section"
+    ]])
+  );
+}

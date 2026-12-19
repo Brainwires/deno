@@ -372,6 +372,9 @@ ObjectDefineProperties(globalThis, {
     Attr: dom.Attr,
     DOMTokenList: dom.DOMTokenList,
     DOMStringMap: dom.DOMStringMap,
+    MutationObserver: dom.MutationObserver,
+    MutationRecord: dom.MutationRecord,
+    CustomElementRegistry: dom.CustomElementRegistry,
     UIEvent: uiEvents.UIEvent,
     MouseEvent: uiEvents.MouseEvent,
     PointerEvent: uiEvents.PointerEvent,
@@ -506,6 +509,7 @@ ObjectDefineProperties(globalThis, {
   },
   history: core.propGetterOnly(() => windowParts.history),
   navigator: core.propGetterOnly(() => windowParts.navigator),
+  customElements: core.propGetterOnly(() => dom.customElements),
   name: core.propWritable(""),
   closed: core.propGetterOnly(() => false),
   length: core.propGetterOnly(() => 0),
@@ -684,6 +688,8 @@ op_web_page_register_hooks({
   formState: html.hostFormState,
   lifecycle,
   serialize,
+  setCurrentScript: dom.setCurrentScript,
+  setUrl: windowObjects.setUrlInPlace,
 });
 
 // --- no way back to the ops ---------------------------------------------------------

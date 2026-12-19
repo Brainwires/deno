@@ -34,6 +34,7 @@ use std::rc::Rc;
 use deno_core::OpState;
 use deno_core::op2;
 use deno_error::JsErrorBox;
+use serde::Serialize;
 use thalora_dom::Document;
 use thalora_dom::DomError;
 use thalora_dom::NodeData;
@@ -847,4 +848,80 @@ pub fn op_web_page_get_elements_by(
     }
   }
   Ok(list)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MutationRecordWire {
+  pub kind: String,
+  pub target: [u32; 4],
+  pub added_nodes: Vec<u32>,
+  pub removed_nodes: Vec<u32>,
+  pub previous_sibling: Option<[u32; 4]>,
+  pub next_sibling: Option<[u32; 4]>,
+  pub attribute_name: Option<String>,
+  pub attribute_namespace: Option<String>,
+  pub old_value: Option<String>,
+}
+
+fn node_tuple(doc: &Document, id: NodeId) -> Option<[u32; 4]> {
+  let data = doc.data(id).ok()?;
+  Some([
+    id.index(),
+    id.generation(),
+    u32::from(data.node_type().code()),
+    flavor(data),
+  ])
+}
+
+#[op2(fast)]
+pub fn op_web_page_set_mutation_recording(
+  state: &OpState,
+  enabled: bool,
+) -> Result<(), JsErrorBox> {
+  let dom = state.borrow::<PageDom>();
+  dom.get_mut()?.set_mutation_recording(enabled);
+  Ok(())
+}
+
+#[op2]
+#[serde]
+pub fn op_web_page_take_mutation_records(
+  state: &OpState,
+) -> Result<Vec<MutationRecordWire>, JsErrorBox> {
+  let dom = state.borrow::<PageDom>();
+  let mut doc = dom.get_mut()?;
+  let records = doc.take_mutation_records();
+  let mut out = Vec::with_capacity(records.len());
+  for rec in records {
+    let Some(target) = node_tuple(&doc, rec.target) else {
+      continue;
+    };
+    let mut added_nodes = Vec::with_capacity(rec.added_nodes.len() * 4);
+    for id in rec.added_nodes {
+      if let Some(t) = node_tuple(&doc, id) {
+        added_nodes.extend_from_slice(&t);
+      }
+    }
+    let mut removed_nodes = Vec::with_capacity(rec.removed_nodes.len() * 4);
+    for id in rec.removed_nodes {
+      if let Some(t) = node_tuple(&doc, id) {
+        removed_nodes.extend_from_slice(&t);
+      }
+    }
+    out.push(MutationRecordWire {
+      kind: rec.kind.as_str().to_string(),
+      target,
+      added_nodes,
+      removed_nodes,
+      previous_sibling: rec
+        .previous_sibling
+        .and_then(|id| node_tuple(&doc, id)),
+      next_sibling: rec.next_sibling.and_then(|id| node_tuple(&doc, id)),
+      attribute_name: rec.attribute_name,
+      attribute_namespace: rec.attribute_namespace,
+      old_value: rec.old_value,
+    });
+  }
+  Ok(out)
 }

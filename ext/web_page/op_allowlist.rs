@@ -382,10 +382,14 @@ pub(crate) const PAGE_OPS: &[&str] = &[
   "op_web_page_closest",
   "op_web_page_get_element_by_id",
   "op_web_page_get_elements_by",
+  "op_web_page_set_mutation_recording",
+  "op_web_page_take_mutation_records",
   "op_web_page_bootstrap_info",
   "op_web_page_register_hooks",
   "op_web_page_console",
   "op_web_page_navigate",
+  "op_web_page_get_cookie",
+  "op_web_page_set_cookie",
 ];
 
 /// Every list above.
