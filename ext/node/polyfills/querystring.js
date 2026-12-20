@@ -228,8 +228,8 @@ function parse(
           }
           key += plusChar;
           lastPos = i + 1;
-          continue;
         }
+        continue;
       }
       if (code === 43 /* + */) {
         if (lastPos < i) {

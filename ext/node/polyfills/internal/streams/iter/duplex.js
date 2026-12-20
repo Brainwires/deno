@@ -1,10 +1,14 @@
 // deno-lint-ignore-file
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Copyright Node.js contributors. All rights reserved. MIT License.
-// Ported from Node.js v26.5.1 (lib/internal/streams/iter/duplex.js).
+// Ported from Node.js v26.15.1 (lib/internal/streams/iter/duplex.js).
 
 (function () {
+"use strict";
+
 const { core, primordials } = __bootstrap;
+const SafePromiseAllReturnVoid = (arr) =>
+  primordials.PromisePrototypeThen(primordials.SafePromiseAll(arr), () => {});
 
 // New Streams API - Duplex Channel
 //
@@ -17,111 +21,46 @@ const {
 } = primordials;
 
 const {
+  isConsumerReturnError,
   push,
 } = core.loadExtScript("ext:deno_node/internal/streams/iter/push.js");
 const {
-  validateAbortSignal,
-  validateObject,
-} = core.loadExtScript("ext:deno_node/internal/validators.mjs");
+  converters,
+} = core.loadExtScript("ext:deno_node/internal/streams/iter/webidl.js");
+const { kNullOnceOption } = core.loadExtScript(
+  "ext:deno_node/internal/streams/iter/utils.js",
+);
 
 /**
  * Create a pair of connected duplex channels for bidirectional communication.
- * @param {{ highWaterMark?: number, backpressure?: string, signal?: AbortSignal,
+ * @param {{ budget?: number, backpressure?: string, signal?: AbortSignal,
  *           a?: object, b?: object }} [options]
  * @returns {[DuplexChannel, DuplexChannel]}
  */
 function duplex(options = { __proto__: null }) {
-  validateObject(options, "options");
-  const { highWaterMark, backpressure, signal, a, b } = options;
-  if (a !== undefined) {
-    validateObject(a, "options.a");
-  }
-  if (b !== undefined) {
-    validateObject(b, "options.b");
-  }
-  if (signal !== undefined) {
-    validateAbortSignal(signal, "options.signal");
-  }
+  options = converters.DuplexOptions(options, {
+    __proto__: null,
+    context: "options",
+  });
+  const { budget, backpressure, signal, a, b } = options;
 
   // Channel A writes to B's readable (A->B direction).
   // Signal is NOT passed to push() -- we handle abort via close() below.
   const { writer: aWriter, readable: bReadable } = push({
-    highWaterMark: a?.highWaterMark ?? highWaterMark,
+    budget: a?.budget ?? budget,
     backpressure: a?.backpressure ?? backpressure,
   });
 
   // Channel B writes to A's readable (B->A direction)
   const { writer: bWriter, readable: aReadable } = push({
-    highWaterMark: b?.highWaterMark ?? highWaterMark,
+    budget: b?.budget ?? budget,
     backpressure: b?.backpressure ?? backpressure,
   });
 
-  let aClosed = false;
-  let bClosed = false;
-  // Track active iterators so close() can call .return() on them
-  let aReadableIterator = null;
-  let bReadableIterator = null;
-
-  const channelA = {
-    __proto__: null,
-    get writer() {
-      return aWriter;
-    },
-    // Wrap readable to track the iterator for cleanup on close()
-    get readable() {
-      return {
-        __proto__: null,
-        [SymbolAsyncIterator]() {
-          const iter = aReadable[SymbolAsyncIterator]();
-          aReadableIterator = iter;
-          return iter;
-        },
-      };
-    },
-    async close() {
-      if (aClosed) return;
-      aClosed = true;
-      // End the writer (signals end-of-stream to B's readable)
-      aWriter.endSync();
-      // Stop iteration of this channel's readable
-      if (aReadableIterator?.return) {
-        await aReadableIterator.return();
-        aReadableIterator = null;
-      }
-    },
-    [SymbolAsyncDispose]() {
-      return this.close();
-    },
-  };
-
-  const channelB = {
-    __proto__: null,
-    get writer() {
-      return bWriter;
-    },
-    get readable() {
-      return {
-        __proto__: null,
-        [SymbolAsyncIterator]() {
-          const iter = bReadable[SymbolAsyncIterator]();
-          bReadableIterator = iter;
-          return iter;
-        },
-      };
-    },
-    async close() {
-      if (bClosed) return;
-      bClosed = true;
-      bWriter.endSync();
-      if (bReadableIterator?.return) {
-        await bReadableIterator.return();
-        bReadableIterator = null;
-      }
-    },
-    [SymbolAsyncDispose]() {
-      return this.close();
-    },
-  };
+  let cleanupSignal;
+  const onClose = () => cleanupSignal?.();
+  const channelA = createDuplexChannel(aWriter, aReadable, onClose);
+  const channelB = createDuplexChannel(bWriter, bReadable, onClose);
 
   // Signal handler: fail both writers with the abort reason so consumers
   // see the error. This is an error-path shutdown, not a clean close.
@@ -130,18 +69,64 @@ function duplex(options = { __proto__: null }) {
       const reason = signal.reason;
       aWriter.fail(reason);
       bWriter.fail(reason);
+      cleanupSignal?.();
+    };
+    cleanupSignal = () => {
+      signal.removeEventListener("abort", abortBoth);
+      cleanupSignal = undefined;
     };
     if (signal.aborted) {
       abortBoth();
     } else {
-      signal.addEventListener("abort", abortBoth, {
-        __proto__: null,
-        once: true,
-      });
+      signal.addEventListener("abort", abortBoth, kNullOnceOption);
     }
   }
 
   return [channelA, channelB];
+}
+
+function createDuplexChannel(writer, readable, onClose) {
+  // A push readable has one shared consumer state. Keeping an iterator from
+  // creation lets close() terminate that state even if no caller has iterated.
+  const closeIterator = readable[SymbolAsyncIterator]();
+  let closePromise;
+
+  return {
+    __proto__: null,
+    get writer() {
+      return writer;
+    },
+    get readable() {
+      return readable;
+    },
+    close() {
+      closePromise ??= closeDuplexChannel(writer, closeIterator, onClose);
+      return closePromise;
+    },
+    [SymbolAsyncDispose]() {
+      return this.close();
+    },
+  };
+}
+
+async function closeDuplexChannel(writer, closeIterator, onClose) {
+  try {
+    const result = writer.endSync();
+    const endPromise = result < 0 ? writer.end() : undefined;
+    const returnPromise = closeIterator.return();
+
+    if (endPromise !== undefined) {
+      try {
+        await SafePromiseAllReturnVoid([endPromise, returnPromise]);
+      } catch (error) {
+        if (!isConsumerReturnError(error)) throw error;
+      }
+    } else {
+      await returnPromise;
+    }
+  } finally {
+    onClose();
+  }
 }
 
 return {

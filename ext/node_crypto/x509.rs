@@ -199,7 +199,11 @@ impl Certificate {
     let fingerprint256 = self.fingerprint::<sha2::Sha256>().unwrap_or_default();
     let fingerprint512 = self.fingerprint::<sha2::Sha512>().unwrap_or_default();
 
-    let subjectaltname = get_subject_alt_name(cert).unwrap_or_default();
+    let subjectaltname = match get_subject_alt_name(cert) {
+      Ok(Some(s)) => s,
+      Ok(None) => String::new(),
+      Err(()) => "DNS:".to_string(),
+    };
     let info_access = get_info_access_object(cert);
 
     let subject = extract_subject_or_issuer(cert.subject())?;
@@ -284,16 +288,9 @@ pub fn op_node_x509_ca(#[cppgc] cert: &Certificate) -> bool {
 pub fn op_node_x509_check_email(
   #[cppgc] cert: &Certificate,
   #[string] email: &str,
+  #[smi] flags: u32,
 ) -> bool {
   let cert = cert.inner.get().deref();
-  let subject = cert.subject();
-  if subject
-    .iter_email()
-    .any(|e| e.as_str().unwrap_or("") == email)
-  {
-    return true;
-  }
-
   let subject_alt = cert
     .extensions()
     .iter()
@@ -303,13 +300,33 @@ pub fn op_node_x509_check_email(
       _ => None,
     });
 
+  let mut has_san_email = false;
   if let Some(subject_alt) = subject_alt {
     for name in &subject_alt.general_names {
-      if let extensions::GeneralName::RFC822Name(n) = name
-        && *n == email
-      {
-        return true;
+      if let extensions::GeneralName::RFC822Name(n) = name {
+        has_san_email = true;
+        if *n == email {
+          return true;
+        }
       }
+    }
+  }
+
+  let check_subject = if flags & X509_CHECK_FLAG_NEVER_CHECK_SUBJECT != 0 {
+    false
+  } else if flags & X509_CHECK_FLAG_ALWAYS_CHECK_SUBJECT != 0 {
+    true
+  } else {
+    !has_san_email
+  };
+
+  if check_subject {
+    let subject = cert.subject();
+    if subject
+      .iter_email()
+      .any(|e| e.as_str().unwrap_or("") == email)
+    {
+      return true;
     }
   }
 
@@ -571,6 +588,22 @@ fn extract_subject_or_issuer(
         }
         _ => continue,
       };
+      // Match OpenSSL's ASN1_STRING_to_UTF8() in X509_NAME_ENTRY_get_data():
+      // non-string ASN.1 tags such as BIT STRING cannot be converted to UTF-8
+      // and must be omitted from the legacy subject/issuer object.
+      if matches!(
+        attr.attr_value().tag(),
+        Tag::BitString
+          | Tag::OctetString
+          | Tag::Integer
+          | Tag::Boolean
+          | Tag::Null
+          | Tag::Oid
+          | Tag::Sequence
+          | Tag::Set
+      ) {
+        continue;
+      }
       values.push(attribute_value_to_string(
         attr.attr_value(),
         attr.attr_type(),
@@ -852,15 +885,23 @@ fn format_ip_address(ip_bytes: &[u8]) -> Option<String> {
   }
 }
 
-fn get_subject_alt_name(cert: &X509Certificate) -> Option<String> {
-  let subject_alt = cert
-    .extensions()
-    .iter()
-    .find(|e| e.oid == x509_parser::oid_registry::OID_X509_EXT_SUBJECT_ALT_NAME)
-    .and_then(|e| match e.parsed_extension() {
-      extensions::ParsedExtension::SubjectAlternativeName(s) => Some(s),
-      _ => None,
-    })?;
+fn get_subject_alt_name(cert: &X509Certificate) -> Result<Option<String>, ()> {
+  let Some(ext) = cert.extensions().iter().find(|e| {
+    e.oid == x509_parser::oid_registry::OID_X509_EXT_SUBJECT_ALT_NAME
+  }) else {
+    return Ok(None);
+  };
+  let subject_alt = match ext.parsed_extension() {
+    extensions::ParsedExtension::SubjectAlternativeName(s) => s,
+    // Present but malformed/unparseable SAN.
+    _ => return Err(()),
+  };
+
+  // RFC 5280 GeneralNames is a non-empty SEQUENCE. An empty sequence is
+  // malformed and must not be treated as an absent SAN.
+  if subject_alt.general_names.is_empty() {
+    return Err(());
+  }
 
   let mut alt_names = Vec::new();
   for name in &subject_alt.general_names {
@@ -892,9 +933,9 @@ fn get_subject_alt_name(cert: &X509Certificate) -> Option<String> {
   }
 
   if alt_names.is_empty() {
-    None
+    Ok(Some("DNS:".to_string()))
   } else {
-    Some(alt_names.join(", "))
+    Ok(Some(alt_names.join(", ")))
   }
 }
 
@@ -980,13 +1021,21 @@ pub fn op_node_x509_get_raw(#[cppgc] cert: &Certificate) -> Box<[u8]> {
   }
 }
 
+#[derive(Debug, thiserror::Error, deno_error::JsError)]
+pub enum X509SanError {
+  #[class(generic)]
+  #[property("code" = "ERR_CRYPTO_OPERATION_FAILED")]
+  #[error("Failed to read Subject Alternative Name")]
+  Malformed,
+}
+
 #[op2]
 #[string]
 pub fn op_node_x509_get_subject_alt_name(
   #[cppgc] cert: &Certificate,
-) -> Option<String> {
+) -> Result<Option<String>, X509SanError> {
   let cert = cert.inner.get().deref();
-  get_subject_alt_name(cert)
+  get_subject_alt_name(cert).map_err(|()| X509SanError::Malformed)
 }
 
 #[derive(Debug, thiserror::Error, deno_error::JsError)]

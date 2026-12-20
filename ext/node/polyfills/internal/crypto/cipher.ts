@@ -256,6 +256,34 @@ function toU8(
   return typeof input === "string" ? encode(input) : input;
 }
 
+function validateXtsStandard(cipher: string, options: any) {
+  const xtsStandard = options?.xtsStandard;
+  if (xtsStandard === undefined) return;
+  if (typeof xtsStandard !== "string") {
+    throw new ERR_INVALID_ARG_TYPE(
+      "options.xtsStandard",
+      "string",
+      xtsStandard,
+    );
+  }
+  if (xtsStandard !== "GB" && xtsStandard !== "IEEE") {
+    throw new ERR_INVALID_ARG_VALUE(
+      "options.xtsStandard",
+      xtsStandard,
+      "must be 'GB' or 'IEEE'",
+    );
+  }
+  if (
+    xtsStandard === "GB" &&
+    StringPrototypeToLowerCase(cipher) !== "sm4-xts"
+  ) {
+    throw new NodeError(
+      "ERR_CRYPTO_UNSUPPORTED_OPERATION",
+      "Unsupported crypto operation",
+    );
+  }
+}
+
 function Cipheriv(
   cipher: string,
   key: any,
@@ -266,6 +294,7 @@ function Cipheriv(
     return new Cipheriv(cipher, key, iv, options);
   }
 
+  validateXtsStandard(cipher, options);
   const authTagLength = getUIntOption(options, "authTagLength");
 
   FunctionPrototypeCall(getTransform(), this, {
@@ -301,6 +330,7 @@ function Cipheriv(
     this._aesWrapAlgorithm = cipher;
     this._aesWrapKey = toU8(key);
     this._aesWrapIv = toU8(iv);
+    this._aesWrapUpdated = false;
     this._context = 1; // non-zero sentinel; not used for wrap ops
   } else {
     try {
@@ -348,6 +378,9 @@ Cipheriv.prototype.final = function (
   _lazyInitCipherDecoder(this, encoding);
 
   if (this._isAesWrap) {
+    if (!this._aesWrapUpdated) {
+      throw new Error("Unsupported state");
+    }
     this._finalized = true;
     return encoding === "buffer" ? Buffer.from([]) : this._decoder!.end();
   }
@@ -463,6 +496,10 @@ Cipheriv.prototype.update = function (
   _lazyInitCipherDecoder(this, outputEncoding);
 
   if (this._isAesWrap) {
+    if (this._aesWrapUpdated) {
+      throw new Error("Trying to add data in unsupported state");
+    }
+    this._aesWrapUpdated = true;
     const output = Buffer.from(
       op_node_aes_wrap_key(
         this._aesWrapAlgorithm,
@@ -534,13 +571,17 @@ function _lazyInitCipherDecoder(self: any, encoding: string) {
   }
 
   const normalizedEncoding = normalizeEncoding(encoding);
+  if (normalizedEncoding === undefined) {
+    throw new ERR_UNKNOWN_ENCODING(encoding);
+  }
   self._decoder ||= new StringDecoder(normalizedEncoding);
 
   if (self._decoder.encoding !== normalizedEncoding) {
-    if (normalizedEncoding === undefined) {
-      throw new ERR_UNKNOWN_ENCODING(encoding);
-    }
-    assert(false, "Cannot change encoding");
+    throw new ERR_INVALID_ARG_VALUE(
+      "outputEncoding",
+      encoding,
+      `cannot be changed from '${self._decoder.encoding}'`,
+    );
   }
 }
 
@@ -621,6 +662,7 @@ function Decipheriv(
     return new Decipheriv(cipher, key, iv, options);
   }
 
+  validateXtsStandard(cipher, options);
   const authTagLength = getUIntOption(options, "authTagLength");
 
   FunctionPrototypeCall(getTransform(), this, {
@@ -647,6 +689,7 @@ function Decipheriv(
     this._aesWrapAlgorithm = cipher;
     this._aesWrapKey = toU8(key);
     this._aesWrapIv = toU8(iv);
+    this._aesWrapUpdated = false;
     this._context = 1; // non-zero sentinel; not used for wrap ops
   } else {
     try {
@@ -707,6 +750,9 @@ Decipheriv.prototype.final = function (
   };
 
   if (this._isAesWrap) {
+    if (!this._aesWrapUpdated) {
+      throw new Error("Unsupported state");
+    }
     const dec = encoding === "buffer" ? undefined : decoder();
     this._finalized = true;
     return dec === undefined ? Buffer.from([]) : dec.end();
@@ -863,6 +909,10 @@ Decipheriv.prototype.update = function (
   _lazyInitDecipherDecoder(this, outputEncoding);
 
   if (this._isAesWrap) {
+    if (this._aesWrapUpdated) {
+      throw new Error("Trying to add data in unsupported state");
+    }
+    this._aesWrapUpdated = true;
     const output = Buffer.from(
       op_node_aes_unwrap_key(
         this._aesWrapAlgorithm,

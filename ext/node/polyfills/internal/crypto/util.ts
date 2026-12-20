@@ -1031,7 +1031,7 @@ function setEngine(_engine: string, _flags: typeof constants) {
 }
 
 function getOpenSSLSecLevel(): number {
-  return 5; // highest sec level, used in tests.
+  return 0; // BoringSSL (process.features.openssl_is_boringssl) has secLevel 0.
 }
 
 const kAesKeyLengths = [128, 192, 256];

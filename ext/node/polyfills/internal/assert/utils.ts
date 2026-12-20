@@ -129,7 +129,10 @@ function innerFail(obj: InnerFailOptions): never {
   const { message } = obj;
   let resolved: string | undefined;
 
-  if (message.length === 0) {
+  if (
+    message.length === 0 ||
+    (message.length === 1 && message[0] === undefined)
+  ) {
     resolved = undefined;
   } else if (typeof message[0] === "string") {
     resolved = message.length > 1

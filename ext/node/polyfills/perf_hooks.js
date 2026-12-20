@@ -458,11 +458,11 @@ class Histogram {
     return this[_handle].countBigInt;
   }
   get min() {
-    if (this.max === 0) return EMPTY_HISTOGRAM_MIN;
+    if (this.count === 0) return EMPTY_HISTOGRAM_MIN;
     return this[_handle].min;
   }
   get minBigInt() {
-    if (this.max === 0) return EMPTY_HISTOGRAM_MIN_BIGINT;
+    if (this.countBigInt === 0n) return EMPTY_HISTOGRAM_MIN_BIGINT;
     return BigInt(this[_handle].minBigInt);
   }
   get max() {
@@ -596,8 +596,8 @@ class RecordableHistogram extends Histogram {
 
   record(val) {
     if (typeof val === "bigint") {
-      if (val < 1n || val > BIGINT_MAX) {
-        throw new ERR_OUT_OF_RANGE("val", "a positive integer", val);
+      if (val < 0n || val > BIGINT_MAX) {
+        throw new ERR_OUT_OF_RANGE("val", "a non-negative integer", val);
       }
       this[_handle].record(val);
       return;
@@ -605,10 +605,10 @@ class RecordableHistogram extends Histogram {
     if (typeof val !== "number" || !NumberIsInteger(val)) {
       throw new ERR_INVALID_ARG_TYPE("val", ["integer", "bigint"], val);
     }
-    if (val < 1 || val > NUMBER_MAX_SAFE_INTEGER) {
+    if (val < 0 || val > NUMBER_MAX_SAFE_INTEGER) {
       throw new ERR_OUT_OF_RANGE(
         "val",
-        `>= 1 && <= ${NUMBER_MAX_SAFE_INTEGER}`,
+        `>= 0 && <= ${NUMBER_MAX_SAFE_INTEGER}`,
         val,
       );
     }

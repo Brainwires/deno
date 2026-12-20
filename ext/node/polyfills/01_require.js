@@ -324,6 +324,8 @@ const lazyNodeModules = {
     core.loadExtScript("ext:deno_node/internal/deps/undici/undici.js").default,
   "internal/dns/promises": () =>
     core.loadExtScript("ext:deno_node/internal/dns/promises.ts").default,
+  "internal/fs/glob": () =>
+    core.createLazyLoader("ext:deno_node/_fs/_fs_glob.ts")(),
   "internal/priority_queue": () =>
     core.loadExtScript("ext:deno_node/internal/priority_queue.ts").default,
   "internal/readline/utils": () =>
@@ -339,6 +341,17 @@ const lazyNodeModules = {
     core.loadExtScript("ext:deno_node/internal/test/binding.ts"),
   "internal/timers": () =>
     core.loadExtScript("ext:deno_node/internal/timers.mjs"),
+  "internal/trace_events": () => {
+    const { getCategoryEnabledBuffer } = core.loadExtScript(
+      "ext:deno_node/trace_events.ts",
+    );
+    return {
+      categoryEnabledChecker(category) {
+        const buffer = getCategoryEnabledBuffer(category);
+        return () => buffer[0] > 0;
+      },
+    };
+  },
   "internal/url": () => core.loadExtScript("ext:deno_node/internal/url.ts"),
   "internal/vfs/dir": () =>
     core.loadExtScript("ext:deno_node/internal/vfs/dir.js"),
@@ -2535,21 +2548,23 @@ function compileCacheStrerror(err) {
   return match ? match[1] : String(err?.message ?? err);
 }
 
-function compileCacheVersionTag() {
+function compileCacheVersionTag(portable) {
   let tag = `${process.version}-${process.arch}-${
     uint32ToHex(op_v8_cached_data_version_tag())
   }`;
   // (the runtime's own read, as Node's: `process.getuid()` would need
-  // --allow-sys=uid)
-  const uid = op_node_compile_cache_uid();
-  if (uid !== null) {
-    tag += `-${uid}`;
+  // --allow-sys=uid). Portable compile caches omit the uid suffix.
+  if (!portable) {
+    const uid = op_node_compile_cache_uid();
+    if (uid !== null) {
+      tag += `-${uid}`;
+    }
   }
   return tag;
 }
 
 function compileCacheHandlerEnable(dir, portable) {
-  const tag = compileCacheVersionTag();
+  const tag = compileCacheVersionTag(portable);
   const base = path.resolve(dir);
   const dirWithTag = base + path.sep + tag;
   compileCacheDebug(

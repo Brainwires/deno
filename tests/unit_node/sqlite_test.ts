@@ -845,8 +845,7 @@ Deno.test("[node/sqlite] DatabaseSync.deserialize is blocked during user callbac
         () => db.deserialize(new Uint8Array(0)),
         {
           code: "ERR_INVALID_STATE",
-          message:
-            "cannot close database while a user-defined callback is running",
+          message: "database cannot be deserialized while in a callback",
         },
       );
       blocked = true;
@@ -1888,7 +1887,7 @@ Deno.test(
 );
 
 Deno.test(
-  "[node/sqlite] DatabaseSync.setAuthorizer can clear itself before throwing",
+  "[node/sqlite] DatabaseSync.setAuthorizer rejects clearing itself while active",
   () => {
     const db = new DatabaseSync(":memory:");
     const authorizerDb = db as DatabaseSyncWithAuthorizer;
@@ -1896,13 +1895,18 @@ Deno.test(
 
     authorizerDb.setAuthorizer(() => {
       calls++;
-      authorizerDb.setAuthorizer(null);
+      nodeAssert.throws(() => authorizerDb.setAuthorizer(null), {
+        code: "ERR_INVALID_STATE",
+        message: "database cannot be accessed from an authorizer callback",
+      });
       throw new Error("authorizer failed");
     });
 
     assertThrows(() => db.prepare("SELECT 1").get(), Error);
     assertStrictEquals(calls, 1);
 
+    // Clearing outside the authorizer callback succeeds.
+    authorizerDb.setAuthorizer(null);
     assertEquals(db.prepare("SELECT 1 AS value").get(), {
       value: 1,
       __proto__: null,
@@ -1944,7 +1948,7 @@ Deno.test(
 );
 
 Deno.test(
-  "[node/sqlite] DatabaseSync.setAuthorizer can replace itself while active",
+  "[node/sqlite] DatabaseSync.setAuthorizer rejects replacing itself while active",
   () => {
     const db = new DatabaseSync(":memory:");
     const authorizerDb = db as DatabaseSyncWithAuthorizer;
@@ -1953,12 +1957,17 @@ Deno.test(
 
     authorizerDb.setAuthorizer(() => {
       oldCalls++;
-      if (oldCalls === 1) {
-        authorizerDb.setAuthorizer(() => {
-          newCalls++;
-          return 0;
-        });
-      }
+      nodeAssert.throws(
+        () =>
+          authorizerDb.setAuthorizer(() => {
+            newCalls++;
+            return 0;
+          }),
+        {
+          code: "ERR_INVALID_STATE",
+          message: "database cannot be accessed from an authorizer callback",
+        },
+      );
       return 0;
     });
 
@@ -1967,7 +1976,12 @@ Deno.test(
       __proto__: null,
     });
     nodeAssert.ok(oldCalls > 0, "expected the original authorizer to run");
+    assertStrictEquals(newCalls, 0);
 
+    authorizerDb.setAuthorizer(() => {
+      newCalls++;
+      return 0;
+    });
     assertEquals(db.prepare("SELECT 2 AS value").get(), {
       value: 2,
       __proto__: null,

@@ -557,6 +557,9 @@ function newReadableStreamFromStreamReadable(
   let controller;
 
   function onData(chunk) {
+    if (isCanceled) {
+      return;
+    }
     // Copy the Buffer to detach it from the pool.
     if (Buffer.isBuffer(chunk) && !objectMode) {
       chunk = new Uint8Array(chunk);
@@ -585,11 +588,12 @@ function newReadableStreamFromStreamReadable(
     // This is a protection against non-standard, legacy streams
     // that happen to emit an error event again after finished is called.
     streamReadable.on("error", () => {});
-    if (error) {
-      return controller.error(error);
-    }
     if (isCanceled) {
       return;
+    }
+    isCanceled = true;
+    if (error) {
+      return controller.error(error);
     }
     controller.close();
   });
@@ -675,7 +679,7 @@ function newWritableStreamFromStreamWritable(streamWritable) {
         closed.reject(error);
         closed = undefined;
       }
-      controller.error(error);
+      controller?.error(error);
       controller = undefined;
       return;
     }
@@ -685,7 +689,7 @@ function newWritableStreamFromStreamWritable(streamWritable) {
       closed = undefined;
       return;
     }
-    controller.error(new AbortError());
+    controller?.error(new AbortError());
     controller = undefined;
   });
 

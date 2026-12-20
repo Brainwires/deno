@@ -6,7 +6,7 @@
 
 (function () {
 const { core, primordials } = __bootstrap;
-const { SharedArrayBuffer } = primordials;
+const { Error, PromiseReject, SharedArrayBuffer } = primordials;
 const {
   PrivateKeyObject,
   PublicKeyObject,
@@ -469,13 +469,20 @@ function createJob(mode, type, options) {
       }
 
       if (type === "rsa") {
-        validateRsaPublicExponent(publicExponent);
         if (mode === kSync) {
+          validateRsaPublicExponent(publicExponent);
           return op_node_generate_rsa_key(
             modulusLength,
             publicExponent,
           );
         } else {
+          if (publicExponent < 3 || publicExponent % 2 === 0) {
+            return PromiseReject(
+              new Error(
+                "error:04000072:RSA routines:OPENSSL_internal:BAD_E_VALUE",
+              ),
+            );
+          }
           return op_node_generate_rsa_key_async(
             modulusLength,
             publicExponent,
@@ -531,8 +538,8 @@ function createJob(mode, type, options) {
         }
       }
 
-      validateRsaPublicExponent(publicExponent);
       if (mode === kSync) {
+        validateRsaPublicExponent(publicExponent);
         return op_node_generate_rsa_pss_key(
           modulusLength,
           publicExponent,
@@ -541,6 +548,13 @@ function createJob(mode, type, options) {
           saltLength,
         );
       } else {
+        if (publicExponent < 3 || publicExponent % 2 === 0) {
+          return PromiseReject(
+            new Error(
+              "error:04000072:RSA routines:OPENSSL_internal:BAD_E_VALUE",
+            ),
+          );
+        }
         return op_node_generate_rsa_pss_key_async(
           modulusLength,
           publicExponent,

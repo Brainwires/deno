@@ -1,7 +1,7 @@
 // deno-lint-ignore-file
 // Copyright 2026 the Denext authors. MIT license.
 // Copyright Node.js contributors. All rights reserved. MIT License.
-// Ported from Node.js v26.5.1 (lib/internal/vfs/streams.js).
+// Ported from Node.js v26.15.1 (lib/internal/vfs/streams.js).
 
 (function () {
 const { core, primordials } = __bootstrap;
@@ -91,16 +91,7 @@ class VirtualReadStream extends Readable {
     this.#autoClose = options.autoClose !== false;
 
     if (fd !== null && fd !== undefined) {
-      // Use the already-open file descriptor
       this.#fd = fd;
-      nextTick(() => {
-        this.emit("open", this.#fd);
-        this.emit("ready");
-      });
-    } else {
-      // Open the file on next tick so listeners can be attached.
-      // Note: #openFile will not throw - if it fails, the stream is destroyed.
-      nextTick(() => this.#openFile());
     }
   }
 
@@ -112,18 +103,16 @@ class VirtualReadStream extends Readable {
     return this.#path;
   }
 
-  /**
-   * Opens the virtual file.
-   * Events are emitted synchronously within this method, which runs
-   * asynchronously via process.nextTick - matching real fs behavior.
-   */
-  #openFile() {
+  _construct(callback) {
     try {
-      this.#fd = this.#vfs.openSync(this.#path);
+      if (this.#fd === null) {
+        this.#fd = this.#vfs.openSync(this.#path);
+      }
+      callback();
       this.emit("open", this.#fd);
       this.emit("ready");
     } catch (err) {
-      this.destroy(err);
+      callback(err);
     }
   }
 

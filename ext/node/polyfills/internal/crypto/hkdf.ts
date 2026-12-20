@@ -6,12 +6,16 @@
 (function () {
 const { core, primordials } = __bootstrap;
 const {
+  DataViewPrototypeGetBuffer,
+  DataViewPrototypeGetByteLength,
+  DataViewPrototypeGetByteOffset,
   PromisePrototypeThen,
   SafeSet,
   SetPrototypeHas,
   StringPrototypeToLowerCase,
   TypedArrayPrototypeGetBuffer,
   TypedArrayPrototypeGetByteLength,
+  TypedArrayPrototypeGetByteOffset,
   Uint8Array,
 } = primordials;
 const {
@@ -46,6 +50,7 @@ const { kMaxLength } = core.loadExtScript(
 const {
   isAnyArrayBuffer,
   isArrayBufferView,
+  isDataView,
 } = core.loadExtScript("ext:deno_node/internal/util/types.ts");
 const { isKeyObject } = core.loadExtScript(
   "ext:deno_node/internal/crypto/_keys.ts",
@@ -58,9 +63,18 @@ const { Buffer } = core.loadExtScript("ext:deno_node/internal/buffer.mjs");
 // Consume raw bytes for any ArrayBufferView/ArrayBuffer; strings via toBuf.
 function toRawBytes(x: unknown): Buffer {
   if (isArrayBufferView(x)) {
-    const v = x as ArrayBufferView;
-    // deno-lint-ignore deno-internal/prefer-primordials -- v is ArrayBufferView (TypedArray | DataView); buffer/byteOffset/byteLength getters are polymorphic
-    return Buffer.from(v.buffer, v.byteOffset, v.byteLength);
+    if (isDataView(x)) {
+      return Buffer.from(
+        DataViewPrototypeGetBuffer(x),
+        DataViewPrototypeGetByteOffset(x),
+        DataViewPrototypeGetByteLength(x),
+      );
+    }
+    return Buffer.from(
+      TypedArrayPrototypeGetBuffer(x),
+      TypedArrayPrototypeGetByteOffset(x),
+      TypedArrayPrototypeGetByteLength(x),
+    );
   }
   if (isAnyArrayBuffer(x)) {
     return Buffer.from(x as ArrayBufferLike);

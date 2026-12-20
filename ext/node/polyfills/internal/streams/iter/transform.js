@@ -18,10 +18,13 @@ const {
   ArrayPrototypeMap,
   ArrayPrototypePush,
   ArrayPrototypeShift,
+  FunctionPrototypeCall,
   MathMax,
   NumberIsNaN,
   ObjectEntries,
   ObjectKeys,
+  PromisePrototypeThen,
+  PromiseResolve,
   PromiseWithResolvers,
   StringPrototypeStartsWith,
   SymbolAsyncIterator,
@@ -54,6 +57,7 @@ const { kValidatedTransform } = core.loadExtScript(
 const {
   checkRangesOrGetDefault,
   validateFiniteNumber,
+  validateInteger,
   validateObject,
 } = core.loadExtScript("ext:deno_node/internal/validators.mjs");
 const nativeBinding = core.loadExtScript("ext:deno_node/_zlib_binding.mjs");
@@ -428,25 +432,16 @@ function createZstdHandle(mode, options, processCallback, onError) {
 
   const pledgedSrcSize = options.pledgedSrcSize;
   if (pledgedSrcSize !== undefined) {
-    if (typeof pledgedSrcSize !== "number" || NumberIsNaN(pledgedSrcSize)) {
-      throw new ERR_INVALID_ARG_TYPE(
-        "options.pledgedSrcSize",
-        "number",
-        pledgedSrcSize,
-      );
-    }
-    if (pledgedSrcSize < 0) {
-      throw new ERR_OUT_OF_RANGE(
-        "options.pledgedSrcSize",
-        ">= 0",
-        pledgedSrcSize,
-      );
-    }
+    validateInteger(pledgedSrcSize, "options.pledgedSrcSize", 0);
   }
 
+  let dictBytes;
   if (dictionary !== undefined) {
-    // Deno's Zstd engine takes no custom dictionary.
-    throw new ERR_FEATURE_UNAVAILABLE_ON_PLATFORM("Zstd options.dictionary");
+    dictBytes = isUint8Array(dictionary) ? dictionary : new Uint8Array(
+      TypedArrayPrototypeGetBuffer(dictionary),
+      TypedArrayPrototypeGetByteOffset(dictionary),
+      TypedArrayPrototypeGetByteLength(dictionary),
+    );
   }
   const handle = new NodeHandle(
     isCompress
@@ -470,7 +465,10 @@ function createZstdHandle(mode, options, processCallback, onError) {
     writeState,
     processCallback,
     onError,
-    (native, cb) => native.init(initArray, cb, pledgedSrcSize ?? -1),
+    (native, cb) =>
+      isCompress
+        ? native.init(initArray, cb, pledgedSrcSize ?? -1, dictBytes)
+        : native.init(initArray, cb, -1, false, dictBytes),
   );
 
   return { __proto__: null, handle, writeState, chunkSize };
@@ -761,11 +759,21 @@ function makeZlibTransform(createHandleFn, processFlag, finishFlag) {
       } finally {
         signal.removeEventListener("abort", onAbort);
         handle.close();
-        // Close the upstream iterator so its finally blocks run promptly
-        // rather than waiting for GC.
-        try {
-          await iter.return?.();
-        } catch { /* Intentional no-op. */ }
+        // Do not await return(): an async generator queues it behind any
+        // outstanding next(), which is allowed to remain pending forever.
+        const returnMethod = iter.return;
+        if (typeof returnMethod === "function") {
+          try {
+            const returned = FunctionPrototypeCall(returnMethod, iter);
+            PromisePrototypeThen(
+              PromiseResolve(returned),
+              undefined,
+              () => {},
+            );
+          } catch {
+            // Cleanup errors cannot replace the transform's completion.
+          }
+        }
       }
     },
   };

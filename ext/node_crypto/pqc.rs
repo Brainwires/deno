@@ -47,6 +47,21 @@ const ML_KEM_768_OID: const_oid::ObjectIdentifier =
 const ML_KEM_1024_OID: const_oid::ObjectIdentifier =
   const_oid::ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.4.3");
 
+const SLH_DSA_OIDS: [const_oid::ObjectIdentifier; 12] = [
+  const_oid::ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.20"),
+  const_oid::ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.21"),
+  const_oid::ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.22"),
+  const_oid::ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.23"),
+  const_oid::ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.24"),
+  const_oid::ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.25"),
+  const_oid::ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.26"),
+  const_oid::ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.27"),
+  const_oid::ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.28"),
+  const_oid::ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.29"),
+  const_oid::ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.30"),
+  const_oid::ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.31"),
+];
+
 #[derive(Debug, thiserror::Error, deno_error::JsError)]
 pub enum PqcError {
   /// ML-KEM-512: Node's BoringSSL build has no ML-KEM-512.
@@ -54,6 +69,11 @@ pub enum PqcError {
   #[error("unsupported algorithm")]
   #[property("code" = "ERR_OSSL_EVP_UNSUPPORTED_ALGORITHM")]
   UnsupportedAlgorithm,
+  /// ML-KEM-512 public key SPKI import under BoringSSL.
+  #[class(generic)]
+  #[error("no start line")]
+  #[property("code" = "ERR_OSSL_PEM_NO_START_LINE")]
+  UnsupportedPublicKeyAlgorithm,
   /// A PKCS#8 private key without its seed (expanded key only).
   #[class(generic)]
   #[error("unsupported")]
@@ -148,6 +168,9 @@ impl PqcAlg {
       ML_KEM_768_OID => PqcAlg::MlKem768,
       ML_KEM_1024_OID => PqcAlg::MlKem1024,
       ML_KEM_512_OID => return Err(PqcError::UnsupportedAlgorithm),
+      o if SLH_DSA_OIDS.contains(&o) => {
+        return Err(PqcError::UnsupportedPrivateKeyFormat);
+      }
       _ => return Ok(None),
     }))
   }

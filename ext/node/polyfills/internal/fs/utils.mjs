@@ -961,7 +961,7 @@ export function warnOnNonPortableTemplate(template) {
   // end with 'X' because they are handled inconsistently across platforms.
   if (nonPortableTemplateWarn && StringPrototypeEndsWith(template, "X")) {
     lazyProcess().default.emitWarning(
-      "mkdtemp() templates ending with X are not portable. " +
+      "mkdtemp() and mkstemp() templates ending with X are not portable. " +
         "For details see: https://nodejs.org/api/fs.html",
     );
     nonPortableTemplateWarn = false;
@@ -1205,6 +1205,18 @@ export const arrayBufferViewToUint8Array = hideStackFrames(
   },
 );
 
+export function encodeRealpathResult(result, options) {
+  if (!options || !options.encoding || options.encoding === "utf8") {
+    return result;
+  }
+  const asBuffer = Buffer.from(result);
+  if (options.encoding === "buffer") {
+    return asBuffer;
+  }
+  // deno-lint-ignore deno-internal/prefer-primordials
+  return asBuffer.toString(options.encoding);
+}
+
 export const realpathCacheKey = Symbol("realpathCacheKey");
 // The handlers of the mounted node:vfs instances (internal/vfs/setup.js), which
 // the fs functions consult before touching the real file system, as in Node's
@@ -1231,6 +1243,7 @@ export default {
   copyObject,
   Dirent,
   emitRecursiveRmdirWarning,
+  encodeRealpathResult,
   getDirent,
   getDirents,
   getOptions,

@@ -2865,6 +2865,9 @@ impl TLSWrap {
     op_state: &mut OpState,
   ) -> i32 {
     let byte_length = buffer.byte_length();
+    if byte_length == 0 {
+      return self.write_data(req_wrap_obj, &[], scope, op_state);
+    }
     let byte_offset = buffer.byte_offset();
     let Some(ab) = buffer.buffer(scope) else {
       return -1;
@@ -4792,10 +4795,11 @@ impl ChainSearch<'_> {
         _ => "SELF_SIGNED_CERT_IN_CHAIN",
       });
     }
-    Err(match (had_candidate, candidates.is_empty()) {
-      (false, true) => "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
-      _ => "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
-    })
+    // BoringSSL (process.features.openssl_is_boringssl = true) reports the
+    // missing issuer directly for a lone, non-self-signed leaf instead of
+    // replacing it with UNABLE_TO_VERIFY_LEAF_SIGNATURE as OpenSSL does.
+    let _ = (had_candidate, candidates.is_empty());
+    Err("UNABLE_TO_GET_ISSUER_CERT_LOCALLY")
   }
 }
 
@@ -4874,12 +4878,12 @@ fn node_verify_error_message(code: &str) -> Option<&'static str> {
       Some("self-signed certificate in certificate chain")
     }
     "UNABLE_TO_GET_ISSUER_CERT" => Some("unable to get issuer certificate"),
-    "UNABLE_TO_GET_ISSUER_CERT_LOCALLY" => {
-      Some("unable to get local issuer certificate")
-    }
-    "UNABLE_TO_VERIFY_LEAF_SIGNATURE" => {
-      Some("unable to verify the first certificate")
-    }
+    "UNABLE_TO_GET_ISSUER_CERT_LOCALLY" => Some(
+      "unable to get local issuer certificate (if this certificate is trusted by your system, try running Node.js with --use-system-ca)",
+    ),
+    "UNABLE_TO_VERIFY_LEAF_SIGNATURE" => Some(
+      "unable to verify the first certificate (if this certificate is trusted by your system, try running Node.js with --use-system-ca)",
+    ),
     _ => None,
   }
 }
@@ -4887,7 +4891,7 @@ fn node_verify_error_message(code: &str) -> Option<&'static str> {
 fn cert_error_to_node_code(err: &rustls::CertificateError) -> &'static str {
   use rustls::CertificateError as CE;
   match err {
-    CE::UnknownIssuer => "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+    CE::UnknownIssuer => "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
     CE::NotValidYet => "CERT_NOT_YET_VALID",
     CE::Expired => "CERT_HAS_EXPIRED",
     CE::Revoked => "CERT_REVOKED",
@@ -4956,7 +4960,7 @@ impl rustls::client::danger::ServerCertVerifier for NodeServerCertVerifier {
             now,
           )
           .err()
-          .unwrap_or("UNABLE_TO_VERIFY_LEAF_SIGNATURE");
+          .unwrap_or("UNABLE_TO_GET_ISSUER_CERT_LOCALLY");
           self.record_or_fail(
             rustls::Error::InvalidCertificate(
               rustls::CertificateError::UnknownIssuer,
@@ -5016,7 +5020,7 @@ impl rustls::client::danger::ServerCertVerifier for NodeServerCertVerifier {
             now,
           )
           .err()
-          .unwrap_or("UNABLE_TO_VERIFY_LEAF_SIGNATURE");
+          .unwrap_or("UNABLE_TO_GET_ISSUER_CERT_LOCALLY");
           return self.record_or_fail(
             rustls::Error::InvalidCertificate(cert_error.clone()),
             code.to_string(),
@@ -5381,8 +5385,14 @@ fn build_client_config(
     if let Some((v, e)) = cached_verifier.clone() {
       (e, Some(v))
     } else {
+      let empty_default_ca = root_cert_store.is_empty();
+      let verifier_root_store = if empty_default_ca {
+        deno_tls::create_default_root_cert_store()
+      } else {
+        root_cert_store
+      };
       let verifier_result = rustls::client::WebPkiServerVerifier::builder(
-        Arc::new(root_cert_store),
+        Arc::new(verifier_root_store),
       )
       .build();
       match verifier_result {
@@ -5392,7 +5402,7 @@ fn build_client_config(
             Arc::new(NodeServerCertVerifier {
               inner,
               verify_error: store.clone(),
-              empty_explicit_ca: false,
+              empty_explicit_ca: empty_default_ca,
               root_cert_ders,
               strict_verify: reject_unauthorized,
             });

@@ -154,7 +154,7 @@ function check(algorithm: any, parameters: any) {
   if (parameters.secret === undefined) {
     secret = new Uint8Array(0);
   } else {
-    secret = getArrayBufferOrView(parameters.secret);
+    secret = getArrayBufferOrView(parameters.secret, "parameters.secret");
     validateInteger(
       TypedArrayPrototypeGetByteLength(secret),
       "parameters.secret.byteLength",
@@ -167,7 +167,10 @@ function check(algorithm: any, parameters: any) {
   if (parameters.associatedData === undefined) {
     associatedData = new Uint8Array(0);
   } else {
-    associatedData = getArrayBufferOrView(parameters.associatedData);
+    associatedData = getArrayBufferOrView(
+      parameters.associatedData,
+      "parameters.associatedData",
+    );
     validateInteger(
       TypedArrayPrototypeGetByteLength(associatedData),
       "parameters.associatedData.byteLength",

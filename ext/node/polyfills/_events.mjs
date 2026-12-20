@@ -670,9 +670,11 @@ EventEmitter.prototype.removeListener = function removeListener(
     }
   } else if (typeof list !== "function") {
     let position = -1;
+    let originalListener;
 
     for (let i = list.length - 1; i >= 0; i--) {
       if (list[i] === listener || list[i].listener === listener) {
+        originalListener = list[i].listener;
         position = i;
         break;
       }
@@ -693,7 +695,7 @@ EventEmitter.prototype.removeListener = function removeListener(
     }
 
     if (events.removeListener !== undefined) {
-      this.emit("removeListener", type, listener);
+      this.emit("removeListener", type, originalListener || listener);
     }
   }
 

@@ -1140,6 +1140,8 @@ struct ZstdCompressCtx {
   encoder: zstd_safe::CCtx<'static>,
   callback: v8::Global<v8::Function>,
   end_finished_on_exact_fill: bool,
+  pledged_src_size: Option<u64>,
+  total_in: u64,
 }
 
 struct ZstdWriteResult {
@@ -1180,12 +1182,26 @@ impl ZstdCompressCtx {
 
     let input_len = input.len();
     let output_len = output.len();
+    if let Some(pledged) = self.pledged_src_size {
+      let projected = self.total_in.saturating_add(input_len as u64);
+      if projected > pledged
+        || (end_op == ZSTD_EndDirective::ZSTD_e_end && projected != pledged)
+      {
+        return Err(JsErrorBox::from_err(ZstdError {
+          message: "Src size is incorrect".to_string(),
+          errno: zstd_safe::zstd_sys::ZSTD_ErrorCode::ZSTD_error_srcSize_wrong
+            as i32,
+          code: "ZSTD_error_srcSize_wrong".to_string(),
+        }));
+      }
+    }
     let mut input = zstd_safe::InBuffer::around(input);
     let mut output = zstd_safe::OutBuffer::around(output);
     let remaining = self
       .encoder
       .compress_stream2(&mut output, &mut input, end_op)
       .map_err(ZstdError::from_code)?;
+    self.total_in = self.total_in.saturating_add(input.pos() as u64);
     let avail_in = input_len - input.pos();
     let avail_out = output_len - output.pos();
 
@@ -1229,6 +1245,7 @@ impl ZstdCompress {
     #[buffer] params: &[u32],
     #[scoped] callback: v8::Global<v8::Function>,
     pledged_src_size: f64,
+    #[buffer] dictionary: Option<&[u8]>,
   ) -> bool {
     use zstd_safe::CParameter;
     use zstd_safe::Strategy;
@@ -1245,10 +1262,18 @@ impl ZstdCompress {
     }
 
     // Set pledged source size if provided (non-negative value)
-    if pledged_src_size >= 0.0
-      && encoder
-        .set_pledged_src_size(Some(pledged_src_size as u64))
-        .is_err()
+    let pledged = if pledged_src_size >= 0.0 {
+      let sz = pledged_src_size as u64;
+      if encoder.set_pledged_src_size(Some(sz)).is_err() {
+        return false;
+      }
+      Some(sz)
+    } else {
+      None
+    };
+
+    if let Some(dict) = dictionary
+      && encoder.load_dictionary(dict).is_err()
     {
       return false;
     }
@@ -1306,6 +1331,8 @@ impl ZstdCompress {
       encoder,
       callback,
       end_finished_on_exact_fill: false,
+      pledged_src_size: pledged,
+      total_in: 0,
     });
     true
   }
@@ -1321,6 +1348,10 @@ impl ZstdCompress {
     if let Some(ctx) = ctx.as_mut() {
       let _ = ctx.encoder.reset(zstd_safe::ResetDirective::SessionOnly);
       ctx.end_finished_on_exact_fill = false;
+      ctx.total_in = 0;
+      if let Some(pledged) = ctx.pledged_src_size {
+        let _ = ctx.encoder.set_pledged_src_size(Some(pledged));
+      }
     }
   }
 
@@ -1582,12 +1613,19 @@ impl ZstdDecompress {
     #[scoped] callback: v8::Global<v8::Function>,
     _pledged_src_size: f64, // Unused for decompression, but needed for API consistency
     reject_garbage_after_end: bool,
+    #[buffer] dictionary: Option<&[u8]>,
   ) -> bool {
     use zstd::zstd_safe::DParameter;
 
     let Some(mut decoder) = zstd_safe::DCtx::try_create() else {
       return false;
     };
+
+    if let Some(dict) = dictionary
+      && decoder.load_dictionary(dict).is_err()
+    {
+      return false;
+    }
 
     // Apply decompression parameters
     for (i, &value) in params.iter().enumerate() {
@@ -1702,6 +1740,34 @@ impl ZstdDecompress {
   }
 }
 
+const CRC32C_TABLE: [u32; 256] = {
+  let mut table = [0u32; 256];
+  let mut i = 0;
+  while i < 256 {
+    let mut c = i as u32;
+    let mut j = 0;
+    while j < 8 {
+      c = if (c & 1) != 0 {
+        0x82f6_3b78 ^ (c >> 1)
+      } else {
+        c >> 1
+      };
+      j += 1;
+    }
+    table[i] = c;
+    i += 1;
+  }
+  table
+};
+
+fn crc32c_append(initial: u32, data: &[u8]) -> u32 {
+  let mut crc = !initial;
+  for &b in data {
+    crc = CRC32C_TABLE[((crc ^ (b as u32)) & 0xff) as usize] ^ (crc >> 8);
+  }
+  !crc
+}
+
 #[op2(fast)]
 pub fn op_zlib_crc32_string(#[string] data: &str, value: u32) -> u32 {
   // SAFETY: `data` is a valid buffer.
@@ -1716,6 +1782,16 @@ pub fn op_zlib_crc32(#[buffer] data: &[u8], value: u32) -> u32 {
   unsafe {
     zlib::crc32(value as c_ulong, data.as_ptr(), data.len() as u32) as u32
   }
+}
+
+#[op2(fast)]
+pub fn op_zlib_crc32c_string(#[string] data: &str, value: u32) -> u32 {
+  crc32c_append(value, data.as_bytes())
+}
+
+#[op2(fast)]
+pub fn op_zlib_crc32c(#[buffer] data: &[u8], value: u32) -> u32 {
+  crc32c_append(value, data)
 }
 
 #[cfg(test)]
@@ -1817,5 +1893,15 @@ mod tests {
       assert_eq!(stream.err, Z_OK);
       stream.close().unwrap();
     }
+  }
+
+  #[test]
+  fn crc32c_rfc3720_vectors() {
+    assert_eq!(crc32c_append(0, b"123456789"), 0xe306_9283);
+    assert_eq!(crc32c_append(0, &[0x00; 32]), 0x8a91_36aa);
+    assert_eq!(crc32c_append(0, &[0xff; 32]), 0x62a8_ab43);
+    assert_eq!(crc32c_append(0xffff_ffff, b""), 0xffff_ffff);
+    let part1 = crc32c_append(0, b"1234");
+    assert_eq!(crc32c_append(part1, b"56789"), 0xe306_9283);
   }
 }

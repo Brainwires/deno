@@ -123,7 +123,14 @@ fn rewrite_npm_args(args: Vec<OsString>) -> Vec<OsString> {
     .map(|a| a.to_string_lossy().into_owned())
     .collect();
   match crate::npm_shim::translate(&npm_args) {
-    Ok(crate::npm_shim::NpmTranslation::Deno(deno_args)) => {
+    Ok(crate::npm_shim::NpmTranslation::Deno {
+      args: deno_args,
+      env,
+    }) => {
+      for (key, value) in env {
+        // SAFETY: called before any threads are spawned.
+        unsafe { std::env::set_var(key, value) };
+      }
       let mut out = Vec::with_capacity(deno_args.len() + 1);
       out.push(OsString::from("deno"));
       out.extend(deno_args.into_iter().map(OsString::from));

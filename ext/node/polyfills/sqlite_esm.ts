@@ -5,7 +5,9 @@ const mod = core.loadExtScript("ext:deno_node/sqlite.ts");
 export const {
   backup,
   constants,
+  Database,
   DatabaseSync,
+  Statement,
   StatementSync,
 } = mod;
 

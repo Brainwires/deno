@@ -22,13 +22,17 @@
 /// What the shim makes of an `npm` command line (without the program name).
 #[derive(Debug, PartialEq, Eq)]
 pub enum NpmTranslation {
-  /// Run deno with these arguments (without the program name).
-  Deno(Vec<String>),
+  /// Run deno with these arguments (without the program name) and optional
+  /// environment variables to set before dispatch (e.g. `NPM_CONFIG_REGISTRY`).
+  Deno {
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+  },
   /// Print this to stdout and exit 0 (`npm help`).
   Print(String),
 }
 
-const SUPPORTED: &str = "install (i, add), ci, uninstall (rm, remove), run (run-script), test (t), start, stop, restart, exec (x), init (create)";
+const SUPPORTED: &str = "install (i, add), ci, uninstall (rm, remove), update (up), outdated, audit, ls (list), explain (why), pack, version (-v), link, unlink, cache clean, run (run-script), test (t), start, stop, restart, exec (x), init (create)";
 
 /// npm's flags that change nothing Deno does (output, audit, peer
 /// resolution strategy, caching).
@@ -61,29 +65,48 @@ const IGNORED_FLAGS: &[&str] = &[
 
 /// npm's flags that take a value (as `--flag value` or `--flag=value`) and
 /// change nothing Deno does.
-const IGNORED_VALUE_FLAGS: &[&str] = &["--loglevel", "--registry", "--cache"];
+const IGNORED_VALUE_FLAGS: &[&str] = &["--loglevel", "--cache"];
+
+/// npm's global flags that take a value and translate into environment
+/// variables for Deno (e.g. `--registry` -> `NPM_CONFIG_REGISTRY`).
+const ENV_VALUE_FLAGS: &[(&str, &str)] =
+  &[("--registry", "NPM_CONFIG_REGISTRY")];
 
 pub fn translate(args: &[String]) -> Result<NpmTranslation, String> {
   let Some(command) = args.first() else {
     return Ok(NpmTranslation::Print(usage()));
   };
   let rest = &args[1..];
-  let deno = |v: Vec<String>| Ok(NpmTranslation::Deno(v));
+  let to_deno = |(args, env): (Vec<String>, Vec<(String, String)>)| {
+    Ok(NpmTranslation::Deno { args, env })
+  };
   match command.as_str() {
     "-h" | "--help" | "help" => Ok(NpmTranslation::Print(usage())),
+    "-v" | "--version" => Ok(NpmTranslation::Deno {
+      args: vec!["--version".to_string()],
+      env: Vec::new(),
+    }),
     "install" | "i" | "in" | "ins" | "inst" | "insta" | "instal" | "isnt"
-    | "isnta" | "isntal" | "isntall" | "add" => deno(install(rest)?),
+    | "isnta" | "isntal" | "isntall" | "add" => to_deno(install(rest)?),
     "ci" | "clean-install" | "ic" | "install-clean" | "isntall-clean" => {
-      deno(ci(rest)?)
+      to_deno(ci(rest)?)
     }
-    "uninstall" | "unlink" | "remove" | "rm" | "r" | "un" => {
-      deno(uninstall(rest)?)
-    }
-    "run" | "run-script" | "rum" | "urn" => deno(run(rest)?),
-    "test" | "tst" | "t" => deno(run_named("test", rest)?),
-    "start" | "stop" | "restart" => deno(run_named(command, rest)?),
-    "exec" | "x" => deno(exec(rest)?),
-    "init" | "create" | "innit" => deno(init(rest)?),
+    "uninstall" | "remove" | "rm" | "r" | "un" => to_deno(uninstall(rest)?),
+    "unlink" => to_deno(unlink(rest)?),
+    "link" | "ln" => to_deno(link(rest)?),
+    "ls" | "list" | "ll" | "la" => to_deno(list(rest)?),
+    "outdated" => to_deno(outdated(rest)?),
+    "update" | "up" | "upgrade" | "udpate" => to_deno(update(rest)?),
+    "audit" => to_deno(audit(rest)?),
+    "explain" | "why" => to_deno(why(rest)?),
+    "pack" => to_deno(pack(rest)?),
+    "version" => to_deno(version(rest)?),
+    "cache" => to_deno(cache(rest)?),
+    "run" | "run-script" | "rum" | "urn" => to_deno(run(rest)?),
+    "test" | "tst" | "t" => to_deno(run_named("test", rest)?),
+    "start" | "stop" | "restart" => to_deno(run_named(command, rest)?),
+    "exec" | "x" => to_deno(exec(rest)?),
+    "init" | "create" | "innit" => to_deno(init(rest)?),
     other => Err(format!(
       "`npm {other}` is not supported by Deno's npm shim. Supported: {SUPPORTED}."
     )),
@@ -103,6 +126,7 @@ fn usage() -> String {
 struct Parsed {
   flags: Vec<String>,
   positional: Vec<String>,
+  env: Vec<(String, String)>,
 }
 
 fn parse(
@@ -113,6 +137,7 @@ fn parse(
 ) -> Result<Parsed, String> {
   let mut flags = Vec::new();
   let mut positional = Vec::new();
+  let mut env = Vec::new();
   let mut iter = args.iter().peekable();
   while let Some(arg) = iter.next() {
     if arg == "--" {
@@ -130,6 +155,19 @@ fn parse(
       _ => (arg.as_str(), None),
     };
     if IGNORED_FLAGS.contains(&name) {
+      continue;
+    }
+    if let Some((_, env_key)) =
+      ENV_VALUE_FLAGS.iter().find(|(flag, _)| *flag == name)
+    {
+      let value = match inline_value {
+        Some(value) => value,
+        None => iter
+          .next()
+          .cloned()
+          .ok_or_else(|| format!("`npm {command} {name}` needs a value"))?,
+      };
+      env.push(((*env_key).to_string(), value));
       continue;
     }
     if IGNORED_VALUE_FLAGS.contains(&name) {
@@ -157,7 +195,11 @@ fn parse(
       "`npm {command}`: the flag `{arg}` is not supported by Deno's npm shim"
     ));
   }
-  Ok(Parsed { flags, positional })
+  Ok(Parsed {
+    flags,
+    positional,
+    env,
+  })
 }
 
 fn flag_value<'a>(flag: &'a str, name: &str) -> Option<&'a str> {
@@ -188,7 +230,9 @@ fn package_spec(spec: &str) -> Result<String, String> {
   Ok(format!("npm:{spec}"))
 }
 
-fn install(args: &[String]) -> Result<Vec<String>, String> {
+type CommandResult = Result<(Vec<String>, Vec<(String, String)>), String>;
+
+fn install(args: &[String]) -> CommandResult {
   let parsed = parse(
     "install",
     args,
@@ -205,6 +249,8 @@ fn install(args: &[String]) -> Result<Vec<String>, String> {
       "--production",
       "--ignore-scripts",
       "--no-package-lock",
+      "--workspaces",
+      "-ws",
     ],
     &["--omit", "--package-lock"],
   )?;
@@ -233,7 +279,7 @@ fn install(args: &[String]) -> Result<Vec<String>, String> {
     if no_lock {
       out.push("--no-lock".to_string());
     }
-    return Ok(out);
+    return Ok((out, parsed.env));
   }
 
   let specs = parsed
@@ -251,7 +297,7 @@ fn install(args: &[String]) -> Result<Vec<String>, String> {
       "--force".to_string(),
     ];
     out.extend(specs);
-    return Ok(out);
+    return Ok((out, parsed.env));
   }
   let mut out = vec!["add".to_string()];
   if has(&["--save-dev", "-D"]) {
@@ -270,14 +316,14 @@ fn install(args: &[String]) -> Result<Vec<String>, String> {
     out.push("--no-lock".to_string());
   }
   out.extend(specs);
-  Ok(out)
+  Ok((out, parsed.env))
 }
 
-fn ci(args: &[String]) -> Result<Vec<String>, String> {
+fn ci(args: &[String]) -> CommandResult {
   let parsed = parse(
     "ci",
     args,
-    &["--production", "--ignore-scripts"],
+    &["--production", "--ignore-scripts", "--workspaces", "-ws"],
     &["--omit"],
   )?;
   if !parsed.positional.is_empty() {
@@ -292,7 +338,7 @@ fn ci(args: &[String]) -> Result<Vec<String>, String> {
   {
     out.push("--prod".to_string());
   }
-  Ok(out)
+  Ok((out, parsed.env))
 }
 
 fn warn_ignore_scripts(flags: &[String]) {
@@ -306,11 +352,19 @@ fn warn_ignore_scripts(flags: &[String]) {
   }
 }
 
-fn uninstall(args: &[String]) -> Result<Vec<String>, String> {
+fn uninstall(args: &[String]) -> CommandResult {
   let parsed = parse(
     "uninstall",
     args,
-    &["--save-dev", "-D", "--global", "-g", "--no-save"],
+    &[
+      "--save-dev",
+      "-D",
+      "--global",
+      "-g",
+      "--no-save",
+      "--workspaces",
+      "-ws",
+    ],
     &[],
   )?;
   if parsed.positional.is_empty() {
@@ -324,7 +378,203 @@ fn uninstall(args: &[String]) -> Result<Vec<String>, String> {
     // `deno remove` takes the dependency's name
     spec.strip_prefix("npm:").unwrap_or(spec).to_string()
   }));
-  Ok(out)
+  Ok((out, parsed.env))
+}
+
+fn link(args: &[String]) -> CommandResult {
+  let parsed = parse("link", args, &["--global", "-g"], &[])?;
+  let mut out = vec!["link".to_string()];
+  out.extend(parsed.positional);
+  Ok((out, parsed.env))
+}
+
+fn unlink(args: &[String]) -> CommandResult {
+  let parsed = parse("unlink", args, &["--global", "-g"], &[])?;
+  let mut out = vec!["unlink".to_string()];
+  out.extend(parsed.positional);
+  Ok((out, parsed.env))
+}
+
+fn list(args: &[String]) -> CommandResult {
+  let parsed = parse(
+    "ls",
+    args,
+    &[
+      "--production",
+      "--prod",
+      "--dev",
+      "--workspaces",
+      "-ws",
+      "--all",
+      "-a",
+      "--long",
+      "-l",
+    ],
+    &["--depth", "--omit"],
+  )?;
+  let mut out = vec!["list".to_string()];
+  for flag in &parsed.flags {
+    if flag == "--production"
+      || flag == "--prod"
+      || flag_value(flag, "--omit") == Some("dev")
+    {
+      out.push("--prod".to_string());
+    } else if flag == "--dev" {
+      out.push("--dev".to_string());
+    } else if flag == "--workspaces" || flag == "-ws" {
+      out.push("--recursive".to_string());
+    } else if let Some(depth) = flag_value(flag, "--depth") {
+      out.push(format!("--depth={depth}"));
+    }
+  }
+  out.extend(parsed.positional);
+  Ok((out, parsed.env))
+}
+
+fn outdated(args: &[String]) -> CommandResult {
+  let parsed = parse(
+    "outdated",
+    args,
+    &["--workspaces", "-ws", "--all", "-a", "--long", "-l"],
+    &[],
+  )?;
+  let mut out = vec!["outdated".to_string()];
+  if parsed
+    .flags
+    .iter()
+    .any(|f| f == "--workspaces" || f == "-ws")
+  {
+    out.push("--recursive".to_string());
+  }
+  out.extend(parsed.positional);
+  Ok((out, parsed.env))
+}
+
+fn update(args: &[String]) -> CommandResult {
+  let parsed = parse(
+    "update",
+    args,
+    &[
+      "--workspaces",
+      "-ws",
+      "--latest",
+      "--save",
+      "--no-save",
+      "--ignore-scripts",
+    ],
+    &[],
+  )?;
+  warn_ignore_scripts(&parsed.flags);
+  let mut out = vec!["update".to_string()];
+  if parsed
+    .flags
+    .iter()
+    .any(|f| f == "--workspaces" || f == "-ws")
+  {
+    out.push("--recursive".to_string());
+  }
+  if parsed.flags.iter().any(|f| f == "--latest") {
+    out.push("--latest".to_string());
+  }
+  out.extend(parsed.positional);
+  Ok((out, parsed.env))
+}
+
+fn audit(args: &[String]) -> CommandResult {
+  let parsed = parse(
+    "audit",
+    args,
+    &["--force", "-f", "--production", "--dry-run"],
+    &["--audit-level", "--omit"],
+  )?;
+  let mut out = vec!["audit".to_string()];
+  let mut has_fix = false;
+  for pos in &parsed.positional {
+    if pos == "fix" {
+      has_fix = true;
+    } else {
+      return Err(format!(
+        "`npm audit {pos}` is not supported by Deno's npm shim"
+      ));
+    }
+  }
+  if has_fix {
+    out.push("--fix".to_string());
+  }
+  for flag in &parsed.flags {
+    if let Some(level) = flag_value(flag, "--audit-level") {
+      out.push(format!("--level={level}"));
+    }
+  }
+  Ok((out, parsed.env))
+}
+
+fn why(args: &[String]) -> CommandResult {
+  let parsed = parse("explain", args, &[], &[])?;
+  let Some(pkg) = parsed.positional.first() else {
+    return Err("`npm explain` needs a package".to_string());
+  };
+  Ok((vec!["why".to_string(), pkg.clone()], parsed.env))
+}
+
+fn pack(args: &[String]) -> CommandResult {
+  let parsed = parse("pack", args, &["--dry-run"], &[])?;
+  let mut out = vec!["pack".to_string()];
+  if parsed.flags.iter().any(|f| f == "--dry-run") {
+    out.push("--dry-run".to_string());
+  }
+  out.extend(parsed.positional);
+  Ok((out, parsed.env))
+}
+
+fn version(args: &[String]) -> CommandResult {
+  let parsed = parse(
+    "version",
+    args,
+    &[
+      "--workspaces",
+      "-ws",
+      "--no-git-tag-version",
+      "--git-tag-version",
+      "--dry-run",
+      "--allow-same-version",
+    ],
+    &["-m", "--message", "--preid"],
+  )?;
+  let Some(increment) = parsed.positional.first() else {
+    return Ok((vec!["--version".to_string()], parsed.env));
+  };
+  let mut out = vec!["bump-version".to_string()];
+  if parsed
+    .flags
+    .iter()
+    .any(|f| f == "--workspaces" || f == "-ws")
+  {
+    out.push("--workspace".to_string());
+  }
+  if parsed.flags.iter().any(|f| f == "--dry-run") {
+    out.push("--dry-run".to_string());
+  }
+  out.push(increment.clone());
+  Ok((out, parsed.env))
+}
+
+fn cache(args: &[String]) -> CommandResult {
+  let parsed = parse("cache", args, &["--force", "-f", "--dry-run"], &[])?;
+  match parsed.positional.first().map(|s| s.as_str()) {
+    Some("clean" | "clear" | "rm") => {
+      let mut out = vec!["clean".to_string()];
+      if parsed.flags.iter().any(|f| f == "--dry-run") {
+        out.push("--dry-run".to_string());
+      }
+      Ok((out, parsed.env))
+    }
+    Some("ls" | "verify") => Ok((vec!["info".to_string()], parsed.env)),
+    Some(other) => Err(format!(
+      "`npm cache {other}` is not supported by Deno's npm shim"
+    )),
+    None => Err("`npm cache` needs a subcommand (clean, verify)".to_string()),
+  }
 }
 
 /// npm's run flags as `deno task`'s, with the script and its arguments.
@@ -361,22 +611,21 @@ const RUN_VALUE_FLAGS: &[&str] = &["--workspace", "-w", "--prefix"];
 
 /// npm takes its own flags before the script name; everything after the
 /// script (a leading `--` dropped) is the script's.
-fn run(args: &[String]) -> Result<Vec<String>, String> {
+fn run(args: &[String]) -> CommandResult {
   let script_at = first_positional(args, RUN_VALUE_FLAGS);
   let (npm_args, script_and_args) = args.split_at(script_at);
   let parsed = parse("run", npm_args, RUN_FLAGS, RUN_VALUE_FLAGS)?;
   let Some((script, script_args)) = script_and_args.split_first() else {
     // `npm run` lists the scripts
-    return Ok(task(None, &parsed.flags, &[]));
+    return Ok((task(None, &parsed.flags, &[]), parsed.env));
   };
-  Ok(task(
-    Some(script),
-    &parsed.flags,
-    strip_separator(script_args),
+  Ok((
+    task(Some(script), &parsed.flags, strip_separator(script_args)),
+    parsed.env,
   ))
 }
 
-fn run_named(script: &str, args: &[String]) -> Result<Vec<String>, String> {
+fn run_named(script: &str, args: &[String]) -> CommandResult {
   // `npm test [flags] [-- args]`: args up to `--` may be npm's flags
   let (npm_args, script_args) = match args.iter().position(|a| a == "--") {
     Some(i) => (&args[..i], &args[i + 1..]),
@@ -385,7 +634,7 @@ fn run_named(script: &str, args: &[String]) -> Result<Vec<String>, String> {
   let parsed = parse(script, npm_args, RUN_FLAGS, RUN_VALUE_FLAGS)?;
   let mut all_args = parsed.positional;
   all_args.extend(script_args.iter().cloned());
-  Ok(task(Some(script), &parsed.flags, &all_args))
+  Ok((task(Some(script), &parsed.flags, &all_args), parsed.env))
 }
 
 /// The index of the first argument that is neither a flag nor a flag's value.
@@ -397,7 +646,8 @@ fn first_positional(args: &[String], value_flags: &[&str]) -> usize {
       return i;
     }
     if (value_flags.contains(&arg.as_str())
-      || IGNORED_VALUE_FLAGS.contains(&arg.as_str()))
+      || IGNORED_VALUE_FLAGS.contains(&arg.as_str())
+      || ENV_VALUE_FLAGS.iter().any(|(f, _)| *f == arg.as_str()))
       && !arg.contains('=')
     {
       i += 1;
@@ -414,7 +664,7 @@ fn strip_separator(args: &[String]) -> &[String] {
   }
 }
 
-fn exec(args: &[String]) -> Result<Vec<String>, String> {
+fn exec(args: &[String]) -> CommandResult {
   let command_at = first_positional(args, &["--package", "-p"]);
   let (npm_args, command) = args.split_at(command_at);
   let parsed = parse(
@@ -438,10 +688,10 @@ fn exec(args: &[String]) -> Result<Vec<String>, String> {
     }
   }
   out.extend(command.iter().cloned());
-  Ok(out)
+  Ok((out, parsed.env))
 }
 
-fn init(args: &[String]) -> Result<Vec<String>, String> {
+fn init(args: &[String]) -> CommandResult {
   let initializer_at = first_positional(args, &[]);
   let (npm_args, initializer) = args.split_at(initializer_at);
   let parsed = parse("init", npm_args, &["--yes", "-y", "--force", "-f"], &[])?;
@@ -455,14 +705,17 @@ fn init(args: &[String]) -> Result<Vec<String>, String> {
       }
       out.push(initializer.clone());
       out.extend(initializer_args.iter().cloned());
-      Ok(out)
+      Ok((out, parsed.env))
     }
     // `npm init` asks npm's questions; the shim answers them as `npm init -y`
-    None => Ok(vec![
-      "eval".to_string(),
-      "--quiet".to_string(),
-      WRITE_PACKAGE_JSON.to_string(),
-    ]),
+    None => Ok((
+      vec![
+        "eval".to_string(),
+        "--quiet".to_string(),
+        WRITE_PACKAGE_JSON.to_string(),
+      ],
+      parsed.env,
+    )),
   }
 }
 
@@ -499,12 +752,16 @@ mod tests {
   use super::*;
 
   fn t(args: &str) -> Vec<String> {
+    t_with_env(args).0
+  }
+
+  fn t_with_env(args: &str) -> (Vec<String>, Vec<(String, String)>) {
     let args = args
       .split_whitespace()
       .map(String::from)
       .collect::<Vec<_>>();
     match translate(&args).unwrap() {
-      NpmTranslation::Deno(v) => v,
+      NpmTranslation::Deno { args, env } => (args, env),
       NpmTranslation::Print(_) => panic!("printed"),
     }
   }
@@ -596,6 +853,52 @@ mod tests {
     let plain = t("init -y");
     assert_eq!(plain[0], "eval");
     assert_eq!(t("init")[0], "eval");
+  }
+
+  #[test]
+  fn registry_and_extended_commands() {
+    let (args, env) = t_with_env("i --registry https://npm.corp.example/ zod");
+    assert_eq!(args, ["add", "npm:zod"]);
+    assert_eq!(
+      env,
+      [(
+        "NPM_CONFIG_REGISTRY".to_string(),
+        "https://npm.corp.example/".to_string()
+      )]
+    );
+    let (args, env) = t_with_env("ci --registry=https://r.example");
+    assert_eq!(args, ["ci"]);
+    assert_eq!(
+      env,
+      [(
+        "NPM_CONFIG_REGISTRY".to_string(),
+        "https://r.example".to_string()
+      )]
+    );
+    assert_eq!(
+      t("ls --depth=0 --omit=dev --workspaces"),
+      ["list", "--depth=0", "--prod", "--recursive"]
+    );
+    assert_eq!(t("outdated --workspaces"), ["outdated", "--recursive"]);
+    assert_eq!(
+      t("update --latest -ws lodash"),
+      ["update", "--recursive", "--latest", "lodash"]
+    );
+    assert_eq!(
+      t("audit fix --audit-level=high"),
+      ["audit", "--fix", "--level=high"]
+    );
+    assert_eq!(t("explain express"), ["why", "express"]);
+    assert_eq!(t("why express"), ["why", "express"]);
+    assert_eq!(t("pack --dry-run"), ["pack", "--dry-run"]);
+    assert_eq!(
+      t("version patch -ws"),
+      ["bump-version", "--workspace", "patch"]
+    );
+    assert_eq!(t("-v"), ["--version"]);
+    assert_eq!(t("cache clean --force"), ["clean"]);
+    assert_eq!(t("link"), ["link"]);
+    assert_eq!(t("unlink"), ["unlink"]);
   }
 
   #[test]

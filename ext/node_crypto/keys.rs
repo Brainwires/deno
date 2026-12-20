@@ -1986,7 +1986,12 @@ impl KeyObjectHandle {
           params,
         })
       }
-      oid => match PqcAlg::from_oid(&oid)? {
+      oid => match PqcAlg::from_oid(&oid).map_err(|e| match e {
+        pqc::PqcError::UnsupportedAlgorithm => {
+          pqc::PqcError::UnsupportedPublicKeyAlgorithm
+        }
+        other => other,
+      })? {
         Some(alg) => {
           if spki.algorithm.parameters.is_some() {
             return Err(AsymmetricPublicKeyError::UnsupportedPrivateKeyOid);

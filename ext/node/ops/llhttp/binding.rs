@@ -104,6 +104,8 @@ struct Inner {
   consume_callbacks: Option<v8::Global<v8::Object>>,
   /// Raw isolate pointer for creating scopes in the interceptor callback.
   consume_isolate: v8::UnsafeRawIsolatePtr,
+  /// Coalesced body bytes within a single execute() call (matching Node 26.15+).
+  body_buf: Vec<u8>,
 }
 
 /// The CppGC-managed HTTP parser object.
@@ -159,6 +161,7 @@ impl HTTPParser {
         consumed_stream_handle: None,
         consume_callbacks: None,
         consume_isolate: v8::UnsafeRawIsolatePtr::null(),
+        body_buf: Vec::new(),
       }),
     }
   }
@@ -236,6 +239,7 @@ impl Inner {
     self.headers_flushed = false;
     self.url.clear();
     self.status_message.clear();
+    self.body_buf.clear();
     self.got_exception = false;
     self.pending_pause = false;
     self.header_nread = 0;
@@ -635,15 +639,16 @@ unsafe extern "C" fn on_headers_complete(parser: *mut sys::llhttp_t) -> c_int {
   }
 }
 
-unsafe extern "C" fn on_body(
+unsafe fn flush_body(
+  inner: &mut Inner,
+  scope: &mut v8::PinScope,
+  cb_obj: v8::Local<v8::Object>,
   parser: *mut sys::llhttp_t,
-  at: *const c_char,
-  length: usize,
 ) -> c_int {
-  let ctx = unsafe { get_ctx(parser) };
-  let inner_ptr = ctx.inner;
-  let (scope, cb_obj) = unsafe { ctx.scope_and_callbacks() };
-
+  if inner.body_buf.is_empty() {
+    return 0;
+  }
+  let bytes = std::mem::take(&mut inner.body_buf);
   let Some(cb) = cb_obj.get_index(scope, K_ON_BODY) else {
     return 0;
   };
@@ -651,18 +656,16 @@ unsafe extern "C" fn on_body(
     return 0;
   };
 
-  let data = unsafe { std::slice::from_raw_parts(at as *const u8, length) };
-  let store = v8::ArrayBuffer::new_backing_store_from_bytes(
-    data.to_vec().into_boxed_slice(),
-  )
-  .make_shared();
+  let length = bytes.len();
+  let store =
+    v8::ArrayBuffer::new_backing_store_from_bytes(bytes.into_boxed_slice())
+      .make_shared();
   let ab = v8::ArrayBuffer::with_backing_store(scope, &store);
   let buffer = v8::Uint8Array::new(scope, ab, 0, length).unwrap();
 
   v8::tc_scope!(tc, scope);
   let result = func.call(tc, cb_obj.into(), &[buffer.into()]);
   if result.is_none() {
-    let inner = unsafe { &mut *inner_ptr };
     if tc.has_caught() {
       if let Some(exc) = tc.exception() {
         let key = v8::String::new(tc, "__lastException").unwrap();
@@ -682,10 +685,41 @@ unsafe extern "C" fn on_body(
   0
 }
 
+const MAX_COALESCED_BODY_BYTES: usize = 64 * 1024;
+
+unsafe extern "C" fn on_body(
+  parser: *mut sys::llhttp_t,
+  at: *const c_char,
+  length: usize,
+) -> c_int {
+  let ctx = unsafe { get_ctx(parser) };
+  let inner = unsafe { &mut *ctx.inner };
+  if length > 0 {
+    if !inner.body_buf.is_empty()
+      && inner.body_buf.len() + length > MAX_COALESCED_BODY_BYTES
+    {
+      let (scope, cb_obj) = unsafe { ctx.scope_and_callbacks() };
+      let rc = unsafe { flush_body(inner, scope, cb_obj, parser) };
+      if rc != 0 {
+        return rc;
+      }
+    }
+    let data = unsafe { std::slice::from_raw_parts(at as *const u8, length) };
+    inner.body_buf.extend_from_slice(data);
+  }
+  0
+}
+
 unsafe extern "C" fn on_message_complete(parser: *mut sys::llhttp_t) -> c_int {
   let ctx = unsafe { get_ctx(parser) };
   let inner = unsafe { &mut *ctx.inner };
   let (scope, cb_obj) = unsafe { ctx.scope_and_callbacks() };
+
+  // Deliver any coalesced body bytes before trailers / message completion.
+  let body_rc = unsafe { flush_body(inner, scope, cb_obj, parser) };
+  if body_rc != 0 {
+    return body_rc;
+  }
 
   // Flush any remaining headers (e.g. trailing headers after chunked body)
   if !inner.header_fields.is_empty() {
@@ -914,13 +948,22 @@ unsafe fn consume_read_callback(
   let saved_data = inner.parser.data;
   inner.parser.data = &mut ctx as *mut ExecuteContext as *mut std::ffi::c_void;
 
-  let err = unsafe {
+  let mut err = unsafe {
     sys::llhttp_execute(
       &mut inner.parser,
       data.as_ptr() as *const c_char,
       data.len(),
     )
   };
+
+  if !inner.got_exception && !inner.body_buf.is_empty() {
+    let parser_ptr = &mut inner.parser as *mut sys::llhttp_t;
+    let body_rc =
+      unsafe { flush_body(inner, pin_scope, callbacks_local, parser_ptr) };
+    if body_rc != 0 {
+      err = body_rc;
+    }
+  }
 
   inner.parser.data = saved_data;
   inner.current_buffer_data = std::ptr::null();
@@ -1088,13 +1131,21 @@ impl HTTPParser {
     inner.parser.data =
       &mut ctx as *mut ExecuteContext as *mut std::ffi::c_void;
 
-    let err = unsafe {
+    let mut err = unsafe {
       sys::llhttp_execute(
         &mut inner.parser,
         data.as_ptr() as *const c_char,
         data.len(),
       )
     };
+
+    if !inner.got_exception && !inner.body_buf.is_empty() {
+      let parser_ptr = &mut inner.parser as *mut sys::llhttp_t;
+      let body_rc = unsafe { flush_body(inner, scope, callbacks, parser_ptr) };
+      if body_rc != 0 {
+        err = body_rc;
+      }
+    }
 
     inner.parser.data = saved_data;
     inner.current_buffer_data = std::ptr::null();

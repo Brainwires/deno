@@ -304,13 +304,24 @@ class AbortSignal extends EventTarget {
     }
   }
 
+  [SymbolFor("nodejs.util.inspect.custom")](_depth, inspectOptions, inspect) {
+    return this[SymbolFor("Deno.privateCustomInspect")](
+      inspect,
+      inspectOptions,
+    );
+  }
+
   [SymbolFor("Deno.privateCustomInspect")](inspect, inspectOptions) {
+    // Node's util.inspect formats AbortSignal with only `{ aborted }` (matching
+    // lib/internal/abort_controller.js), while Deno.inspect shows aborted,
+    // reason, and onabort. Distinguish via util.inspect's single-quote default.
+    const isNodeInspect = inspectOptions?.quotes?.[0] === "'";
     return inspect(
       createFilteredInspectProxy({
         object: this,
         evaluate: ObjectPrototypeIsPrototypeOf(AbortSignalPrototype, this) &&
           this[webidl.brand] === webidl.brand,
-        keys: [
+        keys: isNodeInspect ? ["aborted"] : [
           "aborted",
           "reason",
           "onabort",

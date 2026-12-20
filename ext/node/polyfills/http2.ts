@@ -794,8 +794,8 @@ const proxySocketHandler = {
       case "setTimeout":
       case "ref":
       case "unref":
-        return FunctionPrototypeBind(session[prop], session);
       case "destroy":
+        return FunctionPrototypeBind(session[prop], session);
       case "emit":
       case "end":
       case "pause":
@@ -1732,8 +1732,13 @@ function onSessionHeaders(
     }
   }
   if (endOfStream) {
-    // deno-lint-ignore deno-internal/prefer-primordials
-    stream.push(null);
+    const reqAsync = stream[kRequestAsyncResource];
+    if (reqAsync) {
+      reqAsync.runInAsyncScope(stream.push, stream, null);
+    } else {
+      // deno-lint-ignore deno-internal/prefer-primordials
+      stream.push(null);
+    }
   }
 }
 
@@ -1986,6 +1991,7 @@ class Http2Stream extends Duplex {
       writeQueueSize: 0,
       trailersReady: false,
       endAfterHeaders: false,
+      writeCb: null,
     };
 
     // Fields used by the compat API to avoid megamorphisms.
@@ -2300,6 +2306,9 @@ class Http2Stream extends Duplex {
       this[kProceed]();
     }
 
+    const state = this[kState];
+    state.writeCb = cb;
+
     let req;
 
     let waitingForWriteCallback = true;
@@ -2308,6 +2317,8 @@ class Http2Stream extends Duplex {
     let endCheckCallbackErr;
     const done = () => {
       if (waitingForEndCheck || waitingForWriteCallback) return;
+      if (state.writeCb !== cb) return;
+      state.writeCb = null;
       const err = aggregateTwoErrors(endCheckCallbackErr, writeCallbackErr);
       // writeGeneric does not destroy on error and
       // we cannot enable autoDestroy,
@@ -2661,6 +2672,14 @@ class Http2Stream extends Duplex {
           error: err,
         });
       }
+    }
+    // A write in flight may never get its completion callback once the
+    // stream tears down; settle it so the Writable can clean up and fire
+    // any queued write callbacks before 'close'.
+    if (state.writeCb !== null) {
+      const writeCb = state.writeCb;
+      state.writeCb = null;
+      writeCb(err);
     }
     callback(err);
   }

@@ -199,6 +199,10 @@ function map(fn, options) {
     pump();
 
     try {
+      if (signal.aborted) {
+        throw new AbortError();
+      }
+
       while (true) {
         while (queue.length > 0) {
           const val = await queue[0];
@@ -364,6 +368,13 @@ async function toArray(options) {
   }
   if (options?.signal != null) {
     validateAbortSignal(options.signal, "options.signal");
+  }
+
+  if (options?.signal?.aborted) {
+    const err = new AbortError(undefined, { cause: options.signal.reason });
+    this.once("error", () => {}); // The error is already propagated
+    await finished(this.destroy(err));
+    throw err;
   }
 
   const result = [];

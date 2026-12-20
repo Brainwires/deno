@@ -16,7 +16,6 @@ use std::rc::Rc;
 use deno_core::FromV8;
 use deno_core::GarbageCollected;
 use deno_core::OpState;
-use deno_core::convert::OptionUndefined;
 use deno_core::cppgc;
 use deno_core::op2;
 use deno_core::v8;
@@ -653,9 +652,18 @@ pub struct DatabaseSync {
   location: String,
   ignore_next_sqlite_error: Rc<Cell<bool>>,
   authorizer_data: Rc<RefCell<Option<*mut AuthorizerData>>>,
+  query_trace_data: Rc<RefCell<Option<*mut QueryTraceData>>>,
+  suppress_trace: Rc<Cell<bool>>,
   // Non-zero while a user-defined callback is on the stack; close() refuses
   // to free the connection in that state to avoid a SQLite VDBE use-after-free.
   callback_depth: Rc<Cell<usize>>,
+  // Non-zero while an authorizer callback is on the stack; SQLite forbids
+  // re-entering the connection or stepping statements from an authorizer.
+  authorizer_depth: Rc<Cell<usize>>,
+  // Current defensive mode setting, persisted across close() and open().
+  defensive: Cell<bool>,
+  // Runtime limit overrides set via `db.limits.* = ...`, persisted across close() and open().
+  runtime_limits: Rc<RefCell<Vec<(Limit, i32)>>>,
   // Whether ATTACH DATABASE is held disabled because the process lacks full
   // permissions for the database path. Used to stop the `limits.attach` setter
   // from raising the cap and bypassing the boundary.
@@ -663,6 +671,44 @@ pub struct DatabaseSync {
   // `enableLoadExtension()`'s current setting: starts as `allowExtension`,
   // and can only be turned back on when that was set.
   load_extension_enabled: Cell<bool>,
+}
+
+impl Drop for DatabaseSync {
+  fn drop(&mut self) {
+    // Clear SQLite callbacks before dropping their user-data structs so
+    // SQLite cannot invoke them while the connection tears down.
+    if let Some(conn) = self.conn.borrow().as_ref() {
+      // SAFETY: `conn` is open and clearing authorizer/trace hooks with NULL
+      // is always safe.
+      unsafe {
+        libsqlite3_sys::sqlite3_set_authorizer(
+          conn.handle(),
+          None,
+          std::ptr::null_mut(),
+        );
+        libsqlite3_sys::sqlite3_trace_v2(
+          conn.handle(),
+          0,
+          None,
+          std::ptr::null_mut(),
+        );
+      }
+    }
+    let mut authorizer_data = self.authorizer_data.borrow_mut();
+    if let Some(data_ptr) = authorizer_data.take() {
+      // SAFETY: data_ptr was allocated in authorizer setup.
+      unsafe {
+        release_authorizer_data(data_ptr);
+      }
+    }
+    let mut trace_data = self.query_trace_data.borrow_mut();
+    if let Some(data_ptr) = trace_data.take() {
+      // SAFETY: data_ptr was allocated in query trace setup.
+      unsafe {
+        free_query_trace_data(data_ptr);
+      }
+    }
+  }
 }
 
 struct CallbackDepthGuard {
@@ -957,6 +1003,7 @@ impl DatabaseSync {
       None
     };
 
+    let defensive = options.is_defensive_mode;
     Ok(DatabaseSync {
       conn: Rc::new(RefCell::new(db)),
       statements: Rc::new(RefCell::new(Vec::new())),
@@ -964,7 +1011,12 @@ impl DatabaseSync {
       location,
       ignore_next_sqlite_error: Rc::new(Cell::new(false)),
       authorizer_data: Rc::new(RefCell::new(None)),
+      query_trace_data: Rc::new(RefCell::new(None)),
+      suppress_trace: Rc::new(Cell::new(false)),
       callback_depth: Rc::new(Cell::new(0)),
+      authorizer_depth: Rc::new(Cell::new(0)),
+      defensive: Cell::new(defensive),
+      runtime_limits: Rc::new(RefCell::new(Vec::new())),
       disable_attach: Rc::new(Cell::new(disable_attach)),
       load_extension_enabled: Cell::new(options.allow_extension),
       options,
@@ -1000,6 +1052,39 @@ impl DatabaseSync {
       SQLITE_DBCONFIG_DQS_DML,
       self.options.enable_double_quoted_string_literals,
     );
+    set_db_config(&db, SQLITE_DBCONFIG_DEFENSIVE, self.defensive.get());
+
+    for &(limit, value) in self.runtime_limits.borrow().iter() {
+      db.set_limit(limit, value)?;
+    }
+
+    if let Some(data_ptr) = *self.authorizer_data.borrow() {
+      // SAFETY: `db.handle()` is a valid open connection and `data_ptr` is
+      // owned by `self.authorizer_data`.
+      let result = unsafe {
+        libsqlite3_sys::sqlite3_set_authorizer(
+          db.handle(),
+          Some(authorizer_callback),
+          data_ptr as *mut c_void,
+        )
+      };
+      // SAFETY: `db.handle()` is valid.
+      unsafe {
+        check_error_code(result, db.handle())?;
+      }
+    }
+
+    if let Some(trace_ptr) = *self.query_trace_data.borrow() {
+      // SAFETY: `db.handle()` is open and `trace_ptr` is owned by `self`.
+      unsafe {
+        libsqlite3_sys::sqlite3_trace_v2(
+          db.handle(),
+          libsqlite3_sys::SQLITE_TRACE_STMT,
+          Some(query_trace_callback),
+          trace_ptr as *mut c_void,
+        );
+      }
+    }
 
     *self.conn.borrow_mut() = Some(db);
     self.disable_attach.set(disable_attach);
@@ -1048,16 +1133,7 @@ impl DatabaseSync {
       }
     }
 
-    {
-      let mut authorizer_data = self.authorizer_data.borrow_mut();
-      if let Some(data_ptr) = authorizer_data.take() {
-        // SAFETY: data_ptr was allocated in authorizer setup.
-        unsafe {
-          release_authorizer_data(data_ptr);
-        }
-      }
-    }
-
+    // Keep `self.authorizer_data` so `open()` re-installs the authorizer.
     let _ = self.conn.borrow_mut().take();
 
     Ok(())
@@ -1077,6 +1153,9 @@ impl DatabaseSync {
     #[string]
     sql: &str,
   ) -> Result<(), SqliteError> {
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
     let db = self.conn.borrow();
     let db = db.as_ref().ok_or(SqliteError::InUse)?;
     let sql = CString::new(sql)?;
@@ -1122,6 +1201,9 @@ impl DatabaseSync {
     sql: &str,
     #[varargs] args: Option<&v8::FunctionCallbackArguments>,
   ) -> Result<StatementSync, SqliteError> {
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
     let db = self.conn.borrow();
     let db = db.as_ref().ok_or(SqliteError::InUse)?;
 
@@ -1218,6 +1300,8 @@ impl DatabaseSync {
       db: self.conn.clone(),
       statements: Rc::clone(&self.statements),
       ignore_next_sqlite_error: Rc::clone(&self.ignore_next_sqlite_error),
+      authorizer_depth: Rc::clone(&self.authorizer_depth),
+      is_executing: Cell::new(false),
       return_arrays: Cell::new(return_arrays),
       use_big_ints: Cell::new(use_big_ints),
       allow_bare_named_params: Cell::new(allow_bare_named_params),
@@ -1236,6 +1320,9 @@ impl DatabaseSync {
     scope: &mut v8::PinScope<'a, '_>,
     #[varargs] args: Option<&v8::FunctionCallbackArguments>,
   ) -> Result<(), SqliteError> {
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
     let Some(args) = args.filter(|args| args.length() > 0) else {
       return Err(
         validators::Error::InvalidArgType(
@@ -1371,13 +1458,7 @@ impl DatabaseSync {
     let argc = if varargs {
       -1
     } else {
-      let length_key = LENGTH.v8_string(scope).unwrap();
-      let length = function
-        .get(scope, length_key.into())
-        .ok_or(validators::Error::V8Exception)?;
-      length
-        .int32_value(scope)
-        .ok_or(validators::Error::V8Exception)?
+      validate_function_length(scope, function, "function.length")?
     };
 
     let db = self.conn.borrow();
@@ -1443,6 +1524,9 @@ impl DatabaseSync {
     changeset: &[u8],
     options: v8::Local<'a, v8::Value>,
   ) -> Result<bool, SqliteError> {
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
     let options = ApplyChangesetOptions::from_value(scope, options)?;
 
     struct HandlerCtx<'a, 'b, 'c> {
@@ -1450,6 +1534,7 @@ impl DatabaseSync {
       conflict: Option<v8::Local<'b, v8::Function>>,
       filter: Option<v8::Local<'b, v8::Function>>,
       has_caught: bool,
+      suppress_trace: &'a Cell<bool>,
     }
 
     // Conflict handler callback for `sqlite3changeset_apply()`.
@@ -1465,6 +1550,10 @@ impl DatabaseSync {
       unsafe {
         let ctx = &mut *(p_ctx as *mut HandlerCtx);
 
+        if ctx.has_caught {
+          return libsqlite3_sys::SQLITE_CHANGESET_ABORT;
+        }
+
         if let Some(conflict) = &mut ctx.conflict {
           let recv = v8::undefined(ctx.scope).into();
           let args = [v8::Integer::new(ctx.scope, e_conflict).into()];
@@ -1475,6 +1564,8 @@ impl DatabaseSync {
             .call(tc_scope, recv, &args)
             .unwrap_or_else(|| v8::undefined(tc_scope).into());
           if tc_scope.has_caught() {
+            ctx.has_caught = true;
+            ctx.suppress_trace.set(true);
             tc_scope.rethrow();
             return libsqlite3_sys::SQLITE_CHANGESET_ABORT;
           }
@@ -1526,6 +1617,7 @@ impl DatabaseSync {
             .unwrap_or_else(|| v8::undefined(tc_scope).into());
           if tc_scope.has_caught() {
             ctx.has_caught = true;
+            ctx.suppress_trace.set(true);
             tc_scope.rethrow();
             return 0;
           }
@@ -1540,6 +1632,14 @@ impl DatabaseSync {
     let db = self.conn.borrow();
     let db = db.as_ref().ok_or(SqliteError::AlreadyClosed)?;
 
+    struct SuppressTraceGuard<'a>(&'a Cell<bool>);
+    impl Drop for SuppressTraceGuard<'_> {
+      fn drop(&mut self) {
+        self.0.set(false);
+      }
+    }
+    let _suppress_trace_guard = SuppressTraceGuard(&self.suppress_trace);
+
     // It is safe to use scope in the handlers because they are never
     // called after the call to `sqlite3changeset_apply()`.
     let mut ctx = HandlerCtx {
@@ -1547,6 +1647,7 @@ impl DatabaseSync {
       conflict: None,
       filter: None,
       has_caught: false,
+      suppress_trace: &self.suppress_trace,
     };
 
     if let Some(options) = options {
@@ -1572,14 +1673,18 @@ impl DatabaseSync {
     // Block close() while filter/onConflict callbacks may be on the stack.
     let _apply_depth_guard = CallbackDepthGuard::new(&self.callback_depth);
 
-    // SAFETY: `changeset` points to a valid memory location and its
+    // Copy the changeset bytes so JS detaching the ArrayBuffer inside
+    // onConflict/filter/SQL callbacks cannot invalidate the pointer.
+    let changeset_copy = changeset.to_vec();
+
+    // SAFETY: `changeset_copy` points to a valid owned buffer and its
     // length is correct. `ctx` is stack allocated and its lifetime is
     // longer than the call to `sqlite3changeset_apply()`.
     unsafe {
       let r = libsqlite3_sys::sqlite3changeset_apply(
         raw_handle,
-        changeset.len() as i32,
-        changeset.as_ptr() as *mut _,
+        changeset_copy.len() as i32,
+        changeset_copy.as_ptr() as *mut _,
         Some(filter_handler),
         Some(conflict_handler),
         &mut ctx as *mut _ as *mut c_void,
@@ -1617,6 +1722,9 @@ impl DatabaseSync {
       );
     };
     let allow = allow.is_true();
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
     let db = self.conn.borrow();
     let db = db.as_ref().ok_or(SqliteError::AlreadyClosed)?;
     if allow && !self.options.allow_extension {
@@ -1647,6 +1755,9 @@ impl DatabaseSync {
 
     if !self.options.allow_extension || !self.load_extension_enabled.get() {
       return Err(SqliteError::LoadExtensionNotAllowed);
+    }
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
     }
 
     state.borrow::<PermissionsContainer>().check_ffi_all()?;
@@ -1704,11 +1815,23 @@ impl DatabaseSync {
   // This method is a wrapper around `sqlite3session_create()` and
   // `sqlite3session_attach()`.
   #[cppgc]
-  fn create_session(
+  fn create_session<'a>(
     &self,
-    #[scoped] options: OptionUndefined<SessionOptions>,
+    scope: &mut v8::PinScope<'a, '_>,
+    #[varargs] args: Option<&v8::FunctionCallbackArguments<'a>>,
   ) -> Result<Session, SqliteError> {
-    let options = options.0;
+    let options = if let Some(args) = args
+      && args.length() > 0
+      && !args.get(0).is_undefined()
+    {
+      Some(SessionOptions::from_v8(scope, args.get(0))?)
+    } else {
+      None
+    };
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
+    let db_object = args.map(|a| v8::Global::new(scope, a.this()));
     let db = self.conn.borrow();
     let db = db.as_ref().ok_or(SqliteError::AlreadyClosed)?;
 
@@ -1761,6 +1884,11 @@ impl DatabaseSync {
       inner: session,
       db: self.conn.clone(),
       sessions: Rc::clone(&self.sessions),
+      authorizer_depth: Rc::clone(&self.authorizer_depth),
+      callback_depth: Rc::clone(&self.callback_depth),
+      ignore_next_sqlite_error: Rc::clone(&self.ignore_next_sqlite_error),
+      in_use: Cell::new(false),
+      _db_object: db_object,
     })
   }
 
@@ -1818,9 +1946,13 @@ impl DatabaseSync {
     &self,
     #[validate(validators::active_bool)] is_enabled: bool,
   ) -> Result<(), SqliteError> {
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
     let db = self.conn.borrow();
     let conn = db.as_ref().ok_or(SqliteError::AlreadyClosed)?;
     assert!(set_db_config(conn, SQLITE_DBCONFIG_DEFENSIVE, is_enabled));
+    self.defensive.set(is_enabled);
     Ok(())
   }
 
@@ -1836,6 +1968,9 @@ impl DatabaseSync {
     scope: &mut v8::PinScope<'a, '_>,
     callback: v8::Local<'a, v8::Value>,
   ) -> Result<(), SqliteError> {
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
     let db = self.conn.borrow();
     let conn = db.as_ref().ok_or(SqliteError::AlreadyClosed)?;
 
@@ -1881,6 +2016,7 @@ impl DatabaseSync {
       context: context_global,
       ignore_next_sqlite_error: Rc::clone(&self.ignore_next_sqlite_error),
       callback_depth: Rc::clone(&self.callback_depth),
+      authorizer_depth: Rc::clone(&self.authorizer_depth),
       active_callbacks: Cell::new(0),
       free_after_callback: Cell::new(false),
     });
@@ -1940,6 +2076,8 @@ impl DatabaseSync {
     Ok(DatabaseSyncLimits::create(
       Rc::clone(&self.conn),
       self.disable_attach.get(),
+      Rc::clone(&self.authorizer_depth),
+      Rc::clone(&self.runtime_limits),
     ))
   }
 
@@ -1955,30 +2093,22 @@ impl DatabaseSync {
   ) -> Result<(), SqliteError> {
     use std::cmp;
 
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
+
     let options = AggregateFunctionOption::from_value(scope, options)?;
 
     let mut argc = -1;
     if !options.varargs {
-      v8_static_strings! {
-        LENGTH = "length",
-      }
-      let length_key = LENGTH.v8_string(scope).unwrap();
-      let step_fn_length = options
-        .step
-        .get(scope, length_key.into())
-        .ok_or(validators::Error::V8Exception)?
-        .int32_value(scope)
-        .ok_or(validators::Error::V8Exception)?;
+      let step_fn_length =
+        validate_function_length(scope, options.step, "options.step.length")?;
 
       // Subtract 1 because the first argument is the aggregate value.
       argc = step_fn_length - 1;
 
       let inverse_fn_length = if let Some(inverse_fn) = &options.inverse {
-        inverse_fn
-          .get(scope, length_key.into())
-          .ok_or(validators::Error::V8Exception)?
-          .int32_value(scope)
-          .ok_or(validators::Error::V8Exception)?
+        validate_function_length(scope, *inverse_fn, "options.inverse.length")?
       } else {
         0
       };
@@ -2076,15 +2206,33 @@ impl DatabaseSync {
     scope: &mut v8::PinScope<'_, '_>,
     #[varargs] args: Option<&v8::FunctionCallbackArguments>,
   ) -> Result<SQLTagStore, SqliteError> {
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
     let capacity = if let Some(args) = args
       && args.length() > 0
+      && !args.get(0).is_undefined()
     {
       let val = args.get(0);
-      if val.is_number() {
-        val.uint32_value(scope).unwrap_or(1000)
-      } else {
-        1000
+      if !val.is_number() {
+        return Err(
+          validators::Error::InvalidArgType(
+            "The \"maxSize\" argument must be a number.".into(),
+          )
+          .into(),
+        );
       }
+      let f = val.number_value(scope).unwrap();
+      if !f.is_finite() || f.fract() != 0.0 || f < 1.0 || f > u32::MAX as f64 {
+        return Err(
+          validators::Error::OutOfRange(
+            "The value of \"maxSize\" is out of range. It must be >= 1 and <= 4294967295."
+              .into(),
+          )
+          .into(),
+        );
+      }
+      f as u32
     } else {
       1000
     };
@@ -2098,6 +2246,7 @@ impl DatabaseSync {
       self.options.return_arrays,
       self.options.use_big_int_arguments,
       v8::Global::new(scope, db_object),
+      Rc::clone(&self.authorizer_depth),
     ))
   }
 
@@ -2111,6 +2260,9 @@ impl DatabaseSync {
     scope: &mut v8::PinScope<'a, '_>,
     db_name_value: v8::Local<'a, v8::Value>,
   ) -> Result<v8::Local<'a, v8::Value>, SqliteError> {
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
     let db = self.conn.borrow();
     let conn = db.as_ref().ok_or(SqliteError::AlreadyClosed)?;
 
@@ -2188,7 +2340,7 @@ impl DatabaseSync {
     // user-defined callback. deserialize() finalizes existing statements,
     // which would invalidate the currently executing statement.
     if self.callback_depth.get() > 0 {
-      return Err(SqliteError::ActiveCallback);
+      return Err(SqliteError::ActiveCallbackDeserialize);
     }
 
     if !buffer_value.is_uint8_array() {
@@ -2674,6 +2826,7 @@ struct AuthorizerData {
   context: NonNull<v8::Context>,
   ignore_next_sqlite_error: Rc<Cell<bool>>,
   callback_depth: Rc<Cell<usize>>,
+  authorizer_depth: Rc<Cell<usize>>,
   // authorizer_callback holds shared references across reentrant JS calls.
   // Mutable callback-lifetime state must use interior mutability so reentrant
   // release/drop paths never create an aliasing &mut AuthorizerData.
@@ -2684,6 +2837,7 @@ struct AuthorizerData {
 struct AuthorizerCallbackGuard {
   data_ptr: *mut AuthorizerData,
   callback_depth: Rc<Cell<usize>>,
+  authorizer_depth: Rc<Cell<usize>>,
 }
 
 impl AuthorizerCallbackGuard {
@@ -2696,9 +2850,13 @@ impl AuthorizerCallbackGuard {
     data
       .callback_depth
       .set(data.callback_depth.get().saturating_add(1));
+    data
+      .authorizer_depth
+      .set(data.authorizer_depth.get().saturating_add(1));
     Self {
       data_ptr,
       callback_depth: Rc::clone(&data.callback_depth),
+      authorizer_depth: Rc::clone(&data.authorizer_depth),
     }
   }
 }
@@ -2713,11 +2871,46 @@ impl Drop for AuthorizerCallbackGuard {
       self
         .callback_depth
         .set(self.callback_depth.get().saturating_sub(1));
+      self
+        .authorizer_depth
+        .set(self.authorizer_depth.get().saturating_sub(1));
       if active_callbacks == 0 && data.free_after_callback.get() {
         free_authorizer_data(self.data_ptr);
       }
     }
   }
+}
+
+fn validate_function_length(
+  scope: &mut v8::PinScope<'_, '_>,
+  function: v8::Local<v8::Function>,
+  prop_name: &str,
+) -> Result<i32, SqliteError> {
+  v8_static_strings! {
+    LENGTH = "length",
+  }
+  let length_key = LENGTH.v8_string(scope).unwrap();
+  let length_val = function
+    .get(scope, length_key.into())
+    .ok_or(validators::Error::V8Exception)?;
+  if !length_val.is_number() {
+    return Err(
+      validators::Error::InvalidArgType(
+        format!("The \"{prop_name}\" property must be an integer.").into(),
+      )
+      .into(),
+    );
+  }
+  let f = length_val.number_value(scope).unwrap();
+  if !f.is_finite() || f.fract() != 0.0 || f < 0.0 || f > i32::MAX as f64 {
+    return Err(
+      validators::Error::InvalidArgType(
+        format!("The \"{prop_name}\" property must be an integer.").into(),
+      )
+      .into(),
+    );
+  }
+  Ok(f as i32)
 }
 
 unsafe extern "C" fn custom_function_handler(
@@ -2904,11 +3097,71 @@ fn js_value_to_sqlite(
       let view: v8::Local<v8::ArrayBufferView> = value.try_into().unwrap();
       let mut data = view.data();
       let mut size = view.byte_length();
-      if data.is_null() {
-        static EMPTY: [u8; 0] = [];
+      if size > i32::MAX as usize {
+        libsqlite3_sys::sqlite3_result_error_toobig(ctx);
+        return;
+      }
+      if size == 0 || data.is_null() {
+        static EMPTY: [u8; 1] = [0];
         data = EMPTY.as_ptr() as *mut _;
         size = 0;
       }
+      libsqlite3_sys::sqlite3_result_blob(
+        ctx,
+        data,
+        size as i32,
+        libsqlite3_sys::SQLITE_TRANSIENT(),
+      );
+      return;
+    }
+
+    if value.is_array_buffer() {
+      let ab: v8::Local<v8::ArrayBuffer> = value.try_into().unwrap();
+      let bs = ab.get_backing_store();
+      let size = bs.byte_length();
+      if size > i32::MAX as usize {
+        libsqlite3_sys::sqlite3_result_error_toobig(ctx);
+        return;
+      }
+      let data = if size == 0 {
+        static EMPTY: [u8; 1] = [0];
+        EMPTY.as_ptr() as *const _
+      } else {
+        bs.data()
+          .map(|p| p.as_ptr() as *const _)
+          .unwrap_or_else(|| {
+            static EMPTY: [u8; 1] = [0];
+            EMPTY.as_ptr() as *const _
+          })
+      };
+      libsqlite3_sys::sqlite3_result_blob(
+        ctx,
+        data,
+        size as i32,
+        libsqlite3_sys::SQLITE_TRANSIENT(),
+      );
+      return;
+    }
+
+    if value.is_shared_array_buffer() {
+      let sab: v8::Local<v8::SharedArrayBuffer> = value.try_into().unwrap();
+      let bs = sab.get_backing_store();
+      let size = bs.byte_length();
+      if size > i32::MAX as usize {
+        libsqlite3_sys::sqlite3_result_error_toobig(ctx);
+        return;
+      }
+      let data = if size == 0 {
+        static EMPTY: [u8; 1] = [0];
+        EMPTY.as_ptr() as *const _
+      } else {
+        bs.data()
+          .map(|p| p.as_ptr() as *const _)
+          .unwrap_or_else(|| {
+            static EMPTY: [u8; 1] = [0];
+            EMPTY.as_ptr() as *const _
+          })
+      };
       libsqlite3_sys::sqlite3_result_blob(
         ctx,
         data,
@@ -3168,6 +3421,8 @@ pub struct DatabaseSyncLimits {
   // process lacks full permissions for the database path. The `attach` setter
   // refuses to raise the cap above 0 in that state.
   disable_attach: bool,
+  authorizer_depth: Rc<Cell<usize>>,
+  runtime_limits: Rc<RefCell<Vec<(Limit, i32)>>>,
 }
 
 // SAFETY: we're sure this can be GCed
@@ -3183,10 +3438,14 @@ impl DatabaseSyncLimits {
   fn create(
     conn: Rc<RefCell<Option<rusqlite::Connection>>>,
     disable_attach: bool,
+    authorizer_depth: Rc<Cell<usize>>,
+    runtime_limits: Rc<RefCell<Vec<(Limit, i32)>>>,
   ) -> Self {
     Self {
       conn,
       disable_attach,
+      authorizer_depth,
+      runtime_limits,
     }
   }
 
@@ -3204,6 +3463,14 @@ impl DatabaseSyncLimits {
     limit: Limit,
     value: v8::Local<v8::Value>,
   ) -> Result<(), SqliteError> {
+    if self.authorizer_depth.get() > 0 {
+      throw_error_with_code(
+        scope,
+        "database cannot be accessed from an authorizer callback",
+        "ERR_INVALID_STATE",
+      );
+      return Ok(());
+    }
     let conn = self.conn.borrow();
     let conn = conn.as_ref().ok_or(SqliteError::AlreadyClosed)?;
 
@@ -3226,6 +3493,14 @@ impl DatabaseSyncLimits {
     };
 
     conn.set_limit(limit, new_value)?;
+    let mut saved = self.runtime_limits.borrow_mut();
+    if let Some(entry) =
+      saved.iter_mut().find(|(l, _)| *l as i32 == limit as i32)
+    {
+      entry.1 = new_value;
+    } else {
+      saved.push((limit, new_value));
+    }
     Ok(())
   }
 }
@@ -3438,4 +3713,102 @@ pub fn op_node_sqlite_total_changes(
   let conn = conn.as_ref().ok_or(SqliteError::AlreadyClosed)?;
   // SAFETY: the connection is open for the duration of the borrow.
   Ok(unsafe { libsqlite3_sys::sqlite3_total_changes64(conn.handle()) } as f64)
+}
+
+struct QueryTraceData {
+  isolate: v8::UnsafeRawIsolatePtr,
+  callback: v8::Global<v8::Function>,
+  context: v8::Global<v8::Context>,
+  callback_depth: Rc<Cell<usize>>,
+  suppress_trace: Rc<Cell<bool>>,
+}
+
+unsafe extern "C" fn query_trace_callback(
+  trace_type: u32,
+  user_data: *mut c_void,
+  _p: *mut c_void,
+  x: *mut c_void,
+) -> i32 {
+  if trace_type != libsqlite3_sys::SQLITE_TRACE_STMT
+    || user_data.is_null()
+    || x.is_null()
+  {
+    return 0;
+  }
+  // SAFETY: `user_data` points to `QueryTraceData` owned by `DatabaseSync`,
+  // and `x` is a NUL-terminated SQL C-string provided by SQLite.
+  unsafe {
+    let data = &*(user_data as *const QueryTraceData);
+    if data.suppress_trace.get() {
+      return 0;
+    }
+    let _depth_guard = CallbackDepthGuard::new(&data.callback_depth);
+    let mut isolate = v8::Isolate::from_raw_isolate_ptr(data.isolate);
+    v8::callback_scope!(unsafe let cb_scope, &mut isolate);
+    let context = v8::Local::new(cb_scope, &data.context);
+    let scope = &mut v8::ContextScope::new(cb_scope, context);
+    v8::tc_scope!(let tc_scope, scope);
+
+    let sql_bytes = CStr::from_ptr(x as *const c_char).to_bytes();
+    let Some(sql_str) =
+      v8::String::new_from_utf8(tc_scope, sql_bytes, v8::NewStringType::Normal)
+    else {
+      return 0;
+    };
+    let func = v8::Local::new(tc_scope, &data.callback);
+    let recv = v8::undefined(tc_scope).into();
+    let _ = func.call(tc_scope, recv, &[sql_str.into()]);
+    if tc_scope.has_caught() {
+      tc_scope.rethrow();
+    }
+  }
+  0
+}
+
+unsafe fn free_query_trace_data(data_ptr: *mut QueryTraceData) {
+  if data_ptr.is_null() {
+    return;
+  }
+  // SAFETY: `data_ptr` was created by `Box::into_raw`. Dropping `v8::Global`
+  // resets the persistent handles directly without re-entering V8, so this is
+  // safe during cppgc finalization / GC sweep.
+  unsafe {
+    drop(Box::from_raw(data_ptr));
+  }
+}
+
+#[op2(nofast)]
+pub fn op_node_sqlite_set_query_trace<'a>(
+  scope: &mut v8::PinScope<'a, '_>,
+  #[cppgc] db: &DatabaseSync,
+  callback: v8::Local<'a, v8::Function>,
+) {
+  // SAFETY: `scope` is tied to the live V8 isolate for this thread.
+  let isolate = unsafe { scope.as_raw_isolate_ptr() };
+  let callback_global = v8::Global::new(scope, callback);
+  let context_global = v8::Global::new(scope, scope.get_current_context());
+  let data_ptr = Box::into_raw(Box::new(QueryTraceData {
+    isolate,
+    callback: callback_global,
+    context: context_global,
+    callback_depth: Rc::clone(&db.callback_depth),
+    suppress_trace: Rc::clone(&db.suppress_trace),
+  }));
+  if let Some(old_ptr) = db.query_trace_data.borrow_mut().replace(data_ptr) {
+    // SAFETY: `old_ptr` was previously allocated here.
+    unsafe {
+      free_query_trace_data(old_ptr);
+    }
+  }
+  if let Some(conn) = db.conn.borrow().as_ref() {
+    // SAFETY: `conn` is open and `data_ptr` lives until `DatabaseSync` drops.
+    unsafe {
+      libsqlite3_sys::sqlite3_trace_v2(
+        conn.handle(),
+        libsqlite3_sys::SQLITE_TRACE_STMT,
+        Some(query_trace_callback),
+        data_ptr as *mut c_void,
+      );
+    }
+  }
 }

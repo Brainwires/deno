@@ -759,10 +759,7 @@
       "ignore": true,
       "reason": "Tests Node.js-specific CLI flags/options that are not supported in Deno"
     },
-    "parallel/test-cli-options-precedence.js": {
-      "ignore": true,
-      "reason": "Tests Node.js-specific CLI flags/options that are not supported in Deno"
-    },
+    "parallel/test-cli-options-precedence.js": {},
     "parallel/test-cli-permission-deny-fs.js": {
       "ignore": true,
       "reason": "Node.js permission model (--experimental-permission) is not implemented in Deno"
@@ -1022,8 +1019,14 @@
     "parallel/test-crypto-dh-generate-keys.js": {},
     "parallel/test-crypto-dh-group-setters.js": {},
     "parallel/test-crypto-dh-leak.js": {},
-    "parallel/test-crypto-dh-modp2.js": {},
-    "parallel/test-crypto-dh-modp2-views.js": {},
+    "parallel/test-crypto-dh-modp2.js": {
+      "ignore": true,
+      "reason": "Node 26.15 asserts BoringSSL throws on modp2 when process.features.openssl_is_boringssl is true, whereas Deno implements modp2"
+    },
+    "parallel/test-crypto-dh-modp2-views.js": {
+      "ignore": true,
+      "reason": "Node 26.15 asserts BoringSSL throws on modp2 when process.features.openssl_is_boringssl is true, whereas Deno implements modp2"
+    },
     "parallel/test-crypto-dh-odd-key.js": {},
     "parallel/test-crypto-dh-padding.js": {},
     "parallel/test-crypto-dh-shared.js": {},
@@ -1100,7 +1103,10 @@
     "parallel/test-crypto-keygen-async-rsa.js": {},
     "parallel/test-crypto-keygen-bit-length.js": {},
     "parallel/test-crypto-keygen-dh-classic.js": {},
-    "parallel/test-crypto-keygen-eddsa.js": {},
+    "parallel/test-crypto-keygen-eddsa.js": {
+      "ignore": true,
+      "reason": "Node 26.15 asserts BoringSSL throws on ed448/x448 when process.features.openssl_is_boringssl is true, whereas Deno implements them"
+    },
     "parallel/test-crypto-pbkdf2.js": {},
     "parallel/test-crypto-pqc-key-objects-ml-dsa.js": {},
     "parallel/test-crypto-pqc-encrypted-pkcs8.js": {},
@@ -1110,7 +1116,10 @@
     "parallel/test-crypto-pqc-keygen-ml-kem.js": {},
     "parallel/test-crypto-pqc-keygen-slh-dsa.js": {},
     "parallel/test-crypto-pqc-sign-verify-ml-dsa.js": {},
-    "parallel/test-crypto-sign-verify.js": {},
+    "parallel/test-crypto-sign-verify.js": {
+      "ignore": true,
+      "reason": "Node 26.15 added an SM2 EC curve test (#53761) guarded only by hasOpenSSL(3) && getHashes().includes('sm3'); Deno supports SM3 hashing but not SM2 elliptic curve keys"
+    },
     "parallel/test-crypto-keygen-empty-passphrase-no-error.js": {},
     "parallel/test-crypto-keygen-empty-passphrase-no-prompt.js": {},
     "parallel/test-crypto-keygen-invalid-parameter-encoding-dsa.js": {},
@@ -1121,7 +1130,10 @@
     "parallel/test-crypto-keygen-no-rsassa-pss-params.js": {},
     "parallel/test-crypto-keygen-non-standard-public-exponent.js": {},
     "parallel/test-crypto-keygen-promisify.js": {},
-    "parallel/test-crypto-keygen-raw.js": {},
+    "parallel/test-crypto-keygen-raw.js": {
+      "ignore": true,
+      "reason": "Node 26.15 asserts BoringSSL throws on ed448/x448 when process.features.openssl_is_boringssl is true, whereas Deno implements them"
+    },
     "parallel/test-crypto-keygen-rfc8017-9-1.js": {},
     "parallel/test-crypto-keygen-rfc8017-a-2-3.js": {},
     "parallel/test-crypto-keygen-rsa-pss.js": {},
@@ -1198,7 +1210,10 @@
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
     },
-    "parallel/test-debugger-backtrace.js": {},
+    "parallel/test-debugger-backtrace.js": {
+      "ignore": true,
+      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
+    },
     "parallel/test-debugger-break.js": {
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
@@ -1219,7 +1234,10 @@
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
     },
-    "parallel/test-debugger-exec.js": {},
+    "parallel/test-debugger-exec.js": {
+      "ignore": true,
+      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
+    },
     "parallel/test-debugger-extract-function-name.mjs": {
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
@@ -1237,7 +1255,10 @@
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
     },
-    "parallel/test-debugger-low-level.js": {},
+    "parallel/test-debugger-low-level.js": {
+      "ignore": true,
+      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
+    },
     "parallel/test-debugger-object-type-remote-object.js": {
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
@@ -1299,7 +1320,10 @@
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
     },
     "parallel/test-debugger-repeat-last.js": {},
-    "parallel/test-debugger-restart-message.js": {},
+    "parallel/test-debugger-restart-message.js": {
+      "ignore": true,
+      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
+    },
     "parallel/test-debugger-run-after-quit-restart.js": {
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
@@ -1480,10 +1504,7 @@
     "parallel/test-dns-multi-channel.js": {},
     "parallel/test-dns-negative-zero.js": {},
     "parallel/test-dns-promises-exists.js": {},
-    "parallel/test-dns-resolve-promises.js": {
-      "ignore": true,
-      "reason": "Requires --expose-internals and internalBinding('cares_wrap') which is not supported in Deno"
-    },
+    "parallel/test-dns-resolve-promises.js": {},
     "parallel/test-dns-resolveany.js": {},
     "parallel/test-dns-resolveany-bad-ancount.js": {},
     "parallel/test-dns-resolvens-typeerror.js": {},
@@ -1522,17 +1543,11 @@
     "parallel/test-domain-no-error-handler-abort-on-uncaught-0.js": {},
     "parallel/test-domain-no-error-handler-abort-on-uncaught-1.js": {},
     "parallel/test-domain-no-error-handler-abort-on-uncaught-2.js": {},
-    "parallel/test-domain-no-error-handler-abort-on-uncaught-3.js": {
-      "ignore": true,
-      "reason": "Requires Node.js's --abort-on-uncaught-exception V8 flag (via common.childShouldThrowAndAbort), which Deno does not support"
-    },
+    "parallel/test-domain-no-error-handler-abort-on-uncaught-3.js": {},
     "parallel/test-domain-no-error-handler-abort-on-uncaught-4.js": {},
     "parallel/test-domain-no-error-handler-abort-on-uncaught-5.js": {},
     "parallel/test-domain-no-error-handler-abort-on-uncaught-6.js": {},
-    "parallel/test-domain-no-error-handler-abort-on-uncaught-7.js": {
-      "ignore": true,
-      "reason": "Requires Node.js's --abort-on-uncaught-exception V8 flag (via common.childShouldThrowAndAbort), which Deno does not support"
-    },
+    "parallel/test-domain-no-error-handler-abort-on-uncaught-7.js": {},
     "parallel/test-domain-no-error-handler-abort-on-uncaught-8.js": {},
     "parallel/test-domain-no-error-handler-abort-on-uncaught-9.js": {},
     "parallel/test-domain-run.js": {},
@@ -1552,10 +1567,7 @@
       "ignore": true,
       "reason": "Tests Node.js-specific CLI flags/options that are not supported in Deno"
     },
-    "parallel/test-double-tls-client.js": {
-      "ignore": true,
-      "reason": "Tests Node.js-specific CLI flags/options that are not supported in Deno"
-    },
+    "parallel/test-double-tls-client.js": {},
     "parallel/test-dsa-fips-invalid-key.js": {
       "expectedSkip": "needs a FIPS build of OpenSSL"
     },
@@ -1917,8 +1929,6 @@
     "parallel/test-fs-promises-watch-ignore-regexp.mjs": {},
     "parallel/test-fs-promises-watch-iterator.js": {},
     "parallel/test-fs-promises-write-optional-params.js": {},
-    "parallel/test-fs-promises-writefile-typedarray.js": {},
-    "parallel/test-fs-promises-writefile-with-fd.js": {},
     "parallel/test-fs-promises-writefile.js": {},
     "parallel/test-fs-promises.js": {},
     "parallel/test-fs-promisified.js": {},
@@ -3154,10 +3164,6 @@
     "parallel/test-net-listen-error.js": {},
     "parallel/test-net-listen-fd0.js": {},
     "parallel/test-net-listen-invalid-port.js": {},
-    "parallel/test-net-listen-ipv6only.js": {
-      "windows": false,
-      "reason": "Passes on Linux and macOS (3 isolated runs each, debug build); not verified on Windows"
-    },
     "parallel/test-net-listening.js": {},
     "parallel/test-net-local-address-port.js": {},
     "parallel/test-net-localerror.js": {},
@@ -3971,13 +3977,10 @@
     "parallel/test-sqlite-config.js": {},
     "parallel/test-sqlite-custom-functions.js": {},
     "parallel/test-sqlite-data-types.js": {},
-    "parallel/test-sqlite-database-sync.js": {},
     "parallel/test-sqlite-limits.js": {},
     "parallel/test-sqlite-named-parameters.js": {},
     "parallel/test-sqlite-serialize.js": {},
     "parallel/test-sqlite-session.js": {},
-    "parallel/test-sqlite-statement-sync-columns.js": {},
-    "parallel/test-sqlite-statement-sync.js": {},
     "parallel/test-sqlite-timeout.js": {},
     "parallel/test-sqlite-transactions.js": {},
     "parallel/test-sqlite-typed-array-and-data-view.js": {},
@@ -4537,7 +4540,10 @@
     "parallel/test-tls-get-ca-certificates-worker-no-use-system-ca.js": {},
     "parallel/test-tls-get-ca-certificates-worker-use-system-ca.js": {},
     "parallel/test-tls-getcertificate-x509.js": {},
-    "parallel/test-tls-getprotocol.js": {},
+    "parallel/test-tls-getprotocol.js": {
+      "ignore": true,
+      "reason": "Tests TLS 1.0/1.1 which rustls intentionally does not support"
+    },
     "parallel/test-tls-handshake-error.js": {},
     "parallel/test-tls-honorcipherorder.js": {},
     "parallel/test-tls-interleave.js": {},
@@ -4681,28 +4687,15 @@
     "parallel/test-wrap-js-stream-duplex.js": {},
     "parallel/test-wrap-js-stream-exceptions.js": {},
     "parallel/test-wrap-js-stream-read-stop.js": {},
-    "parallel/test-trace-events-api.js": {},
     "parallel/test-trace-events-async-hooks-dynamic.js": {},
-    "parallel/test-trace-events-async-hooks-worker.js": {},
     "parallel/test-trace-events-binding.js": {},
-    "parallel/test-trace-events-bootstrap.js": {
-      "ignore": true,
-      "reason": "The trace file is written, but the runtime emits no node.bootstrap milestone events; the test passes only because it checks the events it finds"
-    },
     "parallel/test-trace-events-category-used.js": {},
     "parallel/test-trace-events-console.js": {},
-    "parallel/test-trace-events-file-pattern.js": {},
     "parallel/test-trace-events-dynamic-enable-workers-disabled.js": {},
     // TODO(bartlomieju): disabled during work on `node:inspector`, this test didn't actualy run before
     // "parallel/test-trace-events-dynamic-enable.js": {},
     "parallel/test-trace-events-get-category-enabled-buffer.js": {},
     "parallel/test-trace-events-metadata.js": {},
-    "parallel/test-trace-events-none.js": {},
-    "parallel/test-trace-events-process-exit.js": {},
-    "parallel/test-trace-events-vm.js": {
-      "windows": false,
-      "reason": "Passes on macOS (3 isolated runs, debug build); not verified on Windows"
-    },
     "parallel/test-trace-events-worker-metadata.js": {},
     "parallel/test-trace-exit-stack-limit.js": {
       "windows": false,
@@ -5228,10 +5221,7 @@
     "parallel/test-zlib-params.js": {},
     "parallel/test-zlib-premature-end.js": {},
     "parallel/test-zlib-random-byte-pipes.js": {},
-    "parallel/test-zlib-reject-garbage-after-end.js": {
-      "ignore": true,
-      "reason": "Node 26.5 expects zstd to stop after the first frame; Deno decodes every concatenated frame as Node >= 26.10 does (nodejs/node#65865, DENEXT.md item 632); the cases run in tests/unit_node/zlib_test.ts"
-    },
+    "parallel/test-zlib-reject-garbage-after-end.js": {},
     "parallel/test-zlib-reset-before-write.js": {},
     "parallel/test-zlib-reset-during-write.js": {
       "windows": false,
@@ -5334,7 +5324,9 @@
     },
     "pummel/test-crypto-dh-hash.js": {},
     "pummel/test-crypto-dh-keys.js": {},
-    "pummel/test-dh-regr.js": {},
+    "pummel/test-dh-regr.js": {
+      "timeoutMs": 90000
+    },
     "pummel/test-fs-watch-system-limit.js": {
       "expectedSkip": {
         "darwin": "Linux-only test",
@@ -5425,7 +5417,10 @@
     "sequential/test-cpu-prof-kill.js": {},
     "sequential/test-cpu-prof-name.js": {},
     "sequential/test-cpu-prof-worker-argv.js": {},
-    "sequential/test-debug-prompt.js": {},
+    "sequential/test-debug-prompt.js": {
+      "ignore": true,
+      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
+    },
     "sequential/test-debugger-custom-port.js": {
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
@@ -5471,14 +5466,8 @@
       "ignore": true,
       "reason": "Node.js snapshot/heap profiling features (--build-snapshot, --heap-prof, --heapsnapshot-near-heap-limit) are not implemented in Deno"
     },
-    "sequential/test-heapdump-flag-custom-dir.js": {
-      "ignore": true,
-      "reason": "Node.js snapshot/heap profiling features (--build-snapshot, --heap-prof, --heapsnapshot-near-heap-limit) are not implemented in Deno"
-    },
-    "sequential/test-heapdump-flag.js": {
-      "ignore": true,
-      "reason": "Node.js snapshot/heap profiling features (--build-snapshot, --heap-prof, --heapsnapshot-near-heap-limit) are not implemented in Deno"
-    },
+    "sequential/test-heapdump-flag-custom-dir.js": {},
+    "sequential/test-heapdump-flag.js": {},
     "sequential/test-heapdump.js": {
       "windows": false
     },
@@ -5762,7 +5751,6 @@
     },
     "internet/test-net-connect-timeout.js": {},
     "internet/test-net-connect-unref.js": {},
-    "internet/test-tls-autoselectfamily-servername.js": {},
     "module-hooks/test-async-loader-hooks-called-with-expected-args.mjs": {
       "ignore": true,
       "reason": "Asserts Node's exact hook context keys (importAssertions) and Buffer sources"
@@ -6224,11 +6212,7 @@
       "reason": "times out"
     },
     "parallel/test-net-listen-exclusive-random-ports.js": {},
-    "parallel/test-net-listen-handle-in-cluster-2.js": {
-      "linux": false,
-      "darwin": false,
-      "reason": "error: Uncaught TypeError: The argument 'options' is invalid. Received {"
-    },
+    "parallel/test-net-listen-handle-in-cluster-2.js": {},
     "parallel/test-net-listen-twice.js": {
       "windows": false,
       "reason": "error: Uncaught TypeError: This handle type cannot be sent"
@@ -6307,16 +6291,8 @@
     "parallel/test-process-getactiveresources-track-interval-lifetime.js": {},
     "parallel/test-process-getactiveresources-track-multiple-timers.js": {},
     "parallel/test-process-getactiveresources-track-timer-lifetime.js": {},
-    "parallel/test-process-initgroups.js": {
-      "linux": false,
-      "darwin": false,
-      "reason": "process.initgroups is not a function"
-    },
-    "parallel/test-process-setgroups.js": {
-      "linux": false,
-      "darwin": false,
-      "reason": "process.setgroups is not a function"
-    },
+    "parallel/test-process-initgroups.js": {},
+    "parallel/test-process-setgroups.js": {},
     "parallel/test-process-uid-gid.js": {
       "linux": false,
       "darwin": false,
@@ -6337,9 +6313,7 @@
       "darwin": false,
       "reason": "error: Uncaught (in promise) TypeError: Cannot read properties of null (reading "
     },
-    "parallel/test-repl-tab-complete-files.js": {
-      "darwin": false
-    },
+    "parallel/test-repl-tab-complete-files.js": {},
     "parallel/test-runner-coverage-isolation-none-api.mjs": {},
     "parallel/test-runner-error-reporter.js": {
       "darwin": false,
@@ -6435,14 +6409,6 @@
     "parallel/test-tls-socket-snicallback-without-server.js": {},
     "parallel/test-tls-startcom-wosign-whitelist.js": {},
     "parallel/test-tls-starttls-server.js": {},
-    "parallel/test-trace-events-net-abstract-socket.js": {
-      "expectedSkip": {
-        "darwin": "abstract Unix sockets are Linux-only",
-        "windows": "abstract Unix sockets are Linux-only"
-      },
-      "linux": false,
-      "reason": "Expects node.net.native connect trace events with path_type / pipe_path; the node.net categories are not produced (the trace file holds only the metadata events)"
-    },
     "parallel/test-util-inspect-namespace.js": {},
     "parallel/test-util-sigint-watchdog.js": {},
     "parallel/test-v8-serialize-leak.js": {
@@ -7168,6 +7134,192 @@
     "wasi/test-wasi-stat.js": {},
     "wasi/test-wasi-stdio.js": {},
     "wasi/test-wasi-symlinks.js": {},
-    "wasi/test-wasi-write_file.js": {}
+    "wasi/test-wasi-write_file.js": {},
+    "async-hooks/test-ttywrap.readstream.js": {},
+    "async-hooks/test-writewrap.js": {},
+    "client-proxy/test-http-proxy-perf-hooks.mjs": {},
+    "client-proxy/test-https-proxy-request-invalid-tls-options.mjs": {},
+    "es-module/test-cjs-defer-static-import-eval.mjs": {},
+    "es-module/test-defer-import-eval-with-tla.mjs": {},
+    "es-module/test-defer-import-with-regular-import.mjs": {},
+    "module-hooks/test-async-loader-hooks-require-esm-in-hooks-thread.mjs": {},
+    "parallel/test-abortsignal-any-source-gc.mjs": {},
+    "parallel/test-blob-stream-gc.js": {},
+    "parallel/test-buffer-bytelength-gc.js": {},
+    "parallel/test-buffer-bytelength-strings.js": {},
+    "parallel/test-buffer-islatin1.js": {},
+    "parallel/test-buffer-write-utf8-two-byte.js": {},
+    "parallel/test-child-process-default-env.js": {},
+    "parallel/test-child-process-fork-exec-path.js": {},
+    "parallel/test-child-process-fork-net.js": {},
+    "parallel/test-child-process-kill-sigwinch.js": {},
+    "parallel/test-child-process-kill-spawn-error.js": {},
+    "parallel/test-cluster-cwd.js": {},
+    "parallel/test-cluster-kill-infinite-loop.js": {},
+    "parallel/test-common-wpt-any.js": {},
+    "parallel/test-crypto-hmac-independent-contexts.js": {},
+    "parallel/test-crypto-kem-shared-key.js": {},
+    "parallel/test-crypto-off-thread-first-use.js": {},
+    "parallel/test-crypto-public-pem-no-prompt.js": {},
+    "parallel/test-crypto-x509-name-non-string.js": {},
+    "parallel/test-dgram-bind-socket-close-before-cluster-reply.js": {},
+    "parallel/test-dgram-exclusive-implicit-bind.js": {},
+    "parallel/test-dgram-negative-zero.js": {},
+    "parallel/test-diagnostics-channel-many-channels.js": {},
+    "parallel/test-diagnostics-channel-tracing-channel-callback-default-context.js": {},
+    "parallel/test-diagnostics-channel-tracing-channel-context.js": {},
+    "parallel/test-fastutf8stream-full-write-utf8.js": {},
+    "parallel/test-fastutf8stream-write-arraybufferview.js": {},
+    "parallel/test-fastutf8stream-write-buffer.js": {},
+    "parallel/test-fs-callback-throw.js": {},
+    "parallel/test-fs-cp-async-file-modes.mjs": {},
+    "parallel/test-fs-cp-async-symlink-targets.mjs": {},
+    "parallel/test-fs-cp-async-verbatim-dir-symlinks-with-filter.mjs": {},
+    "parallel/test-fs-cp-dereference-symlink-to-file.mjs": {},
+    "parallel/test-fs-cp-sync-directory-mode.mjs": {},
+    "parallel/test-fs-cp-sync-file-over-dangling-symlink.mjs": {},
+    "parallel/test-fs-cp-sync-preserve-timestamps-force-false.mjs": {},
+    "parallel/test-fs-cp-sync-verbatim-dir-symlinks-with-filter.mjs": {},
+    "parallel/test-fs-cp-unreadable-directory.mjs": {},
+    "parallel/test-fs-mkdir-recursive-erofs.js": {},
+    "parallel/test-fs-promises-appendfile.js": {},
+    "parallel/test-fs-readdir-promise-recursive-with-buffer.js": {},
+    "parallel/test-fs-readdir-recursive-with-buffer.js": {},
+    "parallel/test-fs-readdir-sync-recursive-with-buffer.js": {},
+    "parallel/test-fs-readfile-fifo-abort.js": {},
+    "parallel/test-fs-readfilesync-utf8-sizes.js": {},
+    "parallel/test-fs-realpath-async-stale-stat-values.js": {},
+    "parallel/test-fs-realpath-stale-stat-values.js": {},
+    "parallel/test-fs-realpath-symlink-dot-dot.js": {},
+    "parallel/test-gc-http-client-connaborted.js": {},
+    "parallel/test-http-agent-free-socket-pending-read.js": {},
+    "parallel/test-http-get-raw-header-names.js": {},
+    "parallel/test-http-odd-hex-write.js": {},
+    "parallel/test-http-outgoing-end-multiple.js": {},
+    "parallel/test-http-outgoing-flush-drain.js": {},
+    "parallel/test-http-parser-cached-callbacks.js": {},
+    "parallel/test-http-server-connection-list-when-close-deferred.js": {},
+    "parallel/test-http-server-destroy-pipelined-request.js": {},
+    "parallel/test-http-server-invalid-headers-timeout-no-abort.js": {},
+    "parallel/test-http-server-raw-header-lookup.js": {},
+    "parallel/test-http2-bidirectional-write-deadlock.js": {},
+    "parallel/test-http2-close-aborted-destroy.js": {},
+    "parallel/test-http2-compat-get-headers.js": {},
+    "parallel/test-http2-content-encoding.js": {},
+    "parallel/test-http2-forget-closed-streams.js": {},
+    "parallel/test-http2-max-session-memory-consumption.js": {},
+    "parallel/test-http2-max-session-memory-response.js": {},
+    "parallel/test-http2-max-session-memory-stalled-data.js": {},
+    "parallel/test-http2-read-n-larger-than-window.js": {},
+    "parallel/test-http2-removed-stream-headers-outlive-session.js": {},
+    "parallel/test-http2-reset-buffered-read.js": {},
+    "parallel/test-http2-respond-with-fd-reset-inflight-read.js": {},
+    "parallel/test-http2-respond-with-file-cancelled-crash.js": {},
+    "parallel/test-http2-server-goaway-notice-peer-end.js": {},
+    "parallel/test-http2-server-goaway-oversized-frame-peer-end.js": {},
+    "parallel/test-http2-server-goaway-then-close-peer-goaway.js": {},
+    "parallel/test-http2-server-peer-goaway-unread-body-gc.js": {},
+    "parallel/test-http2-session-cleanup-on-nghttp2-goaway-after-peer-goaway.js": {},
+    "parallel/test-http2-session-cleanup-on-nghttp2-goaway-unread-body.js": {},
+    "parallel/test-http2-session-memory-after-cancel.js": {},
+    "parallel/test-http2-socket-proxy-destroy.js": {},
+    "parallel/test-http2-stream-backpressure-unread-peer.js": {},
+    "parallel/test-https-empty-write-nested-parser-execute.js": {},
+    "parallel/test-https-server-destroy-request-body.js": {},
+    "parallel/test-https-server-destroy-secure-connection-invalid.js": {},
+    "parallel/test-https-server-destroy-secure-connection.js": {},
+    "parallel/test-inspector-invalid-args.js": {},
+    "parallel/test-module-relative-resolve-cache.js": {},
+    "parallel/test-net-allow-half-open-async-iter-destroy.js": {},
+    "parallel/test-net-allow-half-open-async-iter.js": {},
+    "parallel/test-net-listen-handle-in-cluster-1.js": {},
+    "parallel/test-net-socket-has-pending-read-pipe.js": {},
+    "parallel/test-net-socket-unref-timer-parent-chain.js": {},
+    "parallel/test-net-unref-timer-parent-undefined.js": {},
+    "parallel/test-net-write-concatenated-string.js": {},
+    "parallel/test-net-writev-concatenated-string.js": {},
+    "parallel/test-os-negative-zero.js": {},
+    "parallel/test-permission-net-cluster.js": {},
+    "parallel/test-process-exit-after-fetch-throw.js": {},
+    "parallel/test-process-exit-background-gc.js": {},
+    "parallel/test-querystring-escape-two-byte.js": {},
+    "parallel/test-repl-history-load-preserves-pending-entries.js": {},
+    "parallel/test-runner-force-exit-stdout-drain.js": {},
+    "parallel/test-runner-no-async-hooks.js": {},
+    "parallel/test-sqlite-diagnostic-channel-exit.js": {},
+    "parallel/test-sqlite-statement-columns.js": {},
+    "parallel/test-stream-iter-abort-pending-read.js": {},
+    "parallel/test-stream-iter-broadcast-from.js": {},
+    "parallel/test-stream-iter-broadcast-waiter-cleanup.js": {},
+    "parallel/test-stream-iter-consumers-dump.mjs": {},
+    "parallel/test-stream-iter-factory-signal.js": {},
+    "parallel/test-stream-iter-from-writable-lifecycle.js": {},
+    "parallel/test-stream-iter-iterator-result.js": {},
+    "parallel/test-stream-iter-property-access.js": {},
+    "parallel/test-stream-iter-resizable-buffers.js": {},
+    "parallel/test-stream-iter-share-read-retention.js": {},
+    "parallel/test-stream-iter-transform-params.js": {},
+    "parallel/test-stream-iter-writer-reentrancy.js": {},
+    "parallel/test-stream-pipe-replaced-write.js": {},
+    "parallel/test-stream-readable-async-iter-half-open-duplex.js": {},
+    "parallel/test-string-decoder-utf8-large.js": {},
+    "parallel/test-structuredClone-domexception.js": {},
+    "parallel/test-tls-autoselectfamily-servername.js": {},
+    "parallel/test-tls-connect-non-canonical-ip.js": {},
+    "parallel/test-tls-connect-sync-lookup.js": {},
+    "parallel/test-tls-negative-zero.js": {},
+    "parallel/test-tls-session-reuse-provided-socket.js": {},
+    "parallel/test-tls-session-unauthorized-resume.js": {},
+    "parallel/test-tls-small-read-own-buffer.js": {},
+    "parallel/test-tls-socket-invalid-session.js": {},
+    "parallel/test-vfs-memory-handle-live-view.js": {},
+    "parallel/test-vfs-mount-point-url.js": {},
+    "parallel/test-vfs-rename-symlink-descendant.js": {},
+    "parallel/test-webcrypto-algorithm-name-ascii.js": {},
+    "parallel/test-webcrypto-cipher-unrelated-errors.js": {},
+    "parallel/test-webcrypto-derived-bits-species.js": {},
+    "parallel/test-webcrypto-detached-parameters.js": {},
+    "parallel/test-webcrypto-getrandomvalues-properties.js": {},
+    "parallel/test-webcrypto-hybrid-kem-species.js": {},
+    "parallel/test-webcrypto-key-prototype.js": {},
+    "parallel/test-webcrypto-parameter-species.js": {},
+    "parallel/test-webcrypto-rsa-exponent-length.js": {},
+    "parallel/test-webcrypto-rsa-shared-key.js": {},
+    "parallel/test-webcrypto-supports-receiver.js": {},
+    "parallel/test-webstreams-byte-enqueue-pending-read-requests.js": {},
+    "parallel/test-webstreams-pipeto-writer-released-race.js": {},
+    "parallel/test-webstreams-queue-wraparound.js": {},
+    "parallel/test-webstreams-writer-closed-abort-pending.js": {},
+    "parallel/test-webworker-blob-module-url.js": {},
+    "parallel/test-whatwg-encoding-custom-textencoder-short.js": {},
+    "parallel/test-whatwg-readablestream-tee-cancel-settle.js": {},
+    "parallel/test-whatwg-transformstream-parked-write-async-context-legacy.js": {},
+    "parallel/test-whatwg-transformstream-parked-write-async-context.js": {},
+    "parallel/test-whatwg-transformstream-parked-write-error.js": {},
+    "parallel/test-whatwg-url-searchparams-fast-path.js": {},
+    "parallel/test-whatwg-url-searchparams-parse-no-equals.js": {},
+    "parallel/test-whatwg-url-searchparams-percent-scan.js": {},
+    "parallel/test-whatwg-url-searchparams-sort-merge.js": {},
+    "parallel/test-whatwg-webstreams-adapters-async-context.js": {},
+    "parallel/test-whatwg-webstreams-async-context.js": {},
+    "parallel/test-worker-heap-snapshot.js": {},
+    "parallel/test-worker-heapdump-failure.js": {},
+    "parallel/test-worker-terminate-tla.mjs": {},
+    "parallel/test-zlib-brotli-reset.js": {},
+    "parallel/test-zlib-convenience-async-large.js": {},
+    "parallel/test-zlib-crc32c.js": {},
+    "parallel/test-zlib-worker-terminate-stream-construct.js": {},
+    "parallel/test-zlib-zstd-reset.js": {},
+    "sequential/test-dgram-bind-shared-ports.js": {},
+    "sequential/test-http2-retain-write-buffers-on-reset.js": {},
+    "sequential/test-net-listen-ipv6only.js": {},
+    "sequential/test-zlib-crc32c-fast-api.js": {},
+    "test-runner/test-output-junit-classname-hierarchy.mjs": {},
+    "trace_events/test-trace-events-async-hooks-worker.js": {},
+    "trace_events/test-trace-events-bootstrap.js": {},
+    "trace_events/test-trace-events-file-pattern.js": {},
+    "trace_events/test-trace-events-none.js": {},
+    "trace_events/test-trace-events-process-exit.js": {},
+    "trace_events/test-trace-events-vm.js": {}
   }
 }

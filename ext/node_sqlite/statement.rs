@@ -172,6 +172,10 @@ pub trait StatementExecution {
       // SAFETY: `raw` is a valid pointer to a sqlite3_stmt
       // as it lives as long as the statement instance.
       unsafe { ffi::sqlite3_bind_double(raw, index, value) }
+    } else if value.is_boolean() {
+      let b = if value.is_true() { 1 } else { 0 };
+      // SAFETY: `raw` is a valid pointer to a sqlite3_stmt.
+      unsafe { ffi::sqlite3_bind_int(raw, index, b) }
     } else if value.is_string() {
       let value = value.to_rust_string_lossy(scope);
 
@@ -188,7 +192,7 @@ pub trait StatementExecution {
           ffi::SQLITE_TRANSIENT(),
         )
       }
-    } else if value.is_null() {
+    } else if value.is_null_or_undefined() {
       // SAFETY: `raw` is a valid pointer to a sqlite3_stmt
       // as it lives as long as the statement instance.
       unsafe { ffi::sqlite3_bind_null(raw, index) }
@@ -197,10 +201,10 @@ pub trait StatementExecution {
       let mut data = value.data();
       let mut size = value.byte_length();
 
-      // data may be NULL if length is 0 or ab is detached. we need to pass a valid pointer
-      // to sqlite3_bind_blob, so we use a static empty array in this case.
-      if data.is_null() {
-        static EMPTY: [u8; 0] = [];
+      // data may be NULL if length is 0 or ab is detached. We must pass a
+      // non-NULL pointer so SQLite binds an empty BLOB rather than NULL.
+      if size == 0 || data.is_null() {
+        static EMPTY: [u8; 1] = [0];
 
         data = EMPTY.as_ptr() as *mut _;
         size = 0;
@@ -210,6 +214,56 @@ pub trait StatementExecution {
       // as it lives as long as the statement instance.
       //
       // SQLITE_TRANSIENT is used to indicate that SQLite should make a copy of the data.
+      unsafe {
+        ffi::sqlite3_bind_blob(
+          raw,
+          index,
+          data,
+          size as i32,
+          ffi::SQLITE_TRANSIENT(),
+        )
+      }
+    } else if value.is_array_buffer() {
+      let ab: v8::Local<v8::ArrayBuffer> = value.try_into().unwrap();
+      let bs = ab.get_backing_store();
+      let size = bs.byte_length();
+      let data = if size == 0 {
+        static EMPTY: [u8; 1] = [0];
+        EMPTY.as_ptr() as *const _
+      } else {
+        bs.data()
+          .map(|p| p.as_ptr() as *const _)
+          .unwrap_or_else(|| {
+            static EMPTY: [u8; 1] = [0];
+            EMPTY.as_ptr() as *const _
+          })
+      };
+      // SAFETY: `raw` is a valid pointer to a sqlite3_stmt.
+      unsafe {
+        ffi::sqlite3_bind_blob(
+          raw,
+          index,
+          data,
+          size as i32,
+          ffi::SQLITE_TRANSIENT(),
+        )
+      }
+    } else if value.is_shared_array_buffer() {
+      let sab: v8::Local<v8::SharedArrayBuffer> = value.try_into().unwrap();
+      let bs = sab.get_backing_store();
+      let size = bs.byte_length();
+      let data = if size == 0 {
+        static EMPTY: [u8; 1] = [0];
+        EMPTY.as_ptr() as *const _
+      } else {
+        bs.data()
+          .map(|p| p.as_ptr() as *const _)
+          .unwrap_or_else(|| {
+            static EMPTY: [u8; 1] = [0];
+            EMPTY.as_ptr() as *const _
+          })
+      };
+      // SAFETY: `raw` is a valid pointer to a sqlite3_stmt.
       unsafe {
         ffi::sqlite3_bind_blob(
           raw,
@@ -279,6 +333,8 @@ pub struct StatementSync {
   pub db: Rc<RefCell<Option<rusqlite::Connection>>>,
   pub statements: Rc<RefCell<Vec<InnerStatementPtr>>>,
   pub ignore_next_sqlite_error: Rc<Cell<bool>>,
+  pub authorizer_depth: Rc<Cell<usize>>,
+  pub is_executing: Cell<bool>,
 
   pub return_arrays: Cell<bool>,
   pub use_big_ints: Cell<bool>,
@@ -426,6 +482,14 @@ impl StatementExecution for StatementSync {
 
   fn step(&self) -> Result<bool, SqliteError> {
     let raw = self.stmt_ptr()?;
+    struct ExecGuard<'a>(&'a Cell<bool>);
+    impl Drop for ExecGuard<'_> {
+      fn drop(&mut self) {
+        self.0.set(false);
+      }
+    }
+    self.is_executing.set(true);
+    let _exec_guard = ExecGuard(&self.is_executing);
     // SAFETY: `raw` is a valid pointer to a sqlite3_stmt
     // as it lives as long as the StatementSync instance.
     unsafe {
@@ -522,7 +586,11 @@ impl StatementSync {
     if let Some(params) = params {
       let param0 = params.get(0);
 
-      if param0.is_object() && !param0.is_array_buffer_view() {
+      if param0.is_object()
+        && !param0.is_array_buffer_view()
+        && !param0.is_array_buffer()
+        && !param0.is_shared_array_buffer()
+      {
         let obj = v8::Local::<v8::Object>::try_from(param0).unwrap();
         let keys = obj
           .get_property_names(scope, GetPropertyNamesArgs::default())
@@ -666,6 +734,9 @@ impl StatementSync {
     scope: &mut v8::PinScope<'a, '_>,
     #[varargs] params: Option<&v8::FunctionCallbackArguments>,
   ) -> Result<v8::Local<'a, v8::Value>, SqliteError> {
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
     self.invalidate_iter();
     self.reset()?;
 
@@ -689,6 +760,9 @@ impl StatementSync {
     scope: &mut v8::PinScope<'_, '_>,
     #[varargs] params: Option<&v8::FunctionCallbackArguments>,
   ) -> Result<RunStatementResult, SqliteError> {
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
     self.invalidate_iter();
     let db = self.db.borrow();
     let db = db.as_ref().ok_or(SqliteError::AlreadyClosed)?;
@@ -718,6 +792,9 @@ impl StatementSync {
     scope: &mut v8::PinScope<'a, '_>,
     #[varargs] params: Option<&v8::FunctionCallbackArguments>,
   ) -> Result<v8::Local<'a, v8::Array>, SqliteError> {
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
     self.invalidate_iter();
 
     self.bind_params(scope, params)?;
@@ -787,6 +864,9 @@ impl StatementSync {
       __STATEMENT_REF = "__statement_ref",
     }
 
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
     self.invalidate_iter();
     self.reset()?;
 
@@ -833,7 +913,7 @@ impl StatementSync {
       ];
 
       // If this iterator already finished, return done regardless of
-      // whether the statement was subsequently reset.
+      // whether the statement was subsequently reset or inside an authorizer.
       if ctx.finished.get() {
         let values =
           &[v8::Boolean::new(scope, true).into(), v8::null(scope).into()];
@@ -841,6 +921,24 @@ impl StatementSync {
         let result =
           v8::Object::with_prototype_and_properties(scope, null, names, values);
         rv.set(result.into());
+        return;
+      }
+
+      if statement.authorizer_depth.get() > 0 {
+        let msg = v8::String::new(
+          scope,
+          "database cannot be accessed from an authorizer callback",
+        )
+        .unwrap();
+        let err = v8::Exception::error(scope, msg);
+        let code_key = v8::String::new(scope, "code").unwrap();
+        let code_val = v8::String::new(scope, "ERR_INVALID_STATE").unwrap();
+        err.to_object(scope).unwrap().set(
+          scope,
+          code_key.into(),
+          code_val.into(),
+        );
+        scope.throw_exception(err);
         return;
       }
 
@@ -898,6 +996,38 @@ impl StatementSync {
       // Note: We do NOT free the IteratorContext here because `next()` may
       // still be called after `return()` (e.g., the JS protocol allows it).
       // It will be freed after both generated callback functions are collected.
+
+      if ctx.finished.get() {
+        let names = &[
+          DONE.v8_string(scope).unwrap().into(),
+          VALUE.v8_string(scope).unwrap().into(),
+        ];
+        let values =
+          &[v8::Boolean::new(scope, true).into(), v8::null(scope).into()];
+        let null = v8::null(scope).into();
+        let result =
+          v8::Object::with_prototype_and_properties(scope, null, names, values);
+        rv.set(result.into());
+        return;
+      }
+
+      if statement.authorizer_depth.get() > 0 {
+        let msg = v8::String::new(
+          scope,
+          "database cannot be accessed from an authorizer callback",
+        )
+        .unwrap();
+        let err = v8::Exception::error(scope, msg);
+        let code_key = v8::String::new(scope, "code").unwrap();
+        let code_val = v8::String::new(scope, "ERR_INVALID_STATE").unwrap();
+        err.to_object(scope).unwrap().set(
+          scope,
+          code_key.into(),
+          code_val.into(),
+        );
+        scope.throw_exception(err);
+        return;
+      }
 
       ctx.finished.set(true);
       statement.is_iter_finished.set(true);
@@ -1199,6 +1329,37 @@ impl StatementSync {
     }
 
     Ok(v8::Array::new_with_elements(scope, &columns))
+  }
+
+  #[fast]
+  #[undefined]
+  fn close(&self) -> Result<(), SqliteError> {
+    if self.is_executing.get() {
+      return Err(SqliteError::StatementExecuting);
+    }
+    let ptr = self.inner.get().ok_or(SqliteError::StatementFinalized)?;
+    if self.authorizer_depth.get() > 0 {
+      // SAFETY: `ptr` is a valid sqlite3_stmt handle.
+      let busy = unsafe { ffi::sqlite3_stmt_busy(ptr) != 0 };
+      if busy {
+        return Err(SqliteError::InAuthorizerCallback);
+      }
+    }
+
+    self.invalidate_iter();
+    let mut statements = self.statements.borrow_mut();
+    if let Some(pos) = statements
+      .iter()
+      .position(|stmt| Rc::ptr_eq(stmt, &self.inner))
+    {
+      statements.remove(pos);
+    }
+    self.inner.set(None);
+    // SAFETY: `ptr` is a valid sqlite3_stmt handle and we just cleared `self.inner`.
+    unsafe {
+      ffi::sqlite3_finalize(ptr);
+    }
+    Ok(())
   }
 }
 

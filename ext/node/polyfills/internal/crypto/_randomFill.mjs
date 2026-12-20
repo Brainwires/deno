@@ -76,15 +76,17 @@ function randomFill(buf, offset, size, cb) {
   }
 
   const elementSize = buf.BYTES_PER_ELEMENT || 1;
+  // deno-lint-ignore deno-internal/prefer-primordials -- buf is ArrayBuffer | ArrayBufferView
+  const elementLength = buf.length ?? buf.byteLength;
 
   if (typeof offset === "function") {
     cb = offset;
     offset = 0;
     // Size is a length here; assertSize() turns it into a number of bytes.
-    size = buf.length;
+    size = elementLength;
   } else if (typeof size === "function") {
     cb = size;
-    size = buf.length - offset;
+    size = elementLength - offset;
   } else {
     validateFunction(cb, "callback");
   }

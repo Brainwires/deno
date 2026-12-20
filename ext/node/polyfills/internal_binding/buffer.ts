@@ -152,16 +152,21 @@ function indexOfBuffer(
   }
   if (isUcs2 && (searchEnd < 2 || needleLength < 2)) return -1;
 
-  // For UCS2, Node searches the uint16 view: it aligns `offset` down to the
-  // code-unit grid (offset / 2) and drops any trailing odd needle byte
-  // (needle_length / 2). Mirror that here in byte space. The guards above still
-  // use the raw `needleLength`, matching Node.
+  // For UCS2, Node searches the uint16 view on 2-byte code-unit boundaries and
+  // drops any trailing odd needle byte (needle_length / 2). Forward searches
+  // align an odd byteOffset UP to the next code-unit boundary so a search
+  // starting at byte 1 never matches a code unit at byte 0; backward searches
+  // align DOWN. The guards above still use the raw `needleLength`, matching Node.
+  const alignedOffset = isUcs2
+    ? (forwardDirection ? (offset + 1) & ~1 : offset & ~1)
+    : offset;
+  if (forwardDirection && alignedOffset >= searchEnd) return -1;
   return searchBytes(
     targetBuffer,
     searchEnd,
     buffer,
     isUcs2 ? needleLength & ~1 : needleLength,
-    isUcs2 ? offset & ~1 : offset,
+    alignedOffset,
     forwardDirection,
     isUcs2 ? 2 : 1,
   );

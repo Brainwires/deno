@@ -161,27 +161,28 @@ class MIMEParams {
 
   delete(name: string): void {
     this.#parse();
-    this.#data.delete(name);
+    this.#data.delete(toASCIILower(`${name}`));
   }
 
   get(name: string): string | null {
     this.#parse();
     const data = this.#data;
-    if (data.has(name)) {
-      return data.get(name)!;
+    const key = toASCIILower(`${name}`);
+    if (data.has(key)) {
+      return data.get(key)!;
     }
     return null;
   }
 
   has(name: string): boolean {
     this.#parse();
-    return this.#data.has(name);
+    return this.#data.has(toASCIILower(`${name}`));
   }
 
   set(name: string, value: string): void {
     this.#parse();
     const data = this.#data;
-    name = `${name}`;
+    name = toASCIILower(`${name}`);
     value = `${value}`;
     const invalidNameIndex = safeStringSearch(name, NOT_HTTP_TOKEN_CODE_POINT);
     if (name.length === 0 || invalidNameIndex !== -1) {
@@ -351,6 +352,14 @@ class MIMEType {
     this.#parameters = instantiateMimeParams(
       StringPrototypeSlice(string, data[2]),
     );
+  }
+
+  static parse(string: string): MIMEType | null {
+    try {
+      return new MIMEType(string);
+    } catch {
+      return null;
+    }
   }
 
   get type(): string {

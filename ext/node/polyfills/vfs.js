@@ -22,6 +22,18 @@ const { MemoryProvider } = core.loadExtScript(
 const { RealFSProvider } = core.loadExtScript(
   "ext:deno_node/internal/vfs/providers/real.js",
 );
+const { getVfsRoot } = core.loadExtScript(
+  "ext:deno_node/internal/vfs/router.js",
+);
+
+/**
+ * Returns the directory that holds the mount points of every mounted virtual
+ * file system.
+ * @returns {string} The absolute path of the reserved root directory
+ */
+function vfsBase() {
+  return getVfsRoot();
+}
 
 /**
  * Creates a new VirtualFileSystem instance.
@@ -46,6 +58,7 @@ function create(provider, options) {
 
 return {
   create,
+  vfsBase,
   VirtualFileSystem,
   VirtualProvider,
   MemoryProvider,

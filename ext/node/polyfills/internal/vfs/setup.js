@@ -31,9 +31,10 @@ const {
 const { createENOENT, createEXDEV } = core.loadExtScript(
   "ext:deno_node/internal/vfs/errors.js",
 );
-const { getVirtualFd, closeVirtualFd } = core.loadExtScript(
-  "ext:deno_node/internal/vfs/fd.js",
-);
+const { getVirtualFd, closeVirtualFd, createVfsFileHandle } = core
+  .loadExtScript(
+    "ext:deno_node/internal/vfs/fd.js",
+  );
 const { assertEncoding, vfsState, setVfsHandlers } = core.createLazyLoader(
   "ext:deno_node/internal/fs/utils.mjs",
 )();
@@ -284,7 +285,7 @@ function createVfsHandlers() {
             return vfs.lstatSync(normalized, options);
           } catch (e) {
             if (e?.code === "ENOENT" && options?.throwIfNoEntry === false) {
-              return undefined;
+              return null;
             }
             throw e;
           }
@@ -297,7 +298,7 @@ function createVfsHandlers() {
         return vfsRead(path, "stat", (vfs, n) => vfs.statSync(n, options));
       } catch (err) {
         if (err?.code === "ENOENT" && options?.throwIfNoEntry === false) {
-          return undefined;
+          return null;
         }
         throw err;
       }
@@ -339,27 +340,33 @@ function createVfsHandlers() {
     },
     statfsSync(path, options) {
       const pathStr = toPathStr(path);
-      if (pathStr !== null && findVFSForPath(pathStr) !== null) {
-        if (options?.bigint) {
+      if (pathStr !== null) {
+        const r = findVFSForPath(pathStr);
+        if (r !== null) {
+          if (!r.vfs.existsSync(r.normalized)) {
+            throw createENOENT("statfs", pathStr);
+          }
+          if (options?.bigint) {
+            return {
+              type: 0n,
+              bsize: 4096n,
+              blocks: 0n,
+              bfree: 0n,
+              bavail: 0n,
+              files: 0n,
+              ffree: 0n,
+            };
+          }
           return {
-            type: 0n,
-            bsize: 4096n,
-            blocks: 0n,
-            bfree: 0n,
-            bavail: 0n,
-            files: 0n,
-            ffree: 0n,
+            type: 0,
+            bsize: 4096,
+            blocks: 0,
+            bfree: 0,
+            bavail: 0,
+            files: 0,
+            ffree: 0,
           };
         }
-        return {
-          type: 0,
-          bsize: 4096,
-          blocks: 0,
-          bfree: 0,
-          bavail: 0,
-          files: 0,
-          ffree: 0,
-        };
       }
       return undefined;
     },
@@ -427,13 +434,15 @@ function createVfsHandlers() {
         const normalized = resolve(pathStr);
         for (let i = 0; i < activeVFSList.length; i++) {
           const vfs = activeVFSList[i];
-          if (vfs.shouldHandle(normalized) && vfs.existsSync(normalized)) {
+          if (vfs.shouldHandle(normalized)) {
             return vfs.openAsBlob(normalized, options);
           }
         }
       }
       return undefined;
     },
+    openAsBlobSync: (path, options) =>
+      vfsRead(path, "stat", (vfs, n) => vfs.openAsBlob(n, options)),
 
     // ==================== Sync FD-based ops ====================
 
@@ -682,29 +691,35 @@ function createVfsHandlers() {
       ),
     statfs(path, options) {
       const pathStr = toPathStr(path);
-      if (pathStr !== null && findVFSForPath(pathStr) !== null) {
-        if (options?.bigint) {
+      if (pathStr !== null) {
+        const r = findVFSForPath(pathStr);
+        if (r !== null) {
+          if (!r.vfs.existsSync(r.normalized)) {
+            throw createENOENT("statfs", pathStr);
+          }
+          if (options?.bigint) {
+            return {
+              __proto__: null,
+              type: 0n,
+              bsize: 4096n,
+              blocks: 0n,
+              bfree: 0n,
+              bavail: 0n,
+              files: 0n,
+              ffree: 0n,
+            };
+          }
           return {
             __proto__: null,
-            type: 0n,
-            bsize: 4096n,
-            blocks: 0n,
-            bfree: 0n,
-            bavail: 0n,
-            files: 0n,
-            ffree: 0n,
+            type: 0,
+            bsize: 4096,
+            blocks: 0,
+            bfree: 0,
+            bavail: 0,
+            files: 0,
+            ffree: 0,
           };
         }
-        return {
-          __proto__: null,
-          type: 0,
-          bsize: 4096,
-          blocks: 0,
-          bfree: 0,
-          bavail: 0,
-          files: 0,
-          ffree: 0,
-        };
       }
       return undefined;
     },
@@ -795,7 +810,7 @@ function createVfsHandlers() {
         if (r !== null) {
           const fd = r.vfs.openSync(r.normalized, flags, mode);
           const vfd = getVirtualFd(fd);
-          return PromiseResolve(vfd.entry);
+          return PromiseResolve(createVfsFileHandle(vfd));
         }
       }
       return undefined;

@@ -68,7 +68,7 @@ const {
   isUint8Array,
 } = core.loadExtScript("ext:deno_node/internal/util/types.ts");
 const binding = core.loadExtScript("ext:deno_node/_zlib_binding.mjs");
-const { crc32: crc32Native } = binding;
+const { crc32: crc32Native, crc32c: crc32cNative } = binding;
 
 const assert = core.loadExtScript(
   "ext:deno_node/internal/assert.mjs",
@@ -84,6 +84,7 @@ const {
   validateBoolean,
   validateFiniteNumber,
   validateFunction,
+  validateInteger,
   validateUint32,
 } = core.loadExtScript("ext:deno_node/internal/validators.mjs");
 const { zlib: zlibConstants } = core.loadExtScript(
@@ -1035,14 +1036,16 @@ ObjectSetPrototypeOf(Zlib, ZlibBase);
 // before adjusting the parameters. In particular, the call to the native
 // `params()` function should not happen while a write is currently in progress
 // on the threadpool.
-function paramsAfterFlushCallback(level, strategy, callback) {
-  assert(this._handle, "zlib binding closed");
-  this._handle.params(level, strategy);
-  if (!this.destroyed) {
-    this._level = level;
-    this._strategy = strategy;
-    if (callback) callback();
+function paramsAfterFlushCallback(level, strategy, callback, err) {
+  if (err || this.destroyed || !this._handle) {
+    if (callback) callback(err);
+    return;
   }
+
+  this._handle.params(level, strategy);
+  this._level = level;
+  this._strategy = strategy;
+  if (callback) callback();
 }
 
 Zlib.prototype.params = function params(level, strategy, callback) {
@@ -1125,7 +1128,7 @@ function Unzip(opts) {
 ObjectSetPrototypeOf(Unzip.prototype, Zlib.prototype);
 ObjectSetPrototypeOf(Unzip, Zlib);
 
-function createConvenienceMethod(ctor, sync) {
+function createConvenienceMethod(ctor, sync, prepareOpts) {
   if (sync) {
     return function syncBufferWrapper(buffer, opts) {
       return zlibBufferSync(new ctor(opts), buffer);
@@ -1136,8 +1139,30 @@ function createConvenienceMethod(ctor, sync) {
       callback = opts;
       opts = {};
     }
+    if (prepareOpts !== undefined) {
+      opts = prepareOpts(buffer, opts);
+    }
     return zlibBuffer(new ctor(opts), buffer, callback);
   };
+}
+
+function withPledgedSrcSize(buffer, opts) {
+  if (opts?.pledgedSrcSize !== undefined) {
+    return opts;
+  }
+  let pledgedSrcSize;
+  if (typeof buffer === "string") {
+    const encoding = opts?.defaultEncoding;
+    if (encoding != null && encoding !== "utf8" && encoding !== "utf-8") {
+      return opts;
+    }
+    pledgedSrcSize = Buffer.byteLength(buffer);
+  } else if (isArrayBufferView(buffer) || isAnyArrayBuffer(buffer)) {
+    pledgedSrcSize = buffer.byteLength;
+  } else {
+    return opts;
+  }
+  return { __proto__: null, ...opts, pledgedSrcSize };
 }
 
 const kMaxBrotliParam = MathMax(
@@ -1251,6 +1276,30 @@ class Zstd extends ZlibBase {
       });
     }
 
+    let dictionary = opts?.dictionary;
+    if (dictionary !== undefined && !isArrayBufferView(dictionary)) {
+      if (isAnyArrayBuffer(dictionary)) {
+        dictionary = new Uint8Array(dictionary);
+      } else {
+        throw new ERR_INVALID_ARG_TYPE(
+          "options.dictionary",
+          ["Buffer", "TypedArray", "DataView", "ArrayBuffer"],
+          dictionary,
+        );
+      }
+    }
+    if (dictionary !== undefined && !isUint8Array(dictionary)) {
+      dictionary = new Uint8Array(
+        dictionary.buffer,
+        dictionary.byteOffset,
+        dictionary.byteLength,
+      );
+    }
+
+    if (mode === ZSTD_COMPRESS && opts?.pledgedSrcSize !== undefined) {
+      validateInteger(opts.pledgedSrcSize, "options.pledgedSrcSize", 0);
+    }
+
     const handle = mode === ZSTD_COMPRESS
       ? new binding.ZstdCompress(mode)
       : new binding.ZstdDecompress(mode);
@@ -1259,18 +1308,24 @@ class Zstd extends ZlibBase {
     setupHandleWriteState(handle, writeState);
     // pledgedSrcSize is only used for compression, use -1 to indicate "not set"
     const pledgedSrcSize =
-      mode === ZSTD_COMPRESS && opts?.pledgedSrcSize != null
+      mode === ZSTD_COMPRESS && opts?.pledgedSrcSize !== undefined
         ? opts.pledgedSrcSize
         : -1;
     // The decoder decides about input that ends in part of a magic number
     // itself, so it is told about rejectGarbageAfterEnd, as in Node.
     const success = mode === ZSTD_COMPRESS
-      ? handle.init(initParamsArray, processCallback, pledgedSrcSize)
+      ? handle.init(
+        initParamsArray,
+        processCallback,
+        pledgedSrcSize,
+        dictionary,
+      )
       : handle.init(
         initParamsArray,
         processCallback,
         pledgedSrcSize,
         opts?.rejectGarbageAfterEnd === true,
+        dictionary,
       );
     if (!success) {
       throw new ERR_ZLIB_INITIALIZATION_FAILED("Setting parameter failed");
@@ -1332,6 +1387,19 @@ function crc32(data, value = 0) {
   return crc32Native(data, value);
 }
 
+function crc32c(data, value = 0) {
+  if (typeof data !== "string" && !isArrayBufferView(data)) {
+    throw new ERR_INVALID_ARG_TYPE("data", [
+      "Buffer",
+      "TypedArray",
+      "DataView",
+      "string",
+    ], data);
+  }
+  validateUint32(value, "value");
+  return crc32cNative(data, value);
+}
+
 // Legacy alias on the C++ wrapper object. This is not public API, so we may
 // want to runtime-deprecate it at some point. There's no hurry, though.
 ObjectDefineProperty(binding.Zlib.prototype, "jsref", {
@@ -1369,7 +1437,11 @@ const brotliDecompressSync = createConvenienceMethod(
   BrotliDecompress,
   true,
 );
-const zstdCompress = createConvenienceMethod(ZstdCompress, false);
+const zstdCompress = createConvenienceMethod(
+  ZstdCompress,
+  false,
+  withPledgedSrcSize,
+);
 const zstdCompressSync = createConvenienceMethod(ZstdCompress, true);
 const zstdDecompress = createConvenienceMethod(ZstdDecompress, false);
 const zstdDecompressSync = createConvenienceMethod(ZstdDecompress, true);
@@ -1398,6 +1470,7 @@ for (const [key, value] of Object.entries(constants)) {
 // Default export: bundle everything like module.exports
 const zlib = {
   crc32,
+  crc32c,
   Deflate,
   Inflate,
   Gzip,

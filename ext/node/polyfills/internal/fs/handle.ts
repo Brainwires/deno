@@ -98,7 +98,6 @@ const {
   Symbol,
   SymbolAsyncDispose,
   TypedArrayPrototypeGetByteLength,
-  TypedArrayPrototypeGetByteOffset,
   Uint8ArrayPrototype,
 } = primordials;
 
@@ -151,9 +150,9 @@ export class FileHandle extends EventEmitter {
   [kCloseReject]?: (err: Error) => void;
   [kLocked]: boolean;
 
-  constructor(rid: number) {
+  constructor(rid: number | { fd: number }) {
     super();
-    this.#rid = rid;
+    this.#rid = typeof rid === "object" && rid !== null ? rid.fd : rid;
 
     this[kRefs] = 1;
     this[kClosePromise] = null;
@@ -443,7 +442,7 @@ export class FileHandle extends EventEmitter {
         const view = controller.byobRequest!.view! as Uint8Array;
         const { bytesRead } = await this.read(
           view,
-          TypedArrayPrototypeGetByteOffset(view),
+          0,
           TypedArrayPrototypeGetByteLength(view),
         );
 

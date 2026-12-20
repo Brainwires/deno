@@ -317,6 +317,7 @@ function spawn(
     const killSignal = options?.killSignal ?? "SIGTERM";
     let timeoutId: ReturnType<typeof setTimeout> | null = setTimeout(() => {
       timeoutId = null;
+      child.timedOut = true;
       child.kill(killSignal as string);
     }, timeout);
 
@@ -506,6 +507,7 @@ interface ExecFileOptions extends ChildProcessOptions {
 interface ChildProcessError extends Error {
   code?: string | number;
   killed?: boolean;
+  timedOut?: boolean;
   signal?: AbortSignal;
   cmd?: string;
 }
@@ -620,6 +622,7 @@ function execFile(
   let stdoutLen = 0;
   let stderrLen = 0;
   let killed = false;
+  let timedOut = false;
   let exited = false;
   let timeoutId: number | null;
 
@@ -684,6 +687,7 @@ function execFile(
       ex.signal = signal;
     }
 
+    ex.timedOut = timedOut;
     ex.cmd = cmd;
     callback(ex, stdout, stderr);
   }
@@ -724,9 +728,17 @@ function execFile(
 
   if (execOptions.timeout > 0) {
     timeoutId = setTimeout(function delayedKill() {
+      timedOut = true;
+      child.timedOut = true;
       kill();
       timeoutId = null;
     }, execOptions.timeout);
+    child.once("exit", () => {
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+    });
   }
 
   if (child.stdout) {

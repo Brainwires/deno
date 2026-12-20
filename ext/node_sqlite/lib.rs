@@ -9,8 +9,12 @@ mod statement;
 mod validators;
 
 pub use backup::op_node_database_backup;
+pub use backup::op_node_database_backup_finish;
+pub use backup::op_node_database_backup_init;
+pub use backup::op_node_database_backup_step;
 pub use database::DatabaseSync;
 pub use database::DatabaseSyncLimits;
+pub use database::op_node_sqlite_set_query_trace;
 pub use database::op_node_sqlite_total_changes;
 pub use session::Session;
 pub use sql_tag_store::SQLTagStore;
@@ -21,6 +25,10 @@ deno_core::extension!(
   deno_node_sqlite,
   ops = [
     op_node_database_backup,
+    op_node_database_backup_init,
+    op_node_database_backup_step,
+    op_node_database_backup_finish,
+    op_node_sqlite_set_query_trace,
     op_node_sqlite_statement_info,
     op_node_sqlite_total_changes,
   ],
@@ -111,6 +119,14 @@ pub enum SqliteError {
   #[error("session is not open")]
   #[property("code" = self.code())]
   SessionClosed,
+  #[class(generic)]
+  #[error("session is currently in use")]
+  #[property("code" = self.code())]
+  SessionInUse,
+  #[class(generic)]
+  #[error("session cannot be closed while in a callback")]
+  #[property("code" = self.code())]
+  SessionInCallback,
   #[class(type)]
   #[error("Illegal constructor")]
   #[property("code" = self.code())]
@@ -144,9 +160,21 @@ pub enum SqliteError {
   #[property("code" = self.code())]
   StatementFinalized,
   #[class(generic)]
-  #[error("cannot close database while a user-defined callback is running")]
+  #[error("database cannot be closed while in a callback")]
   #[property("code" = self.code())]
   ActiveCallback,
+  #[class(generic)]
+  #[error("database cannot be deserialized while in a callback")]
+  #[property("code" = self.code())]
+  ActiveCallbackDeserialize,
+  #[class(generic)]
+  #[error("database cannot be accessed from an authorizer callback")]
+  #[property("code" = self.code())]
+  InAuthorizerCallback,
+  #[class(generic)]
+  #[error("statement is already being executed")]
+  #[property("code" = self.code())]
+  StatementExecuting,
   #[class(generic)]
   #[error("extension loading is not allowed")]
   #[property("code" = self.code())]
@@ -254,6 +282,11 @@ impl SqliteError {
       | Self::AlreadyOpen
       | Self::StatementFinalized
       | Self::ActiveCallback
+      | Self::ActiveCallbackDeserialize
+      | Self::InAuthorizerCallback
+      | Self::StatementExecuting
+      | Self::SessionInUse
+      | Self::SessionInCallback
       | Self::LoadExtensionNotAllowed
       | Self::LoadExtensionDisabledAtCreation => ErrorCode::ERR_INVALID_STATE,
       Self::NumberTooLarge(_) => ErrorCode::ERR_OUT_OF_RANGE,

@@ -22,8 +22,11 @@ const lazyFsUtils = core.createLazyLoader(
 let fsCommon: any;
 const lazyFsCommon = () =>
   fsCommon ??= core.loadExtScript("ext:deno_node/_fs/_fs_common.ts");
-const { denoErrorToNodeError } = core.loadExtScript(
+const { AbortError, denoErrorToNodeError } = core.loadExtScript(
   "ext:deno_node/internal/errors.ts",
+);
+const { validateAbortSignal } = core.loadExtScript(
+  "ext:deno_node/internal/validators.mjs",
 );
 
 function nodeFsStatToFileInfo(stat) {
@@ -77,16 +80,40 @@ function fstat(
     : { bigint: false };
 
   if (!callback) throw new Error("No callback function supplied");
+  const signal = options?.signal;
+  validateAbortSignal(signal, "options.signal");
   const cb = lazyFsCommon().maybeFsReqCallback(callback);
+  if (signal?.aborted) {
+    cb(new AbortError(undefined, { cause: signal.reason }));
+    return;
+  }
+  let settled = false;
+  const onAbort = () => {
+    if (settled) return;
+    settled = true;
+    cb(new AbortError(undefined, { cause: signal.reason }));
+  };
+  if (signal !== undefined) {
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
 
   PromisePrototypeThen(
     op_node_fs_fstat(fd),
-    (stat) =>
+    (stat) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
       cb(
         null,
         lazyStatUtils().CFISBIS(nodeFsStatToFileInfo(stat), options.bigint),
-      ),
-    (err) => cb(denoErrorToNodeError(err, { syscall: "fstat" })),
+      );
+    },
+    (err) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      cb(denoErrorToNodeError(err, { syscall: "fstat" }));
+    },
   );
 }
 

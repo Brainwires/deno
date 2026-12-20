@@ -1,12 +1,14 @@
 // deno-lint-ignore-file
 // Copyright 2026 the Denext authors. MIT license.
 // Copyright Node.js contributors. All rights reserved. MIT License.
-// Ported from Node.js v26.5.1 (lib/internal/vfs/fd.js).
+// Ported from Node.js v26.15.1 (lib/internal/vfs/fd.js).
 
 (function () {
 const { core, primordials } = __bootstrap;
 
 const {
+  FunctionPrototypeBind,
+  ObjectDefineProperty,
   SafeMap,
   Symbol,
 } = primordials;
@@ -52,6 +54,61 @@ class VirtualFD {
   get entry() {
     return this[kEntry];
   }
+
+  getAsyncId() {
+    return this[kFd];
+  }
+
+  async close() {
+    await this[kEntry].close();
+    closeVirtualFd(this[kFd]);
+  }
+
+  closeSync() {
+    this[kEntry].closeSync();
+    closeVirtualFd(this[kFd]);
+  }
+}
+
+const vfsFileHandleMethods = [
+  "appendFile",
+  "chmod",
+  "chown",
+  "datasync",
+  "sync",
+  "read",
+  "readv",
+  "readFile",
+  "stat",
+  "truncate",
+  "utimes",
+  "write",
+  "writev",
+  "writeFile",
+];
+let FileHandle;
+
+function createVfsFileHandle(vfd) {
+  FileHandle ??=
+    core.createLazyLoader("ext:deno_node/internal/fs/handle.ts")().FileHandle;
+  const fileHandle = new FileHandle(vfd.fd);
+  const entry = vfd.entry;
+  for (let i = 0; i < vfsFileHandleMethods.length; i++) {
+    const method = vfsFileHandleMethods[i];
+    ObjectDefineProperty(fileHandle, method, {
+      __proto__: null,
+      configurable: true,
+      value: FunctionPrototypeBind(entry[method], entry),
+      writable: true,
+    });
+  }
+  ObjectDefineProperty(fileHandle, "close", {
+    __proto__: null,
+    configurable: true,
+    value: FunctionPrototypeBind(vfd.close, vfd),
+    writable: true,
+  });
+  return fileHandle;
 }
 
 /**
@@ -87,6 +144,7 @@ function closeVirtualFd(fd) {
 return {
   VFS_FD_MASK,
   VirtualFD,
+  createVfsFileHandle,
   openVirtualFd,
   getVirtualFd,
   closeVirtualFd,

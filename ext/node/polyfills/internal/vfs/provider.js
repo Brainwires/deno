@@ -1,14 +1,14 @@
 // deno-lint-ignore-file
 // Copyright 2026 the Denext authors. MIT license.
 // Copyright Node.js contributors. All rights reserved. MIT License.
-// Ported from Node.js v26.5.1 (lib/internal/vfs/provider.js).
+// Ported from Node.js v26.15.1 (lib/internal/vfs/provider.js).
 
 (function () {
 const { core, primordials } = __bootstrap;
 
 const {
   ERR_METHOD_NOT_IMPLEMENTED,
-} = core.loadExtScript("ext:deno_node/internal/errors.ts").codes;
+} = core.loadExtScript("ext:deno_node/internal/errors.ts");
 
 const {
   createEROFS,
@@ -239,6 +239,18 @@ class VirtualProvider {
       throw createEROFS("rename", oldPath);
     }
     throw new ERR_METHOD_NOT_IMPLEMENTED("renameSync");
+  }
+
+  /**
+   * Changes ownership of a path without following the final symbolic link.
+   * Providers with symlink support should override this.
+   * @param {string} path The path
+   * @param {number} uid The user id
+   * @param {number} gid The group id
+   * @returns {void}
+   */
+  lchownSync(path, uid, gid) {
+    return this.chownSync(path, uid, gid);
   }
 
   // === DEFAULT IMPLEMENTATIONS (built on primitives) ===

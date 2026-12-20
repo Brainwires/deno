@@ -2,10 +2,15 @@
 // translated primarily from: https://github.com/nodejs/node/blob/2acc8bc6a9a830b38d101ac70390b8c5c9a14bf3/lib/internal/fs/glob.js#L258
 // with glob() and globSync() from: https://github.com/nodejs/node/blob/2acc8bc6a9a830b38d101ac70390b8c5c9a14bf3/lib/fs.js#L3167
 import { core, primordials } from "ext:core/mod.js";
-import { op_require_real_path, op_require_stat } from "ext:core/ops";
+import {
+  op_fs_realpath_async,
+  op_require_real_path,
+  op_require_stat,
+} from "ext:core/ops";
 
 const {
   validateBoolean,
+  validateInteger,
   validateObject,
   validateString,
   validateStringArray,
@@ -13,9 +18,8 @@ const {
 const { isMacOS, isWindows } = core.loadExtScript("ext:deno_node/_util/os.ts");
 const { kEmptyObject } = core.loadExtScript("ext:deno_node/internal/util.mjs");
 const lazyProcess = core.createLazyLoader("node:process");
-const lazyReaddir = core.createLazyLoader(
-  "ext:deno_node/_fs/_fs_readdir.ts",
-);
+const lazyFs = core.createLazyLoader("node:fs");
+const lazyFsPromises = core.createLazyLoader("node:fs/promises");
 const {
   lstatPromise: lstat,
   lstatSync,
@@ -26,7 +30,10 @@ const {
   dirname,
   isAbsolute,
   join,
+  parse,
+  relative,
   resolve,
+  sep,
 } = core.loadExtScript("ext:deno_node/path/mod.ts");
 import {
   type Dirent,
@@ -59,10 +66,14 @@ interface GlobOptionsBase {
   withFileTypes?: boolean | undefined;
   /**
    * Whether to follow symbolic links.
-   * @default true
+   * @default false
    * @since v26.0.0
    */
   followSymlinks?: boolean | undefined;
+  /**
+   * Maximum directory depth to traverse relative to `cwd`.
+   */
+  maxDepth?: number | undefined;
   /**
    * Function to filter out files/directories. Return true to exclude the item, false to include it.
    */
@@ -99,6 +110,7 @@ const {
   ArrayIsArray,
   ArrayPrototypeAt,
   ArrayPrototypeFlatMap,
+  ArrayPrototypeJoin,
   ArrayPrototypeMap,
   ArrayPrototypePop,
   ArrayPrototypePush,
@@ -117,6 +129,10 @@ const {
   SafeSetIterator,
   SetPrototypeForEach,
   StringPrototypeEndsWith,
+  StringPrototypeSlice,
+  StringPrototypeSplit,
+  StringPrototypeStartsWith,
+  StringPrototypeToLowerCase,
   ReflectApply,
   ObjectPrototypeIsPrototypeOf,
 } = primordials;
@@ -231,10 +247,76 @@ function createMatcher(pattern, options = kEmptyObject) {
   return new (lazyMinimatch().default.Minimatch)(pattern, opts);
 }
 
+function isOutsidePath(path) {
+  return isAbsolute(path) ||
+    path === ".." ||
+    StringPrototypeStartsWith(path, `..${sep}`);
+}
+
+function isStrictDescendant(path) {
+  return path !== "" && !isOutsidePath(path);
+}
+
+function pathDepth(path) {
+  if (path === "") {
+    return 0;
+  }
+  if (isAbsolute(path)) {
+    return Infinity;
+  }
+  return StringPrototypeSplit(path, sep).length;
+}
+
+function ancestorAtDepth(path, relativePath) {
+  let ancestor = path;
+  if (relativePath !== "") {
+    const depth = pathDepth(relativePath);
+    for (let i = 0; i < depth; i++) {
+      ancestor = dirname(ancestor);
+    }
+  }
+  return ancestor;
+}
+
+function caseSensitiveRelative(path, otherPath) {
+  const pathRoot = parse(path).root;
+  const otherPathRoot = parse(otherPath).root;
+  if (
+    StringPrototypeToLowerCase(pathRoot) !==
+      StringPrototypeToLowerCase(otherPathRoot)
+  ) {
+    return otherPath;
+  }
+  const pathTail = StringPrototypeSlice(path, pathRoot.length);
+  const otherPathTail = StringPrototypeSlice(otherPath, otherPathRoot.length);
+  const pathParts = pathTail === "" ? [] : StringPrototypeSplit(pathTail, sep);
+  const otherPathParts = otherPathTail === ""
+    ? []
+    : StringPrototypeSplit(otherPathTail, sep);
+  let common = 0;
+  while (
+    common < pathParts.length &&
+    common < otherPathParts.length &&
+    pathParts[common] === otherPathParts[common]
+  ) {
+    common++;
+  }
+  const parts = [];
+  for (let i = common; i < pathParts.length; i++) {
+    ArrayPrototypePush(parts, "..");
+  }
+  for (let i = common; i < otherPathParts.length; i++) {
+    ArrayPrototypePush(parts, otherPathParts[i]);
+  }
+  return ArrayPrototypeJoin(parts, sep);
+}
+
 class Cache {
   #cache = new SafeMap();
   #statsCache = new SafeMap();
   #followStatsCache = new SafeMap();
+  #identityCache = new SafeMap();
+  #identityRealpathCache = new SafeMap();
   #readdirCache = new SafeMap();
   #realpathCache = new SafeMap();
 
@@ -278,6 +360,56 @@ class Cache {
     this.#followStatsCache.set(path, val);
     return val;
   }
+  identity(path) {
+    const cached = this.#identityCache.get(path);
+    if (cached) {
+      return cached;
+    }
+    const promise = PromisePrototypeThen(
+      lstat(path),
+      ({ dev, ino }) => `${dev}:${ino}`,
+      () => null,
+    );
+    this.#identityCache.set(path, promise);
+    return promise;
+  }
+  identitySync(path) {
+    const cached = this.#identityCache.get(path);
+    if (cached && !ObjectPrototypeIsPrototypeOf(PromisePrototype, cached)) {
+      return cached;
+    }
+    let val;
+    try {
+      const { dev, ino } = lstatSync(path);
+      val = `${dev}:${ino}`;
+    } catch {
+      val = null;
+    }
+    this.#identityCache.set(path, val);
+    return val;
+  }
+  identityRealpath(path) {
+    const cached = this.#identityRealpathCache.get(path);
+    if (cached) {
+      return cached;
+    }
+    const promise = PromisePrototypeThen(
+      op_fs_realpath_async(path),
+      null,
+      () => null,
+    );
+    this.#identityRealpathCache.set(path, promise);
+    return promise;
+  }
+  identityRealpathSync(path) {
+    const cached = this.#identityRealpathCache.get(path);
+    if (cached && !ObjectPrototypeIsPrototypeOf(PromisePrototype, cached)) {
+      return cached;
+    }
+    const val = getRealpathStringSync(path);
+    this.#identityRealpathCache.set(path, val);
+    return val;
+  }
   realpath(path) {
     const cached = this.#realpathCache.get(path);
     if (cached) {
@@ -302,7 +434,7 @@ class Cache {
       return cached;
     }
     const promise = PromisePrototypeThen(
-      lazyReaddir().readdirPromise(path, {
+      lazyFsPromises().default.readdir(path, {
         __proto__: null,
         withFileTypes: true,
       }),
@@ -314,12 +446,12 @@ class Cache {
   }
   readdirSync(path) {
     const cached = this.#readdirCache.get(path);
-    if (cached) {
+    if (cached && !ObjectPrototypeIsPrototypeOf(PromisePrototype, cached)) {
       return cached;
     }
     let val;
     try {
-      val = lazyReaddir().readdirSync(path, {
+      val = lazyFs().default.readdirSync(path, {
         __proto__: null,
         withFileTypes: true,
       });
@@ -347,6 +479,193 @@ class Cache {
   }
 }
 
+class DepthLimiter {
+  #root;
+  #maxDepth;
+  #cache;
+  #relativeCache = new SafeMap();
+
+  constructor(root, maxDepth, cache) {
+    this.#root = resolve(root);
+    this.#maxDepth = maxDepth;
+    this.#cache = cache;
+  }
+
+  #relativeCandidate(path) {
+    const fullpath = resolve(this.#root, path);
+    const pathFromRoot = relative(this.#root, fullpath);
+    if (isWindows && !isOutsidePath(pathFromRoot)) {
+      return {
+        __proto__: null,
+        pathFromRoot,
+        caseVariantRoot: ancestorAtDepth(fullpath, pathFromRoot),
+        differentPath: caseSensitiveRelative(this.#root, fullpath),
+      };
+    }
+    if (isMacOS && !isAbsolute(pathFromRoot) && isOutsidePath(pathFromRoot)) {
+      const foldedPathFromRoot = relative(
+        StringPrototypeToLowerCase(this.#root),
+        StringPrototypeToLowerCase(fullpath),
+      );
+      if (!isOutsidePath(foldedPathFromRoot)) {
+        return {
+          __proto__: null,
+          pathFromRoot: foldedPathFromRoot,
+          caseVariantRoot: ancestorAtDepth(fullpath, foldedPathFromRoot),
+          differentPath: pathFromRoot,
+        };
+      }
+    }
+    return { __proto__: null, pathFromRoot };
+  }
+
+  #isSamePath(path, otherPath) {
+    if (path === otherPath) {
+      return true;
+    }
+    if (isWindows) {
+      const realPath = this.#cache.identityRealpathSync(path);
+      return realPath !== null &&
+        realPath === this.#cache.identityRealpathSync(otherPath);
+    }
+    const identity = this.#cache.identitySync(path);
+    return identity !== null &&
+      identity === this.#cache.identitySync(otherPath);
+  }
+
+  async #isSamePathAsync(path, otherPath) {
+    if (path === otherPath) {
+      return true;
+    }
+    if (isWindows) {
+      const realPath = await this.#cache.identityRealpath(path);
+      return realPath !== null &&
+        realPath === await this.#cache.identityRealpath(otherPath);
+    }
+    const identity = await this.#cache.identity(path);
+    return identity !== null &&
+      identity === await this.#cache.identity(otherPath);
+  }
+
+  #relativeFromRoot(path) {
+    const cached = this.#relativeCache.get(path);
+    if (
+      cached !== undefined &&
+      !ObjectPrototypeIsPrototypeOf(PromisePrototype, cached)
+    ) {
+      return cached;
+    }
+    const candidate = this.#relativeCandidate(path);
+    const relativePath = candidate.caseVariantRoot === undefined ||
+        this.#isSamePath(this.#root, candidate.caseVariantRoot)
+      ? candidate.pathFromRoot
+      : candidate.differentPath;
+    this.#relativeCache.set(path, relativePath);
+    return relativePath;
+  }
+
+  #relativeFromRootAsync(path) {
+    const cached = this.#relativeCache.get(path);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const candidate = this.#relativeCandidate(path);
+    if (candidate.caseVariantRoot === undefined) {
+      this.#relativeCache.set(path, candidate.pathFromRoot);
+      return candidate.pathFromRoot;
+    }
+    const promise = PromisePrototypeThen(
+      this.#isSamePathAsync(this.#root, candidate.caseVariantRoot),
+      (isSamePath) =>
+        isSamePath ? candidate.pathFromRoot : candidate.differentPath,
+    );
+    this.#relativeCache.set(path, promise);
+    return promise;
+  }
+
+  #ancestorCandidate(path) {
+    const fullpath = resolve(this.#root, path);
+    const rootFromPath = relative(fullpath, this.#root);
+    if (isStrictDescendant(rootFromPath)) {
+      return { __proto__: null, fullpath, needsIdentity: isWindows };
+    }
+    if (isMacOS) {
+      const foldedRootFromPath = relative(
+        StringPrototypeToLowerCase(fullpath),
+        StringPrototypeToLowerCase(this.#root),
+      );
+      if (isStrictDescendant(foldedRootFromPath)) {
+        return { __proto__: null, fullpath, needsIdentity: true };
+      }
+    }
+    return null;
+  }
+
+  #isAncestorOfRoot(path) {
+    const candidate = this.#ancestorCandidate(path);
+    if (candidate === null) {
+      return false;
+    }
+    if (!candidate.needsIdentity) {
+      return true;
+    }
+    const realRoot = this.#cache.identityRealpathSync(this.#root);
+    const realFullpath = this.#cache.identityRealpathSync(candidate.fullpath);
+    if (realRoot === null || realFullpath === null) {
+      return false;
+    }
+    const realRootFromPath = isWindows
+      ? caseSensitiveRelative(realFullpath, realRoot)
+      : relative(realFullpath, realRoot);
+    return isStrictDescendant(realRootFromPath);
+  }
+
+  async #isAncestorOfRootAsync(path) {
+    const candidate = this.#ancestorCandidate(path);
+    if (candidate === null) {
+      return false;
+    }
+    if (!candidate.needsIdentity) {
+      return true;
+    }
+    const realRoot = await this.#cache.identityRealpath(this.#root);
+    const realFullpath = await this.#cache.identityRealpath(candidate.fullpath);
+    if (realRoot === null || realFullpath === null) {
+      return false;
+    }
+    const realRootFromPath = isWindows
+      ? caseSensitiveRelative(realFullpath, realRoot)
+      : relative(realFullpath, realRoot);
+    return isStrictDescendant(realRootFromPath);
+  }
+
+  includes(path) {
+    return pathDepth(this.#relativeFromRoot(path)) <= this.#maxDepth;
+  }
+
+  async includesAsync(path) {
+    return pathDepth(await this.#relativeFromRootAsync(path)) <= this.#maxDepth;
+  }
+
+  canTraverse(path, isAbsolutePattern) {
+    return (isAbsolutePattern && this.#isAncestorOfRoot(path)) ||
+      pathDepth(this.#relativeFromRoot(path)) < this.#maxDepth;
+  }
+
+  async canTraverseAsync(path, isAbsolutePattern) {
+    return (isAbsolutePattern && await this.#isAncestorOfRootAsync(path)) ||
+      pathDepth(await this.#relativeFromRootAsync(path)) < this.#maxDepth;
+  }
+}
+
+function createDepthLimiter(root, maxDepth, cache) {
+  if (maxDepth == null || maxDepth === Infinity) {
+    return null;
+  }
+  validateInteger(maxDepth, "options.maxDepth", 0);
+  return new DepthLimiter(root, maxDepth, cache);
+}
+
 class Pattern {
   #pattern;
   #globStrings;
@@ -354,18 +673,21 @@ class Pattern {
   symlinks;
   realpaths;
   last;
+  isAbsolute;
 
   constructor(
     pattern,
     globStrings,
     indexes,
     symlinks,
+    isAbsolute = false,
     realpaths = new SafeSet(),
   ) {
     this.#pattern = pattern;
     this.#globStrings = globStrings;
     this.indexes = indexes;
     this.symlinks = symlinks;
+    this.isAbsolute = isAbsolute;
     this.realpaths = realpaths;
     this.last = pattern.length - 1;
   }
@@ -394,6 +716,7 @@ class Pattern {
       this.#globStrings,
       indexes,
       symlinks,
+      this.isAbsolute,
       realpaths,
     );
   }
@@ -454,15 +777,17 @@ export class Glob {
   #patterns;
   #withFileTypes;
   #followSymlinks = false;
+  #depthLimiter;
   #isExcluded = () => false;
   constructor(pattern, options = kEmptyObject) {
     validateObject(options, "options");
-    const { exclude, cwd, withFileTypes, followSymlinks } = options;
+    const { exclude, cwd, withFileTypes, followSymlinks, maxDepth } = options;
     if (followSymlinks != null) {
       validateBoolean(followSymlinks, "options.followSymlinks");
       this.#followSymlinks = followSymlinks;
     }
     this.#root = toPathIfFileURL(cwd) ?? ".";
+    this.#depthLimiter = createDepthLimiter(this.#root, maxDepth, this.#cache);
     this.#withFileTypes = !!withFileTypes;
     if (exclude != null) {
       validateStringArrayOrFunction(exclude, "options.exclude");
@@ -472,7 +797,7 @@ export class Glob {
         // consistent comparison before instantiating matchers.
         const matchers = ArrayPrototypeMap(
           ArrayPrototypeMap(exclude, (pattern) => resolve(this.#root, pattern)),
-          (pattern) => createMatcher(pattern),
+          (pattern) => createMatcher(pattern, { nocaseMagicOnly: false }),
         );
         this.#isExcluded = (value) =>
           ArrayPrototypeSome(matchers, (matcher) => {
@@ -508,9 +833,31 @@ export class Glob {
               matcher.globParts[i],
               new SafeSet().add(0),
               new SafeSet(),
+              isAbsolute(ArrayPrototypeJoin(matcher.globParts[i], sep)),
             ),
         ),
     );
+  }
+
+  #addResult(path) {
+    return (this.#depthLimiter === null ||
+      // deno-lint-ignore deno-internal/prefer-primordials
+      this.#depthLimiter.includes(path)) &&
+      this.#results.add(path);
+  }
+
+  async #addResultAsync(path) {
+    return await this.#depthLimiter.includesAsync(path) &&
+      this.#results.add(path);
+  }
+
+  #canTraverse(path, pattern) {
+    return this.#depthLimiter === null ||
+      this.#depthLimiter.canTraverse(path, pattern.isAbsolute);
+  }
+
+  #canTraverseAsync(path, pattern) {
+    return this.#depthLimiter.canTraverseAsync(path, pattern.isAbsolute);
   }
 
   #isDirectorySync(path, stat, pattern) {
@@ -662,7 +1009,7 @@ export class Glob {
       const p = pattern.partAt(-1);
       const stat = this.#cache.statSync(join(fullpath, p));
       if (stat && (p || isDirectory)) {
-        this.#results.add(join(path, p));
+        this.#addResult(join(path, p));
       }
       if (pattern.indexes.size === 1 && pattern.indexes.has(last)) {
         return;
@@ -673,10 +1020,14 @@ export class Glob {
     ) {
       // If pattern ends with **, add to results
       // if path is ".", add it only if pattern starts with "." or pattern is exactly "**"
-      this.#results.add(path);
+      this.#addResult(path);
     }
 
-    if (!isDirectory || this.#isCyclicSync(fullpath, isDirectory, pattern)) {
+    if (
+      !isDirectory ||
+      !this.#canTraverse(path, pattern) ||
+      this.#isCyclicSync(fullpath, isDirectory, pattern)
+    ) {
       return;
     }
 
@@ -747,14 +1098,14 @@ export class Glob {
             subPatterns.add(index);
           } else if (!fromSymlink && index === last) {
             // If ** is last, add to results
-            this.#results.add(entryPath);
+            this.#addResult(entryPath);
           }
 
           // Any pattern after ** is also a potential pattern
           // so we can already test it here
           if (nextMatches && nextIndex === last && !isLast) {
             // If next pattern is the last one, add to results
-            this.#results.add(entryPath);
+            this.#addResult(entryPath);
           } else if (nextMatches && entryIsDirectory) {
             // Pattern matched, meaning two patterns forward
             // are also potential patterns
@@ -763,11 +1114,11 @@ export class Glob {
           }
           if (
             (nextMatches || pattern.partAt(0) === ".") &&
-            (entryIsDirectory || entry.isSymbolicLink()) &&
+            entryIsDirectory &&
             !fromSymlink
           ) {
             // If pattern after ** matches, or pattern starts with "."
-            // and entry is a directory or symlink, add to potential patterns
+            // and entry is a directory, add to potential patterns
             subPatterns.add(nextIndex);
           }
 
@@ -803,7 +1154,7 @@ export class Glob {
                   path,
                   pattern.child(new SafeSet().add(nextIndex)),
                 );
-                this.#results.add(path);
+                this.#addResult(path);
               }
               if (
                 !this.#cache.seen(path, pattern, nextIndex) ||
@@ -813,7 +1164,7 @@ export class Glob {
                   parent,
                   pattern.child(new SafeSet().add(nextIndex)),
                 );
-                this.#results.add(parent);
+                this.#addResult(parent);
               }
             }
           }
@@ -826,7 +1177,7 @@ export class Glob {
           } else if (current === "." && pattern.test(nextIndex, entry.name)) {
             // If current pattern is ".", proceed to test next pattern
             if (nextIndex === last) {
-              this.#results.add(entryPath);
+              this.#addResult(entryPath);
             } else {
               subPatterns.add(nextIndex + 1);
             }
@@ -836,7 +1187,7 @@ export class Glob {
           // If current pattern is a regex that matches entry name (e.g *.js)
           // add next pattern to potential patterns, or to results if it's the last pattern
           if (index === last) {
-            this.#results.add(entryPath);
+            this.#addResult(entryPath);
           } else if (entryIsDirectory) {
             subPatterns.add(nextIndex);
           }
@@ -888,6 +1239,7 @@ export class Glob {
     const isDirectory = await this.#isDirectory(fullpath, stat, pattern);
     const isLast = pattern.isLast(isDirectory);
     const isFirst = pattern.isFirst();
+    const finiteDepth = this.#depthLimiter !== null;
 
     if (this.#isExcluded(fullpath)) {
       return;
@@ -927,7 +1279,11 @@ export class Glob {
       if (stat && (p || isDirectory)) {
         const result = join(path, p);
         if (!this.#results.has(result)) {
-          if (this.#results.add(result)) {
+          if (
+            !finiteDepth
+              ? this.#results.add(result)
+              : await this.#addResultAsync(result)
+          ) {
             yield this.#withFileTypes ? stat : result;
           }
         }
@@ -942,13 +1298,25 @@ export class Glob {
       // If pattern ends with **, add to results
       // if path is ".", add it only if pattern starts with "." or pattern is exactly "**"
       if (!this.#results.has(path)) {
-        if (this.#results.add(path)) {
+        if (
+          !finiteDepth
+            ? this.#results.add(path)
+            : await this.#addResultAsync(path)
+        ) {
           yield this.#withFileTypes ? stat : path;
         }
       }
     }
 
-    if (!isDirectory || await this.#isCyclic(fullpath, isDirectory, pattern)) {
+    let canTraverse = true;
+    if (isDirectory && finiteDepth) {
+      canTraverse = await this.#canTraverseAsync(path, pattern);
+    }
+    if (
+      !isDirectory ||
+      !canTraverse ||
+      await this.#isCyclic(fullpath, isDirectory, pattern)
+    ) {
       return;
     }
 
@@ -1019,7 +1387,12 @@ export class Glob {
             subPatterns.add(index);
           } else if (!fromSymlink && index === last) {
             // If ** is last, add to results
-            if (!this.#results.has(entryPath) && this.#results.add(entryPath)) {
+            if (
+              !this.#results.has(entryPath) &&
+              (!finiteDepth
+                ? this.#results.add(entryPath)
+                : await this.#addResultAsync(entryPath))
+            ) {
               yield this.#withFileTypes ? entry : entryPath;
             }
           }
@@ -1028,7 +1401,12 @@ export class Glob {
           // so we can already test it here
           if (nextMatches && nextIndex === last && !isLast) {
             // If next pattern is the last one, add to results
-            if (!this.#results.has(entryPath) && this.#results.add(entryPath)) {
+            if (
+              !this.#results.has(entryPath) &&
+              (!finiteDepth
+                ? this.#results.add(entryPath)
+                : await this.#addResultAsync(entryPath))
+            ) {
               yield this.#withFileTypes ? entry : entryPath;
             }
           } else if (nextMatches && entryIsDirectory) {
@@ -1039,11 +1417,11 @@ export class Glob {
           }
           if (
             (nextMatches || pattern.partAt(0) === ".") &&
-            (entryIsDirectory || entry.isSymbolicLink()) &&
+            entryIsDirectory &&
             !fromSymlink
           ) {
             // If pattern after ** matches, or pattern starts with "."
-            // and entry is a directory or symlink, add to potential patterns
+            // and entry is a directory, add to potential patterns
             subPatterns.add(nextIndex);
           }
 
@@ -1080,9 +1458,13 @@ export class Glob {
                   pattern.child(new SafeSet().add(nextIndex)),
                 );
                 if (!this.#results.has(path)) {
-                  if (this.#results.add(path)) {
+                  if (
+                    !finiteDepth
+                      ? this.#results.add(path)
+                      : await this.#addResultAsync(path)
+                  ) {
                     yield this.#withFileTypes
-                      ? this.#cache.statSync(fullpath)
+                      ? await this.#cache.stat(fullpath)
                       : path;
                   }
                 }
@@ -1096,9 +1478,13 @@ export class Glob {
                   pattern.child(new SafeSet().add(nextIndex)),
                 );
                 if (!this.#results.has(parent)) {
-                  if (this.#results.add(parent)) {
+                  if (
+                    !finiteDepth
+                      ? this.#results.add(parent)
+                      : await this.#addResultAsync(parent)
+                  ) {
                     yield this.#withFileTypes
-                      ? this.#cache.statSync(join(this.#root, parent))
+                      ? await this.#cache.stat(join(this.#root, parent))
                       : parent;
                   }
                 }
@@ -1115,7 +1501,11 @@ export class Glob {
             // If current pattern is ".", proceed to test next pattern
             if (nextIndex === last) {
               if (!this.#results.has(entryPath)) {
-                if (this.#results.add(entryPath)) {
+                if (
+                  !finiteDepth
+                    ? this.#results.add(entryPath)
+                    : await this.#addResultAsync(entryPath)
+                ) {
                   yield this.#withFileTypes ? entry : entryPath;
                 }
               }
@@ -1129,7 +1519,11 @@ export class Glob {
           // add next pattern to potential patterns, or to results if it's the last pattern
           if (index === last) {
             if (!this.#results.has(entryPath)) {
-              if (this.#results.add(entryPath)) {
+              if (
+                !finiteDepth
+                  ? this.#results.add(entryPath)
+                  : await this.#addResultAsync(entryPath)
+              ) {
                 yield this.#withFileTypes ? entry : entryPath;
               }
             }

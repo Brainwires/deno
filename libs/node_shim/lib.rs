@@ -3773,6 +3773,10 @@ pub fn translate_to_deno_args(
     result.use_system_ca = true;
   }
 
+  if opts.use_largepages == "on" {
+    node_options.push("--use-largepages=on".to_string());
+  }
+
   // Handle --version flag
   if opts.print_version {
     if options.use_node_subcommand {

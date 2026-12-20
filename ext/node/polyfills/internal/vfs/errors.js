@@ -1,7 +1,7 @@
 // deno-lint-ignore-file
 // Copyright 2026 the Denext authors. MIT license.
 // Copyright Node.js contributors. All rights reserved. MIT License.
-// Ported from Node.js v26.5.1 (lib/internal/vfs/errors.js).
+// Ported from Node.js v26.15.1 (lib/internal/vfs/errors.js).
 
 (function () {
 const { core, primordials } = __bootstrap;
@@ -10,10 +10,9 @@ const {
   ErrorCaptureStackTrace,
 } = primordials;
 
-const { uvException } = core.loadExtScript(
-  "ext:deno_node/internal/errors.ts",
-);
-// Node's `new UVException(ctx)`: the same error `uvException(ctx)` builds.
+const {
+  uvException,
+} = core.loadExtScript("ext:deno_node/internal/errors.ts");
 function UVException(ctx) {
   return uvException(ctx);
 }
@@ -29,6 +28,7 @@ const {
   UV_EINVAL,
   UV_ELOOP,
   UV_EACCES,
+  UV_EBUSY,
   UV_EXDEV,
 } = core.loadExtScript("ext:deno_node/internal_binding/uv.ts");
 
@@ -190,6 +190,16 @@ function createEACCES(syscall, path) {
   return err;
 }
 
+function createEBUSY(syscall, path) {
+  const err = new UVException({
+    errno: UV_EBUSY,
+    syscall,
+    path,
+  });
+  ErrorCaptureStackTrace(err, createEBUSY);
+  return err;
+}
+
 function createEXDEV(syscall, path) {
   const err = new UVException({
     errno: UV_EXDEV,
@@ -211,6 +221,7 @@ return {
   createEINVAL,
   createELOOP,
   createEACCES,
+  createEBUSY,
   createEXDEV,
 };
 })();

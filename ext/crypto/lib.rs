@@ -209,6 +209,11 @@ pub enum CryptoError {
     "The ArrayBufferView's byte length ({0}) exceeds the number of bytes of entropy available via this API (65536)"
   )]
   ArrayBufferViewLengthExceeded(usize),
+  #[class(type)]
+  #[error(
+    "Failed to execute 'getRandomValues' on 'Crypto': parameter 1 is not of type 'ArrayBufferView'"
+  )]
+  NotArrayBufferView,
   #[class("DOMExceptionTypeMismatchError")]
   #[error("The provided value is not an integer-type TypedArray")]
   TypedArrayNotInteger,

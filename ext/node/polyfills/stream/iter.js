@@ -1,13 +1,15 @@
 // deno-lint-ignore-file
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Copyright Node.js contributors. All rights reserved. MIT License.
-// Ported from Node.js v26.5.1 (lib/stream/iter.js).
+// Ported from Node.js v26.15.1 (lib/stream/iter.js).
 
 (function () {
+"use strict";
+
 const { core, primordials } = __bootstrap;
 
 // Public entry point for the iterable streams API.
-// Usage: core.loadExtScript("ext:deno_node/stream/iter.js") or core.loadExtScript("ext:deno_node/stream/iter.js")
+// Usage: require('stream/iter') or require('node:stream/iter')
 // Requires: --experimental-stream-iter
 
 const {
@@ -58,6 +60,8 @@ const {
   arrayBufferSync,
   array,
   arraySync,
+  dump,
+  dumpSync,
   tap,
   tapSync,
   merge,
@@ -87,7 +91,7 @@ const {
 /**
  * Stream namespace - unified access to all stream functions.
  * @example
- * const { Stream } = core.loadExtScript("ext:deno_node/stream/iter.js");
+ * const { Stream } = require('stream/iter');
  *
  * const { writer, readable } = Stream.push();
  * await writer.write("hello");
@@ -116,12 +120,14 @@ const Stream = ObjectFreeze({
   text,
   arrayBuffer,
   array,
+  dump,
 
   // Consumers (sync)
   bytesSync,
   textSync,
   arrayBufferSync,
   arraySync,
+  dumpSync,
 
   // Combining
   merge,
@@ -180,12 +186,14 @@ return {
   text,
   arrayBuffer,
   array,
+  dump,
 
   // Consumers (sync)
   bytesSync,
   textSync,
   arrayBufferSync,
   arraySync,
+  dumpSync,
 
   // Combining
   merge,

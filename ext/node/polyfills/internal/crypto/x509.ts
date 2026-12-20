@@ -165,8 +165,8 @@ class X509Certificate {
     if (StringPrototypeIncludes(email, "\0")) {
       throw new ERR_INVALID_ARG_VALUE("email", email);
     }
-    getFlags(options);
-    if (op_node_x509_check_email(this.#handle, email)) {
+    const flags = getFlags(options);
+    if (op_node_x509_check_email(this.#handle, email, flags)) {
       return email;
     }
   }

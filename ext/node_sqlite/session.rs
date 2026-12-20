@@ -89,9 +89,15 @@ impl FromV8<'_> for SessionOptions {
 pub struct Session {
   pub(crate) inner: InnerSessionPtr,
 
-  // Hold a weak reference to the database.
+  // Hold a reference to the database connection and JS DatabaseSync wrapper so
+  // the database stays alive while the session is reachable.
   pub(crate) db: Rc<RefCell<Option<rusqlite::Connection>>>,
   pub(crate) sessions: Rc<RefCell<Vec<InnerSessionPtr>>>,
+  pub(crate) authorizer_depth: Rc<Cell<usize>>,
+  pub(crate) callback_depth: Rc<Cell<usize>>,
+  pub(crate) ignore_next_sqlite_error: Rc<Cell<bool>>,
+  pub(crate) in_use: Cell<bool>,
+  pub(crate) _db_object: Option<v8::Global<v8::Object>>,
 }
 
 pub(crate) type InnerSessionPtr = Rc<Cell<Option<*mut ffi::sqlite3_session>>>;
@@ -107,6 +113,13 @@ unsafe impl GarbageCollected for Session {
 
 impl Drop for Session {
   fn drop(&mut self) {
+    // Never delete a session during GC inside a SQLite callback (e.g., an
+    // authorizer or trace callback fired from SQLite's pre-update hook while
+    // walking the connection's session list). Leave it in `self.sessions` so
+    // `DatabaseSync::close()` / `Drop` deletes it safely later.
+    if self.callback_depth.get() > 0 || self.in_use.get() {
+      return;
+    }
     let _ = self.delete();
   }
 }
@@ -146,8 +159,17 @@ impl Session {
   #[fast]
   #[undefined]
   fn close(&self) -> Result<(), SqliteError> {
+    if self.in_use.get() {
+      return Err(SqliteError::SessionInUse);
+    }
     if self.db.borrow().is_none() {
       return Err(SqliteError::AlreadyClosed);
+    }
+    if self.inner.get().is_none() {
+      return Err(SqliteError::SessionClosed);
+    }
+    if self.callback_depth.get() > 0 {
+      return Err(SqliteError::SessionInCallback);
     }
 
     self.delete()
@@ -158,26 +180,66 @@ impl Session {
   //
   // This method is a wrapper around `sqlite3session_changeset()`.
   #[buffer]
+  #[reentrant]
   fn changeset(&self) -> Result<Box<[u8]>, SqliteError> {
+    if self.in_use.get() {
+      return Err(SqliteError::SessionInUse);
+    }
     if self.db.borrow().is_none() {
       return Err(SqliteError::AlreadyClosed);
     }
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
     let ptr = self.inner.get().ok_or(SqliteError::SessionClosed)?;
 
-    session_buffer_op(ptr, ffi::sqlite3session_changeset)
+    struct InUseGuard<'a>(&'a Cell<bool>);
+    impl Drop for InUseGuard<'_> {
+      fn drop(&mut self) {
+        self.0.set(false);
+      }
+    }
+    self.in_use.set(true);
+    let _guard = InUseGuard(&self.in_use);
+
+    session_buffer_op(
+      ptr,
+      ffi::sqlite3session_changeset,
+      &self.ignore_next_sqlite_error,
+    )
   }
 
   // Similar to the method above, but generates a more compact patchset.
   //
   // This method is a wrapper around `sqlite3session_patchset()`.
   #[buffer]
+  #[reentrant]
   fn patchset(&self) -> Result<Box<[u8]>, SqliteError> {
+    if self.in_use.get() {
+      return Err(SqliteError::SessionInUse);
+    }
     if self.db.borrow().is_none() {
       return Err(SqliteError::AlreadyClosed);
     }
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
     let ptr = self.inner.get().ok_or(SqliteError::SessionClosed)?;
 
-    session_buffer_op(ptr, ffi::sqlite3session_patchset)
+    struct InUseGuard<'a>(&'a Cell<bool>);
+    impl Drop for InUseGuard<'_> {
+      fn drop(&mut self) {
+        self.0.set(false);
+      }
+    }
+    self.in_use.set(true);
+    let _guard = InUseGuard(&self.in_use);
+
+    session_buffer_op(
+      ptr,
+      ffi::sqlite3session_patchset,
+      &self.ignore_next_sqlite_error,
+    )
   }
 }
 
@@ -188,6 +250,7 @@ fn session_buffer_op(
     *mut i32,
     *mut *mut c_void,
   ) -> i32,
+  ignore_next_sqlite_error: &Cell<bool>,
 ) -> Result<Box<[u8]>, SqliteError> {
   let mut n_buffer = 0;
   let mut p_buffer = std::ptr::null_mut();
@@ -196,6 +259,9 @@ fn session_buffer_op(
   // by sqlite3 and will be freed later.
   let r = unsafe { f(s, &mut n_buffer, &mut p_buffer) };
   if r != ffi::SQLITE_OK {
+    if ignore_next_sqlite_error.replace(false) {
+      return Ok(Default::default());
+    }
     return Err(SqliteError::SessionChangesetFailed);
   }
 

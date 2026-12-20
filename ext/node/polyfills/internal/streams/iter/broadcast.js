@@ -1,10 +1,20 @@
 // deno-lint-ignore-file
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Copyright Node.js contributors. All rights reserved. MIT License.
-// Ported from Node.js v26.5.1 (lib/internal/streams/iter/broadcast.js).
+// Ported from Node.js v26.15.1 (lib/internal/streams/iter/broadcast.js).
 
 (function () {
+"use strict";
+
 const { core, primordials } = __bootstrap;
+const PromiseWithResolvers = () => {
+  let resolve, reject;
+  const promise = new primordials.Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+};
 
 // New Streams API - Broadcast
 //
@@ -15,34 +25,41 @@ const { core, primordials } = __bootstrap;
 const {
   ArrayIsArray,
   ArrayPrototypePush,
-  ArrayPrototypeShift,
-  MathMax,
+  FunctionPrototypeCall,
+  ObjectSetPrototypeOf,
   PromisePrototypeThen,
   PromiseReject,
   PromiseResolve,
-  PromiseWithResolvers,
+  SafePromisePrototypeFinally,
+  SafePromiseRace,
   SafeSet,
   Symbol,
   SymbolAsyncDispose,
   SymbolAsyncIterator,
   SymbolDispose,
-  TypedArrayPrototypeGetByteLength,
 } = primordials;
 
 const { lazyDOMException } = core.loadExtScript(
   "ext:deno_node/internal/util.mjs",
 );
+const {
+  AbortController,
+} = core.loadExtScript("ext:deno_web/03_abort_signal.js");
+
+const { markPromiseAsHandled } = {
+  markPromiseAsHandled: (p) => {
+    primordials.PromisePrototypeThen(p, undefined, () => {});
+    return p;
+  },
+};
 
 const {
-  ERR_INVALID_ARG_TYPE,
-  ERR_INVALID_RETURN_VALUE,
-  ERR_INVALID_STATE,
+  codes: {
+    ERR_INVALID_ARG_TYPE,
+    ERR_INVALID_RETURN_VALUE,
+    ERR_INVALID_STATE,
+  },
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
-const {
-  validateAbortSignal,
-  validateInteger,
-  validateObject,
-} = core.loadExtScript("ext:deno_node/internal/validators.mjs");
 
 const {
   broadcastProtocol,
@@ -53,25 +70,39 @@ const {
   from,
   isAsyncIterable,
   isSyncIterable,
+  kNextSyncBatch,
 } = core.loadExtScript("ext:deno_node/internal/streams/iter/from.js");
 
 const {
-  pull: pullWithTransforms,
+  pullWithConsumerCleanup,
 } = core.loadExtScript("ext:deno_node/internal/streams/iter/pull.js");
 
 const {
-  kMultiConsumerDefaultHWM,
+  IterResult,
+  PendingRequest,
+  PendingWrite,
+  kMultiConsumerDefaultBudget,
+  kNullOnceOption,
   kResolvedPromise,
-  clampHWM,
   convertChunks,
+  createEntry,
+  snapshotByteView,
+  getProtocolMethod,
+  getWriterSignal,
   getMinCursor,
-  hasProtocol,
   onSignalAbort,
   parsePullArgs,
-  wrapError,
-  toUint8Array,
-  validateBackpressure,
+  toWriterUint8Array,
+  raceSignal,
+  validateBatchEntry,
+  validateBudget,
+  newPendingPromise,
+  takeReject,
+  takeResolve,
 } = core.loadExtScript("ext:deno_node/internal/streams/iter/utils.js");
+const {
+  converters,
+} = core.loadExtScript("ext:deno_node/internal/streams/iter/webidl.js");
 
 const {
   RingBuffer,
@@ -81,9 +112,31 @@ const kCancelWriter = Symbol("kCancelWriter");
 const kWrite = Symbol("kWrite");
 const kEnd = Symbol("kEnd");
 const kAbort = Symbol("kAbort");
-const kGetDesiredSize = Symbol("kGetDesiredSize");
 const kCanWrite = Symbol("kCanWrite");
 const kOnBufferDrained = Symbol("kOnBufferDrained");
+const kOnEndDrained = Symbol("kOnEndDrained");
+const kOnCancel = Symbol("kOnCancel");
+const kPendingWriteRemoved = Symbol("kPendingWriteRemoved");
+const kNoBroadcastError = Symbol("kNoBroadcastError");
+const kSetFactorySignal = Symbol("kSetFactorySignal");
+// Write a batch of from() (already a Uint8Array[]), without converting it:
+// synchronously, returning whether it was written, or asynchronously.
+const kWriteBatchSync = Symbol("kWriteBatchSync");
+const kWriteBatch = Symbol("kWriteBatch");
+
+function raceEndWithSignal(promise, signal) {
+  if (!signal) return promise;
+
+  const { promise: aborted, reject } = PromiseWithResolvers();
+  const onAbort = () => reject(signal.reason);
+  signal.addEventListener("abort", onAbort, kNullOnceOption);
+  if (signal.aborted) onAbort();
+
+  return SafePromisePrototypeFinally(
+    SafePromiseRace([promise, aborted]),
+    () => signal.removeEventListener("abort", onAbort),
+  );
+}
 
 // =============================================================================
 // Broadcast Implementation
@@ -93,72 +146,94 @@ class BroadcastImpl {
   #buffer = new RingBuffer();
   #bufferStart = 0;
   #consumers = new SafeSet();
-  #waiters = []; // Consumers with pending resolve (subset of #consumers)
+  // Consumers with a pending resolve, each at most once. A RingBuffer
+  // rather than a Set: adding, clearing and iterating a Set allocate, and
+  // this changes for every chunk that consumers wait for.
+  #waiters = new RingBuffer(4);
+  // The list #notifyConsumers() swaps in for #waiters (see there).
+  #spareWaiters = new RingBuffer(4);
   #ended = false;
-  #error = null;
+  #error;
+  #errored = false;
   #cancelled = false;
   #options;
   #writer = null;
   #cachedMinCursor = 0;
   #cachedMinCursorConsumers = 0;
+  #abortHandler;
+  /** Cumulative byte size of buffered entries */
+  #bufferedBytes = 0;
 
   constructor(options) {
     this.#options = options;
     this[kOnBufferDrained] = null;
+    this[kOnEndDrained] = null;
+    this[kOnCancel] = null;
   }
 
   setWriter(writer) {
     this.#writer = writer;
   }
 
-  get backpressurePolicy() {
-    return this.#options.backpressure;
+  [kSetFactorySignal](signal) {
+    this.#abortHandler = () => this.cancel(signal.reason);
+    onSignalAbort(signal, this.#abortHandler);
   }
 
-  get highWaterMark() {
-    return this.#options.highWaterMark;
+  get backpressurePolicy() {
+    return this.#options.backpressure;
   }
 
   get consumerCount() {
     return this.#consumers.size;
   }
 
-  get bufferSize() {
-    return this.#buffer.length;
-  }
-
   push(...args) {
-    const { transforms, options } = parsePullArgs(args);
+    const parsed = parsePullArgs(args);
+    const { transforms } = parsed;
+    const options = converters.PullOptions(parsed.options, {
+      __proto__: null,
+      context: "options",
+    });
+    const { signal } = options;
+
+    // Avoid registering a consumer that the pre-aborted pipeline will never
+    // read or detach.
+    if (signal?.aborted) {
+      return {
+        __proto__: null,
+        // eslint-disable-next-line require-yield
+        async *[SymbolAsyncIterator]() {
+          throw signal.reason;
+        },
+      };
+    }
+
     const rawConsumer = this.#createRawConsumer();
 
     // When transforms are present, delegate to pull() which creates its
     // own internal AbortController that follows the external signal.
     // When no transforms, return rawConsumer directly (controller elided
     // per PULL-02 optimization -- no transforms means no signal recipient).
-    if (transforms.length > 0 || options?.signal) {
-      const pullArgs = [...transforms];
-      if (options?.signal) {
-        ArrayPrototypePush(pullArgs, {
-          __proto__: null,
-          signal: options.signal,
-        });
-      }
-      return pullWithTransforms(rawConsumer, ...pullArgs);
+    if (transforms.length > 0 || signal) {
+      return pullWithConsumerCleanup(rawConsumer, transforms, signal);
     }
     return rawConsumer;
   }
 
   #createRawConsumer() {
-    const state = {
-      __proto__: null,
+    const state = ObjectSetPrototypeOf({
       // Start at the oldest buffered entry so late-joining consumers
       // can read data already in the buffer.
       cursor: this.#bufferStart,
       resolve: null,
       reject: null,
-      pending: [],
+      // Reads requested while another one is pending. Rarely used, so it
+      // starts small.
+      pending: new RingBuffer(1),
       detached: false,
-    };
+      error: kNoBroadcastError,
+    }, null);
 
     this.#consumers.add(state);
     if (this.#consumers.size === 1) {
@@ -172,34 +247,38 @@ class BroadcastImpl {
     const self = this;
 
     const kDone = PromiseResolve(
-      { __proto__: null, done: true, value: undefined },
+      new IterResult(true, undefined),
     );
 
     function detach() {
       state.detached = true;
+      self.#deleteWaiter(state);
       if (state.resolve) {
-        state.resolve({ __proto__: null, done: true, value: undefined });
+        state.resolve(new IterResult(true, undefined));
       }
       self.#resolvePendingDone(state);
       if (self.#deleteConsumer(state)) {
         self.#tryTrimBuffer();
       }
+      self.#notifyEndDrained();
     }
 
     return {
       __proto__: null,
       [SymbolAsyncIterator]() {
-        return {
-          __proto__: null,
+        return ObjectSetPrototypeOf({
           next() {
             if (state.detached) {
-              if (self.#error) return PromiseReject(self.#error);
+              if (state.error !== kNoBroadcastError) {
+                return PromiseReject(state.error);
+              }
               return kDone;
             }
 
             const bufferIndex = state.cursor - self.#bufferStart;
             if (bufferIndex < self.#buffer.length) {
-              const chunk = self.#buffer.get(bufferIndex);
+              const chunk = self.#readEntry(self.#buffer.get(bufferIndex));
+              if (chunk === null) return PromiseReject(self.#error);
               const cursor = state.cursor;
               state.cursor++;
               if (
@@ -209,12 +288,13 @@ class BroadcastImpl {
                 self.#tryTrimBuffer();
               }
               return PromiseResolve(
-                { __proto__: null, done: false, value: chunk },
+                new IterResult(false, chunk),
               );
             }
 
-            if (self.#error) {
+            if (self.#errored) {
               state.detached = true;
+              state.error = self.#error;
               self.#deleteConsumer(state);
               return PromiseReject(self.#error);
             }
@@ -225,19 +305,19 @@ class BroadcastImpl {
             }
 
             if (state.resolve) {
-              const { promise, resolve, reject } = PromiseWithResolvers();
-              ArrayPrototypePush(state.pending, {
-                __proto__: null,
-                resolve,
-                reject,
-              });
+              const promise = newPendingPromise();
+              const resolve = takeResolve();
+              const reject = takeReject();
+              state.pending.push(new PendingRequest(resolve, reject));
               return promise;
             }
 
-            const { promise, resolve, reject } = PromiseWithResolvers();
+            const promise = newPendingPromise();
+            const resolve = takeResolve();
+            const reject = takeReject();
             state.resolve = resolve;
             state.reject = reject;
-            ArrayPrototypePush(self.#waiters, state);
+            self.#waiters.push(state);
             return promise;
           },
 
@@ -250,18 +330,20 @@ class BroadcastImpl {
             detach();
             return kDone;
           },
-        };
+        }, null);
       },
     };
   }
 
   cancel(reason) {
     if (this.#cancelled) return;
+    const hasReason = arguments.length > 0;
     this.#cancelled = true;
     this.#ended = true; // Prevents [kAbort]() from redundantly iterating consumers
 
-    if (reason !== undefined) {
+    if (hasReason) {
       this.#error = reason;
+      this.#errored = true;
     }
 
     // Reject pending writes on the writer so the pump doesn't hang
@@ -269,15 +351,16 @@ class BroadcastImpl {
 
     for (const consumer of this.#consumers) {
       if (consumer.resolve) {
-        if (reason !== undefined) {
+        if (hasReason) {
           consumer.reject?.(reason);
         } else {
-          consumer.resolve({ __proto__: null, done: true, value: undefined });
+          consumer.resolve(new IterResult(true, undefined));
         }
         consumer.resolve = null;
         consumer.reject = null;
       }
-      if (reason !== undefined) {
+      if (hasReason) {
+        consumer.error = reason;
         this.#rejectPending(consumer, reason);
       } else {
         this.#resolvePendingDone(consumer);
@@ -285,7 +368,12 @@ class BroadcastImpl {
       consumer.detached = true;
     }
     this.#consumers.clear();
+    this.#waiters.clear();
     this.#cachedMinCursorConsumers = 0;
+    this.#cleanupFactorySignal();
+    const onCancel = this[kOnCancel];
+    this[kOnCancel] = null;
+    onCancel?.(reason);
   }
 
   [SymbolDispose]() {
@@ -294,17 +382,31 @@ class BroadcastImpl {
 
   // Methods accessed by BroadcastWriter via symbol keys
 
-  [kWrite](chunk) {
+  [kWrite](entry) {
     if (this.#ended || this.#cancelled) return false;
 
-    if (this.#buffer.length >= this.#options.highWaterMark) {
+    const batchSize = entry.byteLength;
+    let droppedOldest = false;
+
+    // Skip empty chunks -- zero-byte writes would accumulate infinitely
+    // without ever triggering backpressure under a byte-budget model.
+    if (batchSize === 0) return true;
+
+    if (this.#bufferedBytes >= this.#options.budget) {
       switch (this.#options.backpressure) {
         case "strict":
-        case "block":
+        case "unbounded":
           return false;
         case "drop-oldest":
-          this.#buffer.shift();
-          this.#bufferStart++;
+          droppedOldest = true;
+          while (
+            this.#bufferedBytes >= this.#options.budget &&
+            this.#buffer.length > 0
+          ) {
+            const evicted = this.#buffer.shift();
+            this.#bufferedBytes -= evicted.byteLength;
+            this.#bufferStart++;
+          }
           for (const consumer of this.#consumers) {
             if (consumer.cursor < this.#bufferStart) {
               this.#deleteConsumerFromMin(consumer);
@@ -318,8 +420,15 @@ class BroadcastImpl {
       }
     }
 
-    this.#buffer.push(chunk);
+    this.#buffer.push(entry);
+    this.#bufferedBytes += batchSize;
     this.#notifyConsumers();
+    if (
+      droppedOldest &&
+      this.#bufferedBytes < this.#options.budget
+    ) {
+      this[kOnBufferDrained]?.();
+    }
     return true;
   }
 
@@ -331,7 +440,8 @@ class BroadcastImpl {
       while (consumer.resolve) {
         const bufferIndex = consumer.cursor - this.#bufferStart;
         if (bufferIndex < this.#buffer.length) {
-          const chunk = this.#buffer.get(bufferIndex);
+          const chunk = this.#readEntry(this.#buffer.get(bufferIndex));
+          if (chunk === null) return;
           const cursor = consumer.cursor;
           consumer.cursor++;
           if (
@@ -340,9 +450,9 @@ class BroadcastImpl {
           ) {
             this.#tryTrimBuffer();
           }
-          consumer.resolve({ __proto__: null, done: false, value: chunk });
+          consumer.resolve(new IterResult(false, chunk));
         } else {
-          consumer.resolve({ __proto__: null, done: true, value: undefined });
+          consumer.resolve(new IterResult(true, undefined));
           this.#resolvePendingDone(consumer);
           consumer.detached = true;
         }
@@ -354,10 +464,13 @@ class BroadcastImpl {
         }
       }
     }
+    this.#waiters.clear();
+    this.#notifyEndDrained();
   }
 
   [kAbort](reason) {
-    if (this.#ended || this.#error) return;
+    if (this.#errored) return;
+    this.#errored = true;
     this.#error = reason;
     this.#ended = true;
 
@@ -369,30 +482,43 @@ class BroadcastImpl {
         consumer.reject = null;
       }
       this.#rejectPending(consumer, reason);
+      consumer.error = reason;
       consumer.detached = true;
     }
     this.#consumers.clear();
+    this.#waiters.clear();
     this.#cachedMinCursorConsumers = 0;
+    this.#cleanupFactorySignal();
   }
 
-  [kGetDesiredSize]() {
-    if (this.#ended || this.#cancelled) return null;
-    return MathMax(0, this.#options.highWaterMark - this.#buffer.length);
-  }
-
+  /**
+   * Check whether the slots buffer has capacity.
+   * Returns null if ended/cancelled, true/false otherwise.
+   * @returns {boolean | null}
+   */
   [kCanWrite]() {
-    if (this.#ended || this.#cancelled) return false;
-    if (
-      (this.#options.backpressure === "strict" ||
-        this.#options.backpressure === "block") &&
-      this.#buffer.length >= this.#options.highWaterMark
-    ) {
+    if (this.#ended || this.#cancelled) return null;
+    if (this.#bufferedBytes >= this.#options.budget) {
       return false;
     }
     return true;
   }
 
   // Private methods
+
+  #notifyEndDrained() {
+    if (this.#ended && this.#consumers.size === 0) {
+      this.#cleanupFactorySignal();
+      this[kOnEndDrained]?.();
+    }
+  }
+
+  #cleanupFactorySignal() {
+    if (this.#abortHandler !== undefined) {
+      this.#options.signal.removeEventListener("abort", this.#abortHandler);
+      this.#abortHandler = undefined;
+    }
+  }
 
   #recomputeMinCursor() {
     const { minCursor, minCursorConsumers } = getMinCursor(
@@ -404,20 +530,38 @@ class BroadcastImpl {
   }
 
   #tryTrimBuffer() {
+    // Retain buffered data for consumers that attach while none are active.
+    if (this.#consumers.size === 0) return;
     if (this.#cachedMinCursorConsumers === 0) {
       this.#recomputeMinCursor();
     }
     const trimCount = this.#cachedMinCursor - this.#bufferStart;
     if (trimCount > 0) {
+      for (let i = 0; i < trimCount; i++) {
+        const evicted = this.#buffer.get(i);
+        this.#bufferedBytes -= evicted.byteLength;
+      }
       this.#buffer.trimFront(trimCount);
       this.#bufferStart = this.#cachedMinCursor;
 
       if (
         this[kOnBufferDrained] &&
-        this.#buffer.length < this.#options.highWaterMark
+        this.#bufferedBytes < this.#options.budget
       ) {
         this[kOnBufferDrained]();
       }
+    }
+  }
+
+  #readEntry(entry) {
+    try {
+      return validateBatchEntry(entry);
+    } catch (error) {
+      this.#writer.fail(error);
+      if (!this.#errored) this[kAbort](error);
+      this.#buffer.clear();
+      this.#bufferedBytes = 0;
+      return null;
     }
   }
 
@@ -425,14 +569,33 @@ class BroadcastImpl {
     const waiters = this.#waiters;
     if (waiters.length === 0) return;
     // Swap out the waiters list so consumers that re-wait during
-    // resolve don't get processed twice in this cycle.
-    this.#waiters = [];
-    for (let i = 0; i < waiters.length; i++) {
-      const consumer = waiters[i];
+    // resolve don't get processed twice in this cycle. This runs for every
+    // write that consumers are waiting for, so the two lists are swapped
+    // back and forth rather than a new one created each time; a nested
+    // call, while the spare list is in use, gets a new one.
+    this.#waiters = this.#spareWaiters ?? new RingBuffer(4);
+    this.#spareWaiters = null;
+    try {
+      this.#notifyWaiters(waiters);
+    } finally {
+      waiters.clear();
+      this.#spareWaiters = waiters;
+    }
+  }
+
+  #deleteWaiter(consumer) {
+    const index = this.#waiters.indexOf(consumer);
+    if (index !== -1) this.#waiters.removeAt(index);
+  }
+
+  #notifyWaiters(waiters) {
+    let consumer;
+    while ((consumer = waiters.shift()) !== undefined) {
       if (consumer.resolve) {
         const bufferIndex = consumer.cursor - this.#bufferStart;
         if (bufferIndex < this.#buffer.length) {
-          const chunk = this.#buffer.get(bufferIndex);
+          const chunk = this.#readEntry(this.#buffer.get(bufferIndex));
+          if (chunk === null) return;
           const cursor = consumer.cursor;
           consumer.cursor++;
           if (
@@ -444,15 +607,15 @@ class BroadcastImpl {
           const resolve = consumer.resolve;
           consumer.resolve = null;
           consumer.reject = null;
-          resolve({ __proto__: null, done: false, value: chunk });
+          resolve(new IterResult(false, chunk));
           if (consumer.detached && this.#deleteConsumer(consumer)) {
             this.#tryTrimBuffer();
           } else if (this.#promotePending(consumer)) {
-            ArrayPrototypePush(this.#waiters, consumer);
+            this.#waiters.push(consumer);
           }
         } else {
           // Still waiting -- put back
-          ArrayPrototypePush(this.#waiters, consumer);
+          this.#waiters.push(consumer);
         }
       }
     }
@@ -474,7 +637,7 @@ class BroadcastImpl {
   }
 
   #promotePending(consumer) {
-    const next = ArrayPrototypeShift(consumer.pending);
+    const next = consumer.pending.shift();
     if (next === undefined) return false;
     consumer.resolve = next.resolve;
     consumer.reject = next.reject;
@@ -487,15 +650,15 @@ class BroadcastImpl {
       consumer.reject = null;
     }
     while (consumer.pending.length > 0) {
-      ArrayPrototypeShift(consumer.pending).resolve(
-        { __proto__: null, done: true, value: undefined },
+      consumer.pending.shift().resolve(
+        new IterResult(true, undefined),
       );
     }
   }
 
   #rejectPending(consumer, reason) {
     while (consumer.pending.length > 0) {
-      ArrayPrototypeShift(consumer.pending).reject(reason);
+      consumer.pending.shift().reject(reason);
     }
   }
 }
@@ -509,8 +672,9 @@ let getBroadcastPendingWrites;
 class BroadcastWriter {
   #broadcast;
   #totalBytes = 0;
-  #closed;
-  #aborted = false;
+  #state = "open";
+  #error;
+  #pendingEnd;
   #pendingWrites = new RingBuffer();
   #pendingDrains = [];
 
@@ -525,162 +689,171 @@ class BroadcastWriter {
 
     this.#broadcast[kOnBufferDrained] = () => {
       this.#resolvePendingWrites();
-      this.#resolvePendingDrains(true);
+      if (this.#state === "open") {
+        this.#resolvePendingDrains(true);
+      }
     };
+    this.#broadcast[kOnEndDrained] = () => this.#endDrained();
   }
 
   // The drainable protocol works with Stream.ondrain to provide a notification
   // when the writer can accept more data after being backpressured.
   [drainableProtocol]() {
-    const desired = this.desiredSize;
-    if (desired === null) return null;
-    if (desired > 0) return PromiseResolve(true);
-    const { promise, resolve, reject } = PromiseWithResolvers();
-    ArrayPrototypePush(this.#pendingDrains, {
-      __proto__: null,
-      resolve,
-      reject,
-    });
+    const canWrite = this.canWrite;
+    if (canWrite === null) return null;
+    if (canWrite) return PromiseResolve(true);
+    const promise = newPendingPromise();
+    const resolve = takeResolve();
+    const reject = takeReject();
+    ArrayPrototypePush(
+      this.#pendingDrains,
+      new PendingRequest(resolve, reject),
+    );
     return promise;
   }
 
-  #isClosed() {
-    return this.#closed !== undefined;
+  get canWrite() {
+    return this.#state === "open" ? this.#broadcast[kCanWrite]() : null;
   }
 
-  #isClosedOrAborted() {
-    return this.#isClosed() || this.#aborted;
-  }
-
-  get desiredSize() {
-    return this.#isClosedOrAborted()
-      ? null
-      : this.#broadcast[kGetDesiredSize]();
-  }
-
-  #canUseWriteFastPath(options) {
-    return !options?.signal && !this.#isClosed() && !this.#aborted &&
+  #canUseWriteFastPath(signal) {
+    return !signal && this.#state === "open" &&
       this.#broadcast[kCanWrite]();
   }
 
   write(chunk, options) {
+    const converted = toWriterUint8Array(chunk);
+    const signal = getWriterSignal(options);
     // Fast path: no signal, writer open, buffer has space
-    if (this.#canUseWriteFastPath(options)) {
-      const converted = toUint8Array(chunk);
-      this.#broadcast[kWrite]([converted]);
-      this.#totalBytes += TypedArrayPrototypeGetByteLength(converted);
+    if (this.#canUseWriteFastPath(signal)) {
+      const batch = snapshotByteView(converted);
+      this.#broadcast[kWrite](batch);
+      this.#totalBytes += batch.byteLength;
       return kResolvedPromise;
     }
-    return this.#writevSlow([chunk], options);
+    return this.#writeBatchSlow(snapshotByteView(converted), signal);
   }
 
   writev(chunks, options) {
-    if (!ArrayIsArray(chunks)) {
-      throw new ERR_INVALID_ARG_TYPE("chunks", "Array", chunks);
-    }
+    const converted = convertChunks(chunks);
+    const signal = getWriterSignal(options);
+    const batch = createEntry(converted);
     // Fast path: no signal, writer open, buffer has space
-    if (this.#canUseWriteFastPath(options)) {
-      const converted = convertChunks(chunks);
-      this.#broadcast[kWrite](converted);
-      for (let i = 0; i < converted.length; i++) {
-        this.#totalBytes += TypedArrayPrototypeGetByteLength(converted[i]);
+    if (this.#canUseWriteFastPath(signal)) {
+      if (this.#state === "open" && this.#broadcast[kWrite](batch)) {
+        this.#totalBytes += batch.byteLength;
+        return kResolvedPromise;
       }
-      return kResolvedPromise;
+      return this.#writeBatchSlow(batch, signal);
     }
-    return this.#writevSlow(chunks, options);
+    return this.#writeBatchSlow(batch, signal);
   }
 
-  async #writevSlow(chunks, options) {
-    const signal = options?.signal;
-
-    // Check for pre-aborted
-    signal?.throwIfAborted();
-
-    if (this.#isClosedOrAborted()) {
+  async #writeBatchSlow(batch, signal) {
+    if (this.#state === "errored") {
+      throw this.#error;
+    }
+    if (this.#state !== "open") {
       throw new ERR_INVALID_STATE.TypeError("Writer is closed");
     }
 
-    const converted = convertChunks(chunks);
+    signal?.throwIfAborted();
 
-    if (this.#broadcast[kWrite](converted)) {
-      for (let i = 0; i < converted.length; i++) {
-        this.#totalBytes += TypedArrayPrototypeGetByteLength(converted[i]);
-      }
+    if (this.#broadcast[kWrite](batch)) {
+      this.#totalBytes += batch.byteLength;
       return;
     }
 
     const policy = this.#broadcast.backpressurePolicy;
-    const hwm = this.#broadcast.highWaterMark;
 
     if (policy === "strict") {
-      if (this.#pendingWrites.length >= hwm) {
-        throw new ERR_INVALID_STATE.TypeError(
+      if (this.#pendingWrites.length >= 1) {
+        throw new ERR_INVALID_STATE.RangeError(
           "Backpressure violation: too many pending writes. " +
             "Await each write() call to respect backpressure.",
         );
       }
-      return this.#createPendingWrite(converted, signal);
+      return this.#createPendingWrite(batch, signal);
     }
 
-    // 'block' policy
-    return this.#createPendingWrite(converted, signal);
+    // 'unbounded' policy
+    return this.#createPendingWrite(batch, signal);
   }
 
   writeSync(chunk) {
-    if (this.#isClosedOrAborted()) return false;
-    if (!this.#broadcast[kCanWrite]()) return false;
-    const converted = toUint8Array(chunk);
-    if (this.#broadcast[kWrite]([converted])) {
-      this.#totalBytes += TypedArrayPrototypeGetByteLength(converted);
+    const converted = toWriterUint8Array(chunk);
+    if (this.#state !== "open") return false;
+    const batch = snapshotByteView(converted);
+    if (this.#broadcast[kWrite](batch)) {
+      this.#totalBytes += batch.byteLength;
       return true;
     }
     return false;
   }
 
   writevSync(chunks) {
-    if (!ArrayIsArray(chunks)) {
-      throw new ERR_INVALID_ARG_TYPE("chunks", "Array", chunks);
-    }
-    if (this.#isClosedOrAborted()) return false;
-    if (!this.#broadcast[kCanWrite]()) return false;
     const converted = convertChunks(chunks);
-    if (this.#broadcast[kWrite](converted)) {
-      for (let i = 0; i < converted.length; i++) {
-        this.#totalBytes += TypedArrayPrototypeGetByteLength(converted[i]);
-      }
+    if (this.#state !== "open") return false;
+    const batch = createEntry(converted);
+    if (this.#broadcast[kWrite](batch)) {
+      this.#totalBytes += batch.byteLength;
       return true;
     }
     return false;
   }
 
-  // end() is synchronous internally - signal accepted for interface compliance.
+  [kWriteBatchSync](chunks) {
+    if (this.#state !== "open") return false;
+    const batch = createEntry(chunks);
+    if (this.#broadcast[kWrite](batch)) {
+      this.#totalBytes += batch.byteLength;
+      return true;
+    }
+    return false;
+  }
+
+  [kWriteBatch](chunks, signal) {
+    return this.#writeBatchSlow(createEntry(chunks), signal);
+  }
+
   end(options) {
-    if (this.#isClosed()) return this.#closed;
-    this.#closed = PromiseResolve(this.#totalBytes);
-    this.#broadcast[kEnd]();
-    this.#resolvePendingDrains(false);
-    return this.#closed;
+    const signal = getWriterSignal(options);
+    if (this.#state === "errored") return PromiseReject(this.#error);
+    if (this.#state === "closed") return PromiseResolve(this.#totalBytes);
+    if (signal?.aborted) return PromiseReject(signal.reason);
+
+    const endPromise = this.#getEndPromise();
+    if (this.#state === "open") {
+      this.#state = "closing";
+      this.#resolvePendingDrains(false);
+      this.#finishEndIfReady();
+    }
+
+    return raceEndWithSignal(endPromise, signal);
   }
 
   endSync() {
-    if (this.#closed) return this.#totalBytes;
-    this.#closed = PromiseResolve(this.#totalBytes);
-    this.#broadcast[kEnd]();
+    if (this.#state === "closed") return this.#totalBytes;
+    if (this.#state === "errored" || this.#state === "closing") return -1;
+
+    this.#state = "closing";
     this.#resolvePendingDrains(false);
-    return this.#totalBytes;
+    this.#finishEndIfReady();
+    return this.#state === "closed" ? this.#totalBytes : -1;
   }
 
   fail(reason) {
-    if (this.#isClosedOrAborted()) return;
-    this.#aborted = true;
-    this.#closed = PromiseResolve(this.#totalBytes);
-    const error = reason ?? new ERR_INVALID_STATE.TypeError("Failed");
-    this.#rejectPendingWrites(error);
-    this.#rejectPendingDrains(error);
-    this.#broadcast[kAbort](error);
+    if (this.#state === "errored" || this.#state === "closed") return;
+    this.#state = "errored";
+    this.#error = reason;
+    this.#rejectPendingWrites(reason);
+    this.#rejectPendingDrains(reason);
+    this.#pendingEnd?.reject(reason);
+    this.#broadcast[kAbort](reason);
   }
 
   [SymbolAsyncDispose]() {
+    if (this.#state === "closing") return this.#getEndPromise();
     this.fail();
     return PromiseResolve();
   }
@@ -690,12 +863,34 @@ class BroadcastWriter {
   }
 
   [kCancelWriter]() {
-    if (this.#isClosed()) return;
-    this.#closed = PromiseResolve(this.#totalBytes);
+    if (this.#state === "closed" || this.#state === "errored") return;
+    this.#state = "closed";
     this.#rejectPendingWrites(
       lazyDOMException("Broadcast cancelled", "AbortError"),
     );
     this.#resolvePendingDrains(false);
+    this.#pendingEnd?.resolve(this.#totalBytes);
+  }
+
+  #getEndPromise() {
+    this.#pendingEnd ??= PromiseWithResolvers();
+    return this.#pendingEnd.promise;
+  }
+
+  #finishEndIfReady() {
+    if (this.#state === "closing" && this.#pendingWrites.length === 0) {
+      this.#broadcast[kEnd]();
+    }
+  }
+
+  #endDrained() {
+    if (this.#state !== "closing") return;
+    this.#state = "closed";
+    this.#pendingEnd?.resolve(this.#totalBytes);
+  }
+
+  [kPendingWriteRemoved]() {
+    this.#finishEndIfReady();
   }
 
   /**
@@ -704,9 +899,11 @@ class BroadcastWriter {
    * promise rejects. Signal listeners are cleaned up on normal resolution.
    * @returns {Promise<void>}
    */
-  #createPendingWrite(chunk, signal) {
-    const { promise, resolve, reject } = PromiseWithResolvers();
-    const entry = { __proto__: null, chunk, resolve, reject };
+  #createPendingWrite(batch, signal) {
+    const promise = newPendingPromise();
+    const resolve = takeResolve();
+    const reject = takeReject();
+    const entry = new PendingWrite(batch, resolve, reject);
     this.#pendingWrites.push(entry);
     if (signal) {
       wireBroadcastWriteSignal(entry, signal, resolve, reject, this);
@@ -717,18 +914,20 @@ class BroadcastWriter {
   #resolvePendingWrites() {
     while (this.#pendingWrites.length > 0 && this.#broadcast[kCanWrite]()) {
       const pending = this.#pendingWrites.shift();
-      if (this.#broadcast[kWrite](pending.chunk)) {
-        for (let i = 0; i < pending.chunk.length; i++) {
-          this.#totalBytes += TypedArrayPrototypeGetByteLength(
-            pending.chunk[i],
-          );
+      try {
+        validateBatchEntry(pending.batch);
+        if (this.#broadcast[kWrite](pending.batch)) {
+          this.#totalBytes += pending.batch.byteLength;
+          pending.resolve();
+        } else {
+          this.#pendingWrites.unshift(pending);
+          break;
         }
-        pending.resolve();
-      } else {
-        this.#pendingWrites.unshift(pending);
-        break;
+      } catch (error) {
+        pending.reject(error);
       }
     }
+    this.#finishEndIfReady();
   }
 
   #rejectPendingWrites(error) {
@@ -738,6 +937,7 @@ class BroadcastWriter {
   }
 
   #resolvePendingDrains(canWrite) {
+    if (this.#pendingDrains.length === 0) return;
     const drains = this.#pendingDrains;
     this.#pendingDrains = [];
     for (let i = 0; i < drains.length; i++) {
@@ -746,6 +946,7 @@ class BroadcastWriter {
   }
 
   #rejectPendingDrains(error) {
+    if (this.#pendingDrains.length === 0) return;
     const drains = this.#pendingDrains;
     this.#pendingDrains = [];
     for (let i = 0; i < drains.length; i++) {
@@ -759,24 +960,21 @@ function wireBroadcastWriteSignal(entry, signal, resolve, reject, self) {
     const pendingWrites = getBroadcastPendingWrites(self);
     const idx = pendingWrites.indexOf(entry);
     if (idx !== -1) pendingWrites.removeAt(idx);
-    entry.chunk = null;
-    reject(signal.reason ?? lazyDOMException("Aborted", "AbortError"));
+    entry.batch = null;
+    reject(signal.reason);
+    if (idx !== -1) self[kPendingWriteRemoved]();
   };
   entry.resolve = function () {
     signal.removeEventListener("abort", onAbort);
-    entry.chunk = null;
+    entry.batch = null;
     resolve();
   };
   entry.reject = function (reason) {
     signal.removeEventListener("abort", onAbort);
-    entry.chunk = null;
+    entry.batch = null;
     reject(reason);
   };
-  signal.addEventListener("abort", onAbort, { __proto__: null, once: true });
-}
-
-function onBroadcastCancel(broadcastImpl, signal) {
-  onSignalAbort(signal, () => broadcastImpl.cancel(signal.reason));
+  signal.addEventListener("abort", onAbort, kNullOnceOption);
 }
 
 // =============================================================================
@@ -785,25 +983,24 @@ function onBroadcastCancel(broadcastImpl, signal) {
 
 /**
  * Create a broadcast channel for push-model multi-consumer streaming.
- * @param {{ highWaterMark?: number, backpressure?: string, signal?: AbortSignal }} [options]
+ * @param {{ budget?: number, backpressure?: string, signal?: AbortSignal }} [options]
  * @returns {{ writer: Writer, broadcast: Broadcast }}
  */
 function broadcast(options = { __proto__: null }) {
-  validateObject(options, "options");
+  options = converters.BroadcastOptions(options, {
+    __proto__: null,
+    context: "options",
+  });
   const {
-    highWaterMark = kMultiConsumerDefaultHWM,
+    budget = kMultiConsumerDefaultBudget,
     backpressure = "strict",
     signal,
   } = options;
-  validateInteger(highWaterMark, "options.highWaterMark");
-  validateBackpressure(backpressure);
-  if (signal !== undefined) {
-    validateAbortSignal(signal, "options.signal");
-  }
+  validateBudget(budget);
 
   const opts = {
     __proto__: null,
-    highWaterMark: clampHWM(highWaterMark),
+    budget,
     backpressure,
     signal,
   };
@@ -813,21 +1010,18 @@ function broadcast(options = { __proto__: null }) {
   broadcastImpl.setWriter(writer);
 
   if (signal) {
-    onBroadcastCancel(broadcastImpl, signal);
+    broadcastImpl[kSetFactorySignal](signal);
   }
 
   return { __proto__: null, writer, broadcast: broadcastImpl };
 }
 
-function isBroadcastable(value) {
-  return hasProtocol(value, broadcastProtocol);
-}
-
 const Broadcast = {
   __proto__: null,
   from(input, options) {
-    if (isBroadcastable(input)) {
-      const bc = input[broadcastProtocol](options);
+    const protocol = getProtocolMethod(input, broadcastProtocol);
+    if (protocol !== undefined) {
+      const bc = FunctionPrototypeCall(protocol, input, options);
       if (bc === null || typeof bc !== "object") {
         throw new ERR_INVALID_RETURN_VALUE(
           "an object",
@@ -835,7 +1029,7 @@ const Broadcast = {
           bc,
         );
       }
-      return { __proto__: null, writer: { __proto__: null }, broadcast: bc };
+      return bc;
     }
 
     const source = from(input);
@@ -848,26 +1042,83 @@ const Broadcast = {
       );
     }
 
+    options = converters.BroadcastOptions(options, {
+      __proto__: null,
+      context: "options",
+    });
     const result = broadcast(options);
-    const signal = options?.signal;
+    const { signal } = options;
+    const controller = new AbortController();
+    if (signal?.aborted) {
+      controller.abort(signal.reason);
+    }
+    const onCancel = (reason) => {
+      if (!controller.signal.aborted) {
+        controller.abort(reason);
+      }
+    };
+    result.broadcast[kOnCancel] = onCancel;
 
-    const pump = async () => {
-      const w = result.writer;
-      try {
-        if (isAsyncIterable(source)) {
-          for await (const chunks of source) {
-            signal?.throwIfAborted();
-            if (ArrayIsArray(chunks)) {
-              if (!w.writevSync(chunks)) {
-                await w.writev(chunks, signal ? { signal } : undefined);
-              }
-            } else if (!w.writeSync(chunks)) {
-              await w.write(chunks, signal ? { signal } : undefined);
+    const w = result.writer;
+    // Batches of a sync source are read synchronously, as pipeTo() reads
+    // them, while the writes succeed synchronously. With a 'drop-oldest' or
+    // 'drop-newest' policy writes always do, so the whole source would be
+    // written before any consumer reads: read it asynchronously.
+    const policy = result.broadcast.backpressurePolicy;
+    const readSync = policy === "strict" || policy === "unbounded";
+    // Read as for await...of does, stopping once the broadcast is
+    // cancelled or its signal aborts; see raceSignal().
+    const abortState = { __proto__: null, aborted: false };
+    const consume = async (iterator) => {
+      const nextSyncBatch = readSync ? iterator[kNextSyncBatch] : undefined;
+      // The first batch is read with next(), so that it is written after
+      // Broadcast.from() has returned and its consumers have been created.
+      let first = true;
+      for (;;) {
+        let chunks = nextSyncBatch !== undefined && !first
+          ? FunctionPrototypeCall(nextSyncBatch, iterator)
+          : undefined;
+        first = false;
+        if (chunks === undefined) {
+          const result = await iterator.next();
+          if (result.done || abortState.aborted) return;
+          chunks = result.value;
+        } else if (chunks === null) {
+          return;
+        }
+        try {
+          if (!w[kWriteBatchSync](chunks)) {
+            await w[kWriteBatch](chunks, signal);
+          }
+        } catch (error) {
+          // As for await closes the source when its body throws, ignoring
+          // errors from closing it.
+          if (!abortState.aborted) {
+            try {
+              await iterator.return?.();
+            } catch {
+              // The error writing the batch is thrown.
             }
           }
+          throw error;
+        }
+        if (abortState.aborted) return;
+      }
+    };
+
+    const pump = async () => {
+      try {
+        controller.signal.throwIfAborted();
+        if (isAsyncIterable(source)) {
+          await raceSignal(
+            source[SymbolAsyncIterator](),
+            controller.signal,
+            abortState,
+            consume,
+          );
         } else if (isSyncIterable(source)) {
           for (const chunks of source) {
-            signal?.throwIfAborted();
+            controller.signal.throwIfAborted();
             if (ArrayIsArray(chunks)) {
               if (!w.writevSync(chunks)) {
                 await w.writev(chunks, signal ? { signal } : undefined);
@@ -881,10 +1132,22 @@ const Broadcast = {
           await w.end(signal ? { signal } : undefined);
         }
       } catch (error) {
-        w.fail(wrapError(error));
+        if (!controller.signal.aborted) {
+          w.fail(error);
+        }
+      } finally {
+        if (result.broadcast[kOnCancel] === onCancel) {
+          result.broadcast[kOnCancel] = null;
+        }
       }
     };
-    PromisePrototypeThen(pump(), undefined, () => {});
+
+    const pumpPromise = PromisePrototypeThen(
+      pump(),
+      undefined,
+      undefined,
+    );
+    markPromiseAsHandled(pumpPromise);
 
     return result;
   },

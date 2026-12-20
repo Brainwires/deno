@@ -1,9 +1,11 @@
 // deno-lint-ignore-file
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2026 the Denext authors. MIT license.
 // Copyright Node.js contributors. All rights reserved. MIT License.
-// Ported from Node.js v26.5.1 (lib/internal/streams/iter/ringbuffer.js).
+// Ported from Node.js v26.15.1 (lib/internal/streams/iter/ringbuffer.js).
 
 (function () {
+"use strict";
+
 const { core, primordials } = __bootstrap;
 
 // RingBuffer - O(1) FIFO queue with indexed access.

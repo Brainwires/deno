@@ -12,7 +12,6 @@ const {
   ArrayPrototypePushApply,
   ArrayPrototypeShift,
   ArrayPrototypeUnshift,
-  Error,
   FunctionPrototypeBind,
   FunctionPrototypeCall,
   MathFloor,
@@ -21,6 +20,7 @@ const {
   ObjectDefineProperties,
   ObjectDefineProperty,
   ObjectKeys,
+  ObjectPrototypeIsPrototypeOf,
   ObjectSetPrototypeOf,
   ObjectValues,
   SafeRegExp,
@@ -30,7 +30,9 @@ const {
   StringPrototypeToString,
   Symbol,
   SymbolIterator,
+  TypedArrayPrototypeGetBuffer,
   TypedArrayPrototypeGetByteLength,
+  TypedArrayPrototypeGetByteOffset,
 } = primordials;
 const { getDefaultHighWaterMark } = core.loadExtScript(
   "ext:deno_node/internal/streams/state.js",
@@ -69,10 +71,12 @@ const {
   ERR_INVALID_CHAR,
   ERR_INVALID_HTTP_TOKEN,
   ERR_METHOD_NOT_IMPLEMENTED,
+  ERR_STREAM_ALREADY_FINISHED,
   ERR_STREAM_CANNOT_PIPE,
   ERR_STREAM_DESTROYED,
   ERR_STREAM_NULL_VALUES,
   ERR_STREAM_WRITE_AFTER_END,
+  ERR_UNKNOWN_ENCODING,
   errnoException,
   hideStackFrames,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
@@ -103,6 +107,10 @@ const kSocket = Symbol("kSocket");
 const kChunkedBuffer = Symbol("kChunkedBuffer");
 const kChunkedLength = Symbol("kChunkedLength");
 const kBytesWritten = Symbol("kBytesWritten");
+const kWritableFinished = Symbol("kWritableFinished");
+const kEndCallbacks = Symbol("kEndCallbacks");
+const kFlushError = Symbol("kFlushError");
+const kErrored = Symbol("kErrored");
 export const kRejectNonStandardBodyWrites = Symbol(
   "kRejectNonStandardBodyWrites",
 );
@@ -175,6 +183,10 @@ export function OutgoingMessage(options?: any) {
   this[kBodyWritten] = false;
   this[kChunkedBuffer] = [];
   this[kChunkedLength] = 0;
+  this[kWritableFinished] = false;
+  this[kEndCallbacks] = null;
+  this[kFlushError] = null;
+  this[kErrored] = null;
 
   this._bodyWriter = null;
 }
@@ -186,11 +198,7 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
   writableFinished: {
     __proto__: null,
     get: function writableFinished() {
-      return (
-        this.finished &&
-        this.outputSize === 0 &&
-        (!this[kSocket] || this[kSocket].writableLength === 0)
-      );
+      return this[kWritableFinished];
     },
     enumerable: true,
     configurable: true,
@@ -206,7 +214,15 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
   writableLength: {
     __proto__: null,
     get: function writableLength() {
-      return this.outputSize + this[kChunkedLength] +
+      let bufferedLength = this[kChunkedLength];
+      if (bufferedLength !== 0) {
+        bufferedLength += NumberPrototypeToString(bufferedLength, 16).length +
+          4 +
+          (!this._headerSent && this._header !== null
+            ? this._header.length
+            : 0);
+      }
+      return this.outputSize + bufferedLength +
         (this[kSocket] ? this[kSocket].writableLength : 0);
     },
     enumerable: true,
@@ -287,8 +303,43 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
     __proto__: null,
     value: function uncork() {
       this[kCorked]--;
-      if (this.socket) {
-        this.socket.uncork();
+      const socket = this[kSocket];
+      try {
+        if (this[kCorked] || this[kChunkedBuffer].length === 0) {
+          return;
+        }
+        const len = this[kChunkedLength];
+        const buf = this[kChunkedBuffer];
+        if (this.destroyed || socket?.destroyed) {
+          const error = this[kErrored] || socket?._writableState?.errored ||
+            new ERR_STREAM_DESTROYED("write");
+          for (let n = 2; n < buf.length; n += 3) {
+            if (buf[n] !== nop) {
+              (globalThis as any).process.nextTick(buf[n], error);
+            }
+          }
+          buf.length = 0;
+          this[kChunkedLength] = 0;
+          return;
+        }
+        const callbacks = [];
+        this._send(NumberPrototypeToString(len, 16), "latin1", null);
+        this._send(crlf_buf, null, null);
+        for (let n = 0; n < buf.length; n += 3) {
+          this._send(buf[n + 0], buf[n + 1], null);
+          ArrayPrototypePush(callbacks, buf[n + 2]);
+        }
+        this._send(crlf_buf, null, (err: any) => {
+          for (let i = 0; i < callbacks.length; i++) {
+            callbacks[i](err);
+          }
+        });
+        buf.length = 0;
+        this[kChunkedLength] = 0;
+      } finally {
+        if (socket) {
+          socket.uncork();
+        }
       }
     },
     writable: true,
@@ -328,6 +379,13 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
         return this;
       }
       this.destroyed = true;
+      if (error) {
+        this[kErrored] = error;
+      }
+      if (this[kEndCallbacks] !== null) {
+        this[kFlushError] ??= getEndCallbackError(this);
+        flushEndCallbacks(this, this[kFlushError]);
+      }
 
       if (this.socket) {
         this.socket.destroy(error);
@@ -584,6 +642,8 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
         encoding = null;
       }
 
+      let finishCallback: any = null;
+
       if (chunk) {
         if (this.finished) {
           _onError(
@@ -602,14 +662,18 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
           this.socket.cork();
         }
 
-        write_(this, chunk, encoding, null, true);
+        if (maybePrepareFinalChunk(this, chunk, encoding)) {
+          if (typeof callback === "function") {
+            queueEndCallback(this, callback);
+            callback = undefined;
+          }
+          finishCallback = FunctionPrototypeBind(onFinish, undefined, this);
+        }
+
+        write_(this, chunk, encoding, finishCallback, true);
       } else if (this.finished) {
         if (typeof callback === "function") {
-          if (!this.writableFinished) {
-            this.on("finish", callback);
-          } else {
-            callback(new Error("end already called"));
-          }
+          queueEndCallback(this, callback);
         }
         return this;
       } else if (tryDirectEmptyEnd(this, callback)) {
@@ -624,7 +688,7 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
       }
 
       if (typeof callback === "function") {
-        this.once("finish", callback);
+        queueEndCallback(this, callback);
       }
 
       if (
@@ -637,14 +701,26 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
         );
       }
 
-      const finish = FunctionPrototypeBind(onFinish, undefined, this);
+      if (this[kChunkedBuffer].length !== 0) {
+        this[kSocket]?.cork();
+        this[kCorked] = 1;
+        this.uncork();
+      }
 
-      if (this._hasBody && this.chunkedEncoding) {
-        this._send("0\r\n" + this._trailer + "\r\n", "latin1", finish);
-      } else if (!this._headerSent || this.writableLength || chunk) {
-        this._send("", "latin1", finish);
-      } else {
-        (globalThis as any).process.nextTick(finish);
+      if (finishCallback === null) {
+        finishCallback = FunctionPrototypeBind(onFinish, undefined, this);
+
+        if (this._hasBody && this.chunkedEncoding) {
+          this._send(
+            "0\r\n" + this._trailer + "\r\n",
+            "latin1",
+            finishCallback,
+          );
+        } else if (!this._headerSent || this.writableLength || chunk) {
+          this._send("", "latin1", finishCallback);
+        } else {
+          (globalThis as any).process.nextTick(finishCallback);
+        }
       }
 
       if (this.socket) {
@@ -1471,10 +1547,19 @@ function write_(
     msg[kBodyWritten] = true;
   }
 
+  if (
+    msg.chunkedEncoding &&
+    typeof chunk === "string" &&
+    encoding &&
+    !Buffer.isEncoding(encoding)
+  ) {
+    throw new ERR_UNKNOWN_ENCODING(encoding);
+  }
+
   // Auto-corking
   if (!fromEnd && msg.socket && !msg.socket.writableCorked) {
-    msg.socket.cork();
-    (globalThis as any).process.nextTick(connectionCorkNT, msg.socket);
+    msg.cork();
+    (globalThis as any).process.nextTick(connectionCorkNT, msg);
   }
 
   let ret;
@@ -1482,15 +1567,54 @@ function write_(
     len ??= typeof chunk === "string"
       ? Buffer.byteLength(chunk, encoding)
       : TypedArrayPrototypeGetByteLength(chunk);
-    msg._send(NumberPrototypeToString(len, 16), "latin1", null);
-    msg._send(crlf_buf, null, null);
-    msg._send(chunk, encoding, null);
-    ret = msg._send(crlf_buf, null, callback);
+    if (msg[kCorked]) {
+      if (
+        typeof chunk !== "string" &&
+        !ObjectPrototypeIsPrototypeOf(Buffer.prototype, chunk)
+      ) {
+        chunk = Buffer.from(
+          TypedArrayPrototypeGetBuffer(chunk),
+          TypedArrayPrototypeGetByteOffset(chunk),
+          TypedArrayPrototypeGetByteLength(chunk),
+        );
+      }
+      ArrayPrototypePush(msg[kChunkedBuffer], chunk, encoding, callback);
+      msg[kChunkedLength] += len;
+      ret = msg.writableLength < msg.writableHighWaterMark;
+    } else {
+      msg._send(NumberPrototypeToString(len, 16), "latin1", null);
+      msg._send(crlf_buf, null, null);
+      msg._send(chunk, encoding, null);
+      ret = msg._send(crlf_buf, null, callback);
+    }
+  } else if (
+    msg.chunkedEncoding &&
+    msg[kCorked] &&
+    msg[kChunkedBuffer].length !== 0
+  ) {
+    ArrayPrototypePush(msg[kChunkedBuffer], chunk, encoding, callback);
+    ret = msg.writableLength < msg.writableHighWaterMark;
   } else {
     ret = msg._send(chunk, encoding, callback);
   }
 
   return ret;
+}
+
+function maybePrepareFinalChunk(msg: any, chunk: any, encoding: any) {
+  if (typeof chunk !== "string" && !isUint8Array(chunk)) {
+    return false;
+  }
+  if (msg.destroyed || msg.strictContentLength) {
+    return false;
+  }
+  if (!msg._header) {
+    msg._contentLength = typeof chunk === "string"
+      ? Buffer.byteLength(chunk, encoding)
+      : TypedArrayPrototypeGetByteLength(chunk);
+    msg._implicitHeader();
+  }
+  return !!msg._header && msg._hasBody && !msg.chunkedEncoding;
 }
 
 function emitDestroyNT(self: any) {
@@ -1500,8 +1624,10 @@ function emitDestroyNT(self: any) {
   }
 }
 
-function connectionCorkNT(conn: any) {
-  conn.uncork();
+function connectionCorkNT(msg: any) {
+  if (msg[kCorked]) {
+    msg.uncork();
+  }
 }
 
 function tryDirectEnd(
@@ -1574,7 +1700,7 @@ function tryDirectEnd(
   }
 
   if (typeof callback === "function") {
-    msg.once("finish", callback);
+    queueEndCallback(msg, callback);
   }
 
   const data = msg._header + chunk;
@@ -1659,7 +1785,7 @@ function tryDirectEmptyEnd(
   }
 
   if (typeof callback === "function") {
-    msg.once("finish", callback);
+    queueEndCallback(msg, callback);
   }
 
   const finish = FunctionPrototypeBind(onFinish, undefined, msg);
@@ -1739,12 +1865,49 @@ function writeDirectString(
   return streamBaseState[kLastWriteWasAsync] ? 1 : 0;
 }
 
-function onFinish(outmsg: any) {
-  if (outmsg?.socket?._hadError) return;
-  // If the response (or its socket) was destroyed before `res.end()` ran
-  // (e.g. the client aborted the connection), do not emit 'finish' - Node
-  // only emits 'close' in that scenario.
-  if (outmsg?.destroyed || outmsg?.socket?.destroyed) return;
+function flushEndCallbacks(msg: any, err: any) {
+  const callbacks = msg[kEndCallbacks];
+  if (callbacks === null) return;
+  msg[kEndCallbacks] = null;
+  for (let i = 0; i < callbacks.length; i++) {
+    callbacks[i](err);
+  }
+}
+
+function getEndCallbackError(msg: any) {
+  return msg[kErrored] ??
+    msg[kSocket]?.errored ??
+    new ERR_STREAM_DESTROYED("end");
+}
+
+function queueEndCallback(msg: any, callback: any) {
+  if (msg[kWritableFinished]) {
+    callback(new ERR_STREAM_ALREADY_FINISHED("end"));
+    return;
+  }
+  if (msg[kFlushError] !== null) {
+    (globalThis as any).process.nextTick(callback, msg[kFlushError]);
+    return;
+  }
+  msg[kEndCallbacks] ??= [];
+  ArrayPrototypePush(msg[kEndCallbacks], callback);
+}
+
+function onFinish(outmsg: any, err: any) {
+  if (
+    err ||
+    outmsg[kErrored] ||
+    outmsg[kSocket]?.errored ||
+    outmsg[kSocket]?._hadError ||
+    outmsg?.destroyed ||
+    outmsg?.socket?.destroyed
+  ) {
+    outmsg[kFlushError] = err ?? getEndCallbackError(outmsg);
+    flushEndCallbacks(outmsg, outmsg[kFlushError]);
+    return;
+  }
+  outmsg[kWritableFinished] = true;
+  flushEndCallbacks(outmsg, null);
   outmsg.emit("finish");
 }
 

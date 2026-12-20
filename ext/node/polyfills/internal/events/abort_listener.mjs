@@ -2,7 +2,8 @@
 // Copyright Joyent, Inc. and Node.js contributors. All rights reserved. MIT license.
 (function () {
 const { core, primordials } = __bootstrap;
-const { queueMicrotask, SymbolDispose } = primordials;
+const { ObjectDefineProperty, queueMicrotask, SymbolDispose } = primordials;
+const { Event, setIsTrusted } = core.loadExtScript("ext:deno_web/02_event.js");
 const { validateAbortSignal, validateFunction } = core.loadExtScript(
   "ext:deno_node/internal/validators.mjs",
 );
@@ -23,7 +24,28 @@ function addAbortListener(signal, listener) {
 
   let removeEventListener;
   if (signal.aborted) {
-    queueMicrotask(() => listener({ target: signal }));
+    let disposed = false;
+    queueMicrotask(() => {
+      if (disposed) return;
+      const event = new Event("abort");
+      setIsTrusted(event, true);
+      ObjectDefineProperty(event, "target", {
+        __proto__: null,
+        value: signal,
+        configurable: true,
+        enumerable: true,
+      });
+      ObjectDefineProperty(event, "currentTarget", {
+        __proto__: null,
+        value: signal,
+        configurable: true,
+        enumerable: true,
+      });
+      listener(event);
+    });
+    removeEventListener = () => {
+      disposed = true;
+    };
   } else {
     signal.addEventListener("abort", listener, {
       __proto__: null,

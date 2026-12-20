@@ -613,6 +613,17 @@ fn run_xof(
   {
     return Err(invalid("domainSeparation"));
   }
+  if let SubtleDigestXof::Kt128 { customization, .. }
+  | SubtleDigestXof::Kt256 { customization, .. }
+  | SubtleDigestXof::KangarooTwelve { customization, .. } = &algorithm
+    && let Some(c) = customization
+    && c.len() > 512
+  {
+    return Err(CryptoError::Other(JsErrorBox::new(
+      "DOMExceptionOperationError",
+      "KangarooTwelveParams.customization must be at most 512 bytes",
+    )));
+  }
 
   let out_len = (output_length / 8) as usize;
   let mut out = vec![0u8; out_len];

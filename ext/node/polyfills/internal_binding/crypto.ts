@@ -18,6 +18,7 @@ const {
   DataViewPrototypeGetByteOffset,
   Error,
   PromisePrototypeThen,
+  PromiseResolve,
   TypedArrayPrototypeGetBuffer,
   TypedArrayPrototypeGetByteLength,
   TypedArrayPrototypeGetByteOffset,
@@ -119,6 +120,37 @@ class Argon2Job {
 
   run() {
     const args = this.#args;
+    let paramErr:
+      | (Error & { code?: string; opensslErrorStack?: string[] })
+      | undefined;
+    if (args[2] === 0) {
+      paramErr = new Error("Argon2 derivation failed");
+      paramErr.code = "ERR_OSSL_INVALID_THREAD_POOL_SIZE";
+      paramErr.opensslErrorStack = [
+        "error:030000C8:digital envelope routines::invalid thread pool size",
+      ];
+    } else if (args[4] === 0) {
+      paramErr = new Error("Argon2 derivation failed");
+      paramErr.code = "ERR_OSSL_INVALID_MEMORY_SIZE";
+      paramErr.opensslErrorStack = [
+        "error:030000C9:digital envelope routines::invalid memory size",
+      ];
+    } else if (args[5] === 0) {
+      paramErr = new Error("Argon2 derivation failed");
+      paramErr.code = "ERR_OSSL_INVALID_ITERATION_COUNT";
+      paramErr.opensslErrorStack = [
+        "error:030000CA:digital envelope routines::invalid iteration count",
+      ];
+    }
+    if (paramErr !== undefined) {
+      if (this.#mode === kCryptoJobSync) {
+        return [paramErr, undefined];
+      }
+      PromisePrototypeThen(PromiseResolve(), () => {
+        this.ondone?.(paramErr, undefined);
+      });
+      return undefined;
+    }
     if (this.#mode === kCryptoJobSync) {
       let result;
       try {

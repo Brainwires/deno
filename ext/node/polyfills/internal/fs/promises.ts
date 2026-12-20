@@ -16,6 +16,7 @@ const lazyFs = core.createLazyLoader("node:fs");
 import { globPromise } from "ext:deno_node/_fs/_fs_glob.ts";
 import {
   getValidatedPathToString,
+  stringToFlags,
   validateStringAfterArrayBufferView,
   vfsState,
 } from "ext:deno_node/internal/fs/utils.mjs";
@@ -29,9 +30,13 @@ import { primordials } from "ext:core/mod.js";
 const { parseFileMode } = core.loadExtScript(
   "ext:deno_node/internal/validators.mjs",
 );
-import { op_node_lchmod } from "ext:core/ops";
+import { op_node_lchmod, op_node_open } from "ext:core/ops";
 const { isMacOS } = core.loadExtScript("ext:deno_node/_util/os.ts");
-const { ERR_METHOD_NOT_IMPLEMENTED, aggregateTwoErrors } = core.loadExtScript(
+const {
+  ERR_METHOD_NOT_IMPLEMENTED,
+  aggregateTwoErrors,
+  denoErrorToNodeError,
+} = core.loadExtScript(
   "ext:deno_node/internal/errors.ts",
 );
 const lazyPath = core.createLazyLoader("node:path");
@@ -44,7 +49,6 @@ const {
   ObjectDefineProperty,
   ObjectFreeze,
   ObjectPrototypeIsPrototypeOf,
-  Promise,
   PromisePrototypeThen,
   PromiseReject,
   PromiseResolve,
@@ -307,17 +311,45 @@ type OpenFlags =
   | number
   | string;
 
-function openPromise(
+async function openPromise(
   path: string | Buffer | URL,
   flags: OpenFlags = "r",
   mode = 0o666,
 ): Promise<FileHandle> {
-  return new Promise((resolve, reject) => {
-    lazyFs().open(path, flags, mode, (err, fd) => {
-      if (err) reject(err);
-      else resolve(new FileHandle(fd as number));
+  const pathStr = getValidatedPathToString(path);
+  const flagsNum = stringToFlags(flags);
+  const modeNum = parseFileMode(mode, "mode", 0o666);
+  try {
+    const fd = await op_node_open(pathStr, flagsNum, modeNum);
+    return new FileHandle(fd as number);
+  } catch (err) {
+    throw denoErrorToNodeError(err as Error, {
+      syscall: "open",
+      path: pathStr,
     });
-  });
+  }
+}
+
+const rawMkstempPromise = lazyPromisifyFs("mkstemp", 2) as (
+  prefix: string | Buffer | URL,
+  options?: { encoding?: string } | string,
+) => Promise<{ path: string | Buffer; fd: number }>;
+
+async function mkstempPromise(
+  prefix: string | Buffer | URL,
+  options?: { encoding?: string } | string,
+): Promise<{ path: string | Buffer; handle: FileHandle }> {
+  const h = vfsState.handlers;
+  if (h !== null && typeof h.promisesMkstemp === "function") {
+    const promise = h.promisesMkstemp(prefix, options);
+    if (promise !== undefined) return await promise;
+  }
+  const result = await rawMkstempPromise(prefix, options);
+  return {
+    __proto__: null,
+    path: result.path,
+    handle: new FileHandle(result.fd),
+  } as { path: string | Buffer; handle: FileHandle };
 }
 
 type OpendirOptions = {
@@ -761,6 +793,7 @@ const promises = {
   realpath: vfsRealpath,
   mkdtemp: vfsMkdtemp,
   mkdtempDisposable: mkdtempDisposablePromise,
+  mkstemp: mkstempPromise,
   writeFile: vfsWriteFile,
   appendFile: vfsAppendFile,
   readFile: vfsReadFile,

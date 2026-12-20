@@ -1,10 +1,13 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::cell::RefCell;
+use std::ffi::CString;
 use std::ffi::c_int;
 use std::rc::Rc;
 
+use deno_core::GarbageCollected;
 use deno_core::OpState;
 use deno_core::op2;
 use deno_core::v8;
@@ -13,10 +16,159 @@ use deno_permissions::OpenAccessKind;
 use deno_permissions::PermissionsContainer;
 use rusqlite::Connection;
 use rusqlite::backup;
+use rusqlite::ffi as libsqlite3_sys;
 
 use super::DatabaseSync;
 use super::SqliteError;
+use super::statement::check_error_code;
+use super::statement::check_error_code2;
 use super::validators;
+
+pub struct BackupJob {
+  src_conn: Rc<RefCell<Option<Connection>>>,
+  dst_conn: RefCell<Option<Connection>>,
+  raw_backup: Cell<Option<*mut libsqlite3_sys::sqlite3_backup>>,
+  rate: i32,
+}
+
+// SAFETY: we're sure this can be GCed
+unsafe impl GarbageCollected for BackupJob {
+  fn trace(&self, _visitor: &mut deno_core::v8::cppgc::Visitor) {}
+
+  fn get_name(&self) -> &'static std::ffi::CStr {
+    c"BackupJob"
+  }
+}
+
+impl BackupJob {
+  fn finish_inner(&self) {
+    if let Some(ptr) = self.raw_backup.take() {
+      // SAFETY: `ptr` was created by `sqlite3_backup_init` and has not been
+      // finished yet; `dst_conn` is still alive.
+      unsafe {
+        libsqlite3_sys::sqlite3_backup_finish(ptr);
+      }
+    }
+    let _ = self.dst_conn.borrow_mut().take();
+  }
+}
+
+impl Drop for BackupJob {
+  fn drop(&mut self) {
+    self.finish_inner();
+  }
+}
+
+#[op2]
+#[cppgc]
+pub fn op_node_database_backup_init<'a>(
+  state: Rc<RefCell<OpState>>,
+  scope: &mut v8::PinScope<'a, '_>,
+  #[cppgc] source_db: &DatabaseSync,
+  #[string] path: &str,
+  options: v8::Local<'a, v8::Value>,
+) -> Result<BackupJob, SqliteError> {
+  let options = BackupOptions::from_value(scope, options)?;
+  let src_conn_ref = source_db.conn.borrow();
+  let src_conn = src_conn_ref.as_ref().ok_or(SqliteError::AlreadyClosed)?;
+  let checked_path = {
+    let mut state = state.borrow_mut();
+    let permissions = state.borrow_mut::<PermissionsContainer>();
+    permissions.check_open(
+      Cow::Borrowed(std::path::Path::new(path)),
+      OpenAccessKind::Write,
+      Some("node:sqlite.backup"),
+    )?
+  };
+
+  let dst_conn = Connection::open(checked_path).map_err(|e| match e {
+    rusqlite::Error::SqliteFailure(err, Some(msg)) => {
+      let message = if err.extended_code == rusqlite::ffi::SQLITE_CANTOPEN {
+        "unable to open database file".to_string()
+      } else {
+        msg
+      };
+      SqliteError::SqliteSysError {
+        message: message.clone(),
+        errstr: message,
+        errcode: err.extended_code as _,
+      }
+    }
+    other_err => SqliteError::from(other_err),
+  })?;
+
+  let source_c = CString::new(options.source)?;
+  let target_c = CString::new(options.target)?;
+
+  // SAFETY: both handles are valid open connections.
+  let raw_backup = unsafe {
+    let dst_handle = dst_conn.handle();
+    let src_handle = src_conn.handle();
+    let ptr = libsqlite3_sys::sqlite3_backup_init(
+      dst_handle,
+      target_c.as_ptr(),
+      src_handle,
+      source_c.as_ptr(),
+    );
+    if ptr.is_null() {
+      let err_code = libsqlite3_sys::sqlite3_errcode(dst_handle);
+      check_error_code(err_code, dst_handle)?;
+      return Err(SqliteError::SqliteSysError {
+        message: "unable to initialize backup".to_string(),
+        errstr: "unable to initialize backup".to_string(),
+        errcode: libsqlite3_sys::SQLITE_ERROR as _,
+      });
+    }
+    ptr
+  };
+
+  Ok(BackupJob {
+    src_conn: Rc::clone(&source_db.conn),
+    dst_conn: RefCell::new(Some(dst_conn)),
+    raw_backup: Cell::new(Some(raw_backup)),
+    rate: options.rate,
+  })
+}
+
+#[op2]
+#[serde]
+pub fn op_node_database_backup_step(
+  #[cppgc] job: &BackupJob,
+) -> Result<(bool, bool, i32, i32), SqliteError> {
+  if job.src_conn.borrow().is_none() {
+    return Err(SqliteError::AlreadyClosed);
+  }
+  let ptr = job.raw_backup.get().ok_or(SqliteError::AlreadyClosed)?;
+  // SAFETY: `ptr` is valid while `dst_conn` and `src_conn` are open.
+  let r = unsafe { libsqlite3_sys::sqlite3_backup_step(ptr, job.rate) };
+  // SAFETY: `ptr` is a valid backup handle.
+  let (total_pages, remaining_pages) = unsafe {
+    (
+      libsqlite3_sys::sqlite3_backup_pagecount(ptr),
+      libsqlite3_sys::sqlite3_backup_remaining(ptr),
+    )
+  };
+  match r {
+    libsqlite3_sys::SQLITE_DONE => {
+      Ok((true, false, total_pages, remaining_pages))
+    }
+    libsqlite3_sys::SQLITE_OK => {
+      Ok((false, false, total_pages, remaining_pages))
+    }
+    libsqlite3_sys::SQLITE_BUSY | libsqlite3_sys::SQLITE_LOCKED => {
+      Ok((false, true, total_pages, remaining_pages))
+    }
+    other => {
+      check_error_code2(other)?;
+      unreachable!()
+    }
+  }
+}
+
+#[op2(fast)]
+pub fn op_node_database_backup_finish(#[cppgc] job: &BackupJob) {
+  job.finish_inner();
+}
 
 const DEFAULT_BACKUP_RATE: c_int = 100;
 

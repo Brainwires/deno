@@ -2,8 +2,11 @@
 
 (function () {
 const { core, primordials } = __bootstrap;
-const { denoErrorToNodeError } = core.loadExtScript(
+const { AbortError, denoErrorToNodeError } = core.loadExtScript(
   "ext:deno_node/internal/errors.ts",
+);
+const { validateAbortSignal } = core.loadExtScript(
+  "ext:deno_node/internal/validators.mjs",
 );
 
 const lazyStatUtils = core.createLazyLoader(
@@ -36,10 +39,33 @@ function lstat(
 
   // Match Node: errors carry the requested path (see lib/fs.js lstat).
   const validatedPath = lazyFsUtils().getValidatedPathToString(path);
+  const signal = options?.signal;
+  validateAbortSignal(signal, "options.signal");
+  if (signal?.aborted) {
+    callback(new AbortError(undefined, { cause: signal.reason }));
+    return;
+  }
+  let settled = false;
+  const onAbort = () => {
+    if (settled) return;
+    settled = true;
+    callback(new AbortError(undefined, { cause: signal.reason }));
+  };
+  if (signal !== undefined) {
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
   PromisePrototypeThen(
     Deno.lstat(validatedPath),
-    (stat) => callback(null, lazyStatUtils().CFISBIS(stat, options.bigint)),
+    (stat) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      callback(null, lazyStatUtils().CFISBIS(stat, options.bigint));
+    },
     (err) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
       // Match Node: `{ throwIfNoEntry: false }` suppresses ENOENT and yields
       // undefined stats (see lib/fs.js lstat()).
       if (

@@ -15,6 +15,7 @@ const {
   ArrayPrototypeSlice,
   ArrayPrototypeSort,
   ArrayPrototypeSplice,
+  ArrayPrototypeUnshift,
   Date,
   DateNow,
   DatePrototypeGetTime,
@@ -47,6 +48,7 @@ const {
   ObjectPrototypeIsPrototypeOf,
   Promise,
   PromisePrototypeThen,
+  PromiseReject,
   PromiseResolve,
   PromiseWithResolvers,
   Proxy,
@@ -68,6 +70,7 @@ const {
   SetPrototypeGetSize,
   SetPrototypeHas,
   String,
+  StringPrototypeCharCodeAt,
   StringPrototypeEndsWith,
   StringPrototypeIncludes,
   StringPrototypeIndexOf,
@@ -256,7 +259,12 @@ const { ERR_INVALID_STATE } = nodeErrors;
 const { emitExperimentalWarning, kEmptyObject } = core.loadExtScript(
   "ext:deno_node/internal/util.mjs",
 );
-const { default: assert } = core.loadExtScript("ext:deno_node/assert.ts");
+const { default: assert, AssertionError } = core.loadExtScript(
+  "ext:deno_node/assert.ts",
+);
+const { isDeepStrictEqual } = core.loadExtScript(
+  "ext:deno_node/internal/util/comparisons.ts",
+);
 const {
   tapEscape,
   tapIndent,
@@ -287,6 +295,89 @@ const methodsToCopy = [
   "throws",
 ];
 
+function getMockContextForAssert(fn) {
+  const ctx = fn?.mock;
+  if (!ObjectPrototypeIsPrototypeOf(MockFunctionContext.prototype, ctx)) {
+    throw new ERR_INVALID_ARG_TYPE("fn", "mock function", fn);
+  }
+  return ctx;
+}
+
+function assertCalled(fn, message) {
+  const count = getMockContextForAssert(fn).callCount();
+  if (count === 0) {
+    throw new AssertionError({
+      __proto__: null,
+      message: message ?? "Expected mock function to have been called",
+      actual: count,
+      operator: "called",
+      stackStartFn: assertCalled,
+    });
+  }
+}
+
+function assertCallCount(fn, times, message) {
+  validateInteger(times, "times", 0);
+  const count = getMockContextForAssert(fn).callCount();
+  if (count !== times) {
+    throw new AssertionError({
+      __proto__: null,
+      message: message ??
+        `Expected mock function to have been called ${times} times, but it was called ${count} times`,
+      actual: count,
+      expected: times,
+      operator: "callCount",
+      stackStartFn: assertCallCount,
+    });
+  }
+}
+
+function assertCalledWithAt(fn, n, args, stackStartFn, opName) {
+  const calls = getMockContextForAssert(fn).calls;
+  if (n > calls.length) {
+    throw new AssertionError({
+      __proto__: null,
+      message:
+        `Expected mock function to have been called at least ${n} times, ` +
+        `but it was called ${calls.length} times`,
+      actual: calls.length,
+      expected: n,
+      operator: opName,
+      stackStartFn,
+    });
+  }
+  const actual = calls[n - 1].arguments;
+  if (!isDeepStrictEqual(actual, args)) {
+    throw new AssertionError({
+      __proto__: null,
+      message: `Expected call ${n} of mock function to have been called with:`,
+      actual,
+      expected: args,
+      operator: "deepStrictEqual",
+      stackStartFn,
+    });
+  }
+}
+
+function assertNthCalledWith(fn, n, ...args) {
+  validateInteger(n, "n", 1);
+  assertCalledWithAt(fn, n, args, assertNthCalledWith, "nthCalledWith");
+}
+
+function assertLastCalledWith(fn, ...args) {
+  const count = getMockContextForAssert(fn).callCount();
+  if (count === 0) {
+    throw new AssertionError({
+      __proto__: null,
+      message: "Expected mock function to have been called",
+      actual: count,
+      operator: "lastCalledWith",
+      stackStartFn: assertLastCalledWith,
+    });
+  }
+  assertCalledWithAt(fn, count, args, assertLastCalledWith, "lastCalledWith");
+}
+
 let assertionMap;
 function getAssertionMap() {
   if (assertionMap === undefined) {
@@ -294,6 +385,10 @@ function getAssertionMap() {
     for (let i = 0; i < methodsToCopy.length; i++) {
       MapPrototypeSet(assertionMap, methodsToCopy[i], assert[methodsToCopy[i]]);
     }
+    MapPrototypeSet(assertionMap, "called", assertCalled);
+    MapPrototypeSet(assertionMap, "callCount", assertCallCount);
+    MapPrototypeSet(assertionMap, "lastCalledWith", assertLastCalledWith);
+    MapPrototypeSet(assertionMap, "nthCalledWith", assertNthCalledWith);
     MapPrototypeSet(assertionMap, "snapshot", snapshotAssertion);
     MapPrototypeSet(assertionMap, "fileSnapshot", fileSnapshot);
   }
@@ -867,21 +962,15 @@ function runTestFiles(options, testTagFilters) {
   validateRunOptions(options);
   if (testTagFilters !== undefined) {
     for (let i = 0; i < testTagFilters.length; i++) {
-      if (testTagFilters[i] === "") {
-        throw new ERR_INVALID_ARG_VALUE(
-          `options.testTagFilters[${i}]`,
-          testTagFilters[i],
-          "must not be empty",
-        );
-      }
+      parseTagFilterExpression(
+        testTagFilters[i],
+        `options.testTagFilters[${i}]`,
+      );
     }
     options = {
       __proto__: null,
       ...options,
-      testTagFilters: ArrayPrototypeMap(
-        testTagFilters,
-        (filter) => StringPrototypeToLowerCase(filter),
-      ),
+      testTagFilters,
     };
   }
   const process = lazyProcess().default;
@@ -1501,6 +1590,8 @@ async function createStreamSink(name, destination, cwd) {
 
 // `--test-isolation=none`: every file in this one process. A file that loads
 // no test, or fails to load, is reported as a test of its own, as Node's are.
+let currentEntryFileOverride;
+
 async function importFilesInOneProcess(files) {
   const process = lazyProcess().default;
   const { pathToFileURL } = process.getBuiltinModule("node:url");
@@ -1511,18 +1602,31 @@ async function importFilesInOneProcess(files) {
       const before = tapTopEntries.length;
       let failure;
       let threw = false;
+      currentEntryFileOverride = absolute;
       try {
         await import(pathToFileURL(absolute).href);
       } catch (err) {
         threw = true;
         failure = err;
+      } finally {
+        currentEntryFileOverride = undefined;
       }
       if (threw) {
-        test(file, () => {
-          throw failure;
-        });
+        currentEntryFileOverride = absolute;
+        try {
+          test(file, () => {
+            throw failure;
+          });
+        } finally {
+          currentEntryFileOverride = undefined;
+        }
       } else if (tapTopEntries.length === before) {
-        test(file, () => {});
+        currentEntryFileOverride = absolute;
+        try {
+          test(file, () => {});
+        } finally {
+          currentEntryFileOverride = undefined;
+        }
       }
     }
   } finally {
@@ -2510,7 +2614,17 @@ class JunitReporter {
       return;
     }
     node.tag = "testcase";
-    node.attrs.classname = "test";
+    {
+      const parts = [];
+      for (let p = node.parent; p != null; p = p.parent) {
+        if (p.attrs?.name !== undefined) {
+          ArrayPrototypeUnshift(parts, p.attrs.name);
+        }
+      }
+      node.attrs.classname = parts.length > 0
+        ? ArrayPrototypeJoin(parts, ".")
+        : "test";
+    }
     if (entry.loc?.file) node.attrs.file = entry.loc.file;
     const { skip, todo } = entry.options;
     if (skip) {
@@ -2614,6 +2728,7 @@ class ChildEventReporter {
       nesting: depth,
       tags: entry.tags ?? kNoTags,
       file: entry.loc?.file,
+      entryFile: entry.entryFile,
       line: entry.loc === undefined ? undefined : +entry.loc.line,
       column: entry.loc === undefined ? undefined : +entry.loc.column,
     });
@@ -2633,6 +2748,7 @@ class ChildEventReporter {
       tags: entry.tags ?? kNoTags,
       testNumber: n,
       file: entry.loc?.file,
+      entryFile: entry.entryFile,
       line: entry.loc === undefined ? undefined : +entry.loc.line,
       column: entry.loc === undefined ? undefined : +entry.loc.column,
       skip: skip ? skip : undefined,
@@ -2771,6 +2887,8 @@ class TestContext {
 
   #attempt;
 
+  #entryFile;
+
   constructor(
     name,
     depth,
@@ -2778,6 +2896,7 @@ class TestContext {
     ancestors,
     tags = kNoTags,
     attempt = undefined,
+    entryFile = undefined,
   ) {
     this.#name = name;
     this.#depth = depth;
@@ -2785,6 +2904,7 @@ class TestContext {
     this.#ancestors = ancestors;
     this.#tags = tags;
     this.#attempt = attempt;
+    this.#entryFile = entryFile;
   }
 
   // Node's: the earlier attempts of `--test-rerun-failures` (0 without it).
@@ -2881,14 +3001,19 @@ class TestContext {
     }
     const tags = effectiveTags(this.#tags, prepared.options.tags);
     if (!passesTagFilters(tags)) return PromiseResolve();
-    const entry = newRunEntry(prepared, "test");
+    const entry = newRunEntry(
+      prepared,
+      "test",
+      captureTestLocation(),
+      this.#entryFile,
+    );
     entry.tags = tags;
     return this.#addSubtest(entry);
   }
 
   // A replayed test's recorded subtest (see `applyRerunState`).
   _replay(child) {
-    return this.#addSubtest(replayedChildEntry(child));
+    return this.#addSubtest(replayedChildEntry(child, this.#entryFile));
   }
 
   #addSubtest(entry) {
@@ -3004,21 +3129,281 @@ class TestContext {
 
 const kNoTags = ObjectFreeze([]);
 
-// `--experimental-test-tag-filter` (Node 26, `tag_filter.js`): literal tags,
-// lowercased; a test runs when it has every one. Read from NODE_OPTIONS, where
-// the node shim and the file runner put them. Null when none is given.
+// `--experimental-test-tag-filter` (Node 26.15.1, `tag_filter.js`):
+// Boolean expressions (`and`/`&&`, `or`/`||`, `not`/`!`, parens, `*` wildcards).
+const kTagForbiddenChars = new SafeSet([
+  0x09,
+  0x0A,
+  0x0B,
+  0x0C,
+  0x0D,
+  0x20,
+  0x26,
+  0x21,
+  0x28,
+  0x7C,
+  0x29,
+  0x2A,
+]);
+const kTagReservedWords = new SafeSet(["and", "or", "not"]);
+
+function isTagWhitespace(ch) {
+  return ch === 0x09 || ch === 0x0A || ch === 0x0B ||
+    ch === 0x0C || ch === 0x0D || ch === 0x20;
+}
+function isTagIdentBreak(ch) {
+  return isTagWhitespace(ch) ||
+    ch === 0x26 || ch === 0x7C || ch === 0x21 || ch === 0x28 || ch === 0x29;
+}
+
+function lexTagFilter(expr, name) {
+  const tokens = [];
+  let i = 0;
+  const len = expr.length;
+  while (i < len) {
+    const ch = StringPrototypeCharCodeAt(expr, i);
+    if (isTagWhitespace(ch)) {
+      i++;
+      continue;
+    }
+    if (ch === 0x26) {
+      if (i + 1 < len && StringPrototypeCharCodeAt(expr, i + 1) === 0x26) {
+        ArrayPrototypePush(tokens, { __proto__: null, type: "AND", pos: i });
+        i += 2;
+      } else {
+        throw new ERR_INVALID_ARG_VALUE(
+          name,
+          expr,
+          `unexpected '&' at position ${i}; use '&&' or 'and'`,
+        );
+      }
+      continue;
+    }
+    if (ch === 0x7C) {
+      if (i + 1 < len && StringPrototypeCharCodeAt(expr, i + 1) === 0x7C) {
+        ArrayPrototypePush(tokens, { __proto__: null, type: "OR", pos: i });
+        i += 2;
+      } else {
+        throw new ERR_INVALID_ARG_VALUE(
+          name,
+          expr,
+          `unexpected '|' at position ${i}; use '||' or 'or'`,
+        );
+      }
+      continue;
+    }
+    if (ch === 0x21) {
+      ArrayPrototypePush(tokens, { __proto__: null, type: "NOT", pos: i });
+      i++;
+      continue;
+    }
+    if (ch === 0x28) {
+      ArrayPrototypePush(tokens, { __proto__: null, type: "LPAREN", pos: i });
+      i++;
+      continue;
+    }
+    if (ch === 0x29) {
+      ArrayPrototypePush(tokens, { __proto__: null, type: "RPAREN", pos: i });
+      i++;
+      continue;
+    }
+    const start = i;
+    while (i < len && !isTagIdentBreak(StringPrototypeCharCodeAt(expr, i))) {
+      i++;
+    }
+    const ident = StringPrototypeSlice(expr, start, i);
+    const lower = StringPrototypeToLowerCase(ident);
+    if (lower === "and") {
+      ArrayPrototypePush(tokens, { __proto__: null, type: "AND", pos: start });
+    } else if (lower === "or") {
+      ArrayPrototypePush(tokens, { __proto__: null, type: "OR", pos: start });
+    } else if (lower === "not") {
+      ArrayPrototypePush(tokens, { __proto__: null, type: "NOT", pos: start });
+    } else {
+      ArrayPrototypePush(tokens, {
+        __proto__: null,
+        type: "IDENT",
+        value: ident,
+        pos: start,
+      });
+    }
+  }
+  ArrayPrototypePush(tokens, { __proto__: null, type: "EOF", pos: len });
+  return tokens;
+}
+
+function escapeTagRegExp(str) {
+  let result = "";
+  for (let i = 0; i < str.length; i++) {
+    const ch = StringPrototypeCharCodeAt(str, i);
+    if (
+      ch === 0x5B || ch === 0x5D || ch === 0x28 || ch === 0x29 ||
+      ch === 0x7B || ch === 0x7D || ch === 0x5E || ch === 0x24 ||
+      ch === 0x2E || ch === 0x2B || ch === 0x3F || ch === 0x5C || ch === 0x7C
+    ) {
+      result += "\\";
+    }
+    result += StringPrototypeSlice(str, i, i + 1);
+  }
+  return result;
+}
+
+function makeTagFilterNode(ident) {
+  for (let i = 0; i < ident.length; i++) {
+    if (StringPrototypeCharCodeAt(ident, i) === 0x2A) {
+      const parts = StringPrototypeSplit(
+        StringPrototypeToLowerCase(ident),
+        "*",
+      );
+      let pattern = "^";
+      for (let j = 0; j < parts.length; j++) {
+        if (j > 0) pattern += ".*";
+        pattern += escapeTagRegExp(parts[j]);
+      }
+      pattern += "$";
+      return {
+        __proto__: null,
+        type: "wildcard",
+        re: new SafeRegExp(pattern),
+      };
+    }
+  }
+  return {
+    __proto__: null,
+    type: "tag",
+    value: StringPrototypeToLowerCase(ident),
+  };
+}
+
+function parseTagFilterExpression(expr, name) {
+  if (typeof expr !== "string") {
+    throw new ERR_INVALID_ARG_TYPE(name, "string", expr);
+  }
+  if (StringPrototypeTrim(expr).length === 0) {
+    throw new ERR_INVALID_ARG_VALUE(name, expr, "must not be empty");
+  }
+  const tokens = lexTagFilter(expr, name);
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const consume = () => tokens[pos++];
+
+  function parseOr() {
+    let left = parseAnd();
+    while (peek().type === "OR") {
+      consume();
+      const right = parseAnd();
+      left = { __proto__: null, type: "or", left, right };
+    }
+    return left;
+  }
+  function parseAnd() {
+    let left = parseNot();
+    while (peek().type === "AND") {
+      consume();
+      const right = parseNot();
+      left = { __proto__: null, type: "and", left, right };
+    }
+    return left;
+  }
+  function parseNot() {
+    if (peek().type === "NOT") {
+      const { pos: notPos } = consume();
+      if (peek().type === "EOF") {
+        throw new ERR_INVALID_ARG_VALUE(
+          name,
+          expr,
+          `expected operand after 'not' at position ${notPos}`,
+        );
+      }
+      const operand = parseNot();
+      return { __proto__: null, type: "not", operand };
+    }
+    if (peek().type === "LPAREN") {
+      const { pos: lPos } = consume();
+      if (peek().type === "EOF") {
+        throw new ERR_INVALID_ARG_VALUE(
+          name,
+          expr,
+          `unmatched '(' at position ${lPos}`,
+        );
+      }
+      const inner = parseOr();
+      if (peek().type !== "RPAREN") {
+        throw new ERR_INVALID_ARG_VALUE(
+          name,
+          expr,
+          `expected ')' at position ${peek().pos}`,
+        );
+      }
+      consume();
+      return inner;
+    }
+    if (peek().type === "IDENT") {
+      const { value } = consume();
+      return makeTagFilterNode(value);
+    }
+    const tok = peek();
+    throw new ERR_INVALID_ARG_VALUE(
+      name,
+      expr,
+      `unexpected token '${tok.type}' at position ${tok.pos}`,
+    );
+  }
+
+  const ast = parseOr();
+  if (peek().type !== "EOF") {
+    const tok = peek();
+    throw new ERR_INVALID_ARG_VALUE(
+      name,
+      expr,
+      `unexpected token at position ${tok.pos}`,
+    );
+  }
+  return ast;
+}
+
+function evaluateTagFilterAst(ast, tagSet) {
+  const { type } = ast;
+  if (type === "or") {
+    return evaluateTagFilterAst(ast.left, tagSet) ||
+      evaluateTagFilterAst(ast.right, tagSet);
+  }
+  if (type === "and") {
+    return evaluateTagFilterAst(ast.left, tagSet) &&
+      evaluateTagFilterAst(ast.right, tagSet);
+  }
+  if (type === "not") {
+    return !evaluateTagFilterAst(ast.operand, tagSet);
+  }
+  if (type === "tag") {
+    return tagSet.has(ast.value);
+  }
+  let matched = false;
+  for (const tag of new SafeSetIterator(tagSet)) {
+    if (RegExpPrototypeExec(ast.re, tag) !== null) {
+      matched = true;
+      break;
+    }
+  }
+  return matched;
+}
+
 let tagFiltersCache;
 function getTagFilters() {
   if (tagFiltersCache !== undefined) return tagFiltersCache;
   tagFiltersCache = null;
-  const filters = [];
+  const asts = [];
   const values = nodeOptionValues("--experimental-test-tag-filter");
-  for (const value of new SafeArrayIterator(values)) {
-    if (value.length > 0) {
-      ArrayPrototypePush(filters, StringPrototypeToLowerCase(value));
-    }
+  for (let i = 0; i < values.length; i++) {
+    ArrayPrototypePush(
+      asts,
+      parseTagFilterExpression(
+        values[i],
+        `--experimental-test-tag-filter[${i}]`,
+      ),
+    );
   }
-  if (filters.length > 0) tagFiltersCache = filters;
+  if (asts.length > 0) tagFiltersCache = asts;
   return tagFiltersCache;
 }
 
@@ -3035,10 +3420,11 @@ function warnOfTagFilters() {
 
 // Node's `evaluateTagFilters()`.
 function passesTagFilters(tags) {
-  const filters = getTagFilters();
-  if (filters === null) return true;
-  for (const filter of new SafeArrayIterator(filters)) {
-    if (!ArrayPrototypeIncludes(tags, filter)) return false;
+  const asts = getTagFilters();
+  if (asts === null) return true;
+  const tagSet = new SafeSet(tags);
+  for (let i = 0; i < asts.length; i++) {
+    if (!evaluateTagFilterAst(asts[i], tagSet)) return false;
   }
   return true;
 }
@@ -3113,15 +3499,28 @@ function rerunInvalidFileWarning(path) {
     "file. The test runner will not be able to rerun failed tests.";
 }
 
+function getRerunTestId(path, cwd, file, line, column, entryFile) {
+  const id = `${path.relative(cwd, file)}:${line}:${column}`;
+  if (entryFile == null || entryFile === file) {
+    return id;
+  }
+  return `${path.relative(cwd, entryFile)}::${id}`;
+}
+
 // A test's place in the earlier attempts (Node's `Test` constructor): its
 // attempt number, and, when it passed before, what replays it.
 function applyRerunState(entry) {
   const state = getRerunState();
   if (state === null || state.previousRuns === null || !entry.loc) return;
   const path = lazyProcess().default.getBuiltinModule("node:path");
-  const base = `${
-    path.relative(lazyProcess().default.cwd(), entry.loc.file)
-  }:${entry.loc.line}:${entry.loc.column}`;
+  const base = getRerunTestId(
+    path,
+    lazyProcess().default.cwd(),
+    entry.loc.file,
+    entry.loc.line,
+    entry.loc.column,
+    entry.entryFile,
+  );
   let id = base;
   const seen = MapPrototypeGet(state.disambiguator, base);
   if (seen !== undefined) {
@@ -3159,6 +3558,7 @@ function createRerunRecorder(previousRuns, filePath, cwd) {
       data,
       parent: currentSuite,
       children: [],
+      hasFailedDescendant: false,
     };
     if (originalSuite?.children) {
       ArrayPrototypePush(originalSuite.children, currentSuite);
@@ -3186,9 +3586,14 @@ function createRerunRecorder(previousRuns, filePath, cwd) {
         currentSuite = currentSuite.parent;
       }
       if (data.file === undefined) return;
-      const base = `${
-        path.relative(cwd, data.file)
-      }:${data.line}:${data.column}`;
+      const base = getRerunTestId(
+        path,
+        cwd,
+        data.file,
+        data.line,
+        data.column,
+        data.entryFile,
+      );
       let id = base;
       if (disambiguator[base] !== undefined) {
         id += `:(${disambiguator[base]})`;
@@ -3196,7 +3601,11 @@ function createRerunRecorder(previousRuns, filePath, cwd) {
       } else {
         disambiguator[base] = 1;
       }
-      if (type === "test:pass") {
+      if (type === "test:fail") {
+        for (let t = currentTest.parent; t !== null; t = t.parent) {
+          t.hasFailedDescendant = true;
+        }
+      } else if (!currentTest.hasFailedDescendant) {
         obj[id] = {
           __proto__: null,
           name: data.name,
@@ -3228,6 +3637,7 @@ function rerunEventData(entry, depth, result) {
     name: entry.name,
     nesting: depth,
     file: entry.loc?.file,
+    entryFile: entry.entryFile,
     line: entry.loc === undefined ? undefined : +entry.loc.line,
     column: entry.loc === undefined ? undefined : +entry.loc.column,
   };
@@ -3254,7 +3664,12 @@ function effectiveTags(parentTags, ownTags) {
   return ObjectFreeze(result);
 }
 
-function newRunEntry(prepared, kind, loc = captureTestLocation()) {
+function newRunEntry(
+  prepared,
+  kind,
+  loc = captureTestLocation(),
+  entryFile = currentEntryFileOverride ?? getEntryFilePath(),
+) {
   const entry = {
     name: prepared.name,
     fn: prepared.fn,
@@ -3264,6 +3679,7 @@ function newRunEntry(prepared, kind, loc = captureTestLocation()) {
     bodyPromise: null,
     bodyError: null,
     loc,
+    entryFile,
     beforeAllHooks: [],
     afterAllHooks: [],
     beforeEachHooks: [],
@@ -3275,7 +3691,7 @@ function newRunEntry(prepared, kind, loc = captureTestLocation()) {
 
 // A replayed test's recorded subtests, as tests with no body (Node creates
 // them with `loc` from the file).
-function replayedChildEntry(child) {
+function replayedChildEntry(child, parentEntryFile = undefined) {
   return newRunEntry(
     { __proto__: null, name: child.name, fn: noop, options: {} },
     "test",
@@ -3284,6 +3700,7 @@ function replayedChildEntry(child) {
       line: child.line,
       column: child.column,
     },
+    child.entryFile ?? parentEntryFile,
   );
 }
 
@@ -3469,15 +3886,9 @@ async function runTapEntry(
       tapStats.skipped++;
       tapStats.tests++;
     }
-  } else if (entry.options.todo && !isSuite) {
-    // Per Node behavior, a TODO test that throws is not counted as a failure.
-    // The runner skips invoking the body to match snapshot output.
-    if (isSuite) {
-      tapStats.suites++;
-    } else {
-      tapStats.todo++;
-      tapStats.tests++;
-    }
+  } else if (entry.options.todo && !isSuite && entry.fn === noop) {
+    tapStats.todo++;
+    tapStats.tests++;
   } else if (isSuite) {
     // A todo suite's tests inherit it; its hooks don't run, and nothing in it
     // fails the run.
@@ -3546,6 +3957,7 @@ async function runTapEntry(
       ancestors,
       entry.tags,
       entry.attempt,
+      entry.entryFile,
     );
     const eachHooks = (key) => {
       const hooks = key === "beforeEachHooks"
@@ -3613,8 +4025,11 @@ async function runTapEntry(
     if (error === undefined && ctx._failedSubtests() > 0) {
       error = subtestsFailedError(ctx._failedSubtests());
     }
-    if (error === undefined) tapStats.pass++;
-    else if (
+    if (entry.options.todo) {
+      tapStats.todo++;
+    } else if (error === undefined) {
+      tapStats.pass++;
+    } else if (
       error.cause?.failureType === "testTimeoutFailure" ||
       error.cause?.failureType === "testAborted"
     ) {
@@ -3625,7 +4040,11 @@ async function runTapEntry(
     diagnostics = ctx._drainDiagnostics();
     tapStats.tests++;
   }
-  if (isSuite && error !== undefined) tapStats.fail++;
+  if (
+    isSuite && error !== undefined && error.failureType !== kSubtestsFailed
+  ) {
+    tapStats.fail++;
+  }
 
   if (childCount > 0) {
     reporter.plan(depth + 1, childCount);
@@ -3669,7 +4088,7 @@ async function runTapEntry(
     );
     parentState.onlyWarningEmitted = true;
   }
-  return failed;
+  return failed && !entry.options.todo;
 }
 
 function queueTapTest(name, options, fn, overrides) {
@@ -3686,7 +4105,12 @@ function queueTapTest(name, options, fn, overrides) {
     scheduleTapRun();
     return PromiseResolve();
   }
-  const entry = newRunEntry(prepared, "test");
+  const entry = newRunEntry(
+    prepared,
+    "test",
+    captureTestLocation(),
+    parentSuite?.entryFile ?? currentEntryFileOverride ?? getEntryFilePath(),
+  );
   entry.tags = tags;
   if (parentSuite !== null) {
     entry.childNumber = ArrayPrototypePush(parentSuite.children, entry);
@@ -3705,8 +4129,13 @@ function queueTapSuite(name, options, fn, overrides) {
     scheduleTapRun();
     return PromiseResolve();
   }
-  const entry = newRunEntry(prepared, "suite");
   const parentSuite = getTapCurrentSuite();
+  const entry = newRunEntry(
+    prepared,
+    "suite",
+    captureTestLocation(),
+    parentSuite?.entryFile ?? currentEntryFileOverride ?? getEntryFilePath(),
+  );
   entry.tags = effectiveTags(parentSuite?.tags, prepared.options.tags);
   const siblings = parentSuite !== null ? parentSuite.children : tapTopEntries;
   if (parentSuite !== null) {
@@ -3733,7 +4162,7 @@ function queueTapSuite(name, options, fn, overrides) {
     // Passed in an earlier attempt: its recorded tests, with no body, in
     // place of what its body registers.
     for (const child of new SafeArrayIterator(entry.replayChildren)) {
-      const childEntry = replayedChildEntry(child);
+      const childEntry = replayedChildEntry(child, entry.entryFile);
       childEntry.childNumber = ArrayPrototypePush(entry.children, childEntry);
     }
     return PromiseResolve();
@@ -4657,20 +5086,42 @@ function prepareTags(tags, argName) {
   if (!ArrayIsArray(tags)) {
     throw new ERR_INVALID_ARG_TYPE(argName, "string[]", tags);
   }
+  if (tags.length === 0) {
+    return kNoTags;
+  }
   const canonical = [];
   for (let i = 0; i < tags.length; i++) {
     const tag = tags[i];
+    const elemName = `${argName}[${i}]`;
     if (typeof tag !== "string") {
-      throw new ERR_INVALID_ARG_TYPE(`${argName}[${i}]`, "string", tag);
+      throw new ERR_INVALID_ARG_TYPE(elemName, "string", tag);
     }
-    if (tag === "") {
+    if (tag.length === 0) {
       throw new ERR_INVALID_ARG_VALUE(
-        `${argName}[${i}]`,
+        elemName,
         tag,
-        "must not be an empty string",
+        "must not be empty",
       );
     }
+    for (let j = 0; j < tag.length; j++) {
+      if (kTagForbiddenChars.has(StringPrototypeCharCodeAt(tag, j))) {
+        throw new ERR_INVALID_ARG_VALUE(
+          elemName,
+          tag,
+          "contains a forbidden character. Tags must not contain whitespace, " +
+            "operator characters (&, |, !, (, ), *), or be the reserved words " +
+            "'and', 'or', or 'not'",
+        );
+      }
+    }
     const lower = StringPrototypeToLowerCase(tag);
+    if (kTagReservedWords.has(lower)) {
+      throw new ERR_INVALID_ARG_VALUE(
+        elemName,
+        tag,
+        "must not be the reserved word 'and', 'or', or 'not'",
+      );
+    }
     if (!ArrayPrototypeIncludes(canonical, lower)) {
       ArrayPrototypePush(canonical, lower);
     }
@@ -4679,7 +5130,7 @@ function prepareTags(tags, argName) {
     tagsWarningEmitted = true;
     emitExperimentalWarning("Test tags");
   }
-  return canonical;
+  return ObjectFreeze(canonical);
 }
 
 // Node's largest test timeout (lib/internal/test_runner/test.js).
@@ -5093,6 +5544,42 @@ class MockFunctionContext {
     const call = onCall ?? nextCall;
     validateInteger(call, "onCall", nextCall);
     MapPrototypeSet(this.#mocks, call, implementation);
+  }
+
+  mockReturnValue(value) {
+    this.#implementation = () => value;
+  }
+
+  mockReturnValueOnce(value, onCall) {
+    this.mockImplementationOnce(() => value, onCall);
+  }
+
+  mockResolvedValue(value) {
+    this.#implementation = () => PromiseResolve(value);
+  }
+
+  mockResolvedValueOnce(value, onCall) {
+    this.mockImplementationOnce(() => PromiseResolve(value), onCall);
+  }
+
+  mockRejectedValue(value) {
+    this.#implementation = () => PromiseReject(value);
+  }
+
+  mockRejectedValueOnce(value, onCall) {
+    this.mockImplementationOnce(() => PromiseReject(value), onCall);
+  }
+
+  mockThrownValue(value) {
+    this.#implementation = () => {
+      throw value;
+    };
+  }
+
+  mockThrownValueOnce(value, onCall) {
+    this.mockImplementationOnce(() => {
+      throw value;
+    }, onCall);
   }
 
   restore() {

@@ -13,6 +13,7 @@ const {
 } = core.ops;
 
 const {
+  validateArray,
   validateInt32,
   validateObject,
   validatePort,
@@ -20,6 +21,7 @@ const {
   validateUint32,
 } = core.loadExtScript("ext:deno_node/internal/validators.mjs");
 const {
+  ERR_INVALID_ADDRESS,
   ERR_INVALID_ARG_TYPE,
   ERR_INVALID_ARG_VALUE,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
@@ -35,15 +37,23 @@ const { isIP, isIPv6 } = core.loadExtScript(
 
 const {
   ArrayIsArray,
+  ArrayPrototypeIncludes,
+  ArrayPrototypeIndexOf,
+  ArrayPrototypePush,
+  ArrayPrototypeSplice,
   ArrayPrototypeUnshift,
   JSONParse,
+  NumberIsNaN,
   NumberParseInt,
   ObjectDefineProperties,
+  ObjectFreeze,
   RegExpPrototypeExec,
   SafeArrayIterator,
   SafeRegExp,
   StringPrototypeEndsWith,
   StringPrototypeIncludes,
+  StringPrototypeIndexOf,
+  StringPrototypeLastIndexOf,
   StringPrototypeSlice,
   StringPrototypeStartsWith,
   StringPrototypeToLowerCase,
@@ -60,33 +70,86 @@ const kIPv4RangeRe = new SafeRegExp(
   "Range: IPv4 (\\d{1,3}(?:\\.\\d{1,3}){3})-(\\d{1,3}(?:\\.\\d{1,3}){3})",
 );
 const kIPv6SubnetRe = new SafeRegExp(
-  "Subnet: IPv6 ([0-9a-fA-F:]{1,39})\\/([0-9]{1,3})",
+  "Subnet: IPv6 ([0-9a-fA-F:.]{1,45})\\/([0-9]{1,3})",
   "i",
 );
 const kIPv6AddressRe = new SafeRegExp(
-  "Address: IPv6 ([0-9a-fA-F:]{1,39})",
+  "Address: IPv6 ([0-9a-fA-F:.]{1,45})",
   "i",
 );
 const kIPv6RangeRe = new SafeRegExp(
-  "Range: IPv6 ([0-9a-fA-F:]{1,39})-([0-9a-fA-F:]{1,39})",
+  "Range: IPv6 ([0-9a-fA-F:.]{1,45})-([0-9a-fA-F:.]{1,45})",
   "i",
 );
 
 const internalBlockList = Symbol("blocklist");
 const kRules = Symbol("rules");
+const kRuleEntries = Symbol("ruleEntries");
+
+function parseCIDR(cidr) {
+  validateString(cidr, "cidr");
+  const slash = StringPrototypeLastIndexOf(cidr, "/");
+  if (slash === -1) {
+    throw new ERR_INVALID_ARG_VALUE(
+      "cidr",
+      cidr,
+      'must contain a prefix length (e.g. "10.0.0.0/8")',
+    );
+  }
+  const address = StringPrototypeSlice(cidr, 0, slash);
+  const prefixStr = StringPrototypeSlice(cidr, slash + 1);
+  const prefix = NumberParseInt(prefixStr, 10);
+  if (NumberIsNaN(prefix) || `${prefix}` !== prefixStr) {
+    throw new ERR_INVALID_ARG_VALUE(
+      "cidr",
+      cidr,
+      "prefix length must be a valid integer",
+    );
+  }
+  const family = StringPrototypeIncludes(address, ":") ? "ipv6" : "ipv4";
+  return { address, prefix, family };
+}
 
 function formatFamily(family) {
   return family === "ipv6" ? "IPv6" : "IPv4";
 }
 
 class BlockList {
+  static PRIVATE_RANGES = ObjectFreeze([
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "127.0.0.0/8",
+    "::1/128",
+    "169.254.0.0/16",
+    "fe80::/10",
+    "fc00::/7",
+  ]);
+
   constructor() {
     this[internalBlockList] = op_blocklist_new();
     this[kRules] = [];
+    this[kRuleEntries] = [];
   }
 
   static isBlockList(value) {
     return value?.[internalBlockList] !== undefined;
+  }
+
+  #rebuildHandle() {
+    const handle = op_blocklist_new();
+    const entries = this[kRuleEntries];
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i];
+      if (e.kind === "address") {
+        op_blocklist_add_address(handle, e.address);
+      } else if (e.kind === "range") {
+        op_blocklist_add_range(handle, e.start, e.end);
+      } else if (e.kind === "subnet") {
+        op_blocklist_add_subnet(handle, e.network, e.prefix);
+      }
+    }
+    this[internalBlockList] = handle;
   }
 
   [customInspectSymbol](depth, options) {
@@ -107,72 +170,116 @@ class BlockList {
   }
 
   addAddress(address, family = "ipv4") {
+    let sa;
     if (!SocketAddress.isSocketAddress(address)) {
       validateString(address, "address");
       validateString(family, "family");
-      new SocketAddress({
+      sa = new SocketAddress({
         address,
         family,
       });
     } else {
-      family = address.family;
-      address = address.address;
+      sa = address;
     }
-    op_blocklist_add_address(this[internalBlockList], address);
-    ArrayPrototypeUnshift(
-      this[kRules],
-      `Address: ${formatFamily(StringPrototypeToLowerCase(family))} ${address}`,
-    );
+    const normAddr = sa.address;
+    const normFamily = sa.family;
+    const rule = `Address: ${formatFamily(normFamily)} ${normAddr}`;
+    if (ArrayPrototypeIncludes(this[kRules], rule)) {
+      return;
+    }
+    op_blocklist_add_address(this[internalBlockList], normAddr);
+    ArrayPrototypeUnshift(this[kRules], rule);
+    ArrayPrototypeUnshift(this[kRuleEntries], {
+      kind: "address",
+      address: normAddr,
+      family: normFamily,
+    });
+  }
+
+  addAddresses(addresses, family = "ipv4") {
+    validateArray(addresses, "addresses");
+    validateString(family, "family");
+    const parsed = [];
+    for (let i = 0; i < addresses.length; i++) {
+      let address = addresses[i];
+      if (!SocketAddress.isSocketAddress(address)) {
+        validateString(address, `addresses[${i}]`);
+        address = new SocketAddress({ address, family });
+      }
+      ArrayPrototypePush(parsed, address);
+    }
+    for (let i = 0; i < parsed.length; i++) {
+      this.addAddress(parsed[i]);
+    }
+  }
+
+  clear() {
+    this[internalBlockList] = op_blocklist_new();
+    this[kRules] = [];
+    this[kRuleEntries] = [];
   }
 
   addRange(start, end, family = "ipv4") {
+    let startSa;
     if (!SocketAddress.isSocketAddress(start)) {
       validateString(start, "start");
       validateString(family, "family");
-      new SocketAddress({
+      startSa = new SocketAddress({
         address: start,
         family,
       });
     } else {
-      family = start.family;
-      start = start.address;
+      startSa = start;
     }
+    let endSa;
     if (!SocketAddress.isSocketAddress(end)) {
       validateString(end, "end");
       validateString(family, "family");
-      new SocketAddress({
+      endSa = new SocketAddress({
         address: end,
-        family,
+        family: startSa.family,
       });
     } else {
-      end = end.address;
+      endSa = end;
     }
-    const ret = op_blocklist_add_range(this[internalBlockList], start, end);
-    if (ret === false) {
-      throw new ERR_INVALID_ARG_VALUE("start", start, "must come before end");
-    }
-    ArrayPrototypeUnshift(
-      this[kRules],
-      `Range: ${
-        formatFamily(StringPrototypeToLowerCase(family))
-      } ${start}-${end}`,
+    const ret = op_blocklist_add_range(
+      this[internalBlockList],
+      startSa.address,
+      endSa.address,
     );
+    if (ret === false) {
+      throw new ERR_INVALID_ARG_VALUE(
+        "start",
+        startSa.address,
+        "must come before end",
+      );
+    }
+    const rule = `Range: ${
+      formatFamily(startSa.family)
+    } ${startSa.address}-${endSa.address}`;
+    ArrayPrototypeUnshift(this[kRules], rule);
+    ArrayPrototypeUnshift(this[kRuleEntries], {
+      kind: "range",
+      start: startSa.address,
+      end: endSa.address,
+      family: startSa.family,
+    });
   }
 
   addSubnet(network, prefix, family = "ipv4") {
+    let netSa;
     if (!SocketAddress.isSocketAddress(network)) {
       validateString(network, "network");
       validateString(family, "family");
-      new SocketAddress({
+      netSa = new SocketAddress({
         address: network,
         family,
       });
     } else {
-      family = network.family;
-      network = network.address;
+      netSa = network;
     }
-    family = StringPrototypeToLowerCase(family);
-    switch (family) {
+    const normFamily = netSa.family;
+    switch (normFamily) {
       case "ipv4":
         validateInt32(prefix, "prefix", 0, 32);
         break;
@@ -180,22 +287,143 @@ class BlockList {
         validateInt32(prefix, "prefix", 0, 128);
         break;
     }
-    op_blocklist_add_subnet(this[internalBlockList], network, prefix);
-    ArrayPrototypeUnshift(
-      this[kRules],
-      `Subnet: ${formatFamily(family)} ${network}/${prefix}`,
-    );
+    prefix += 0;
+    op_blocklist_add_subnet(this[internalBlockList], netSa.address, prefix);
+    const rule = `Subnet: ${
+      formatFamily(normFamily)
+    } ${netSa.address}/${prefix}`;
+    ArrayPrototypeUnshift(this[kRules], rule);
+    ArrayPrototypeUnshift(this[kRuleEntries], {
+      kind: "subnet",
+      network: netSa.address,
+      prefix,
+      family: normFamily,
+    });
+  }
+
+  addCIDR(cidr) {
+    const { address, prefix, family } = parseCIDR(cidr);
+    this.addSubnet(address, prefix, family);
+  }
+
+  addCIDRs(cidrs) {
+    validateArray(cidrs, "cidrs");
+    const parsed = [];
+    for (let i = 0; i < cidrs.length; i++) {
+      validateString(cidrs[i], `cidrs[${i}]`);
+      const info = parseCIDR(cidrs[i]);
+      const sa = new SocketAddress({
+        address: info.address,
+        family: info.family,
+      });
+      if (sa.family === "ipv4") {
+        validateInt32(info.prefix, "prefix", 0, 32);
+      } else {
+        validateInt32(info.prefix, "prefix", 0, 128);
+      }
+      ArrayPrototypePush(parsed, { sa, prefix: info.prefix });
+    }
+    for (let i = 0; i < parsed.length; i++) {
+      this.addSubnet(parsed[i].sa, parsed[i].prefix);
+    }
+  }
+
+  removeAddress(address, family = "ipv4") {
+    let sa;
+    if (!SocketAddress.isSocketAddress(address)) {
+      validateString(address, "address");
+      validateString(family, "family");
+      sa = new SocketAddress({ address, family });
+    } else {
+      sa = address;
+    }
+    const rule = `Address: ${formatFamily(sa.family)} ${sa.address}`;
+    const idx = ArrayPrototypeIndexOf(this[kRules], rule);
+    if (idx === -1) return;
+    ArrayPrototypeSplice(this[kRules], idx, 1);
+    ArrayPrototypeSplice(this[kRuleEntries], idx, 1);
+    this.#rebuildHandle();
+  }
+
+  removeRange(start, end, family = "ipv4") {
+    let startSa;
+    if (!SocketAddress.isSocketAddress(start)) {
+      validateString(start, "start");
+      validateString(family, "family");
+      startSa = new SocketAddress({ address: start, family });
+    } else {
+      startSa = start;
+    }
+    let endSa;
+    if (!SocketAddress.isSocketAddress(end)) {
+      validateString(end, "end");
+      validateString(family, "family");
+      endSa = new SocketAddress({ address: end, family: startSa.family });
+    } else {
+      endSa = end;
+    }
+    const rule = `Range: ${
+      formatFamily(startSa.family)
+    } ${startSa.address}-${endSa.address}`;
+    const idx = ArrayPrototypeIndexOf(this[kRules], rule);
+    if (idx === -1) return;
+    ArrayPrototypeSplice(this[kRules], idx, 1);
+    ArrayPrototypeSplice(this[kRuleEntries], idx, 1);
+    this.#rebuildHandle();
+  }
+
+  removeSubnet(network, prefix, family = "ipv4") {
+    let netSa;
+    if (!SocketAddress.isSocketAddress(network)) {
+      validateString(network, "network");
+      validateString(family, "family");
+      netSa = new SocketAddress({ address: network, family });
+    } else {
+      netSa = network;
+    }
+    switch (netSa.family) {
+      case "ipv4":
+        validateInt32(prefix, "prefix", 0, 32);
+        break;
+      case "ipv6":
+        validateInt32(prefix, "prefix", 0, 128);
+        break;
+    }
+    prefix += 0;
+    const rule = `Subnet: ${
+      formatFamily(netSa.family)
+    } ${netSa.address}/${prefix}`;
+    const idx = ArrayPrototypeIndexOf(this[kRules], rule);
+    if (idx === -1) return;
+    ArrayPrototypeSplice(this[kRules], idx, 1);
+    ArrayPrototypeSplice(this[kRuleEntries], idx, 1);
+    this.#rebuildHandle();
+  }
+
+  removeCIDR(cidr) {
+    const { address, prefix, family } = parseCIDR(cidr);
+    this.removeSubnet(address, prefix, family);
   }
 
   check(address, family = "ipv4") {
     if (!SocketAddress.isSocketAddress(address)) {
       validateString(address, "address");
       validateString(family, "family");
+      const lowerFamily = StringPrototypeToLowerCase(family);
+      let checkAddr = address;
+      if (lowerFamily === "ipv6") {
+        const pct = StringPrototypeIndexOf(checkAddr, "%");
+        if (pct !== -1) {
+          checkAddr = StringPrototypeSlice(checkAddr, 0, pct);
+        }
+      }
       try {
-        new SocketAddress({
-          address,
-          family,
+        const sa = new SocketAddress({
+          address: checkAddr,
+          family: lowerFamily,
         });
+        address = sa.address;
+        family = sa.family;
       } catch {
         // Ignore the error. If it's not a valid address, return false.
         return false;
@@ -215,6 +443,10 @@ class BlockList {
 
   get rules() {
     return this[kRules];
+  }
+
+  get size() {
+    return this[kRules].length;
   }
 
   toJSON() {
@@ -360,11 +592,16 @@ class SocketAddress {
 
     let normalizedAddress = address;
     let normalizedFamily = family;
-    const useInput = op_socket_address_parse(
-      address,
-      port,
-      family,
-    );
+    let useInput;
+    try {
+      useInput = op_socket_address_parse(
+        address,
+        port,
+        family,
+      );
+    } catch {
+      throw new ERR_INVALID_ADDRESS();
+    }
     if (!useInput) {
       const { 0: address_, 1: family_ } = op_socket_address_get_serialization();
       normalizedAddress = address_;

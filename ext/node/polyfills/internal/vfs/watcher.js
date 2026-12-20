@@ -1,7 +1,7 @@
 // deno-lint-ignore-file
 // Copyright 2026 the Denext authors. MIT license.
 // Copyright Node.js contributors. All rights reserved. MIT License.
-// Ported from Node.js v26.5.1 (lib/internal/vfs/watcher.js).
+// Ported from Node.js v26.15.1 (lib/internal/vfs/watcher.js).
 
 (function () {
 const { core, primordials } = __bootstrap;
@@ -10,6 +10,7 @@ const {
   ArrayPrototypePush,
   ObjectAssign,
   Promise,
+  PromiseReject,
   PromiseResolve,
   SafeMap,
   SafeSet,
@@ -592,6 +593,7 @@ const kMaxPendingEvents = 1024;
 class VFSWatchAsyncIterable {
   #watcher;
   #closed = false;
+  #abortError = null;
   #pendingEvents = [];
   #pendingResolvers = [];
 
@@ -613,7 +615,7 @@ class VFSWatchAsyncIterable {
       const event = { eventType, filename };
       if (this.#pendingResolvers.length > 0) {
         const { resolve } = this.#pendingResolvers.shift();
-        resolve({ done: false, value: event });
+        resolve({ value: event, done: false });
       } else if (this.#pendingEvents.length < kMaxPendingEvents) {
         ArrayPrototypePush(this.#pendingEvents, event);
       }
@@ -625,18 +627,25 @@ class VFSWatchAsyncIterable {
       // Resolve any pending iterators
       while (this.#pendingResolvers.length > 0) {
         const { resolve } = this.#pendingResolvers.shift();
-        resolve({ done: true, value: undefined });
+        resolve({ value: undefined, done: true });
       }
     });
 
-    // Handle abort signal - reject pending next() with AbortError
+    // Handle abort signal - reject the next pending next() with AbortError,
+    // then behave like an exhausted iterator, matching native fs.promises.watch.
     if (signal) {
       const onAbort = () => {
         this.#closed = true;
         const err = new AbortError(undefined, { cause: signal.reason });
-        while (this.#pendingResolvers.length > 0) {
+        if (this.#pendingResolvers.length > 0) {
           const { reject } = this.#pendingResolvers.shift();
           reject(err);
+          while (this.#pendingResolvers.length > 0) {
+            const { resolve } = this.#pendingResolvers.shift();
+            resolve({ value: undefined, done: true });
+          }
+        } else {
+          this.#abortError = err;
         }
         this.#watcher.close();
       };
@@ -661,13 +670,19 @@ class VFSWatchAsyncIterable {
    * @returns {Promise<IteratorResult>}
    */
   next() {
+    if (this.#abortError !== null) {
+      const err = this.#abortError;
+      this.#abortError = null;
+      return PromiseReject(err);
+    }
+
     if (this.#closed) {
-      return PromiseResolve({ done: true, value: undefined });
+      return PromiseResolve({ value: undefined, done: true });
     }
 
     if (this.#pendingEvents.length > 0) {
       const event = this.#pendingEvents.shift();
-      return PromiseResolve({ done: false, value: event });
+      return PromiseResolve({ value: event, done: false });
     }
 
     return new Promise((resolve, reject) => {
@@ -681,7 +696,7 @@ class VFSWatchAsyncIterable {
    */
   return() {
     this.#watcher.close();
-    return PromiseResolve({ done: true, value: undefined });
+    return PromiseResolve({ value: undefined, done: true });
   }
 
   /**
@@ -691,7 +706,7 @@ class VFSWatchAsyncIterable {
    */
   throw(error) {
     this.#watcher.close();
-    return PromiseResolve({ done: true, value: undefined });
+    return PromiseResolve({ value: undefined, done: true });
   }
 }
 

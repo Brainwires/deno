@@ -299,7 +299,7 @@ const versions = {
   acorn: "8.17.0",
   ada: "3.4.4",
   amaro: "1.1.10",
-  uv: "1.52.1",
+  uv: "1.53.0",
   zlib: "1.3.1-e00f703",
   brotli: "1.2.0",
   ares: "1.34.6",

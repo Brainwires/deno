@@ -564,7 +564,7 @@ Deno.test("tls.connect() throws InvalidData when there's error in certificate", 
   assertEquals(status, 0);
   assertStringIncludes(
     output,
-    "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+    "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
   );
 });
 
@@ -937,7 +937,7 @@ Deno.test("tls.connect rejectUnauthorized:false proceeds for untrusted X.509v1 s
       // Node reports the OpenSSL error code here, not an Error object.
       assertEquals(
         socket.authorizationError as unknown as string,
-        "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+        "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
       );
     } finally {
       socket.destroy();

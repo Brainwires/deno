@@ -6,6 +6,7 @@
 (function () {
 const { core, internals, primordials } = __bootstrap;
 const {
+  ArrayBufferIsView,
   ArrayIsArray,
   ArrayPrototypeIndexOf,
   ArrayPrototypePush,
@@ -25,6 +26,8 @@ const {
   Promise,
   RegExpPrototypeExec,
   SafeRegExp,
+  SafeWeakMap,
+  String,
   StringPrototypeCharCodeAt,
   StringPrototypeIndexOf,
   StringPrototypeSplit,
@@ -236,18 +239,71 @@ function Agent(this: any, options: any) {
 ObjectSetPrototypeOf(Agent.prototype, HttpAgent.prototype);
 ObjectSetPrototypeOf(Agent, HttpAgent);
 
-// `pfx` may be an array of `{ buf, passphrase }`, which stringifies to
-// "[object Object]" and would let sockets holding different client
-// certificates share a pool entry.
-function getPfxAgentKey(pfx: any, passphrase: any) {
-  if (!ArrayIsArray(pfx)) return pfx;
+const tlsPolicyObjectIds = new SafeWeakMap();
+let tlsPolicyObjectId = 0;
 
-  let key = "";
-  for (let i = 0; i < pfx.length; i++) {
-    const value = pfx[i];
-    const raw = value?.buf || value;
-    const pass = value?.passphrase || passphrase;
-    key += `:${raw}:${pass}`;
+function getTlsOptionKey(value: any): string {
+  if (value === undefined) return "";
+  if (value === null) return "n";
+
+  if (ArrayIsArray(value)) {
+    let key = `a${value.length}`;
+    for (let i = 0; i < value.length; i++) {
+      const itemKey = getTlsOptionKey(value[i]);
+      key += `:${itemKey.length}:${itemKey}`;
+    }
+    return key;
+  }
+
+  if (ArrayBufferIsView(value)) {
+    // deno-lint-ignore deno-internal/prefer-primordials
+    const bytes = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+    // deno-lint-ignore deno-internal/prefer-primordials
+    return `v${bytes.byteLength}:${bytes.toString("base64")}`;
+  }
+
+  const type = typeof value;
+  if (type === "object" || type === "function") {
+    let id = tlsPolicyObjectIds.get(value);
+    if (id === undefined) {
+      id = ++tlsPolicyObjectId;
+      tlsPolicyObjectIds.set(value, id);
+    }
+    return `o${id}`;
+  }
+
+  const str = String(value);
+  return `${type[0]}${str.length}:${str}`;
+}
+
+function getKeyMaterialAgentKey(
+  value: any,
+  passphrase: any,
+  property: string,
+  useTruthyProperties: boolean,
+): string {
+  if (!ArrayIsArray(value)) {
+    return `${getTlsOptionKey(value)}:${getTlsOptionKey(passphrase)}`;
+  }
+
+  let key = `a${value.length}`;
+  for (let i = 0; i < value.length; i++) {
+    const item = value[i];
+    let raw = item;
+    let pass = passphrase;
+    if (
+      item !== null && typeof item === "object" && !ArrayBufferIsView(item)
+    ) {
+      if (useTruthyProperties) {
+        raw = item[property] || item;
+        pass = item.passphrase || passphrase;
+      } else {
+        raw = item[property] !== undefined ? item[property] : item;
+        pass = item.passphrase !== undefined ? item.passphrase : passphrase;
+      }
+    }
+    const itemKey = `${getTlsOptionKey(raw)}:${getTlsOptionKey(pass)}`;
+    key += `:${itemKey.length}:${itemKey}`;
   }
   return key;
 }
@@ -263,10 +319,10 @@ Agent.prototype.getName = function getName(
   );
 
   name += ":";
-  if (options.ca) name += options.ca;
+  if (options.ca) name += getTlsOptionKey(options.ca);
 
   name += ":";
-  if (options.cert) name += options.cert;
+  if (options.cert) name += getTlsOptionKey(options.cert);
 
   name += ":";
   if (options.clientCertEngine) name += options.clientCertEngine;
@@ -275,10 +331,24 @@ Agent.prototype.getName = function getName(
   if (options.ciphers) name += options.ciphers;
 
   name += ":";
-  if (options.key) name += options.key;
+  if (options.key) {
+    name += getKeyMaterialAgentKey(
+      options.key,
+      options.passphrase,
+      "pem",
+      false,
+    );
+  }
 
   name += ":";
-  if (options.pfx) name += getPfxAgentKey(options.pfx, options.passphrase);
+  if (options.pfx) {
+    name += getKeyMaterialAgentKey(
+      options.pfx,
+      options.passphrase,
+      "buf",
+      true,
+    );
+  }
 
   name += ":";
   if (options.rejectUnauthorized !== undefined) {
@@ -300,7 +370,7 @@ Agent.prototype.getName = function getName(
   if (options.secureProtocol) name += options.secureProtocol;
 
   name += ":";
-  if (options.crl) name += options.crl;
+  if (options.crl) name += getTlsOptionKey(options.crl);
 
   name += ":";
   if (options.honorCipherOrder !== undefined) {
@@ -327,6 +397,38 @@ Agent.prototype.getName = function getName(
 
   name += ":";
   if (options.privateKeyEngine) name += options.privateKeyEngine;
+
+  name += ":";
+  if (options.secureContext) name += getTlsOptionKey(options.secureContext);
+
+  name += ":";
+  if (options.allowPartialTrustChain !== undefined) {
+    name += getTlsOptionKey(options.allowPartialTrustChain);
+  }
+
+  name += ":";
+  if (options.ALPNProtocols) name += getTlsOptionKey(options.ALPNProtocols);
+
+  name += ":";
+  if (options.certificateCompression) {
+    name += getTlsOptionKey(options.certificateCompression);
+  }
+
+  name += ":";
+  if (options.minDHSize !== undefined) {
+    name += getTlsOptionKey(options.minDHSize);
+  }
+
+  name += ":";
+  if (options.pskCallback) name += getTlsOptionKey(options.pskCallback);
+
+  name += ":";
+  if (options.requestOCSP !== undefined) {
+    name += getTlsOptionKey(options.requestOCSP);
+  }
+
+  name += ":";
+  if (options.session) name += getTlsOptionKey(options.session);
 
   return name;
 };

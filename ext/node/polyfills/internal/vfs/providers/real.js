@@ -1,13 +1,14 @@
 // deno-lint-ignore-file
 // Copyright 2026 the Denext authors. MIT license.
 // Copyright Node.js contributors. All rights reserved. MIT License.
-// Ported from Node.js v26.5.1 (lib/internal/vfs/providers/real.js).
+// Ported from Node.js v26.15.1 (lib/internal/vfs/providers/real.js).
 
 (function () {
 const { core, primordials } = __bootstrap;
 
 const {
   ArrayPrototypePush,
+  MathMin,
   Promise,
   StringPrototypeStartsWith,
 } = primordials;
@@ -21,12 +22,28 @@ const { VirtualProvider } = core.loadExtScript(
 const { VirtualFileHandle } = core.loadExtScript(
   "ext:deno_node/internal/vfs/file_handle.js",
 );
-const { getValidatedPath } = core.createLazyLoader(
-  "ext:deno_node/internal/fs/utils.mjs",
-)();
+const {
+  constants: { kWriteFileMaxChunkSize },
+  getOptions,
+  getValidatedPath,
+} = core.createLazyLoader("ext:deno_node/internal/fs/utils.mjs")();
+const { isIterable } = core.loadExtScript(
+  "ext:deno_node/internal/streams/utils.js",
+);
+const { isArrayBufferView } = core.loadExtScript(
+  "ext:deno_node/internal/util/types.ts",
+);
 const { setOwnProperty } = core.loadExtScript(
   "ext:deno_node/internal/util.mjs",
 );
+const { parseFileMode, validateBoolean } = core.loadExtScript(
+  "ext:deno_node/internal/validators.mjs",
+);
+const {
+  AbortError,
+
+  ERR_METHOD_NOT_IMPLEMENTED,
+} = core.loadExtScript("ext:deno_node/internal/errors.ts");
 const {
   createEACCES,
   createEBADF,
@@ -34,6 +51,16 @@ const {
 } = core.loadExtScript("ext:deno_node/internal/vfs/errors.js");
 
 const kReadFileUnknownBufferLength = 8192;
+
+function isCustomIterable(obj) {
+  return isIterable(obj) && !isArrayBufferView(obj) && typeof obj !== "string";
+}
+
+function checkAborted(signal) {
+  if (signal?.aborted) {
+    throw new AbortError(undefined, { cause: signal.reason });
+  }
+}
 
 /**
  * A file handle that wraps a real file descriptor.
@@ -44,7 +71,6 @@ const kReadFileUnknownBufferLength = 8192;
 // sync-opened handles can still share one underlying handle for async ops.
 class RealFileHandle extends VirtualFileHandle {
   #fd;
-  #realPath;
 
   #checkClosed(syscall) {
     if (this.closed) {
@@ -74,12 +100,10 @@ class RealFileHandle extends VirtualFileHandle {
    * @param {string} flags The open flags
    * @param {number} mode The file mode
    * @param {number} fd The real file descriptor
-   * @param {string} realPath The real filesystem path
    */
-  constructor(path, flags, mode, fd, realPath) {
+  constructor(path, flags, mode, fd) {
     super(path, flags, mode);
     this.#fd = fd;
-    this.#realPath = realPath;
   }
 
   readSync(buffer, offset, length, position) {
@@ -201,12 +225,74 @@ class RealFileHandle extends VirtualFileHandle {
 
   writeFileSync(data, options) {
     this.#checkClosed("write");
-    fs.writeFileSync(this.#realPath, data, options);
+    fs.writeFileSync(this.#fd, data, options);
+  }
+
+  // Writes the whole buffer at the descriptor's current position, at most
+  // kWriteFileMaxChunkSize per call, the way writeFileHandle() does.
+  async #writeAll(buffer, signal) {
+    let written = 0;
+    while (written < buffer.byteLength) {
+      checkAborted(signal);
+      const { bytesWritten } = await this.write(
+        buffer,
+        written,
+        MathMin(kWriteFileMaxChunkSize, buffer.byteLength - written),
+        null,
+      );
+      written += bytesWritten;
+    }
+  }
+
+  #fsync() {
+    this.#checkClosed("fsync");
+    return new Promise((resolve, reject) => {
+      fs.fsync(this.#fd, (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
   }
 
   async writeFile(data, options) {
     this.#checkClosed("write");
-    return fs.promises.writeFile(this.#realPath, data, options);
+    if (!isCustomIterable(data)) {
+      return new Promise((resolve, reject) => {
+        fs.writeFile(this.#fd, data, options, (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    }
+
+    // The chunks are written one at a time through the descriptor, the way
+    // writeFileHandle() does.
+    // `flush` is not part of that: `filehandle.writeFile()` ignores it, but
+    // reopening the path used to fsync once at the end, so that is kept here
+    // instead of being multiplied by the number of chunks.
+    const opts = getOptions(options, {
+      encoding: "utf8",
+      mode: 0o666,
+      flush: false,
+    });
+    const flush = opts.flush ?? false;
+    validateBoolean(flush, "options.flush");
+    parseFileMode(opts.mode, "mode", 0o666);
+    // An already aborted signal must not end up waiting on a source that
+    // never yields, so it is read before the first next().
+    checkAborted(opts.signal);
+
+    const encoding = opts.encoding || "utf8";
+    for await (const chunk of data) {
+      await this.#writeAll(
+        isArrayBufferView(chunk) ? chunk : Buffer.from(chunk, encoding),
+        opts.signal,
+      );
+      // An abort that arrived while the write was in flight must surface
+      // before the source is asked for another chunk.
+      checkAborted(opts.signal);
+    }
+    if (flush) await this.#fsync();
   }
 
   statSync(options) {
@@ -267,11 +353,6 @@ class RealFileHandle extends VirtualFileHandle {
  */
 class RealFSProvider extends VirtualProvider {
   #rootPath;
-  // The root with its own symlinks resolved (`/tmp` is `/private/tmp` on
-  // macOS), which is what fs.realpath returns for the paths under it. Set
-  // once the root exists, and kept: a root replaced by a symlink afterwards
-  // does not move the containment check.
-  #realRootPath;
 
   /**
    * @param {string} rootPath The real filesystem path to use as root
@@ -280,7 +361,6 @@ class RealFSProvider extends VirtualProvider {
     super();
     // Resolve to absolute path and normalize
     this.#rootPath = path.resolve(getValidatedPath(rootPath, "rootPath"));
-    this.#realRootPath = undefined;
     setOwnProperty(this, "readonly", false);
     setOwnProperty(this, "supportsSymlinks", true);
   }
@@ -291,29 +371,6 @@ class RealFSProvider extends VirtualProvider {
    */
   get rootPath() {
     return this.#rootPath;
-  }
-
-  // Resolved on first use, not in the constructor, so creating a provider
-  // touches no file. Unlike Node 26.5.1, which compared fs.realpath results
-  // with the root as given, so a root reached through a symlink (macOS's `/tmp` or the
-  // `/var/folders` temporary directories) refused every path under it.
-  #getRealRoot() {
-    if (this.#realRootPath === undefined) {
-      try {
-        this.#realRootPath = fs.realpathSync(this.#rootPath);
-      } catch {
-        return this.#rootPath;
-      }
-    }
-    return this.#realRootPath;
-  }
-
-  // Whether `resolved`, an fs.realpath result, is the root or under it.
-  #isInRealRoot(resolved) {
-    const realRoot = this.#getRealRoot();
-    if (resolved === realRoot) return true;
-    const prefix = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
-    return StringPrototypeStartsWith(resolved, prefix);
   }
 
   /**
@@ -347,28 +404,21 @@ class RealFSProvider extends VirtualProvider {
 
     // Resolve symlinks to prevent escape via symbolic links
     if (followSymlinks) {
-      let resolved;
       try {
-        resolved = fs.realpathSync(realPath);
-      } catch (err) {
-        if (err?.code !== "ENOENT") throw err;
-        // Unlike Node 26.5.1: a dangling symlink also fails realpath with
-        // ENOENT, and opening it for writing would create its target
-        // wherever it points, so it is refused rather than returned.
-        if (fs.lstatSync(realPath, { throwIfNoEntry: false }) !== undefined) {
+        const resolved = fs.realpathSync(realPath);
+        if (
+          resolved !== this.#rootPath &&
+          !StringPrototypeStartsWith(resolved, rootWithSep)
+        ) {
           throw createENOENT("open", vfsPath);
         }
+        return resolved;
+      } catch (err) {
+        if (err?.code !== "ENOENT") throw err;
         // Path doesn't exist yet - verify deepest existing ancestor
         this.#verifyAncestorInRoot(realPath, rootWithSep, vfsPath);
         return realPath;
       }
-      // Unlike Node 26.5.1, outside the try: there the ENOENT thrown for a
-      // symlink that leaves the root was caught as "doesn't exist yet", and
-      // the link itself was returned and followed.
-      if (!this.#isInRealRoot(resolved)) {
-        throw createENOENT("open", vfsPath);
-      }
-      return resolved;
     }
 
     // For lstat/readlink (no final symlink follow), check parent only
@@ -385,31 +435,26 @@ class RealFSProvider extends VirtualProvider {
   #verifyAncestorInRoot(realPath, rootWithSep, vfsPath) {
     let current = path.dirname(realPath);
     while (current.length >= this.#rootPath.length) {
-      let resolved;
       try {
-        resolved = fs.realpathSync(current);
-      } catch (err) {
-        if (err?.code !== "ENOENT") throw err;
-        // A dangling symlink on the way would be followed; refuse it.
-        if (fs.lstatSync(current, { throwIfNoEntry: false }) !== undefined) {
+        const resolved = fs.realpathSync(current);
+        if (
+          resolved !== this.#rootPath &&
+          !StringPrototypeStartsWith(resolved, rootWithSep)
+        ) {
           throw createENOENT("open", vfsPath);
         }
+        return;
+      } catch (err) {
+        if (err?.code !== "ENOENT") throw err;
         current = path.dirname(current);
-        continue;
       }
-      // Unlike Node 26.5.1, outside the try, which caught this ENOENT and
-      // went on to the next ancestor up, inside the root.
-      if (!this.#isInRealRoot(resolved)) {
-        throw createENOENT("open", vfsPath);
-      }
-      return;
     }
   }
 
   openSync(vfsPath, flags, mode) {
     const realPath = this.#resolvePath(vfsPath);
     const fd = fs.openSync(realPath, flags, mode);
-    return new RealFileHandle(vfsPath, flags, mode ?? 0o644, fd, realPath);
+    return new RealFileHandle(vfsPath, flags, mode ?? 0o644, fd);
   }
 
   async open(vfsPath, flags, mode) {
@@ -417,9 +462,7 @@ class RealFSProvider extends VirtualProvider {
     return new Promise((resolve, reject) => {
       fs.open(realPath, flags, mode, (err, fd) => {
         if (err) reject(err);
-        else {resolve(
-            new RealFileHandle(vfsPath, flags, mode ?? 0o644, fd, realPath),
-          );}
+        else resolve(new RealFileHandle(vfsPath, flags, mode ?? 0o644, fd));
       });
     });
   }
@@ -456,48 +499,47 @@ class RealFSProvider extends VirtualProvider {
 
   mkdirSync(vfsPath, options) {
     const realPath = this.#resolvePath(vfsPath);
-    return fs.mkdirSync(realPath, options);
+    const created = fs.mkdirSync(realPath, options);
+    if (created === undefined) return undefined;
+    return this.#resolvedToVfsPath(created, vfsPath, "mkdir");
   }
 
   async mkdir(vfsPath, options) {
     const realPath = this.#resolvePath(vfsPath);
-    return fs.promises.mkdir(realPath, options);
+    const created = await fs.promises.mkdir(realPath, options);
+    if (created === undefined) return undefined;
+    return this.#resolvedToVfsPath(created, vfsPath, "mkdir");
   }
 
-  // rmdir, unlink, rename and symlink act on the last component itself, as
-  // the system calls do: unlike Node 26.5.1, which followed a symlink there,
-  // so removing or renaming a link (`fs.rmSync` of a directory that holds
-  // one, too) removed or moved its target, and a dangling link could not be
-  // removed at all. The directories above it are still resolved and checked.
   rmdirSync(vfsPath) {
-    const realPath = this.#resolvePath(vfsPath, false);
+    const realPath = this.#resolvePath(vfsPath);
     fs.rmdirSync(realPath);
   }
 
   async rmdir(vfsPath) {
-    const realPath = this.#resolvePath(vfsPath, false);
+    const realPath = this.#resolvePath(vfsPath);
     return fs.promises.rmdir(realPath);
   }
 
   unlinkSync(vfsPath) {
-    const realPath = this.#resolvePath(vfsPath, false);
+    const realPath = this.#resolvePath(vfsPath);
     fs.unlinkSync(realPath);
   }
 
   async unlink(vfsPath) {
-    const realPath = this.#resolvePath(vfsPath, false);
+    const realPath = this.#resolvePath(vfsPath);
     return fs.promises.unlink(realPath);
   }
 
   renameSync(oldVfsPath, newVfsPath) {
-    const oldRealPath = this.#resolvePath(oldVfsPath, false);
-    const newRealPath = this.#resolvePath(newVfsPath, false);
+    const oldRealPath = this.#resolvePath(oldVfsPath);
+    const newRealPath = this.#resolvePath(newVfsPath);
     fs.renameSync(oldRealPath, newRealPath);
   }
 
   async rename(oldVfsPath, newVfsPath) {
-    const oldRealPath = this.#resolvePath(oldVfsPath, false);
-    const newRealPath = this.#resolvePath(newVfsPath, false);
+    const oldRealPath = this.#resolvePath(oldVfsPath);
+    const newRealPath = this.#resolvePath(newVfsPath);
     return fs.promises.rename(oldRealPath, newRealPath);
   }
 
@@ -538,7 +580,7 @@ class RealFSProvider extends VirtualProvider {
     if (path.isAbsolute(target)) {
       throw createEACCES("symlink", vfsPath);
     }
-    const realPath = this.#resolvePath(vfsPath, false);
+    const realPath = this.#resolvePath(vfsPath);
     const resolvedTarget = path.resolve(path.dirname(realPath), target);
     const rootWithSep = this.#rootPath.endsWith(path.sep)
       ? this.#rootPath
@@ -557,7 +599,7 @@ class RealFSProvider extends VirtualProvider {
     if (path.isAbsolute(target)) {
       throw createEACCES("symlink", vfsPath);
     }
-    const realPath = this.#resolvePath(vfsPath, false);
+    const realPath = this.#resolvePath(vfsPath);
     const resolvedTarget = path.resolve(path.dirname(realPath), target);
     const rootWithSep = this.#rootPath.endsWith(path.sep)
       ? this.#rootPath
@@ -575,7 +617,15 @@ class RealFSProvider extends VirtualProvider {
   // because fs.realpathSync (a JS impl) preserves case but fs.promises.realpath
   // (native) canonicalizes the drive letter and other components.
   #resolvedToVfsPath(resolved, vfsPath, syscall) {
-    const rel = path.relative(this.#getRealRoot(), resolved);
+    // Both sides are put in the Windows long-path form first, because the
+    // native bindings answer in it (\\?\C:\dir) and path.relative() reads
+    // that as a different root than a plain rootPath, which would make every
+    // comparison look like an escape. A no-op elsewhere, and idempotent, so
+    // a rootPath already in that form is covered too.
+    const rel = path.relative(
+      path.toNamespacedPath(this.#rootPath),
+      path.toNamespacedPath(resolved),
+    );
     if (rel === "") return "/";
     if (
       rel === ".." ||
@@ -587,18 +637,14 @@ class RealFSProvider extends VirtualProvider {
     return "/" + rel.replace(/\\/g, "/");
   }
 
-  // The last component is not followed by #resolvePath, which refuses a link
-  // that leaves the root with ENOENT: realpath only names the target, and
-  // #resolvedToVfsPath answers EACCES for one outside the root, as Node does.
-  // Every directory above it is still checked against the root.
   realpathSync(vfsPath, options) {
-    const realPath = this.#resolvePath(vfsPath, false);
+    const realPath = this.#resolvePath(vfsPath);
     const resolved = fs.realpathSync(realPath, options);
     return this.#resolvedToVfsPath(resolved, vfsPath, "realpath");
   }
 
   async realpath(vfsPath, options) {
-    const realPath = this.#resolvePath(vfsPath, false);
+    const realPath = this.#resolvePath(vfsPath);
     const resolved = await fs.promises.realpath(realPath, options);
     return this.#resolvedToVfsPath(resolved, vfsPath, "realpath");
   }
@@ -611,6 +657,14 @@ class RealFSProvider extends VirtualProvider {
   async access(vfsPath, mode) {
     const realPath = this.#resolvePath(vfsPath);
     return fs.promises.access(realPath, mode);
+  }
+
+  lchmodSync(vfsPath, mode) {
+    if (fs.lchmodSync === undefined) {
+      throw new ERR_METHOD_NOT_IMPLEMENTED("lchmodSync");
+    }
+    const realPath = this.#resolvePath(vfsPath, false);
+    fs.lchmodSync(realPath, mode);
   }
 
   copyFileSync(srcVfsPath, destVfsPath, mode) {
@@ -639,9 +693,9 @@ class RealFSProvider extends VirtualProvider {
     return fs.promises.watch(realPath, options);
   }
 
-  watchFile(vfsPath, options) {
+  watchFile(vfsPath, options, listener) {
     const realPath = this.#resolvePath(vfsPath);
-    return fs.watchFile(realPath, options, () => {});
+    return fs.watchFile(realPath, options, listener);
   }
 
   unwatchFile(vfsPath, listener) {

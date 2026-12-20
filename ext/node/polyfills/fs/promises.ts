@@ -34,6 +34,7 @@ return {
   realpath: fsPromises.realpath,
   mkdtemp: fsPromises.mkdtemp,
   mkdtempDisposable: fsPromises.mkdtempDisposable,
+  mkstemp: fsPromises.mkstemp,
   writeFile: fsPromises.writeFile,
   appendFile: fsPromises.appendFile,
   readFile: fsPromises.readFile,

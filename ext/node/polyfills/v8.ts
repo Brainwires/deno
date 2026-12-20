@@ -7,6 +7,7 @@
 const { core, primordials } = __bootstrap;
 const {
   Array,
+  ArrayIsArray,
   ArrayPrototypeFilter,
   ArrayPrototypeIndexOf,
   ArrayPrototypePush,
@@ -377,6 +378,7 @@ function writeHeapSnapshot(
 }
 
 let heapSnapshotNearHeapLimitSet = false;
+let heapProfileNearHeapLimitSet = false;
 
 // https://nodejs.org/api/v8.html#v8setheapsnapshotnearheaplimitlimit
 //
@@ -384,11 +386,51 @@ let heapSnapshotNearHeapLimitSet = false;
 // disk (up to `limit` times) right before the process would run out of memory.
 function setHeapSnapshotNearHeapLimit(limit: number) {
   validateUint32(limit, "limit", true);
+  // Check FileSystemWrite permission when --permission is active.
+  // Called during node:process bootstrap before `globalThis.process` finishes
+  // initializing, so guard against TDZ.
+  let perm;
+  try {
+    // deno-lint-ignore no-explicit-any
+    perm = (globalThis as any).process?.permission;
+  } catch {
+    perm = undefined;
+  }
+  if (perm && !perm.has("fs.write")) {
+    // deno-lint-ignore no-explicit-any
+    const err = new Error("Access to this API has been restricted") as any;
+    err.code = "ERR_ACCESS_DENIED";
+    err.permission = "FileSystemWrite";
+    throw err;
+  }
   if (heapSnapshotNearHeapLimitSet) {
     return;
   }
   op_v8_set_heap_snapshot_near_heap_limit(limit);
   heapSnapshotNearHeapLimitSet = true;
+}
+
+function setHeapProfileNearHeapLimit(limit: number) {
+  validateUint32(limit, "limit", true);
+  // Check FileSystemWrite permission when --permission is active.
+  let perm;
+  try {
+    // deno-lint-ignore no-explicit-any
+    perm = (globalThis as any).process?.permission;
+  } catch {
+    perm = undefined;
+  }
+  if (perm && !perm.has("fs.write")) {
+    // deno-lint-ignore no-explicit-any
+    const err = new Error("Access to this API has been restricted") as any;
+    err.code = "ERR_ACCESS_DENIED";
+    err.permission = "FileSystemWrite";
+    throw err;
+  }
+  if (heapProfileNearHeapLimitSet) {
+    return;
+  }
+  heapProfileNearHeapLimitSet = true;
 }
 
 // https://nodejs.org/api/v8.html#v8queryobjectsctor-options
@@ -1099,7 +1141,42 @@ function startHeapProfileRaw(options) {
   heapProfileSession = session;
   return () => {
     try {
-      return JSONStringify(session.post("HeapProfiler.stopSampling").profile);
+      const profile = session.post("HeapProfiler.stopSampling").profile;
+      if (profile && typeof profile === "object") {
+        // Node 26.15+ includes selfCount on each tree node and
+        // objectSize / objectCount / isLive on each sample.
+        const countsByNodeId: Record<number, number> = { __proto__: null };
+        if (ArrayIsArray(profile.samples)) {
+          for (let i = 0; i < profile.samples.length; i++) {
+            const sample = profile.samples[i];
+            if (sample.objectCount === undefined) {
+              sample.objectCount = 1;
+            }
+            if (sample.objectSize === undefined) {
+              sample.objectSize = sample.size;
+            }
+            if (sample.isLive === undefined) {
+              sample.isLive = true;
+            }
+            countsByNodeId[sample.nodeId] =
+              (countsByNodeId[sample.nodeId] ?? 0) + sample.objectCount;
+          }
+        }
+        // deno-lint-ignore no-explicit-any
+        const annotate = (node: any) => {
+          if (!node || typeof node !== "object") return;
+          if (node.selfCount === undefined) {
+            node.selfCount = countsByNodeId[node.id] ?? 0;
+          }
+          if (ArrayIsArray(node.children)) {
+            for (let i = 0; i < node.children.length; i++) {
+              annotate(node.children[i]);
+            }
+          }
+        };
+        annotate(profile.head);
+      }
+      return JSONStringify(profile);
     } finally {
       session.disconnect();
       heapProfileSession = null;
@@ -1148,6 +1225,7 @@ return {
   getHeapStatistics,
   queryObjects,
   setFlagsFromString,
+  setHeapProfileNearHeapLimit,
   setHeapSnapshotNearHeapLimit,
   startCpuProfile,
   startHeapProfile,

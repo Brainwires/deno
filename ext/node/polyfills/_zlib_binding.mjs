@@ -72,6 +72,8 @@ const {
   BrotliEncoder,
   op_zlib_crc32,
   op_zlib_crc32_string,
+  op_zlib_crc32c,
+  op_zlib_crc32c_string,
   Zlib,
   ZstdCompress,
   ZstdDecompress,
@@ -87,6 +89,16 @@ function crc32(buf, crc) {
   return op_zlib_crc32(buf, crc);
 }
 
+function crc32c(buf, crc) {
+  if (typeof buf === "string") {
+    return op_zlib_crc32c_string(buf, crc);
+  }
+  if (buf instanceof DataView) {
+    buf = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  return op_zlib_crc32c(buf, crc);
+}
+
 const __default_export__ = {
   BrotliDecoder,
   BrotliEncoder,
@@ -94,12 +106,14 @@ const __default_export__ = {
   ZstdCompress,
   ZstdDecompress,
   crc32,
+  crc32c,
 };
 
 return {
   BrotliDecoder,
   BrotliEncoder,
   crc32,
+  crc32c,
   Zlib,
   ZstdCompress,
   ZstdDecompress,

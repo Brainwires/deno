@@ -204,6 +204,7 @@ class Channel {
   constructor(name) {
     this._subscribers = undefined;
     this._stores = undefined;
+    this._index = undefined;
     this.name = name;
 
     channels.set(name, this);
@@ -216,6 +217,7 @@ class Channel {
   }
 
   subscribe(subscription) {
+    validateFunction(subscription, "subscription");
     markActive(this);
     this.subscribe(subscription);
   }

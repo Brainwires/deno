@@ -24,6 +24,7 @@ import {
   op_getgroups,
   op_inspector_close,
   op_inspector_enabled,
+  op_inspector_open,
   op_inspector_port,
   op_node_load_env_file,
   op_node_process_constrained_memory,
@@ -101,7 +102,7 @@ const {
 // major (`"node"` in deno.json); the `version` export is a live binding.
 let version = defaultVersion;
 // The chosen line's LTS codename, for `process.release.lts`.
-let releaseLts: string | undefined;
+let releaseLts: string | undefined = "Lithium";
 const { _exiting } = core.loadExtScript("ext:deno_node/_process/exiting.ts");
 export { _nextTick as nextTick, chdir, cwd, env, version, versions };
 // Lazily load the stream/tty machinery. Static imports here would pin
@@ -991,15 +992,24 @@ function createFinalization() {
     install(event);
     const ref = new SafeWeakRef(obj);
     ref.fn = fn;
+    const token = {};
+    ref.token = token;
     registry ??= new SafeFinalizationRegistry(clear);
-    registry.register(obj, ref, obj);
+    registry.register(obj, ref, token);
     ArrayPrototypePush(refs[event], ref);
+    let unregistered = false;
+    return function unregisterOne() {
+      if (unregistered) return;
+      unregistered = true;
+      registry.unregister(token);
+      clear(ref);
+    };
   }
 
   function register(obj: object, fn: (obj: object, event: string) => void) {
     validateObject(obj, "obj", kValidateObjectAllowObjects);
     validateFunction(fn, "fn");
-    _register("exit", obj, fn);
+    return _register("exit", obj, fn);
   }
 
   function registerBeforeExit(
@@ -1008,16 +1018,19 @@ function createFinalization() {
   ) {
     validateObject(obj, "obj", kValidateObjectAllowObjects);
     validateFunction(fn, "fn");
-    _register("beforeExit", obj, fn);
+    return _register("beforeExit", obj, fn);
   }
 
   function unregister(obj: object) {
     if (registry === null) return;
-    registry.unregister(obj);
     for (const event of new SafeArrayIterator(["exit", "beforeExit"])) {
       refs[event] = ArrayPrototypeFilter(refs[event], (ref) => {
         const target = ref.deref();
-        return target !== undefined && target !== obj;
+        if (target === undefined || target === obj) {
+          registry.unregister(ref.token);
+          return false;
+        }
+        return true;
       });
       uninstall(event);
     }
@@ -1599,7 +1612,11 @@ process._debugProcess = function _debugProcess(pid) {
   if (typeof pid !== "number") {
     throw new ERR_INVALID_ARG_TYPE("pid", "number", pid);
   }
-  if (pid !== process.pid) {
+  if (pid === process.pid) {
+    if (!op_inspector_enabled()) {
+      op_inspector_open(0, "127.0.0.1", false);
+    }
+  } else {
     process.kill(pid, "SIGUSR1");
   }
 };
@@ -2027,6 +2044,7 @@ const features = {
   // Deno uses aws-lc, which is BoringSSL-based.
   // deno-lint-ignore camelcase
   openssl_is_boringssl: true,
+  dtls: false,
   quic: false,
   // deno-lint-ignore camelcase
   cached_builtins: true,
@@ -2430,6 +2448,17 @@ internals.__bootstrapNodeProcess = function (
     }
 
     enableNextTick();
+
+    try {
+      const nodeOpts = op_get_env_no_permission_check("NODE_OPTIONS");
+      if (
+        nodeOpts && StringPrototypeIncludes(nodeOpts, "--use-largepages=on")
+      ) {
+        core.print("--use-largepages is no longer supported\n", true);
+      }
+    } catch {
+      // ignore
+    }
 
     // process.stdout / process.stderr are built lazily on first access.
     // Constructing them eagerly here pulls the node stream/net/tty closure

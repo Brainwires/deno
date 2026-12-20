@@ -135,7 +135,6 @@ const {
 } = core.loadExtScript("ext:deno_node/internal/util/types.ts");
 const {
   ERR_INVALID_ARG_TYPE,
-  ERR_INVALID_STATE,
   genericNodeError,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
 const { getOptionValue } = core.loadExtScript(
@@ -1056,13 +1055,16 @@ Buffer.prototype.asciiSlice = function asciiSlice(offset, length) {
 };
 
 Buffer.prototype.asciiWrite = function asciiWrite(string, offset, length) {
-  // deno-lint-ignore deno-internal/prefer-primordials
-  if (offset < 0 || offset > this.byteLength) {
+  const byteLength = TypedArrayPrototypeGetByteLength(this);
+  offset = offset === undefined ? 0 : +offset;
+  if (offset < 0 || offset > byteLength) {
     throw new codes.ERR_BUFFER_OUT_OF_BOUNDS("offset");
   }
-  // deno-lint-ignore deno-internal/prefer-primordials
-  if (length < 0 || length > this.byteLength - offset) {
-    throw new codes.ERR_BUFFER_OUT_OF_BOUNDS("length");
+  if (length !== undefined) {
+    length = +length;
+    if (length < 0 || length > byteLength - offset) {
+      throw new codes.ERR_BUFFER_OUT_OF_BOUNDS("length");
+    }
   }
 
   return blitBuffer(asciiToBytes(string), this, offset, length);
@@ -1317,13 +1319,16 @@ Buffer.prototype.latin1Write = function latin1Write(
   offset,
   length,
 ) {
-  // deno-lint-ignore deno-internal/prefer-primordials
-  if (offset < 0 || offset > this.byteLength) {
+  const byteLength = TypedArrayPrototypeGetByteLength(this);
+  offset = offset === undefined ? 0 : +offset;
+  if (offset < 0 || offset > byteLength) {
     throw new codes.ERR_BUFFER_OUT_OF_BOUNDS("offset");
   }
-  // deno-lint-ignore deno-internal/prefer-primordials
-  if (length < 0 || length > this.byteLength - offset) {
-    throw new codes.ERR_BUFFER_OUT_OF_BOUNDS("length");
+  if (length !== undefined) {
+    length = +length;
+    if (length < 0 || length > byteLength - offset) {
+      throw new codes.ERR_BUFFER_OUT_OF_BOUNDS("length");
+    }
   }
 
   return blitBuffer(asciiToBytes(string), this, offset, length);
@@ -1365,13 +1370,16 @@ function utf8Slice(start, end) {
 }
 
 Buffer.prototype.utf8Write = function utf8Write(string, offset, length) {
-  // deno-lint-ignore deno-internal/prefer-primordials
-  if (offset < 0 || offset > this.byteLength) {
+  const byteLength = TypedArrayPrototypeGetByteLength(this);
+  offset = offset === undefined ? 0 : +offset;
+  if (offset < 0 || offset > byteLength) {
     throw new codes.ERR_BUFFER_OUT_OF_BOUNDS("offset");
   }
-  // deno-lint-ignore deno-internal/prefer-primordials
-  if (length < 0 || length > this.byteLength - offset) {
-    throw new codes.ERR_BUFFER_OUT_OF_BOUNDS("length");
+  if (length !== undefined) {
+    length = +length;
+    if (length < 0 || length > byteLength - offset) {
+      throw new codes.ERR_BUFFER_OUT_OF_BOUNDS("length");
+    }
   }
 
   offset = offset || 0;
@@ -3350,14 +3358,14 @@ function writeU_Int24LE(buf, value, offset, min, max) {
 function isUtf8(input) {
   if (isTypedArray(input)) {
     if (isDetachedBuffer(TypedArrayPrototypeGetBuffer(input))) {
-      throw new ERR_INVALID_STATE("Cannot validate on a detached buffer");
+      return true;
     }
     return op_is_utf8(input);
   }
 
   if (isAnyArrayBuffer(input)) {
     if (isDetachedBuffer(input)) {
-      throw new ERR_INVALID_STATE("Cannot validate on a detached buffer");
+      return true;
     }
     return op_is_utf8(new Uint8Array(input));
   }
@@ -3372,14 +3380,14 @@ function isUtf8(input) {
 function isAscii(input) {
   if (isTypedArray(input)) {
     if (isDetachedBuffer(TypedArrayPrototypeGetBuffer(input))) {
-      throw new ERR_INVALID_STATE("Cannot validate on a detached buffer");
+      return true;
     }
     return op_is_ascii(input);
   }
 
   if (isAnyArrayBuffer(input)) {
     if (isDetachedBuffer(input)) {
-      throw new ERR_INVALID_STATE("Cannot validate on a detached buffer");
+      return true;
     }
     return op_is_ascii(new Uint8Array(input));
   }
@@ -3389,6 +3397,18 @@ function isAscii(input) {
     "Buffer",
     "TypedArray",
   ], input);
+}
+
+function isLatin1(input) {
+  if (typeof input !== "string") {
+    throw new codes.ERR_INVALID_ARG_TYPE("input", "string", input);
+  }
+  for (let i = 0; i < input.length; i++) {
+    if (StringPrototypeCharCodeAt(input, i) > 0xff) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function transcode(source, fromEnco, toEnco) {
@@ -3452,6 +3472,7 @@ const mod = {
   Buffer,
   constants,
   isAscii,
+  isLatin1,
   isUtf8,
   utf8Write: Buffer.prototype.utf8Write,
   get INSPECT_MAX_BYTES() {
@@ -3526,6 +3547,7 @@ return {
   writeU_Int24LE,
   isUtf8,
   isAscii,
+  isLatin1,
   transcode,
   resolveObjectURL,
   FastBuffer,

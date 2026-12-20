@@ -4,10 +4,22 @@
 const { core, primordials } = __bootstrap;
 const {
   DatabaseSync: DatabaseSyncOp,
-  op_node_database_backup,
+  op_node_database_backup_finish,
+  op_node_database_backup_init,
+  op_node_database_backup_step,
+  op_node_sqlite_set_query_trace,
   Session,
   StatementSync,
 } = core.ops;
+const { setTimeout } = core.loadExtScript("ext:deno_node/timers.ts");
+const lazyDiagnosticsChannel = core.createLazyLoader(
+  "node:diagnostics_channel",
+);
+const { URL } = core.loadExtScript("ext:deno_node/url.ts");
+const {
+  ERR_INVALID_URL,
+  ERR_OUT_OF_RANGE,
+} = core.loadExtScript("ext:deno_node/internal/errors.ts");
 const { isUint8Array } = core.loadExtScript(
   "ext:deno_node/internal/util/types.ts",
 );
@@ -18,6 +30,7 @@ const {
   FunctionPrototypeCall,
   NumberIsInteger,
   ObjectDefineProperty,
+  Promise,
   ObjectDefineProperties,
   ObjectGetOwnPropertyDescriptor,
   ObjectPrototypeIsPrototypeOf,
@@ -136,6 +149,19 @@ const parsePath = (path) => {
       throw new InvalidURLSchemeError();
     }
     parsedPath = path.href;
+  } else if (
+    typeof path === "object" && path !== null && typeof path.href === "string"
+  ) {
+    let url;
+    try {
+      url = new URL(path.href);
+    } catch {
+      throw new ERR_INVALID_URL(path.href);
+    }
+    if (url.protocol !== "file:") {
+      throw new InvalidURLSchemeError();
+    }
+    parsedPath = url.href;
   }
 
   if (
@@ -150,6 +176,14 @@ const parsePath = (path) => {
   return parsedPath;
 };
 
+let _queryChannel;
+function onQueryTrace(sql) {
+  _queryChannel ??= lazyDiagnosticsChannel().channel("sqlite.db.query");
+  if (_queryChannel.hasSubscribers) {
+    _queryChannel.publish({ sql });
+  }
+}
+
 // Using ES5 class allows custom error to be thrown
 // when called without `new`.
 function DatabaseSync(
@@ -159,11 +193,13 @@ function DatabaseSync(
   if (new.target === undefined) {
     throw new ConstructCallRequiredError();
   }
-  return ReflectConstruct(
+  const db = ReflectConstruct(
     DatabaseSyncOp,
     [parsePath(path), options],
     new.target,
   );
+  op_node_sqlite_set_query_trace(db, onQueryTrace);
+  return db;
 }
 ObjectSetPrototypeOf(DatabaseSync.prototype, DatabaseSyncOp.prototype);
 ObjectSetPrototypeOf(DatabaseSync, DatabaseSyncOp);
@@ -177,10 +213,17 @@ function validateBackupOptions(options) {
       'The "options" argument must be an object.',
     );
   }
-  if (options.rate !== undefined && !NumberIsInteger(options.rate)) {
-    throw new InvalidArgTypeError(
-      'The "options.rate" argument must be an integer.',
-    );
+  if (options.rate !== undefined) {
+    if (!NumberIsInteger(options.rate)) {
+      throw new InvalidArgTypeError(
+        'The "options.rate" argument must be an integer.',
+      );
+    }
+    if (options.rate <= 0) {
+      const err = new ERR_OUT_OF_RANGE("options.rate", "> 0", options.rate);
+      err.message = 'The "options.rate" argument must be a positive integer.';
+      throw err;
+    }
   }
   if (options.source !== undefined && typeof options.source !== "string") {
     throw new InvalidArgTypeError(
@@ -211,7 +254,7 @@ function backup(
 ) {
   if (!ObjectPrototypeIsPrototypeOf(DatabaseSync.prototype, sourceDb)) {
     throw new InvalidArgTypeError(
-      'The "sourceDb" argument must be an object.',
+      'The "sourceDb" argument must be an instance of Database.',
     );
   }
   if (!sourceDb.isOpen) {
@@ -223,14 +266,27 @@ function backup(
   return backupExec(sourceDb, parsedPath, options);
 }
 
-// deno-lint-ignore require-await
 async function backupExec(sourceDb, parsedPath, options) {
-  // TODO(Tango992): Implement async op
-  return op_node_database_backup(
-    sourceDb,
-    parsedPath,
-    options,
-  );
+  const job = op_node_database_backup_init(sourceDb, parsedPath, options);
+  const progressFn = options?.progress;
+  try {
+    while (true) {
+      const { 0: done, 1: busy, 2: totalPages, 3: remainingPages } =
+        op_node_database_backup_step(job);
+      if (progressFn !== undefined && remainingPages !== 0 && !busy) {
+        progressFn({
+          totalPages,
+          remainingPages,
+        });
+      }
+      if (done) {
+        return totalPages;
+      }
+      await new Promise((resolve) => setTimeout(resolve, busy ? 10 : 0));
+    }
+  } finally {
+    op_node_database_backup_finish(job);
+  }
 }
 ObjectDefineProperty(backup, "length", {
   __proto__: null,
@@ -335,8 +391,36 @@ ObjectDefineProperties(Session.prototype, {
     value: function () {
       try {
         this.close();
-      } catch {
-        // Ignore errors.
+      } catch (err) {
+        if (
+          err?.message === "session is not open" ||
+          err?.message === "database is not open"
+        ) {
+          return;
+        }
+        throw err;
+      }
+    },
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  },
+});
+
+ObjectDefineProperties(StatementSync.prototype, {
+  [SymbolDispose]: {
+    __proto__: null,
+    value: function () {
+      try {
+        this.close();
+      } catch (err) {
+        if (
+          err?.code === "ERR_INVALID_STATE" &&
+          err?.message === "statement has been finalized"
+        ) {
+          return;
+        }
+        throw err;
       }
     },
     enumerable: true,
@@ -348,7 +432,9 @@ ObjectDefineProperties(Session.prototype, {
 return {
   backup,
   constants,
+  Database: DatabaseSync,
   DatabaseSync,
+  Statement: StatementSync,
   StatementSync,
 };
 })();

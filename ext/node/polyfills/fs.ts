@@ -220,7 +220,7 @@ function lstatSync(path, options) {
   const h = vfsState.handlers;
   if (h !== null) {
     const result = h.lstatSync(path, options);
-    if (result !== undefined) return result;
+    if (result !== undefined) return result === null ? undefined : result;
   }
   return lstatSyncImpl(path, options);
 }
@@ -468,18 +468,36 @@ function stat(
   const h = vfsState.handlers;
   if (h !== null && vfsResult(h.stat(path, options), callback)) return;
 
-  // Node's lib/fs.js stat(): an already aborted `options.signal` fails the
-  // call with an `AbortError` instead of starting it.
+  // Node's lib/fs.js stat(): validate and support both pre-aborted and
+  // in-flight `options.signal`.
   const signal = (options as statOptions)?.signal;
+  validateAbortSignal(signal, "options.signal");
   if (signal?.aborted) {
     callback(new AbortError(undefined, { cause: signal.reason }));
     return;
   }
+  let settled = false;
+  const onAbort = () => {
+    if (settled) return;
+    settled = true;
+    callback(new AbortError(undefined, { cause: signal.reason }));
+  };
+  if (signal !== undefined) {
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
 
   PromisePrototypeThen(
     Deno.stat(path),
-    (stat) => callback(null, CFISBIS(stat, options.bigint)),
+    (stat) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      callback(null, CFISBIS(stat, options.bigint));
+    },
     (err) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
       // Match Node: `{ throwIfNoEntry: false }` suppresses ENOENT and yields
       // undefined stats, matching the behavior of binding.stat(..., false)
       // in lib/fs.js stat().
@@ -523,7 +541,7 @@ function statSync(
   const h = vfsState.handlers;
   if (h !== null) {
     const result = h.statSync(path, options);
-    if (result !== undefined) return result;
+    if (result !== undefined) return result === null ? undefined : result;
   }
 
   try {
@@ -1532,9 +1550,14 @@ function statfs(
   const bigint = typeof options?.bigint === "boolean" ? options.bigint : false;
   const h = vfsState.handlers;
   if (h !== null) {
-    const result = h.statfsSync(path, options);
-    if (result !== undefined) {
-      lazyProcess().default.nextTick(callback, null, result);
+    try {
+      const result = h.statfsSync(path, options);
+      if (result !== undefined) {
+        lazyProcess().default.nextTick(callback, null, result);
+        return;
+      }
+    } catch (err) {
+      lazyProcess().default.nextTick(callback, err);
       return;
     }
   }
@@ -2839,6 +2862,133 @@ function mkdtempSync(
   }
 }
 
+const kMkstempChars =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+function randomMkstempSuffix(): string {
+  const bytes = new Uint8Array(6);
+  globalThis.crypto.getRandomValues(bytes);
+  let out = "";
+  for (let i = 0; i < 6; i++) {
+    out += kMkstempChars[bytes[i] % kMkstempChars.length];
+  }
+  return out;
+}
+
+function mkstempSync(
+  prefix: string | Buffer | Uint8Array | URL,
+  options?: { encoding?: string } | string,
+): { path: string | Buffer<ArrayBufferLike>; fd: number } {
+  const isBufPrefix = Buffer.isBuffer(prefix);
+  const encoding = parseMkdtempEncoding(
+    isBufPrefix
+      ? { ...(typeof options === "object" ? options : {}), encoding: "buffer" }
+      : options,
+  );
+  const prefixStr = getValidatedPathToString(prefix, "prefix");
+
+  const h = vfsState.handlers;
+  if (h !== null && typeof h.mkstempSync === "function") {
+    const result = h.mkstempSync(prefixStr, options);
+    if (result !== undefined) return result;
+  }
+
+  warnOnNonPortableTemplate(prefixStr);
+
+  const flags = constants.O_RDWR | constants.O_CREAT | constants.O_EXCL;
+  for (let attempt = 0; attempt < 128; attempt++) {
+    const candidate = `${prefixStr}${randomMkstempSuffix()}`;
+    try {
+      const fd = op_node_open_sync(candidate, flags, 0o600) as number;
+      return {
+        __proto__: null,
+        path: decodeMkdtemp(candidate, encoding),
+        fd,
+      } as { path: string | Buffer<ArrayBufferLike>; fd: number };
+    } catch (err) {
+      const nodeErr = denoErrorToNodeError(err as Error, {
+        syscall: "mkstemp",
+        path: `${prefixStr}XXXXXX`,
+      });
+      if ((nodeErr as NodeJS.ErrnoException).code === "EEXIST") {
+        continue;
+      }
+      throw nodeErr;
+    }
+  }
+  throw uvException({
+    errno: codeMap.get("EEXIST")!,
+    syscall: "mkstemp",
+    path: `${prefixStr}XXXXXX`,
+  });
+}
+
+function mkstemp(
+  prefix: string | Buffer | Uint8Array | URL,
+  options:
+    | { encoding?: string }
+    | string
+    | ((err: Error | null, res?: { path: string | Buffer; fd: number }) => void)
+    | undefined,
+  callback?: (
+    err: Error | null,
+    res?: { path: string | Buffer; fd: number },
+  ) => void,
+) {
+  if (typeof options === "function") {
+    callback = options;
+    options = undefined;
+  }
+  callback = makeCallback(callback);
+  const isBufPrefix = Buffer.isBuffer(prefix);
+  const encoding = parseMkdtempEncoding(
+    isBufPrefix
+      ? { ...(typeof options === "object" ? options : {}), encoding: "buffer" }
+      : options,
+  );
+  const prefixStr = getValidatedPathToString(prefix, "prefix");
+
+  const h = vfsState.handlers;
+  if (
+    h !== null && typeof h.mkstemp === "function" &&
+    vfsResult(h.mkstemp(prefixStr, options), callback)
+  ) {
+    return;
+  }
+
+  warnOnNonPortableTemplate(prefixStr);
+
+  const flags = constants.O_RDWR | constants.O_CREAT | constants.O_EXCL;
+  let attempt = 0;
+  const tryOnce = () => {
+    const candidate = `${prefixStr}${randomMkstempSuffix()}`;
+    PromisePrototypeThen(
+      op_node_open(candidate, flags, 0o600),
+      (fd: number) =>
+        callback!(null, {
+          __proto__: null,
+          path: decodeMkdtemp(candidate, encoding),
+          fd,
+        } as { path: string | Buffer; fd: number }),
+      (err: Error) => {
+        const nodeErr = denoErrorToNodeError(err, {
+          syscall: "mkstemp",
+          path: `${prefixStr}XXXXXX`,
+        });
+        if (
+          (nodeErr as NodeJS.ErrnoException).code === "EEXIST" &&
+          ++attempt < 128
+        ) {
+          tryOnce();
+          return;
+        }
+        callback!(nodeErr);
+      },
+    );
+  };
+  tryOnce();
+}
+
 // Mirrors Node's lib/fs.js mkdtempDisposableSync(): create the temp dir and
 // return an object with .path, .remove(), and Symbol.dispose. cwd is captured
 // at creation time so a later lazyProcess().default.chdir() doesn't break removal.
@@ -3107,19 +3257,43 @@ function openAsBlob(
   path: string | Buffer | URL,
   options: { type?: string } = kEmptyObject,
 ): Promise<Blob> {
+  validateObject(options, "options");
+  const type = options.type || "";
+  validateString(type, "options.type");
+  path = getValidatedPath(path);
   const h = vfsState.handlers;
   if (h !== null) {
     const result = h.openAsBlob(path, options);
     if (result !== undefined) return PromiseResolve(result);
   }
-  validateObject(options, "options");
-  const type = options.type || "";
-  validateString(type, "options.type");
-  path = getValidatedPath(path);
   return PromisePrototypeThen(
     op_fs_read_file_async(path as string, undefined, 0),
     (data: Uint8Array) => markFileBackedBlob(new Blob([data], { type })),
   );
+}
+
+function openAsBlobSync(
+  path: string | Buffer | URL,
+  options: { type?: string } = kEmptyObject,
+): Blob {
+  validateObject(options, "options");
+  const type = options.type || "";
+  validateString(type, "options.type");
+  path = getValidatedPath(path);
+  const h = vfsState.handlers;
+  if (h !== null && typeof h.openAsBlobSync === "function") {
+    const result = h.openAsBlobSync(path, options);
+    if (result !== undefined) return result;
+  }
+  try {
+    const data = op_fs_read_file_sync(path as string, 0, kIoMaxLength);
+    return markFileBackedBlob(new Blob([data], { type }));
+  } catch (err) {
+    throw denoErrorToNodeError(err as Error, {
+      syscall: "open",
+      path: path as string,
+    });
+  }
 }
 
 // -- write --
@@ -5003,8 +5177,11 @@ const fsExports = {
   mkdtemp,
   mkdtempDisposableSync,
   mkdtempSync,
+  mkstemp,
+  mkstempSync,
   open,
   openAsBlob,
+  openAsBlobSync,
   opendir,
   opendirSync,
   openSync,

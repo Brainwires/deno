@@ -828,6 +828,9 @@ function socketOnEnd(server, socket, parser, state) {
 }
 
 function socketOnData(server, socket, parser, state, d) {
+  if (socket.destroyed || socket.parser !== parser) {
+    return;
+  }
   assert(googLength(d));
 
   parser._lastRawPacket = d;
@@ -958,6 +961,10 @@ function socketOnError(e) {
   if (this.parser) {
     this.parser.finish();
     freeParser(this.parser, undefined, this);
+  }
+
+  if (this.destroyed) {
+    return;
   }
 
   if (!this.server.emit("clientError", e, this)) {

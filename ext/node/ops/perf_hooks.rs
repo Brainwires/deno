@@ -379,6 +379,8 @@ impl BaseHistogram {
     let h = self.inner.borrow();
     if h.is_empty() {
       EMPTY_HISTOGRAM_MIN
+    } else if h.count_at(0) > 0 {
+      0
     } else {
       h.min()
     }
@@ -390,6 +392,8 @@ impl BaseHistogram {
     let h = self.inner.borrow();
     if h.is_empty() {
       EMPTY_HISTOGRAM_MIN
+    } else if h.count_at(0) > 0 {
+      0
     } else {
       h.min()
     }

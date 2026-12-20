@@ -1,13 +1,14 @@
 // deno-lint-ignore-file
 // Copyright 2026 the Denext authors. MIT license.
 // Copyright Node.js contributors. All rights reserved. MIT License.
-// Ported from Node.js v26.5.1 (lib/internal/vfs/providers/memory.js).
+// Ported from Node.js v26.15.1 (lib/internal/vfs/providers/memory.js).
 
 (function () {
 const { core, primordials } = __bootstrap;
 
 const {
   ArrayFrom,
+  ArrayPrototypePop,
   ArrayPrototypePush,
   DateNow,
   SafeMap,
@@ -25,7 +26,7 @@ const { posix: pathPosix } = core.loadExtScript("ext:deno_node/path/mod.ts");
 const { VirtualProvider } = core.loadExtScript(
   "ext:deno_node/internal/vfs/provider.js",
 );
-const { MemoryFileHandle } = core.loadExtScript(
+const { MemoryFileHandle, decodeOpenFlags } = core.loadExtScript(
   "ext:deno_node/internal/vfs/file_handle.js",
 );
 const {
@@ -57,44 +58,11 @@ const { Dirent } = core.createLazyLoader(
 const { kEmptyObject } = core.loadExtScript("ext:deno_node/internal/util.mjs");
 const {
   fs: {
-    O_APPEND,
-    O_CREAT,
-    O_EXCL,
-    O_RDWR,
-    O_TRUNC,
-    O_WRONLY,
     UV_DIRENT_FILE,
     UV_DIRENT_DIR,
     UV_DIRENT_LINK,
   },
 } = core.loadExtScript("ext:deno_node/internal_binding/constants.ts");
-
-/**
- * Converts numeric flags to a string representation.
- * If already a string, returns as-is.
- * @param {string|number} flags The flags to normalize
- * @returns {string} Normalized string flags
- */
-function normalizeFlags(flags) {
-  if (typeof flags === "string") return flags;
-  if (typeof flags !== "number") return "r";
-
-  const rdwr = (flags & O_RDWR) !== 0;
-  const append = (flags & O_APPEND) !== 0;
-  const excl = (flags & O_EXCL) !== 0;
-  const write = (flags & O_WRONLY) !== 0 ||
-    (flags & O_CREAT) !== 0 ||
-    (flags & O_TRUNC) !== 0;
-
-  if (append) {
-    return "a" + (excl ? "x" : "") + (rdwr ? "+" : "");
-  }
-  if (write) {
-    return "w" + (excl ? "x" : "") + (rdwr ? "+" : "");
-  }
-  if (rdwr) return "r+";
-  return "r";
-}
 
 /**
  * Converts a time argument (Date, number, or string) to milliseconds.
@@ -519,33 +487,23 @@ class MemoryProvider extends VirtualProvider {
 
   openSync(path, flags, mode) {
     const normalized = this.#normalizePath(path);
+    const access = decodeOpenFlags(flags);
 
-    // Normalize numeric flags to string
-    flags = normalizeFlags(flags);
-
-    // Handle create and exclusive modes
-    const isCreate = flags === "w" || flags === "w+" ||
-      flags === "a" || flags === "a+" ||
-      flags === "wx" || flags === "wx+" ||
-      flags === "ax" || flags === "ax+";
-    const isExclusive = flags === "wx" || flags === "wx+" ||
-      flags === "ax" || flags === "ax+";
-    const isWritable = flags !== "r";
-
-    // Check readonly for any writable mode
-    if (this.readonly && isWritable) {
+    // Creating a file is a write even when the handle itself is read-only.
+    if (this.readonly && (access.writable || access.create)) {
       throw createEROFS("open", path);
     }
 
     let entry;
     try {
       entry = this.#getEntry(normalized, "open");
-      // Exclusive flag: file must not exist
-      if (isExclusive) {
+      // O_EXCL only means anything together with O_CREAT: the file must
+      // not exist yet.
+      if (access.create && access.exclusive) {
         throw createEEXIST("open", path);
       }
     } catch (err) {
-      if (err.code !== "ENOENT" || !isCreate) throw err;
+      if (err.code !== "ENOENT" || !access.create) throw err;
       // Create the file
       const parent = this.#ensureParent(normalized, false, "open");
       const name = pathPosix.basename(normalized);
@@ -567,6 +525,7 @@ class MemoryProvider extends VirtualProvider {
     }
 
     const getStats = (size) => this.#createStats(entry, size);
+    const isReadOnly = () => this.readonly;
     return new MemoryFileHandle(
       normalized,
       flags,
@@ -574,6 +533,7 @@ class MemoryProvider extends VirtualProvider {
       entry.content,
       entry,
       getStats,
+      isReadOnly,
     );
   }
 
@@ -644,61 +604,78 @@ class MemoryProvider extends VirtualProvider {
    */
   #readdirRecursive(dirEntry, dirPath, withFileTypes) {
     const results = [];
+    // Directories on the current traversal path. A directory reached again
+    // through a symlink cycle is not descended into (but is still listed).
     const active = new SafeSet();
 
-    const walk = (entry, currentPath, relativePath) => {
-      if (active.has(entry)) {
-        return;
-      }
-
+    // Traverse depth-first with an explicit stack instead of recursion, so a
+    // deeply nested tree cannot exhaust the call stack. Each frame is a
+    // directory being walked together with a snapshot of its children and the
+    // index of the next child to visit.
+    const enter = (entry, currentPath, relativePath) => {
+      this.#ensurePopulated(entry, currentPath);
       active.add(entry);
-      try {
-        this.#ensurePopulated(entry, currentPath);
-
-        for (const { 0: name, 1: childEntry } of entry.children) {
-          const childRelative = relativePath ? relativePath + "/" + name : name;
-
-          if (withFileTypes) {
-            let type;
-            if (childEntry.isSymbolicLink()) {
-              type = UV_DIRENT_LINK;
-            } else if (childEntry.isDirectory()) {
-              type = UV_DIRENT_DIR;
-            } else {
-              type = UV_DIRENT_FILE;
-            }
-            ArrayPrototypePush(
-              results,
-              new Dirent(childRelative, type, dirPath),
-            );
-          } else {
-            ArrayPrototypePush(results, childRelative);
-          }
-
-          // Follow symlinks to directories for recursive traversal.
-          // Track the active traversal path to avoid symlink cycles.
-          let resolvedChild = childEntry;
-          if (childEntry.isSymbolicLink()) {
-            const targetPath = this.#resolveSymlinkTarget(
-              pathPosix.join(currentPath, name),
-              childEntry.target,
-            );
-            const result = this.#lookupEntry(targetPath, true, 0);
-            if (result.entry) {
-              resolvedChild = result.entry;
-            }
-          }
-          if (resolvedChild.isDirectory()) {
-            const childPath = pathPosix.join(currentPath, name);
-            walk(resolvedChild, childPath, childRelative);
-          }
-        }
-      } finally {
-        active.delete(entry);
-      }
+      ArrayPrototypePush(stack, {
+        entry,
+        currentPath,
+        relativePath,
+        children: ArrayFrom(entry.children),
+        index: 0,
+      });
     };
 
-    walk(dirEntry, dirPath, "");
+    const stack = [];
+    enter(dirEntry, dirPath, "");
+
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1];
+      if (frame.index >= frame.children.length) {
+        active.delete(frame.entry);
+        ArrayPrototypePop(stack);
+        continue;
+      }
+
+      const { 0: name, 1: childEntry } = frame.children[frame.index++];
+      const childRelative = frame.relativePath
+        ? frame.relativePath + "/" + name
+        : name;
+
+      if (withFileTypes) {
+        let type;
+        if (childEntry.isSymbolicLink()) {
+          type = UV_DIRENT_LINK;
+        } else if (childEntry.isDirectory()) {
+          type = UV_DIRENT_DIR;
+        } else {
+          type = UV_DIRENT_FILE;
+        }
+        ArrayPrototypePush(results, new Dirent(childRelative, type, dirPath));
+      } else {
+        ArrayPrototypePush(results, childRelative);
+      }
+
+      // Follow symlinks to directories for recursive traversal, skipping any
+      // directory already on the active path to avoid symlink cycles.
+      let resolvedChild = childEntry;
+      if (childEntry.isSymbolicLink()) {
+        const targetPath = this.#resolveSymlinkTarget(
+          pathPosix.join(frame.currentPath, name),
+          childEntry.target,
+        );
+        const result = this.#lookupEntry(targetPath, true, 0);
+        if (result.entry) {
+          resolvedChild = result.entry;
+        }
+      }
+      if (resolvedChild.isDirectory() && !active.has(resolvedChild)) {
+        enter(
+          resolvedChild,
+          pathPosix.join(frame.currentPath, name),
+          childRelative,
+        );
+      }
+    }
+
     return results;
   }
 
@@ -729,10 +706,13 @@ class MemoryProvider extends VirtualProvider {
       const segments = this.#splitPath(normalized);
       let current = this[kRoot];
       let currentPath = "/";
+      let resolvedCurrentPath = "/";
       let firstCreated;
 
       for (const segment of segments) {
         currentPath = pathPosix.join(currentPath, segment);
+        const resolvedPath = pathPosix.join(resolvedCurrentPath, segment);
+        this.#ensurePopulated(current, resolvedCurrentPath);
         let entry = current.children.get(segment);
         if (!entry) {
           entry = new MemoryEntry(TYPE_DIR, { mode: options?.mode });
@@ -741,7 +721,26 @@ class MemoryProvider extends VirtualProvider {
           if (firstCreated === undefined) {
             firstCreated = currentPath;
           }
-        } else if (!entry.isDirectory()) {
+          resolvedCurrentPath = resolvedPath;
+        } else if (entry.isSymbolicLink()) {
+          const targetPath = this.#resolveSymlinkTarget(
+            resolvedPath,
+            entry.target,
+          );
+          const result = this.#lookupEntry(targetPath, true, 0);
+          if (result.eloop) {
+            throw createELOOP("mkdir", path);
+          }
+          if (!result.entry) {
+            throw createENOENT("mkdir", path);
+          }
+          entry = result.entry;
+          resolvedCurrentPath = result.resolvedPath;
+        } else {
+          resolvedCurrentPath = resolvedPath;
+        }
+
+        if (!entry.isDirectory()) {
           throw createENOTDIR("mkdir", path);
         }
         current = entry;
@@ -828,19 +827,36 @@ class MemoryProvider extends VirtualProvider {
     // Get the entry (without following symlinks for the entry itself)
     const entry = this.#getEntry(normalizedOld, "rename", false);
 
-    if (
-      entry.isDirectory() &&
-      StringPrototypeStartsWith(normalizedNew, `${normalizedOld}/`)
-    ) {
-      throw createEINVAL("rename", oldPath);
-    }
-
     // Validate destination parent exists (do not auto-create)
     const newParent = this.#ensureParent(normalizedNew, false, "rename");
     const newName = pathPosix.basename(normalizedNew);
 
+    if (entry.isDirectory()) {
+      // Resolve both paths so symlinked parents cannot hide a descendant.
+      const { resolvedPath: resolvedOld } = this.#lookupEntry(
+        normalizedOld,
+        false,
+      );
+      const { resolvedPath: resolvedParent } = this.#lookupEntry(
+        pathPosix.dirname(normalizedNew),
+      );
+      if (
+        resolvedParent === resolvedOld ||
+        StringPrototypeStartsWith(
+          resolvedParent,
+          pathPosix.join(resolvedOld, "/"),
+        )
+      ) {
+        throw createEINVAL("rename", oldPath);
+      }
+    }
+
     // Check if destination exists
     const existingDest = newParent.children.get(newName);
+    if (existingDest === entry) {
+      // Both names resolve to the same entry: rename does nothing
+      return;
+    }
     if (existingDest) {
       // Cannot overwrite a directory with a non-directory
       if (existingDest.isDirectory() && !entry.isDirectory()) {
@@ -849,6 +865,15 @@ class MemoryProvider extends VirtualProvider {
       // Cannot overwrite a non-directory with a directory
       if (!existingDest.isDirectory() && entry.isDirectory()) {
         throw createENOTDIR("rename", newPath);
+      }
+      if (existingDest.isDirectory()) {
+        this.#ensurePopulated(existingDest, normalizedNew);
+        // Cannot overwrite a non-empty directory
+        if (existingDest.children.size > 0) {
+          throw createENOTEMPTY("rename", newPath);
+        }
+      } else {
+        existingDest.nlink--;
       }
     }
 
@@ -973,8 +998,22 @@ class MemoryProvider extends VirtualProvider {
     entry.ctime = DateNow();
   }
 
+  lchmodSync(path, mode) {
+    const entry = this.#getEntry(path, "chmod", false);
+    // Preserve file type bits, update permission bits
+    entry.mode = (entry.mode & ~0o7777) | (mode & 0o7777);
+    entry.ctime = DateNow();
+  }
+
   chownSync(path, uid, gid) {
     const entry = this.#getEntry(path, "chown", true);
+    if (uid >= 0) entry.uid = uid;
+    if (gid >= 0) entry.gid = gid;
+    entry.ctime = DateNow();
+  }
+
+  lchownSync(path, uid, gid) {
+    const entry = this.#getEntry(path, "chown", false);
     if (uid >= 0) entry.uid = uid;
     if (gid >= 0) entry.gid = gid;
     entry.ctime = DateNow();

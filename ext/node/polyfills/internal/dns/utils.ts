@@ -30,6 +30,7 @@ const {
   ArrayPrototypeToString,
   NumberParseInt,
   SafeRegExp,
+  StringPrototypeIncludes,
   StringPrototypeMatch,
   StringPrototypeReplace,
 } = primordials;
@@ -411,9 +412,23 @@ class Resolver {
    */
   setLocalAddress(ipv4: string, ipv6?: string) {
     validateString(ipv4, "ipv4");
+    if (StringPrototypeIncludes(ipv4, "\0")) {
+      throw new ERR_INVALID_ARG_VALUE(
+        "ipv4",
+        ipv4,
+        "must be a string without null bytes",
+      );
+    }
 
     if (ipv6 !== undefined) {
       validateString(ipv6, "ipv6");
+      if (StringPrototypeIncludes(ipv6, "\0")) {
+        throw new ERR_INVALID_ARG_VALUE(
+          "ipv6",
+          ipv6,
+          "must be a string without null bytes",
+        );
+      }
     }
 
     this._handle.setLocalAddress(ipv4, ipv6);

@@ -272,6 +272,7 @@ class ChildProcess extends EventEmitter {
    * This property is set to `true` after `kill()` is called.
    */
   killed = false;
+  timedOut = false;
 
   /**
    * The PID of this child process.

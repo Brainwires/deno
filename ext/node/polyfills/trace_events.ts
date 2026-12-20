@@ -596,6 +596,7 @@ internals.nodeTraceEvent = trace;
 
 return {
   markCliTracing,
+  getCategoryEnabledBuffer,
   default: {
     createTracing,
     getEnabledCategories,

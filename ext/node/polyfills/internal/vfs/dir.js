@@ -1,7 +1,7 @@
 // deno-lint-ignore-file
 // Copyright 2026 the Denext authors. MIT license.
 // Copyright Node.js contributors. All rights reserved. MIT License.
-// Ported from Node.js v26.5.1 (lib/internal/vfs/dir.js).
+// Ported from Node.js v26.15.1 (lib/internal/vfs/dir.js).
 
 (function () {
 const { core, primordials } = __bootstrap;
@@ -99,10 +99,15 @@ class VirtualDir {
       this.closeSync();
     }
   }
+
+  async [SymbolAsyncDispose]() {
+    if (!this.#closed) {
+      this.closeSync();
+    }
+  }
 }
 
 VirtualDir.prototype[SymbolAsyncIterator] = VirtualDir.prototype.entries;
-VirtualDir.prototype[SymbolAsyncDispose] = VirtualDir.prototype.close;
 
 return {
   VirtualDir,

@@ -147,7 +147,7 @@ const FileHandleOperations = (handle) => {
 };
 
 function close(stream, err, cb) {
-  if (!stream.fd) {
+  if (stream.fd === null || stream.fd === undefined) {
     cb(err);
   } else if (stream.flush) {
     // The `flush` option fsyncs the descriptor before closing it.

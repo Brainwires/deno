@@ -42,7 +42,6 @@ const {
   unrefParentPort,
 } = core.loadExtScript("ext:deno_web/13_message_port.js");
 const webidl = core.loadExtScript("ext:deno_webidl/00_webidl.js");
-const { notImplemented } = core.loadExtScript("ext:deno_node/_utils.ts");
 const {
   ERR_CLOSED_MESSAGE_PORT,
   ERR_CONSTRUCT_CALL_REQUIRED,
@@ -86,16 +85,19 @@ const lazyModule = core.createLazyLoader("node:module");
 
 const {
   ArrayBufferIsView,
+  ArrayFrom,
   ArrayIsArray,
   ArrayPrototypeIndexOf,
   ArrayPrototypePush,
   ArrayPrototypeSlice,
   ArrayPrototypeSplice,
   Error,
+  ErrorPrototype,
   EvalError,
   FunctionPrototypeApply,
   FunctionPrototypeBind,
   FunctionPrototypeCall,
+  MapPrototypeKeys,
   NumberIsFinite,
   NumberIsNaN,
   NumberParseFloat,
@@ -1885,15 +1887,83 @@ internals.__initWorkerThreads = (
       return parentPort;
     };
 
-    // mocks
-    parentPort.setMaxListeners = () => {};
-    parentPort.getMaxListeners = () => Infinity;
-    parentPort.eventNames = () => [""];
-    parentPort.listenerCount = () => 0;
+    let parentPortMaxListeners = 10;
+    parentPort.setMaxListeners = (n: number) => {
+      parentPortMaxListeners = n;
+      return parentPort;
+    };
+    parentPort.getMaxListeners = () => parentPortMaxListeners;
+    parentPort.eventNames = () => {
+      const names: string[] = [];
+      const keys = ObjectKeys(parentPortListeners);
+      for (let i = 0; i < keys.length; i++) {
+        const name = keys[i];
+        const map = parentPortListeners[name];
+        if (map !== undefined && map.size > 0) {
+          ArrayPrototypePush(names, name);
+        }
+      }
+      return names;
+    };
+    parentPort.listenerCount = (name: string) => {
+      const map = parentPortListeners[name];
+      return map !== undefined ? map.size : 0;
+    };
+    parentPort.listeners = (name: string) => {
+      const map = parentPortListeners[name];
+      return map !== undefined ? ArrayFrom(MapPrototypeKeys(map)) : [];
+    };
+    parentPort.rawListeners = (name: string) => parentPort.listeners(name);
+    parentPort.prependListener = (
+      name: string,
+      // deno-lint-ignore no-explicit-any
+      listener: (...args: any[]) => void,
+    ) => parentPort.on(name, listener);
+    parentPort.prependOnceListener = (
+      name: string,
+      // deno-lint-ignore no-explicit-any
+      listener: (...args: any[]) => void,
+    ) => parentPort.once(name, listener);
 
-    parentPort.emit = () => notImplemented("parentPort.emit");
-    parentPort.removeAllListeners = () =>
-      notImplemented("parentPort.removeAllListeners");
+    // deno-lint-ignore no-explicit-any
+    parentPort.emit = (name: string, ...args: any[]) => {
+      const map = parentPortListeners[name];
+      if (map === undefined || map.size === 0) {
+        if (name === "error") {
+          const err = args[0];
+          throw ObjectPrototypeIsPrototypeOf(ErrorPrototype, err)
+            ? err
+            : new Error(String(err));
+        }
+        return false;
+      }
+      const listeners = ArrayFrom(MapPrototypeKeys(map));
+      for (let i = 0; i < listeners.length; i++) {
+        FunctionPrototypeApply(listeners[i], parentPort, args);
+      }
+      return true;
+    };
+    parentPort.removeAllListeners = (name?: string) => {
+      if (name !== undefined) {
+        const map = parentPortListeners[name];
+        if (map !== undefined) {
+          for (
+            const { 0: listener, 1: wrapper } of new SafeMapIterator(map)
+          ) {
+            nativeRemoveEventListener(name, wrapper);
+            map.delete(listener);
+            if (name === "message") messageListenerCount--;
+          }
+          delete parentPortListeners[name];
+        }
+      } else {
+        const keys = ObjectKeys(parentPortListeners);
+        for (let i = 0; i < keys.length; i++) {
+          parentPort.removeAllListeners(keys[i]);
+        }
+      }
+      return parentPort;
+    };
 
     nativeAddEventListener("offline", () => {
       parentPort.emit("close");

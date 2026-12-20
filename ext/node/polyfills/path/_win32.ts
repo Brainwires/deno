@@ -137,7 +137,13 @@ function resolve(...pathSegments: string[]): string {
       }
     }
 
-    assertPath(path);
+    if (i >= 0) {
+      if (typeof path !== "string") {
+        throw new ERR_INVALID_ARG_TYPE(`paths[${i}]`, "string", path);
+      }
+    } else {
+      assertPath(path);
+    }
 
     const len = path.length;
     let rootEnd = 0;

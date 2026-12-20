@@ -2348,6 +2348,12 @@ class ERR_STREAM_WRITE_AFTER_END extends NodeError {
   constructor() {
     super("ERR_STREAM_WRITE_AFTER_END", `write after end`);
   }
+  static TypeError = class ERR_STREAM_WRITE_AFTER_END_TypeError
+    extends NodeTypeError {
+    constructor() {
+      super("ERR_STREAM_WRITE_AFTER_END", `write after end`);
+    }
+  };
 }
 class ERR_SYNTHETIC extends NodeError {
   constructor() {
@@ -2838,6 +2844,12 @@ class ERR_HTTP2_STREAM_CANCEL extends NodeError {
     if (error) {
       this.cause = error;
     }
+  }
+}
+
+class ERR_INVALID_ADDRESS extends NodeError {
+  constructor() {
+    super("ERR_INVALID_ADDRESS", "Invalid socket address");
   }
 }
 
@@ -3367,6 +3379,7 @@ codes.ERR_INVALID_RETURN_VALUE = ERR_INVALID_RETURN_VALUE;
 codes.ERR_MISSING_ARGS = ERR_MISSING_ARGS;
 codes.ERR_MULTIPLE_CALLBACK = ERR_MULTIPLE_CALLBACK;
 codes.ERR_STREAM_WRITE_AFTER_END = ERR_STREAM_WRITE_AFTER_END;
+codes.ERR_FALSY_VALUE_REJECTION = ERR_FALSY_VALUE_REJECTION;
 codes.ERR_INVALID_ARG_TYPE = ERR_INVALID_ARG_TYPE;
 codes.ERR_INVALID_ARG_VALUE = ERR_INVALID_ARG_VALUE;
 codes.ERR_CRYPTO_INVALID_JWK = ERR_CRYPTO_INVALID_JWK;
@@ -3594,6 +3607,7 @@ return {
   ERR_INSPECTOR_NOT_CONNECTED,
   ERR_INSPECTOR_NOT_WORKER,
   ERR_INTERNAL_ASSERTION,
+  ERR_INVALID_ADDRESS,
   ERR_INVALID_ADDRESS_FAMILY,
   ERR_INVALID_ARG_TYPE,
   ERR_INVALID_ARG_TYPE_RANGE,
@@ -3918,6 +3932,7 @@ return {
     ERR_INSPECTOR_NOT_CONNECTED,
     ERR_INSPECTOR_NOT_WORKER,
     ERR_INTERNAL_ASSERTION,
+    ERR_INVALID_ADDRESS,
     ERR_INVALID_ADDRESS_FAMILY,
     ERR_INVALID_ARG_TYPE,
     ERR_INVALID_ARG_TYPE_RANGE,

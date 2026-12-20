@@ -25,8 +25,11 @@ const { getExecArgvOptions, getOptions } = core.loadExtScript(
   "ext:deno_node/internal_binding/node_options.ts",
 );
 const {
+  ArrayPrototypePush,
+  Error,
   MapPrototypeGet,
   SafeMap,
+  StringPrototypeCharCodeAt,
   StringPrototypeSlice,
   StringPrototypeStartsWith,
 } = primordials;
@@ -73,8 +76,49 @@ function getOptionValueFromMap(
   return MapPrototypeGet(options, optionName)?.value;
 }
 
+function parseNodeOptionsEnvVar(nodeOptions: string): string[] {
+  const args: string[] = [];
+  let inString = false;
+  let current = "";
+  let hasToken = false;
+  for (let i = 0; i < nodeOptions.length; i++) {
+    const ch = StringPrototypeCharCodeAt(nodeOptions, i);
+    if (ch === 0x5c /* \ */ && inString) {
+      if (i + 1 >= nodeOptions.length) {
+        throw new Error("invalid escape in NODE_OPTIONS");
+      }
+      i++;
+      current += nodeOptions[i];
+      hasToken = true;
+    } else if (ch === 0x22 /* " */) {
+      inString = !inString;
+      hasToken = true;
+    } else if (
+      !inString &&
+      (ch === 0x20 || ch === 0x09 || ch === 0x0a || ch === 0x0d)
+    ) {
+      if (hasToken) {
+        ArrayPrototypePush(args, current);
+        current = "";
+        hasToken = false;
+      }
+    } else {
+      current += nodeOptions[i];
+      hasToken = true;
+    }
+  }
+  if (inString) {
+    throw new Error("unterminated string in NODE_OPTIONS");
+  }
+  if (hasToken) {
+    ArrayPrototypePush(args, current);
+  }
+  return args;
+}
+
 return {
   getExecArgvOptionValue,
   getOptionValue,
+  parseNodeOptionsEnvVar,
 };
 })();

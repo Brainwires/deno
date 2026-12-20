@@ -11,6 +11,7 @@ export const {
   File,
   INSPECT_MAX_BYTES,
   isAscii,
+  isLatin1,
   isUtf8,
   kMaxLength,
   kStringMaxLength,

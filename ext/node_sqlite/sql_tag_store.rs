@@ -70,7 +70,13 @@ impl CachedStatement {
       unsafe { libsqlite3_sys::sqlite3_bind_parameter_count(raw) };
     let n_params = args.length() as usize - start_index;
 
-    for i in 0..n_params.min(param_count as usize) {
+    if param_count as usize != n_params {
+      return Err(SqliteError::InvalidBindValue(
+        "SQLite parameters must be bound using template literal placeholders",
+      ));
+    }
+
+    for i in 0..n_params {
       let value = args.get((start_index + i) as i32);
       self.bind_value(scope, value, (i + 1) as i32)?;
     }
@@ -127,6 +133,7 @@ pub struct SQLTagStore {
   return_arrays: bool,
   use_big_ints: bool,
   db_object: v8::Global<v8::Object>,
+  authorizer_depth: Rc<Cell<usize>>,
   iter_contexts: RefCell<Vec<*mut SQLTagStoreIteratorContext>>,
   /// Monotonic source for `CachedStatement::iter_generation`.
   next_iter_generation: Cell<u64>,
@@ -197,6 +204,7 @@ impl SQLTagStore {
     return_arrays: bool,
     use_big_ints: bool,
     db_object: v8::Global<v8::Object>,
+    authorizer_depth: Rc<Cell<usize>>,
   ) -> Self {
     SQLTagStore {
       db,
@@ -206,6 +214,7 @@ impl SQLTagStore {
       return_arrays,
       use_big_ints,
       db_object,
+      authorizer_depth,
       iter_contexts: RefCell::new(Vec::new()),
       next_iter_generation: Cell::new(0),
     }
@@ -324,6 +333,12 @@ impl SQLTagStore {
     };
     check_error_code(r, raw_handle)?;
 
+    if raw_stmt.is_null() {
+      return Err(SqliteError::InvalidBindValue(
+        "SQL template contains no statements",
+      ));
+    }
+
     let stmt_cell = Rc::new(Cell::new(Some(raw_stmt)));
     self.statements.borrow_mut().push(stmt_cell.clone());
 
@@ -369,6 +384,9 @@ impl SQLTagStore {
     scope: &mut v8::PinScope<'a, '_>,
     #[varargs] args: Option<&v8::FunctionCallbackArguments>,
   ) -> Result<v8::Local<'a, v8::Value>, SqliteError> {
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
     let args = args.ok_or(SqliteError::Validation(
       super::validators::Error::InvalidArgType(
         "First argument must be an array of strings (template literal).".into(),
@@ -390,6 +408,9 @@ impl SQLTagStore {
     scope: &mut v8::PinScope<'a, '_>,
     #[varargs] args: Option<&v8::FunctionCallbackArguments>,
   ) -> Result<v8::Local<'a, v8::Value>, SqliteError> {
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
     let args = args.ok_or(SqliteError::Validation(
       super::validators::Error::InvalidArgType(
         "First argument must be an array of strings (template literal).".into(),
@@ -449,6 +470,9 @@ impl SQLTagStore {
     scope: &mut v8::PinScope<'a, '_>,
     #[varargs] args: Option<&v8::FunctionCallbackArguments>,
   ) -> Result<v8::Local<'a, v8::Array>, SqliteError> {
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
     let args = args.ok_or(SqliteError::Validation(
       super::validators::Error::InvalidArgType(
         "First argument must be an array of strings (template literal).".into(),
@@ -473,6 +497,9 @@ impl SQLTagStore {
     scope: &mut v8::PinScope<'a, '_>,
     #[varargs] params: Option<&v8::FunctionCallbackArguments>,
   ) -> Result<v8::Local<'a, v8::Object>, SqliteError> {
+    if self.authorizer_depth.get() > 0 {
+      return Err(SqliteError::InAuthorizerCallback);
+    }
     v8_static_strings! {
       ITERATOR = "Iterator",
       PROTOTYPE = "prototype",
@@ -526,6 +553,12 @@ impl SQLTagStore {
           )
         };
         check_error_code(r, raw_handle)?;
+
+        if raw_stmt.is_null() {
+          return Err(SqliteError::InvalidBindValue(
+            "SQL template contains no statements",
+          ));
+        }
 
         let stmt_cell = Rc::new(Cell::new(Some(raw_stmt)));
         self.statements.borrow_mut().push(stmt_cell.clone());
@@ -601,6 +634,24 @@ impl SQLTagStore {
         return;
       }
 
+      if store.authorizer_depth.get() > 0 {
+        let msg = v8::String::new(
+          scope,
+          "database cannot be accessed from an authorizer callback",
+        )
+        .unwrap();
+        let err = v8::Exception::error(scope, msg);
+        let code_key = v8::String::new(scope, "code").unwrap();
+        let code_val = v8::String::new(scope, "ERR_INVALID_STATE").unwrap();
+        err.to_object(scope).unwrap().set(
+          scope,
+          code_key.into(),
+          code_val.into(),
+        );
+        scope.throw_exception(err);
+        return;
+      }
+
       if generation != Some(ctx.expected_generation) {
         let msg = v8::String::new(
           scope,
@@ -662,6 +713,24 @@ impl SQLTagStore {
       // SAFETY: The context's strong JS wrapper reference keeps the store's
       // cppgc object alive.
       let store = unsafe { &*ctx.store };
+
+      if !ctx.finished.get() && store.authorizer_depth.get() > 0 {
+        let msg = v8::String::new(
+          scope,
+          "database cannot be accessed from an authorizer callback",
+        )
+        .unwrap();
+        let err = v8::Exception::error(scope, msg);
+        let code_key = v8::String::new(scope, "code").unwrap();
+        let code_val = v8::String::new(scope, "ERR_INVALID_STATE").unwrap();
+        err.to_object(scope).unwrap().set(
+          scope,
+          code_key.into(),
+          code_val.into(),
+        );
+        scope.throw_exception(err);
+        return;
+      }
 
       ctx.finished.set(true);
       // Only reset the statement if it is still the one this iterator was

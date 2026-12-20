@@ -50,7 +50,7 @@ pub use ops::vm::init_global_template;
 /// `runtime/transpile.rs`). Rust consumers can read it directly.
 ///
 /// When bumping the emulated Node version, change it here only.
-pub const NODE_VERSION: &str = "26.5.1";
+pub const NODE_VERSION: &str = "26.15.1";
 
 /// denext: the Node.js majors a project may choose with `"node"` in its
 /// deno.json. The runtime reports the chosen major through `process.version`,
@@ -68,7 +68,7 @@ pub fn reported_node_version(
     20 => Some(("20.20.2", Some("Iron"))),
     22 => Some(("22.23.4", Some("Jod"))),
     24 => Some(("24.22.2", Some("Krypton"))),
-    26 => Some((NODE_VERSION, None)),
+    26 => Some((NODE_VERSION, Some("Lithium"))),
     _ => None,
   }
 }
@@ -376,6 +376,8 @@ deno_core::extension!(deno_node,
     ops::idna::op_node_idna_punycode_encode,
     ops::zlib::op_zlib_crc32,
     ops::zlib::op_zlib_crc32_string,
+    ops::zlib::op_zlib_crc32c,
+    ops::zlib::op_zlib_crc32c_string,
     ops::handle_wrap::op_node_new_async_id,
     ops::http::op_node_http_check_proxy_net,
     ops::http2::op_http2_callbacks,
@@ -830,8 +832,10 @@ deno_core::extension!(deno_node,
     "internal/streams/destroy.js",
     "internal/streams/end-of-stream.js",
     "internal/streams/iter/types.js",
+    "internal/streams/iter/webidl.js",
     "internal/streams/iter/ringbuffer.js",
     "internal/streams/iter/utils.js",
+    "internal/streams/iter/writer.js",
     "internal/streams/iter/from.js",
     "internal/streams/iter/pull.js",
     "internal/streams/iter/push.js",

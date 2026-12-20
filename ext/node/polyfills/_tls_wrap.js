@@ -1247,8 +1247,10 @@ function makeVerifyError(code) {
     PATH_LENGTH_EXCEEDED: "path length constraint exceeded",
     SELF_SIGNED_CERT_IN_CHAIN: "self-signed certificate in certificate chain",
     UNABLE_TO_GET_ISSUER_CERT: "unable to get issuer certificate",
-    UNABLE_TO_GET_ISSUER_CERT_LOCALLY: "unable to get local issuer certificate",
-    UNABLE_TO_VERIFY_LEAF_SIGNATURE: "unable to verify the first certificate",
+    UNABLE_TO_GET_ISSUER_CERT_LOCALLY:
+      "unable to get local issuer certificate (if this certificate is trusted by your system, try running Node.js with --use-system-ca)",
+    UNABLE_TO_VERIFY_LEAF_SIGNATURE:
+      "unable to verify the first certificate (if this certificate is trusted by your system, try running Node.js with --use-system-ca)",
     UNHANDLED_CRITICAL_EXTENSION: "unhandled critical extension",
   }[code] ?? code;
   const err = new Error(message);
@@ -1890,6 +1892,16 @@ function checkServerIdentity(hostname, cert) {
   const ips = [];
 
   hostname = "" + hostname;
+  let hostnameIP = hostname;
+  if (
+    StringPrototypeStartsWith(hostname, "[") &&
+    StringPrototypeEndsWith(hostname, "]")
+  ) {
+    const inner = StringPrototypeSlice(hostname, 1, -1);
+    if (net.isIP(inner) === 6) {
+      hostnameIP = inner;
+    }
+  }
 
   // Node normalizes every host with domainToASCII() (the WHATWG host parser:
   // IDNA mapping plus IPv4 canonicalization). Keep the op off the common
@@ -1904,8 +1916,26 @@ function checkServerIdentity(hostname, cert) {
   // Remove trailing dots for error messages and matching.
   hostname = unfqdn(hostname);
   const hostnameASCIIWithoutFQDN = unfqdn(hostnameASCII);
-  const hostnameIsIP = net.isIP(hostname);
+  const hostnameIsIP = net.isIP(hostnameIP);
   const hostnameASCIIIsIP = net.isIP(hostnameASCIIWithoutFQDN);
+
+  // Reject hostnames containing WHATWG forbidden host code points so the
+  // certificate is never validated against a shortened host that was not
+  // requested. IP literals are exempt because IPv6 uses "[", "]" and ":".
+  if (
+    !hostnameIsIP &&
+    RegExpPrototypeTest(
+      // deno-lint-ignore no-control-regex
+      new SafeRegExp(/[\u0000\u0009\u000A\u000D\u0020#%/:<>?@[\]\\^|]/),
+      hostname,
+    )
+  ) {
+    return new ERR_TLS_CERT_ALTNAME_INVALID(
+      "Host contains a forbidden host code point",
+      hostname,
+      cert,
+    );
+  }
 
   if (altNames) {
     const splitAltNames = StringPrototypeIncludes(altNames, '"')
@@ -1948,7 +1978,7 @@ function checkServerIdentity(hostname, cert) {
   // the hostname as given; net.isIP() rejects non-ASCII, so there is no IDNA
   // confusion to guard against here.
   if (hostnameIsIP) {
-    valid = ArrayPrototypeIncludes(ips, canonicalizeIP(hostname));
+    valid = ArrayPrototypeIncludes(ips, canonicalizeIP(hostnameIP));
     if (!valid) {
       reason = `IP: ${hostname} is not in the cert's list: ` +
         ArrayPrototypeJoin(ips, ", ");
@@ -1960,7 +1990,7 @@ function checkServerIdentity(hostname, cert) {
     // "foo.bar.example.com" rather than a single label matching "*".
     // domainToASCII() returns '' for a host IDNA rejects; that empty host is
     // then matched by no pattern, which is the intended fail-closed outcome.
-    const hostParts = splitHost(hostnameASCIIWithoutFQDN);
+    const hostParts = splitHost(hostnameASCII);
     const wildcard = (pattern) => check(hostParts, pattern, true);
 
     if (dnsNames.length > 0) {

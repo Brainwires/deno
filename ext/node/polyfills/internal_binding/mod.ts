@@ -103,7 +103,14 @@ const modules = {
   credentials: {},
   crypto,
   errors: {},
-  fs: {},
+  fs: {
+    FileHandle: class FileHandle {
+      fd: number;
+      constructor(fd: number) {
+        this.fd = fd;
+      }
+    },
+  },
   "fs_dir": {},
   "fs_event_wrap": {},
   "heap_utils": {},
