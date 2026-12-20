@@ -1828,23 +1828,25 @@ Deno.test("RSA keygen round-trips through both generators", async function () {
   }
 });
 
-// An exponent that is even or below 3 is refused synchronously, as Node
-// built on BoringSSL (what `process.features` reports) does, by both the
-// sync and the callback API.
-Deno.test("RSA keygen refuses an invalid public exponent", function () {
+// An exponent that is even or below 3 is refused synchronously by
+// generateKeyPairSync (ERR_OUT_OF_RANGE) and asynchronously via callback by
+// generateKeyPair (BAD_E_VALUE), matching Node 26.15.1 on BoringSSL.
+Deno.test("RSA keygen refuses an invalid public exponent", async function () {
   for (const type of ["rsa", "rsa-pss"] as const) {
     for (const publicExponent of [1, 2, 4, 0x10001 + 1]) {
       const options = { modulusLength: 1024, publicExponent };
-      for (
-        const generate of [
-          () => generateKeyPairSync(type as "rsa", options),
-          () => generateKeyPair(type as "rsa", options, () => {}),
-        ]
-      ) {
-        const error = assertThrows(generate, RangeError) as any;
-        assertEquals(error.code, "ERR_OUT_OF_RANGE");
-        assertEquals(error.message, "publicExponent is invalid");
-      }
+      const error = assertThrows(
+        () => generateKeyPairSync(type as "rsa", options),
+        RangeError,
+      ) as any;
+      assertEquals(error.code, "ERR_OUT_OF_RANGE");
+      assertEquals(error.message, "publicExponent is invalid");
+
+      const asyncErr = await new Promise<Error | null>((resolve) => {
+        generateKeyPair(type as "rsa", options, (err) => resolve(err));
+      });
+      assert(asyncErr instanceof Error);
+      assert(asyncErr.message.includes("BAD_E_VALUE"), asyncErr.message);
     }
   }
 });

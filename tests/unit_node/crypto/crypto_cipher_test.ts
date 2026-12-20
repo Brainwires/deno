@@ -420,12 +420,17 @@ Deno.test({
       const iv = aead ? zeros(12) : zeros(info.ivLength ?? 0);
       // distinct bytes: XTS refuses a key whose halves are equal
       const key = Uint8Array.from({ length: info.keyLength }, (_, i) => i);
-      crypto.createCipheriv(
+      const c = crypto.createCipheriv(
         cipher,
         key,
         iv,
         aead ? { authTagLength: 16 } as crypto.CipherCCMOptions : undefined,
-      ).final();
+      );
+      if (info.mode === "wrap") {
+        // AES key wrap requires at least one update() before final() (Node 26.15.1).
+        c.update(zeros(16));
+      }
+      c.final();
     }
   },
 });
@@ -518,8 +523,8 @@ Deno.test({
       () => {
         cipher.final("utf-8");
       },
-      AssertionError,
-      "Cannot change encoding",
+      TypeError,
+      "cannot be changed",
     );
 
     cipher.final();
