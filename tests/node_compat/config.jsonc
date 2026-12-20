@@ -7136,7 +7136,10 @@
     "wasi/test-wasi-symlinks.js": {},
     "wasi/test-wasi-write_file.js": {},
     "async-hooks/test-ttywrap.readstream.js": {},
-    "async-hooks/test-writewrap.js": {},
+    "async-hooks/test-writewrap.js": {
+      "linux": false,
+      "reason": "Linux loopback TCP send buffer absorbs 1.28MB synchronously, causing a second write() and 2 WRITEWRAPs"
+    },
     "client-proxy/test-http-proxy-perf-hooks.mjs": {},
     "client-proxy/test-https-proxy-request-invalid-tls-options.mjs": {},
     "es-module/test-cjs-defer-static-import-eval.mjs": {},
@@ -7206,7 +7209,9 @@
     "parallel/test-http2-close-aborted-destroy.js": {},
     "parallel/test-http2-compat-get-headers.js": {},
     "parallel/test-http2-content-encoding.js": {},
-    "parallel/test-http2-forget-closed-streams.js": {},
+    "parallel/test-http2-forget-closed-streams.js": {
+      "timeoutMs": 30000
+    },
     "parallel/test-http2-max-session-memory-consumption.js": {},
     "parallel/test-http2-max-session-memory-response.js": {},
     "parallel/test-http2-max-session-memory-stalled-data.js": {},

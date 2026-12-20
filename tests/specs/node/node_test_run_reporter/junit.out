@@ -3,8 +3,8 @@ beforeEach fails
 <?xml version="1.0" encoding="utf-8"?>
 <testsuites>
 	<testsuite name="suite" time="[WILDLINE]" disabled="0" errors="0" tests="2" failures="0" skipped="1" timestamp="[WILDLINE]" hostname="[WILDLINE]">
-		<testcase name="passes" time="[WILDLINE]" classname="test" file="[WILDLINE]main.cjs"/>
-		<testcase name="is skipped" time="[WILDLINE]" classname="test" file="[WILDLINE]main.cjs">
+		<testcase name="passes" time="[WILDLINE]" classname="suite" file="[WILDLINE]main.cjs"/>
+		<testcase name="is skipped" time="[WILDLINE]" classname="suite" file="[WILDLINE]main.cjs">
 			<skipped type="skipped" message="true"/>
 		</testcase>
 	</testsuite>

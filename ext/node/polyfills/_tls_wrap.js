@@ -166,12 +166,118 @@ function getDefaultProtocolVersions() {
   };
 }
 
+const kTLSSessionStatePrefix = Buffer.from("\0nodejs:tls:session:2\0");
+
+function getSessionServerIdentity(options, socket) {
+  return options?.servername ||
+    options?.host ||
+    options?.socket?._host ||
+    socket?._parent?._host ||
+    "localhost";
+}
+
+function wrapSessionState(session, options, authorized, socket) {
+  if (!Buffer.isBuffer(session) || options?.isServer) {
+    return session;
+  }
+  const servername = Buffer.from(
+    getSessionServerIdentity(options, socket),
+    "utf8",
+  );
+  const flags = Buffer.from([authorized ? 1 : 0]);
+  const servernameLength = Buffer.allocUnsafe(2);
+  servernameLength.writeUInt16BE(servername.length, 0);
+  // deno-lint-ignore deno-internal/prefer-primordials
+  return Buffer.concat([
+    kTLSSessionStatePrefix,
+    flags,
+    servernameLength,
+    servername,
+    session,
+  ]);
+}
+
+function unwrapSessionState(session) {
+  if (
+    !Buffer.isBuffer(session) ||
+    session.length < kTLSSessionStatePrefix.length + 3 ||
+    Buffer.compare(
+        session.subarray(0, kTLSSessionStatePrefix.length),
+        kTLSSessionStatePrefix,
+      ) !== 0
+  ) {
+    return undefined;
+  }
+  const start = kTLSSessionStatePrefix.length;
+  const flags = session[start];
+  const servernameLength = session.readUInt16BE(start + 1);
+  const servernameStart = start + 3;
+  const servernameEnd = servernameStart + servernameLength;
+  if (session.length < servernameEnd) {
+    return undefined;
+  }
+  return {
+    // deno-lint-ignore deno-internal/prefer-primordials
+    servername: session.toString("utf8", servernameStart, servernameEnd),
+    authorized: (flags & 1) !== 0,
+    session: session.subarray(servernameEnd),
+  };
+}
+
+function getSessionForReuse(session, options, socket) {
+  if (typeof session === "string") {
+    session = Buffer.from(session, "latin1");
+  }
+  if (options?.isServer) {
+    return session;
+  }
+  if (!Buffer.isBuffer(session) && isArrayBufferView(session)) {
+    session = Buffer.from(
+      getViewBuffer(session),
+      getViewByteOffset(session),
+      getViewByteLength(session),
+    );
+  }
+  const wrapped = unwrapSessionState(session);
+  if (wrapped !== undefined) {
+    const servername = getSessionServerIdentity(options, socket);
+    if (wrapped.servername !== servername) {
+      debug(
+        "ignore session for %s: authenticated for %s",
+        servername,
+        wrapped.servername,
+      );
+      return undefined;
+    }
+    if (!wrapped.authorized && options?.rejectUnauthorized !== false) {
+      debug(
+        "ignore unauthorized session for verified client connection to %s",
+        servername,
+      );
+      return undefined;
+    }
+    return wrapped.session;
+  }
+  if (Buffer.isBuffer(session) && options?.rejectUnauthorized !== false) {
+    debug(
+      "ignore raw session for verified client connection to %s",
+      getSessionServerIdentity(options, socket),
+    );
+    return undefined;
+  }
+  return session;
+}
+
 function emitPendingSession(socket) {
   const sessions = socket[kPendingSession];
   socket[kPendingSession] = null;
   if (sessions) {
+    const opts = socket[kConnectOptions] || socket._tlsOptions;
     for (let i = 0; i < sessions.length; i++) {
-      socket.emit("session", sessions[i]);
+      socket.emit(
+        "session",
+        wrapSessionState(sessions[i], opts, socket.authorized, socket),
+      );
     }
   }
 }
@@ -189,7 +295,11 @@ function onnewsessionclient(session) {
   );
   owner._session = buf;
   if (owner[kIsVerified]) {
-    owner.emit("session", buf);
+    const opts = owner[kConnectOptions] || owner._tlsOptions;
+    owner.emit(
+      "session",
+      wrapSessionState(buf, opts, owner.authorized, owner),
+    );
   } else {
     if (!owner[kPendingSession]) owner[kPendingSession] = [];
     ArrayPrototypePush(owner[kPendingSession], buf);
@@ -879,11 +989,12 @@ TLSSocket.prototype._init = function (socket, wrap) {
     ssl.onnewsession = onnewsessionclient;
 
     if (options.session) {
-      const session = typeof options.session === "string"
-        ? Buffer.from(options.session, "latin1")
-        : Buffer.from(options.session);
-      this._session = session;
-      ssl.setSession(session);
+      const session = getSessionForReuse(options.session, options, this);
+      if (session !== undefined) {
+        const buf = Buffer.from(session);
+        this._session = buf;
+        ssl.setSession(buf);
+      }
     }
   }
 
@@ -1101,10 +1212,14 @@ TLSSocket.prototype.setServername = function (name) {
 };
 
 TLSSocket.prototype.setSession = function (session) {
-  if (typeof session === "string") {
-    session = Buffer.from(session, "latin1");
-  }
-  this._session = session ? Buffer.from(session) : null;
+  const raw = session
+    ? getSessionForReuse(
+      session,
+      this[kConnectOptions] || this._tlsOptions,
+      this,
+    )
+    : undefined;
+  this._session = raw ? Buffer.from(raw) : null;
   // The buffer names a session the native layer keeps (see
   // ext/node/ops/tls_session.rs). The native layer offers it only to a
   // connection whose server name matches the one it was issued for, and
@@ -1210,7 +1325,13 @@ TLSSocket.prototype.getPeerFinished = function getPeerFinished() {
 };
 
 TLSSocket.prototype.getSession = function getSession() {
-  return this._session ?? null;
+  if (!this._session) return null;
+  return wrapSessionState(
+    this._session,
+    this[kConnectOptions] || this._tlsOptions,
+    this.authorized,
+    this,
+  );
 };
 
 TLSSocket.prototype.getPeerX509Certificate = function getPeerX509Certificate() {
@@ -1727,6 +1848,7 @@ function connect(...args) {
     rejectUnauthorized: options.rejectUnauthorized !== false,
     ALPNProtocols: options.ALPNProtocols,
     highWaterMark: options.highWaterMark,
+    host: options.host,
     servername: options.servername,
     onread: options.onread,
     signal: options.signal,

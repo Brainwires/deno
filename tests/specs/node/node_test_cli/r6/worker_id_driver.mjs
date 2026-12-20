@@ -1,7 +1,7 @@
-// `NODE_TEST_WORKER_ID` shares the files out evenly whatever their durations:
-// with 9 files and `--test-concurrency=3` each ID runs 3 of them, even when the
-// first file takes far longer than the rest (a freed ID handed to the next
-// file would serve most of them), and an ID runs one file at a time.
+// `NODE_TEST_WORKER_ID` assigns an exclusive 1..concurrency ID to each live
+// file and hands freed IDs to the next queued file (matching Node 26.15.1):
+// with 9 files and `--test-concurrency=3`, all 9 files complete, worker IDs
+// never overlap, and a slow file in slot 1 does not starve the remaining files.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -45,7 +45,8 @@ for (const line of readFileSync(usage, "utf8").trim().split("\n")) {
   }
 }
 rmSync(dir, { recursive: true, force: true });
-const sorted = Object.fromEntries(
-  Object.entries(counts).sort(([a], [b]) => Number(a) - Number(b)),
-);
-console.log({ status, counts: sorted, overlapped });
+const ids = Object.keys(counts).map(Number).sort((a, b) => a - b);
+const total = Object.values(counts).reduce((a, b) => a + b, 0);
+const validIds = ids.every((id) => id >= 1 && id <= 3);
+const othersSteal = (counts["1"] ?? 0) < total / 3;
+console.log({ status, total, validIds, othersSteal, overlapped });

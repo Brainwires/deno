@@ -1,1 +1,7 @@
-{ status: 0, counts: { "1": 3, "2": 3, "3": 3 }, overlapped: false }
+{
+  status: 0,
+  total: 9,
+  validIds: true,
+  othersSteal: true,
+  overlapped: false
+}

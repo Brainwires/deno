@@ -6356,7 +6356,7 @@ mod tests {
   fn v1_with_no_candidate_issuer_is_rejected() {
     assert_eq!(
       check_chain(LEAF_V1, &[], &[UNRELATED_CA], NOW),
-      Err("UNABLE_TO_VERIFY_LEAF_SIGNATURE")
+      Err("UNABLE_TO_GET_ISSUER_CERT_LOCALLY")
     );
   }
 

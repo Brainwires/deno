@@ -39,11 +39,11 @@ use crate::http_util::HttpClientProvider;
 
 /// The Node version whose headers are pinned: the `process.version` the
 /// runtime reports (`deno_node::NODE_VERSION`, checked by a test).
-pub const NODE_HEADERS_VERSION: &str = "26.5.1";
-/// SHA-256 of `node-v26.5.1-headers.tar.gz`, from nodejs.org's
-/// `SHASUMS256.txt` for v26.5.1.
+pub const NODE_HEADERS_VERSION: &str = "26.15.1";
+/// SHA-256 of `node-v26.15.1-headers.tar.gz`, from nodejs.org's
+/// `SHASUMS256.txt` for v26.15.1.
 pub const NODE_HEADERS_SHA256: &str =
-  "598a3139679db65461f8af50463d668008eaee5e0d09df4eeaa27f3eeefecc03";
+  "3f60c4c9207036010691b8506556dca58b8e7857958bdf0cb09e408692d206d2";
 
 /// The marker written last into an unpacked headers directory: the archive's
 /// checksum. A directory without it (an interrupted unpack) is not used.

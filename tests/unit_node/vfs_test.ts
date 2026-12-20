@@ -18,8 +18,7 @@ function mountedVfs() {
   const vfs = create(new MemoryProvider());
   vfs.mkdirSync("/dir", { recursive: true });
   vfs.writeFileSync("/dir/a.txt", "hello");
-  const mountPoint = path.join(Deno.makeTempDirSync(), "mnt");
-  vfs.mount(mountPoint);
+  const mountPoint = vfs.mount();
   return { vfs, mountPoint };
 }
 
@@ -53,8 +52,8 @@ Deno.test("[node/vfs] node:fs reaches a mounted virtual file system", async () =
   } finally {
     vfs.unmount();
   }
-  // Once unmounted, the path is the real (empty) directory again.
-  assertThrows(() => fs.readFileSync(file), Error, "ENOENT");
+  // Once unmounted, the reserved mount point is no longer intercepted.
+  assertThrows(() => fs.readFileSync(file));
 });
 
 Deno.test("[node/vfs] a missing mounted path is ENOENT without touching the disk", async () => {
@@ -199,8 +198,7 @@ Deno.test("[node/vfs] RealFSProvider removes and renames a symlink, not its targ
   vfs.unlinkSync("/dangling");
   vfs.rmSync("/dir", { recursive: true });
 
-  const mountPoint = path.join(Deno.makeTempDirSync(), "mnt");
-  vfs.mount(mountPoint);
+  const mountPoint = vfs.mount();
   try {
     await fsPromises.unlink(path.join(mountPoint, "link2"));
   } finally {

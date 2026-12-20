@@ -10,4 +10,4 @@ $ npm init -y [exit 0]
 [WILDCARD]
 init fresh
 $ npm publish [exit 1]
-  npm ERR! `npm publish` is not supported by Deno's npm shim. Supported: install (i, add), ci, uninstall (rm, remove), run (run-script), test (t), start, stop, restart, exec (x), init (create).
+  npm ERR! `npm publish` is not supported by Deno's npm shim. Supported: install (i, add), ci, uninstall (rm, remove), update (up), outdated, audit, ls (list), explain (why), pack, version (-v), link, unlink, cache clean, run (run-script), test (t), start, stop, restart, exec (x), init (create).

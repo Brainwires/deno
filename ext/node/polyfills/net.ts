@@ -1095,6 +1095,7 @@ function _lookupAndConnect(self: Socket, options: TcpSocketConnectOptions) {
   let { port, autoSelectFamilyAttemptTimeout, autoSelectFamily } = options;
 
   validateStringWithoutNullBytes(host, "options.host");
+  self._host = host;
 
   if (localAddress && !isIP(localAddress)) {
     throw new ERR_INVALID_IP_ADDRESS(localAddress);
@@ -1180,7 +1181,6 @@ function _lookupAndConnect(self: Socket, options: TcpSocketConnectOptions) {
 
   debug("connect: find host", host);
   debug("connect: dns options", dnsOpts);
-  self._host = host;
   // Only the built-in DNS lookup is trusted to install a NetPermToken on the
   // handle (so `--allow-net=<host>` keeps authorizing the IPs Deno resolved
   // for it). A custom `lookup` returns arbitrary IPs, so its result is checked

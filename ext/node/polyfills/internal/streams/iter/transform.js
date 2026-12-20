@@ -34,6 +34,7 @@ const {
   TypedArrayPrototypeGetByteLength,
   TypedArrayPrototypeSlice,
   Uint32Array,
+  Uint8Array,
 } = primordials;
 
 const { Buffer } = core.loadExtScript("ext:deno_node/internal/buffer.mjs");
@@ -48,9 +49,10 @@ const {
 const { lazyDOMException } = core.loadExtScript(
   "ext:deno_node/internal/util.mjs",
 );
-const { isArrayBufferView, isAnyArrayBuffer } = core.loadExtScript(
-  "ext:deno_node/internal/util/types.ts",
-);
+const { isArrayBufferView, isAnyArrayBuffer, isUint8Array } = core
+  .loadExtScript(
+    "ext:deno_node/internal/util/types.ts",
+  );
 const { kValidatedTransform } = core.loadExtScript(
   "ext:deno_node/internal/streams/iter/types.js",
 );

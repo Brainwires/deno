@@ -73,13 +73,21 @@ Deno.test("[node/stream/iter] Readable streams are async streamables", async () 
   assertEquals(await text(from(readable)), "abc");
 });
 
-Deno.test("[node/stream/iter] Brotli and Zstd dictionaries are refused", async () => {
-  for (const compress of [compressBrotli, compressZstd]) {
-    const err = await assertRejects(() =>
-      text(pull(from("x"), compress({ dictionary: new Uint8Array(8) })))
-    ) as NodeJS.ErrnoException;
-    assertEquals(err.code, "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM");
-  }
+Deno.test("[node/stream/iter] Brotli dictionaries are refused and Zstd dictionaries round-trip", async () => {
+  const err = await assertRejects(() =>
+    text(pull(from("x"), compressBrotli({ dictionary: new Uint8Array(8) })))
+  ) as NodeJS.ErrnoException;
+  assertEquals(err.code, "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM");
+
+  const dict = new TextEncoder().encode("common prefix repeated dictionary ");
+  const payload = "common prefix repeated dictionary payload";
+  const compressed = await bytes(
+    pull(from(payload), compressZstd({ dictionary: dict })),
+  );
+  const decompressed = await text(
+    pull(from(compressed), decompressZstd({ dictionary: dict })),
+  );
+  assertEquals(decompressed, payload);
 });
 
 // A small compressed chunk can stand for a huge output (a decompression

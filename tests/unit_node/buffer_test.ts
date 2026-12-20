@@ -1619,17 +1619,17 @@ Deno.test({
   },
 });
 
-// A forward UCS2 search must align an odd byteOffset down to the code-unit
-// grid, matching Node's `offset / 2`. Not covered by upstream, which only
-// passes even (0) offsets for ucs2.
+// A forward UCS2 search aligns an odd byteOffset UP to the next code-unit
+// boundary, matching Node 26.15.1 so a search starting at byte 1 never matches
+// a code unit at byte 0.
 Deno.test({
-  name: "[node/buffer] indexOf aligns odd ucs2 byteOffset down to code unit",
+  name: "[node/buffer] indexOf aligns odd ucs2 byteOffset up to next code unit",
   fn() {
-    assertEquals(Buffer.from("ab", "utf16le").indexOf("a", 1, "utf16le"), 0);
+    assertEquals(Buffer.from("ab", "utf16le").indexOf("a", 1, "utf16le"), -1);
     assertEquals(Buffer.from("ba", "utf16le").indexOf("a", 1, "utf16le"), 2);
     assertEquals(
       Buffer.from("ab", "utf16le").includes("a", 1, "utf16le"),
-      true,
+      false,
     );
   },
 });

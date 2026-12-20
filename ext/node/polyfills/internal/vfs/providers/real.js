@@ -353,6 +353,11 @@ class RealFileHandle extends VirtualFileHandle {
  */
 class RealFSProvider extends VirtualProvider {
   #rootPath;
+  // The root with its own symlinks resolved (`/tmp` is `/private/tmp` on
+  // macOS), which is what fs.realpath returns for the paths under it. Set
+  // once the root exists, and kept: a root replaced by a symlink afterwards
+  // does not move the containment check.
+  #realRootPath;
 
   /**
    * @param {string} rootPath The real filesystem path to use as root
@@ -361,6 +366,7 @@ class RealFSProvider extends VirtualProvider {
     super();
     // Resolve to absolute path and normalize
     this.#rootPath = path.resolve(getValidatedPath(rootPath, "rootPath"));
+    this.#realRootPath = undefined;
     setOwnProperty(this, "readonly", false);
     setOwnProperty(this, "supportsSymlinks", true);
   }
@@ -371,6 +377,31 @@ class RealFSProvider extends VirtualProvider {
    */
   get rootPath() {
     return this.#rootPath;
+  }
+
+  // Resolved on first use, not in the constructor, so creating a provider
+  // touches no file. Unlike upstream Node, which compared fs.realpath results
+  // with the root as given, so a root reached through a symlink (macOS's `/tmp`
+  // or `/var/folders` temporary directories) refused every path under it.
+  #getRealRoot() {
+    if (this.#realRootPath === undefined) {
+      try {
+        this.#realRootPath = fs.realpathSync(this.#rootPath);
+      } catch {
+        return this.#rootPath;
+      }
+    }
+    return this.#realRootPath;
+  }
+
+  // Whether `resolved`, an fs.realpath result, is the root or under it.
+  #isInRealRoot(resolved) {
+    const realRoot = this.#getRealRoot();
+    const nsRoot = path.toNamespacedPath(realRoot);
+    const nsResolved = path.toNamespacedPath(resolved);
+    if (nsResolved === nsRoot) return true;
+    const prefix = nsRoot.endsWith(path.sep) ? nsRoot : nsRoot + path.sep;
+    return StringPrototypeStartsWith(nsResolved, prefix);
   }
 
   /**
@@ -404,21 +435,27 @@ class RealFSProvider extends VirtualProvider {
 
     // Resolve symlinks to prevent escape via symbolic links
     if (followSymlinks) {
+      let resolved;
       try {
-        const resolved = fs.realpathSync(realPath);
-        if (
-          resolved !== this.#rootPath &&
-          !StringPrototypeStartsWith(resolved, rootWithSep)
-        ) {
-          throw createENOENT("open", vfsPath);
-        }
-        return resolved;
+        resolved = fs.realpathSync(realPath);
       } catch (err) {
         if (err?.code !== "ENOENT") throw err;
+        // A dangling symlink also fails realpath with ENOENT, and opening it
+        // for writing would create its target wherever it points, so it is
+        // refused rather than returned.
+        if (fs.lstatSync(realPath, { throwIfNoEntry: false }) !== undefined) {
+          throw createENOENT("open", vfsPath);
+        }
         // Path doesn't exist yet - verify deepest existing ancestor
         this.#verifyAncestorInRoot(realPath, rootWithSep, vfsPath);
         return realPath;
       }
+      // Checked outside the try so the ENOENT thrown for an escaping symlink
+      // is not caught as "doesn't exist yet".
+      if (!this.#isInRealRoot(resolved)) {
+        throw createENOENT("open", vfsPath);
+      }
+      return resolved;
     }
 
     // For lstat/readlink (no final symlink follow), check parent only
@@ -435,19 +472,22 @@ class RealFSProvider extends VirtualProvider {
   #verifyAncestorInRoot(realPath, rootWithSep, vfsPath) {
     let current = path.dirname(realPath);
     while (current.length >= this.#rootPath.length) {
+      let resolved;
       try {
-        const resolved = fs.realpathSync(current);
-        if (
-          resolved !== this.#rootPath &&
-          !StringPrototypeStartsWith(resolved, rootWithSep)
-        ) {
-          throw createENOENT("open", vfsPath);
-        }
-        return;
+        resolved = fs.realpathSync(current);
       } catch (err) {
         if (err?.code !== "ENOENT") throw err;
+        // A dangling symlink on the way would be followed; refuse it.
+        if (fs.lstatSync(current, { throwIfNoEntry: false }) !== undefined) {
+          throw createENOENT("open", vfsPath);
+        }
         current = path.dirname(current);
+        continue;
       }
+      if (!this.#isInRealRoot(resolved)) {
+        throw createENOENT("open", vfsPath);
+      }
+      return;
     }
   }
 
@@ -501,45 +541,45 @@ class RealFSProvider extends VirtualProvider {
     const realPath = this.#resolvePath(vfsPath);
     const created = fs.mkdirSync(realPath, options);
     if (created === undefined) return undefined;
-    return this.#resolvedToVfsPath(created, vfsPath, "mkdir");
+    return this.#resolvedToVfsPath(created, vfsPath, "mkdir", this.#rootPath);
   }
 
   async mkdir(vfsPath, options) {
     const realPath = this.#resolvePath(vfsPath);
     const created = await fs.promises.mkdir(realPath, options);
     if (created === undefined) return undefined;
-    return this.#resolvedToVfsPath(created, vfsPath, "mkdir");
+    return this.#resolvedToVfsPath(created, vfsPath, "mkdir", this.#rootPath);
   }
 
   rmdirSync(vfsPath) {
-    const realPath = this.#resolvePath(vfsPath);
+    const realPath = this.#resolvePath(vfsPath, false);
     fs.rmdirSync(realPath);
   }
 
   async rmdir(vfsPath) {
-    const realPath = this.#resolvePath(vfsPath);
+    const realPath = this.#resolvePath(vfsPath, false);
     return fs.promises.rmdir(realPath);
   }
 
   unlinkSync(vfsPath) {
-    const realPath = this.#resolvePath(vfsPath);
+    const realPath = this.#resolvePath(vfsPath, false);
     fs.unlinkSync(realPath);
   }
 
   async unlink(vfsPath) {
-    const realPath = this.#resolvePath(vfsPath);
+    const realPath = this.#resolvePath(vfsPath, false);
     return fs.promises.unlink(realPath);
   }
 
   renameSync(oldVfsPath, newVfsPath) {
-    const oldRealPath = this.#resolvePath(oldVfsPath);
-    const newRealPath = this.#resolvePath(newVfsPath);
+    const oldRealPath = this.#resolvePath(oldVfsPath, false);
+    const newRealPath = this.#resolvePath(newVfsPath, false);
     fs.renameSync(oldRealPath, newRealPath);
   }
 
   async rename(oldVfsPath, newVfsPath) {
-    const oldRealPath = this.#resolvePath(oldVfsPath);
-    const newRealPath = this.#resolvePath(newVfsPath);
+    const oldRealPath = this.#resolvePath(oldVfsPath, false);
+    const newRealPath = this.#resolvePath(newVfsPath, false);
     return fs.promises.rename(oldRealPath, newRealPath);
   }
 
@@ -580,7 +620,7 @@ class RealFSProvider extends VirtualProvider {
     if (path.isAbsolute(target)) {
       throw createEACCES("symlink", vfsPath);
     }
-    const realPath = this.#resolvePath(vfsPath);
+    const realPath = this.#resolvePath(vfsPath, false);
     const resolvedTarget = path.resolve(path.dirname(realPath), target);
     const rootWithSep = this.#rootPath.endsWith(path.sep)
       ? this.#rootPath
@@ -599,7 +639,7 @@ class RealFSProvider extends VirtualProvider {
     if (path.isAbsolute(target)) {
       throw createEACCES("symlink", vfsPath);
     }
-    const realPath = this.#resolvePath(vfsPath);
+    const realPath = this.#resolvePath(vfsPath, false);
     const resolvedTarget = path.resolve(path.dirname(realPath), target);
     const rootWithSep = this.#rootPath.endsWith(path.sep)
       ? this.#rootPath
@@ -616,14 +656,14 @@ class RealFSProvider extends VirtualProvider {
   // path.relative handles case-insensitivity on Windows, which matters here
   // because fs.realpathSync (a JS impl) preserves case but fs.promises.realpath
   // (native) canonicalizes the drive letter and other components.
-  #resolvedToVfsPath(resolved, vfsPath, syscall) {
+  #resolvedToVfsPath(resolved, vfsPath, syscall, base = this.#getRealRoot()) {
     // Both sides are put in the Windows long-path form first, because the
     // native bindings answer in it (\\?\C:\dir) and path.relative() reads
     // that as a different root than a plain rootPath, which would make every
     // comparison look like an escape. A no-op elsewhere, and idempotent, so
     // a rootPath already in that form is covered too.
     const rel = path.relative(
-      path.toNamespacedPath(this.#rootPath),
+      path.toNamespacedPath(base),
       path.toNamespacedPath(resolved),
     );
     if (rel === "") return "/";
@@ -637,14 +677,18 @@ class RealFSProvider extends VirtualProvider {
     return "/" + rel.replace(/\\/g, "/");
   }
 
+  // The last component is not followed by #resolvePath, which refuses a link
+  // that leaves the root with ENOENT: realpath only names the target, and
+  // #resolvedToVfsPath answers EACCES for one outside the root, as Node does.
+  // Every directory above it is still checked against the root.
   realpathSync(vfsPath, options) {
-    const realPath = this.#resolvePath(vfsPath);
+    const realPath = this.#resolvePath(vfsPath, false);
     const resolved = fs.realpathSync(realPath, options);
     return this.#resolvedToVfsPath(resolved, vfsPath, "realpath");
   }
 
   async realpath(vfsPath, options) {
-    const realPath = this.#resolvePath(vfsPath);
+    const realPath = this.#resolvePath(vfsPath, false);
     const resolved = await fs.promises.realpath(realPath, options);
     return this.#resolvedToVfsPath(resolved, vfsPath, "realpath");
   }
