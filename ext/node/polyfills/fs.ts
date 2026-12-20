@@ -421,7 +421,6 @@ ObjectDefineProperty(exists, kCustomPromisifiedSymbol, {
   configurable: true,
 });
 
-const abortSignal = core.loadExtScript("ext:deno_web/03_abort_signal.js");
 const { pathFromURL } = core.loadExtScript("ext:deno_web/00_infra.js");
 const { URLPrototype } = core.loadExtScript("ext:deno_web/00_url.js");
 
@@ -991,32 +990,24 @@ async function readFileAsync(
   path: string,
   options: FileOptions | undefined,
 ): Promise<Uint8Array | null> {
-  let cancelRid: number | undefined;
-  let abortHandler: (rid: number) => void;
   const flagsNumber = stringToFlags(options!.flag, "options.flag");
-  if (options?.signal) {
-    options.signal.throwIfAborted();
-    cancelRid = core.createCancelHandle();
-    abortHandler = () => core.tryClose(cancelRid as number);
-    options.signal[abortSignal.add](abortHandler);
-  }
-
-  try {
-    const data = await op_fs_read_file_async(
-      path,
-      cancelRid,
-      flagsNumber,
-      kIoMaxLength,
-    );
-    return data;
-  } finally {
-    if (options?.signal) {
-      options.signal[abortSignal.remove](abortHandler);
-
-      // always throw the abort error when aborted
-      options.signal.throwIfAborted();
+  const signal = options?.signal;
+  if (signal) {
+    signal.throwIfAborted();
+    const fd = await op_node_open(path, flagsNumber, 0o666);
+    try {
+      return await readFileFromFd(fd, options);
+    } finally {
+      op_node_fs_close(fd);
     }
   }
+
+  return await op_fs_read_file_async(
+    path,
+    undefined,
+    flagsNumber,
+    kIoMaxLength,
+  );
 }
 
 function readFileCheckAborted(signal: AbortSignal | undefined) {

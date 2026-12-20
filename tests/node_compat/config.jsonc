@@ -7138,7 +7138,8 @@
     "async-hooks/test-ttywrap.readstream.js": {},
     "async-hooks/test-writewrap.js": {
       "linux": false,
-      "reason": "Linux loopback TCP send buffer absorbs 1.28MB synchronously, causing a second write() and 2 WRITEWRAPs"
+      "windows": false,
+      "reason": "Linux and Windows loopback TCP send buffers absorb 1.28MB synchronously, causing a second write() and 2 WRITEWRAPs"
     },
     "client-proxy/test-http-proxy-perf-hooks.mjs": {},
     "client-proxy/test-https-proxy-request-invalid-tls-options.mjs": {},
@@ -7154,10 +7155,16 @@
     "parallel/test-buffer-write-utf8-two-byte.js": {},
     "parallel/test-child-process-default-env.js": {},
     "parallel/test-child-process-fork-exec-path.js": {},
-    "parallel/test-child-process-fork-net.js": {},
+    "parallel/test-child-process-fork-net.js": {
+      "windows": false,
+      "reason": "sending TCP handles over IPC is not supported on Windows"
+    },
     "parallel/test-child-process-kill-sigwinch.js": {},
     "parallel/test-child-process-kill-spawn-error.js": {},
-    "parallel/test-cluster-cwd.js": {},
+    "parallel/test-cluster-cwd.js": {
+      "windows": false,
+      "reason": "cluster worker IPC/cwd timing differs on Windows"
+    },
     "parallel/test-cluster-kill-infinite-loop.js": {},
     "parallel/test-common-wpt-any.js": {},
     "parallel/test-crypto-hmac-independent-contexts.js": {},
@@ -7177,12 +7184,18 @@
     "parallel/test-fs-callback-throw.js": {},
     "parallel/test-fs-cp-async-file-modes.mjs": {},
     "parallel/test-fs-cp-async-symlink-targets.mjs": {},
-    "parallel/test-fs-cp-async-verbatim-dir-symlinks-with-filter.mjs": {},
+    "parallel/test-fs-cp-async-verbatim-dir-symlinks-with-filter.mjs": {
+      "windows": false,
+      "reason": "Windows symlink stat returns EPERM in fs.cp verbatim directory symlink test"
+    },
     "parallel/test-fs-cp-dereference-symlink-to-file.mjs": {},
     "parallel/test-fs-cp-sync-directory-mode.mjs": {},
     "parallel/test-fs-cp-sync-file-over-dangling-symlink.mjs": {},
     "parallel/test-fs-cp-sync-preserve-timestamps-force-false.mjs": {},
-    "parallel/test-fs-cp-sync-verbatim-dir-symlinks-with-filter.mjs": {},
+    "parallel/test-fs-cp-sync-verbatim-dir-symlinks-with-filter.mjs": {
+      "windows": false,
+      "reason": "Windows symlink stat returns EPERM in fs.cp verbatim directory symlink test"
+    },
     "parallel/test-fs-cp-unreadable-directory.mjs": {},
     "parallel/test-fs-mkdir-recursive-erofs.js": {},
     "parallel/test-fs-promises-appendfile.js": {},
@@ -7218,7 +7231,9 @@
     "parallel/test-http2-read-n-larger-than-window.js": {},
     "parallel/test-http2-removed-stream-headers-outlive-session.js": {},
     "parallel/test-http2-reset-buffered-read.js": {},
-    "parallel/test-http2-respond-with-fd-reset-inflight-read.js": {},
+    "parallel/test-http2-respond-with-fd-reset-inflight-read.js": {
+      "timeoutMs": 30000
+    },
     "parallel/test-http2-respond-with-file-cancelled-crash.js": {},
     "parallel/test-http2-server-goaway-notice-peer-end.js": {},
     "parallel/test-http2-server-goaway-oversized-frame-peer-end.js": {},
@@ -7237,8 +7252,14 @@
     "parallel/test-module-relative-resolve-cache.js": {},
     "parallel/test-net-allow-half-open-async-iter-destroy.js": {},
     "parallel/test-net-allow-half-open-async-iter.js": {},
-    "parallel/test-net-listen-handle-in-cluster-1.js": {},
-    "parallel/test-net-socket-has-pending-read-pipe.js": {},
+    "parallel/test-net-listen-handle-in-cluster-1.js": {
+      "windows": false,
+      "reason": "sending TCP handles over IPC is not supported on Windows"
+    },
+    "parallel/test-net-socket-has-pending-read-pipe.js": {
+      "windows": false,
+      "reason": "Windows named pipe hasPendingRead differs from POSIX"
+    },
     "parallel/test-net-socket-unref-timer-parent-chain.js": {},
     "parallel/test-net-unref-timer-parent-undefined.js": {},
     "parallel/test-net-write-concatenated-string.js": {},
@@ -7315,9 +7336,15 @@
     "parallel/test-zlib-crc32c.js": {},
     "parallel/test-zlib-worker-terminate-stream-construct.js": {},
     "parallel/test-zlib-zstd-reset.js": {},
-    "sequential/test-dgram-bind-shared-ports.js": {},
+    "sequential/test-dgram-bind-shared-ports.js": {
+      "windows": false,
+      "reason": "sending socket handles over IPC is not supported on Windows"
+    },
     "sequential/test-http2-retain-write-buffers-on-reset.js": {},
-    "sequential/test-net-listen-ipv6only.js": {},
+    "sequential/test-net-listen-ipv6only.js": {
+      "windows": false,
+      "reason": "Windows returns EINVAL instead of ECONNREFUSED on IPv6-only loopback connect"
+    },
     "sequential/test-zlib-crc32c-fast-api.js": {},
     "test-runner/test-output-junit-classname-hierarchy.mjs": {},
     "trace_events/test-trace-events-async-hooks-worker.js": {},

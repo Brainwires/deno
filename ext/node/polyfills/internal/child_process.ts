@@ -886,6 +886,11 @@ class ChildProcess extends EventEmitter {
     // In particular, SIGSTOP followed by SIGCONT is a supported way to
     // suspend and resume a child.
     let signalName = signal == null ? "SIGTERM" : toDenoSignal(signal);
+    if (isWindows && signalName === "SIGWINCH") {
+      // SIGWINCH is non-terminal; on Windows kill() must surface ENOSYS
+      // instead of coercing it into TerminateProcess (Node #64324).
+      throw errnoException(codeMap.get("ENOSYS"), "kill");
+    }
     try {
       this.#process.kill(signalName);
     } catch (err) {

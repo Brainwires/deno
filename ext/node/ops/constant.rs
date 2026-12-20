@@ -276,6 +276,11 @@ pub fn op_node_fs_constants() -> FsConstants {
   const R_OK: i32 = 4;
   const W_OK: i32 = 2;
   const X_OK: i32 = 1;
+  // libuv honors O_SYNC / O_DSYNC / O_DIRECT on Windows via
+  // FILE_FLAG_WRITE_THROUGH / FILE_FLAG_NO_BUFFERING (Node 26.15.1).
+  const O_SYNC: i32 = 0x0800_0000;
+  const O_DSYNC: i32 = 0x0400_0000;
+  const O_DIRECT: i32 = 0x0200_0000;
 
   // https://github.com/nodejs/node/blob/9d2368f64329bf194c4e82b349e76fdad879d32a/src/node_constants.cc#L52-L57
   constants.s_irusr = Some(libc::S_IREAD);
@@ -291,5 +296,8 @@ pub fn op_node_fs_constants() -> FsConstants {
   constants.x_ok = Some(X_OK);
   constants.s_iflnk = Some(S_IFLNK);
   constants.s_ififo = Some(S_IFIFO);
+  constants.o_sync = Some(O_SYNC);
+  constants.o_dsync = Some(O_DSYNC);
+  constants.o_direct = Some(O_DIRECT);
   constants
 }
