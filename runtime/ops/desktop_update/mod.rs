@@ -78,8 +78,11 @@ pub struct AppUpdateConfig {
   pub app_id: Option<String>,
   /// deno.json `version`.
   pub version: Option<String>,
-  /// The baked update public key (base64 SPKI or PEM, ECDSA P-256).
+  /// The baked update public key (base64 SPKI or PEM, ECDSA P-256 or ML-DSA).
   pub public_key: Option<String>,
+  /// Optional baked post-quantum co-verifying public key (base64 SPKI or PEM,
+  /// ML-DSA-44/65/87) for hybrid classical + PQC verification.
+  pub pqc_public_key: Option<String>,
   /// The running executable (`None`: `std::env::current_exe()`).
   pub current_exe: Option<PathBuf>,
   /// This launch's arguments, for the relaunch (markers removed).
@@ -120,6 +123,7 @@ struct Ready {
   app_id: String,
   version: String,
   public_key: String,
+  pqc_public_key: Option<String>,
 }
 
 fn current_exe(config: &AppUpdateConfig) -> Result<PathBuf, UpdateError> {
@@ -170,6 +174,7 @@ fn ready(config: &AppUpdateConfig) -> Result<Ready, UpdateError> {
     app_id,
     version,
     public_key,
+    pqc_public_key: config.pqc_public_key.clone(),
   })
 }
 
@@ -324,6 +329,7 @@ fn update_check(
     manifest_bytes,
     &manifest::Expectations {
       public_key: &ready.public_key,
+      pqc_public_key: ready.pqc_public_key.as_deref(),
       app_id: &ready.app_id,
       running_version: &ready.version,
       platform: &ready.platform,

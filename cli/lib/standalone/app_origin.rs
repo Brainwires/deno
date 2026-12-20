@@ -176,6 +176,7 @@ struct SerializedAppConfigFile {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct SerializedUpdate {
   public_key: Option<String>,
+  pqc_public_key: Option<String>,
 }
 
 /// `initialWindow` in the file: the shape of deno.json's
@@ -211,6 +212,8 @@ pub struct AppConfigFile {
   pub initial_window: Option<super::binary::InitialWindowConfig>,
   /// `update.publicKey` (validated by the runtime where it is used).
   pub update_public_key: Option<String>,
+  /// Optional `update.pqcPublicKey` (ML-DSA SPKI/PEM for hybrid verification).
+  pub update_pqc_public_key: Option<String>,
   /// `allowedNavigationOrigins`: the origins besides the app's own a
   /// window's top-level frame may load (the navigation guard), normalized
   /// with [`normalize_navigation_origin`].
@@ -285,10 +288,13 @@ pub fn parse_app_config_file(bytes: &[u8]) -> Result<AppConfigFile, String> {
     super::app_id::validate_app_identifier(identifier)
       .map_err(|e| format!("invalid identifier: {e}"))?;
   }
-  let update_public_key = config
-    .update
-    .and_then(|u| u.public_key)
-    .filter(|k| !k.trim().is_empty());
+  let (update_public_key, update_pqc_public_key) = match config.update {
+    Some(u) => (
+      u.public_key.filter(|k| !k.trim().is_empty()),
+      u.pqc_public_key.filter(|k| !k.trim().is_empty()),
+    ),
+    None => (None, None),
+  };
   let allowed_navigation_origins = config
     .allowed_navigation_origins
     .map(|origins| {
@@ -326,6 +332,7 @@ pub fn parse_app_config_file(bytes: &[u8]) -> Result<AppConfigFile, String> {
   Ok(AppConfigFile {
     name,
     update_public_key,
+    update_pqc_public_key,
     allowed_navigation_origins,
     capabilities,
     origin,

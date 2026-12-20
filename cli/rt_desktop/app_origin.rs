@@ -197,6 +197,19 @@ pub fn resolve_update_public_key(
     .and_then(|(_, config)| config.update_public_key)
 }
 
+/// Optional post-quantum co-verifying public key (`update.pqcPublicKey` in
+/// [`APP_CONFIG_FILE`]) for hybrid classical + ML-DSA full-app verification.
+pub fn resolve_update_pqc_public_key(
+  root: &Path,
+  entrypoint_key: &str,
+  read_file: impl Fn(&Path) -> Option<Vec<u8>>,
+) -> Option<String> {
+  find_app_config_file(root, entrypoint_key, read_file)
+    .ok()
+    .flatten()
+    .and_then(|(_, config)| config.update_pqc_public_key)
+}
+
 /// The origins besides the app's own that a window's top-level frame may
 /// load (the navigation guard): the nearest [`APP_CONFIG_FILE`]'s
 /// `allowedNavigationOrigins`, normalized, else none. Only the file carries

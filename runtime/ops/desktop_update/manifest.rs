@@ -70,6 +70,11 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
+use aws_lc_rs::signature::ML_DSA_44;
+use aws_lc_rs::signature::ML_DSA_65;
+use aws_lc_rs::signature::ML_DSA_87;
+use aws_lc_rs::signature::PqdsaVerificationAlgorithm;
+use aws_lc_rs::signature::UnparsedPublicKey;
 use base64::Engine;
 use p256::ecdsa::Signature;
 use p256::ecdsa::VerifyingKey;
@@ -96,10 +101,15 @@ pub const MAX_RELEASE_NOTES_BYTES: usize = 64 * 1024;
 pub const KIND_BUNDLE: &str = "bundle";
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Envelope {
   signed: String,
   signature: String,
+  /// Optional post-quantum co-signature (standard base64 ML-DSA-44/65/87) over
+  /// `SIGNATURE_DOMAIN + signed`, required when `Expectations::pqc_public_key`
+  /// is configured (hybrid classical + PQC AND verification).
+  #[serde(default)]
+  pqc_signature: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -135,8 +145,12 @@ struct PlatformEntry {
 /// What the running app expects of a manifest.
 #[derive(Debug, Clone)]
 pub struct Expectations<'a> {
-  /// The baked public key (base64 SPKI or PEM).
+  /// The baked public key (base64 SPKI or PEM: ECDSA P-256 or ML-DSA-44/65/87).
   pub public_key: &'a str,
+  /// Optional baked post-quantum co-verifying public key (base64 SPKI or PEM,
+  /// ML-DSA-44/65/87) for hybrid classical + PQC verification: when `Some`,
+  /// `envelope.pqcSignature` MUST also be present and verify.
+  pub pqc_public_key: Option<&'a str>,
   /// This app's identifier (`desktop.app.identifier`).
   pub app_id: &'a str,
   /// The running app's version (deno.json `version`).
@@ -190,10 +204,154 @@ pub enum ManifestVerdict {
 /// so a publisher's number and the runtime's agree exactly.
 pub const MAX_SEQUENCE: u64 = (1 << 53) - 1;
 
+/// A parsed update verifying key: classical ECDSA P-256 or NIST FIPS 204
+/// post-quantum ML-DSA (44 / 65 / 87).
+#[derive(Debug, Clone)]
+pub enum UpdatePublicKey {
+  EcdsaP256(VerifyingKey),
+  MlDsa {
+    algorithm: &'static PqdsaVerificationAlgorithm,
+    public_key: Vec<u8>,
+    sig_len: usize,
+  },
+}
+
+impl UpdatePublicKey {
+  /// Whether this key is a post-quantum algorithm (ML-DSA-44/65/87).
+  pub fn is_post_quantum(&self) -> bool {
+    matches!(self, Self::MlDsa { .. })
+  }
+
+  /// Verify a raw signature (`r || s` for P-256, raw ML-DSA bytes for ML-DSA)
+  /// over `message`.
+  pub fn verify_bytes(
+    &self,
+    message: &[u8],
+    raw_sig: &[u8],
+  ) -> Result<(), UpdateError> {
+    match self {
+      Self::EcdsaP256(key) => {
+        let Ok(signature) = Signature::from_slice(raw_sig) else {
+          return err(
+            Code::Signature,
+            "the signature is not a 64-byte P-256 r||s signature",
+          );
+        };
+        key.verify(message, &signature).map_err(|_| {
+          UpdateError::new(
+            Code::Signature,
+            "the manifest signature does not verify against the app's update key",
+          )
+        })
+      }
+      Self::MlDsa {
+        algorithm,
+        public_key,
+        sig_len,
+      } => {
+        if raw_sig.len() != *sig_len {
+          return err(
+            Code::Signature,
+            format!("the ML-DSA signature must be {sig_len} bytes"),
+          );
+        }
+        UnparsedPublicKey::new(*algorithm, public_key.as_slice())
+          .verify(message, raw_sig)
+          .map_err(|_| {
+            UpdateError::new(
+              Code::Signature,
+              "the manifest PQC signature does not verify against the app's update key",
+            )
+          })
+      }
+    }
+  }
+}
+
+/// Minimal DER TLV reader for extracting ML-DSA SPKI OID and BIT STRING bytes.
+fn read_der(bytes: &[u8], offset: usize) -> Option<(u8, &[u8], usize)> {
+  if offset + 2 > bytes.len() {
+    return None;
+  }
+  let tag = bytes[offset];
+  let len_byte = bytes[offset + 1];
+  let (len, pos) = if (len_byte & 0x80) == 0 {
+    (usize::from(len_byte), offset + 2)
+  } else {
+    let count = usize::from(len_byte & 0x7f);
+    if count == 0 || count > 4 || offset + 2 + count > bytes.len() {
+      return None;
+    }
+    let mut len = 0usize;
+    for &b in &bytes[offset + 2..offset + 2 + count] {
+      len = (len << 8) | usize::from(b);
+    }
+    (len, offset + 2 + count)
+  };
+  let end = pos.checked_add(len)?;
+  if end > bytes.len() {
+    return None;
+  }
+  Some((tag, &bytes[pos..end], end))
+}
+
+fn parse_mldsa_spki(der: &[u8]) -> Option<UpdatePublicKey> {
+  // SubjectPublicKeyInfo ::= SEQUENCE { algorithm AlgorithmIdentifier, subjectPublicKey BIT STRING }
+  let (0x30, outer, outer_end) = read_der(der, 0)? else {
+    return None;
+  };
+  if outer_end != der.len() {
+    return None;
+  }
+  let (0x30, alg_id, alg_end) = read_der(outer, 0)? else {
+    return None;
+  };
+  let (0x06, oid, oid_end) = read_der(alg_id, 0)? else {
+    return None;
+  };
+  if oid_end != alg_id.len() {
+    return None;
+  }
+  let (algorithm, pub_len, sig_len): (
+    &'static PqdsaVerificationAlgorithm,
+    usize,
+    usize,
+  ) = match oid {
+    // 2.16.840.1.101.3.4.3.17 (ML-DSA-44)
+    [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11] => {
+      (&ML_DSA_44, 1312, 2420)
+    }
+    // 2.16.840.1.101.3.4.3.18 (ML-DSA-65)
+    [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12] => {
+      (&ML_DSA_65, 1952, 3309)
+    }
+    // 2.16.840.1.101.3.4.3.19 (ML-DSA-87)
+    [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13] => {
+      (&ML_DSA_87, 2592, 4627)
+    }
+    _ => return None,
+  };
+  let (0x03, bit_str, bit_end) = read_der(outer, alg_end)? else {
+    return None;
+  };
+  if bit_end != outer.len() || bit_str.first() != Some(&0) {
+    return None;
+  }
+  let raw_pub = &bit_str[1..];
+  if raw_pub.len() != pub_len {
+    return None;
+  }
+  Some(UpdatePublicKey::MlDsa {
+    algorithm,
+    public_key: raw_pub.to_vec(),
+    sig_len,
+  })
+}
+
 /// Parse the baked public key: standard base64 SPKI (what `denext ota
 /// keygen` writes to `<out>.pub`) or a `-----BEGIN PUBLIC KEY-----` PEM of an
-/// ECDSA P-256 key.
-pub fn parse_public_key(text: &str) -> Result<VerifyingKey, UpdateError> {
+/// ECDSA P-256 or ML-DSA-44/65/87 public key.
+pub fn parse_public_key(text: &str) -> Result<UpdatePublicKey, UpdateError> {
   let text = text.trim();
   let der = if let Some(body) = pem_body(text, "PUBLIC KEY") {
     decode_b64(&body)
@@ -206,12 +364,16 @@ pub fn parse_public_key(text: &str) -> Result<VerifyingKey, UpdateError> {
       "the update public key is not base64 SPKI or a PUBLIC KEY PEM",
     );
   };
-  VerifyingKey::from_public_key_der(&der).map_err(|_| {
-    UpdateError::new(
-      Code::NotConfigured,
-      "the update public key is not an ECDSA P-256 public key",
-    )
-  })
+  if let Ok(vk) = VerifyingKey::from_public_key_der(&der) {
+    return Ok(UpdatePublicKey::EcdsaP256(vk));
+  }
+  if let Some(pqc) = parse_mldsa_spki(&der) {
+    return Ok(pqc);
+  }
+  err(
+    Code::NotConfigured,
+    "the update public key is not an ECDSA P-256 or ML-DSA public key",
+  )
 }
 
 fn pem_body(text: &str, label: &str) -> Option<String> {
@@ -247,6 +409,19 @@ pub fn verify_manifest(
     );
   }
   let key = parse_public_key(exp.public_key)?;
+  let pqc_key = match exp.pqc_public_key {
+    Some(pqc_pk) => {
+      let parsed = parse_public_key(pqc_pk)?;
+      if !parsed.is_post_quantum() {
+        return err(
+          Code::NotConfigured,
+          "the PQC update public key must be an ML-DSA public key",
+        );
+      }
+      Some(parsed)
+    }
+    None => None,
+  };
   let envelope: Envelope = serde_json::from_slice(envelope).map_err(|e| {
     UpdateError::new(
       Code::InvalidManifest,
@@ -260,21 +435,25 @@ pub fn verify_manifest(
   let Some(raw_sig) = decode_b64(envelope.signature.trim()) else {
     return err(Code::Signature, "the signature is not standard base64");
   };
-  let Ok(signature) = Signature::from_slice(&raw_sig) else {
-    return err(
-      Code::Signature,
-      "the signature is not a 64-byte P-256 r||s signature",
-    );
-  };
   let mut message =
     Vec::with_capacity(SIGNATURE_DOMAIN.len() + envelope.signed.len());
   message.extend_from_slice(SIGNATURE_DOMAIN);
   message.extend_from_slice(envelope.signed.as_bytes());
-  if key.verify(&message, &signature).is_err() {
-    return err(
-      Code::Signature,
-      "the manifest signature does not verify against the app's update key",
-    );
+  key.verify_bytes(&message, &raw_sig)?;
+
+  // Hybrid classical + PQC verification: when a PQC public key is baked in,
+  // require a valid `pqcSignature` over the exact same signed bytes.
+  if let Some(pqc_key) = &pqc_key {
+    let Some(pqc_sig_b64) = envelope.pqc_signature.as_deref() else {
+      return err(
+        Code::Signature,
+        "the manifest is missing the required pqcSignature",
+      );
+    };
+    let Some(raw_pqc_sig) = decode_b64(pqc_sig_b64.trim()) else {
+      return err(Code::Signature, "the pqcSignature is not standard base64");
+    };
+    pqc_key.verify_bytes(&message, &raw_pqc_sig)?;
   }
 
   // Only the verified bytes are parsed from here on.
@@ -681,15 +860,12 @@ mod tests {
     let mut msg = SIGNATURE_DOMAIN.to_vec();
     msg.extend_from_slice(br#"{"golden":true}"#);
     let verifying_key = parse_public_key(SPKI_B64).unwrap();
-    let sig = Signature::from_slice(
-      &base64::engine::general_purpose::STANDARD
-        .decode(SIG_B64)
-        .unwrap(),
-    )
-    .unwrap();
-    assert!(verifying_key.verify(&msg, &sig).is_ok());
+    let sig_bytes = base64::engine::general_purpose::STANDARD
+      .decode(SIG_B64)
+      .unwrap();
+    assert!(verifying_key.verify_bytes(&msg, &sig_bytes).is_ok());
     msg.push(b' ');
-    assert!(verifying_key.verify(&msg, &sig).is_err());
+    assert!(verifying_key.verify_bytes(&msg, &sig_bytes).is_err());
   }
 
   fn payload(version: &str) -> serde_json::Value {
@@ -714,6 +890,7 @@ mod tests {
   fn exp(pk: &str) -> Expectations<'_> {
     Expectations {
       public_key: pk,
+      pqc_public_key: None,
       app_id: "com.example.app",
       running_version: "1.0.0",
       platform: PLATFORM,
@@ -1104,6 +1281,7 @@ mod tests {
       WEBCRYPTO_VECTOR_ENVELOPE.as_bytes(),
       &Expectations {
         public_key: WEBCRYPTO_VECTOR_PUBLIC_KEY,
+        pqc_public_key: None,
         app_id: "com.example.vector",
         running_version: "1.0.0",
         platform: "x86_64-unknown-linux-gnu-webview",
@@ -1126,4 +1304,120 @@ mod tests {
     include_str!("testdata/webcrypto_vector.pub");
   const WEBCRYPTO_VECTOR_ENVELOPE: &str =
     include_str!("testdata/webcrypto_vector.json");
+
+  /// Encode raw ML-DSA-65 public key bytes (1952 bytes) into DER SPKI + base64.
+  fn mldsa65_spki_b64(raw_pub: &[u8]) -> String {
+    // 30 82 07 b2  (SEQUENCE, len = 1970 = 13 + 1957)
+    //   30 0b      (AlgorithmIdentifier SEQUENCE, len = 11)
+    //     06 09 60 86 48 01 65 03 04 03 12  (OID 2.16.840.1.101.3.4.3.18)
+    //   03 82 07 a1 00  (BIT STRING, len = 1953 = 1 + 1952, 0 unused bits)
+    assert_eq!(raw_pub.len(), 1952);
+    let mut der = Vec::with_capacity(1974);
+    der.extend_from_slice(&[
+      0x30, 0x82, 0x07, 0xb2, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+      0x65, 0x03, 0x04, 0x03, 0x12, 0x03, 0x82, 0x07, 0xa1, 0x00,
+    ]);
+    der.extend_from_slice(raw_pub);
+    base64::engine::general_purpose::STANDARD.encode(der)
+  }
+
+  fn mldsa65_sign(
+    kp: &aws_lc_rs::signature::PqdsaKeyPair,
+    signed: &str,
+  ) -> String {
+    let mut msg = Vec::with_capacity(SIGNATURE_DOMAIN.len() + signed.len());
+    msg.extend_from_slice(SIGNATURE_DOMAIN);
+    msg.extend_from_slice(signed.as_bytes());
+    let mut sig = vec![0u8; 3309];
+    let len = kp.sign(&msg, &mut sig).unwrap();
+    sig.truncate(len);
+    base64::engine::general_purpose::STANDARD.encode(sig)
+  }
+
+  #[test]
+  fn mldsa65_standalone_and_hybrid_verification() {
+    use aws_lc_rs::signature::KeyPair;
+    use aws_lc_rs::signature::ML_DSA_65_SIGNING;
+    use aws_lc_rs::signature::PqdsaKeyPair;
+
+    let ec = key(11);
+    let ec_pub = public_b64(&ec);
+    let pqc = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[42u8; 32]).unwrap();
+    let pqc_pub = mldsa65_spki_b64(pqc.public_key().as_ref());
+
+    // Standalone ML-DSA-65 public key parses and verifies.
+    let parsed_pqc = parse_public_key(&pqc_pub).unwrap();
+    assert!(parsed_pqc.is_post_quantum());
+    let signed = payload("2.0.0").to_string();
+    let pqc_sig = mldsa65_sign(&pqc, &signed);
+    let pqc_only_env = serde_json::json!({
+      "signed": signed,
+      "signature": pqc_sig,
+    })
+    .to_string();
+    let verdict =
+      verify_manifest(pqc_only_env.as_bytes(), &exp(&pqc_pub)).unwrap();
+    assert!(
+      matches!(verdict, ManifestVerdict::Available(u) if u.version == "2.0.0")
+    );
+
+    // Hybrid ECDSA P-256 + ML-DSA-65 envelope passes when BOTH verify.
+    let mut ec_msg = Vec::with_capacity(SIGNATURE_DOMAIN.len() + signed.len());
+    ec_msg.extend_from_slice(SIGNATURE_DOMAIN);
+    ec_msg.extend_from_slice(signed.as_bytes());
+    let ec_sig: Signature = ec.sign(&ec_msg);
+    let ec_sig_b64 =
+      base64::engine::general_purpose::STANDARD.encode(ec_sig.to_bytes());
+    let hybrid_env = serde_json::json!({
+      "signed": signed,
+      "signature": ec_sig_b64,
+      "pqcSignature": pqc_sig,
+    })
+    .to_string();
+    let hybrid_exp = Expectations {
+      pqc_public_key: Some(&pqc_pub),
+      ..exp(&ec_pub)
+    };
+    let verdict = verify_manifest(hybrid_env.as_bytes(), &hybrid_exp).unwrap();
+    assert!(
+      matches!(verdict, ManifestVerdict::Available(u) if u.version == "2.0.0")
+    );
+
+    // Hybrid mode refuses downgrade when pqcSignature is stripped.
+    let classical_only = serde_json::json!({
+      "signed": signed,
+      "signature": ec_sig_b64,
+    })
+    .to_string();
+    assert_eq!(
+      code(verify_manifest(classical_only.as_bytes(), &hybrid_exp)),
+      Code::Signature
+    );
+
+    // Hybrid mode refuses tampered pqcSignature even when ECDSA is valid.
+    let mut bad_pqc_bytes = base64::engine::general_purpose::STANDARD
+      .decode(&pqc_sig)
+      .unwrap();
+    bad_pqc_bytes[0] ^= 0xff;
+    let bad_pqc_env = serde_json::json!({
+      "signed": signed,
+      "signature": ec_sig_b64,
+      "pqcSignature": base64::engine::general_purpose::STANDARD.encode(&bad_pqc_bytes),
+    })
+    .to_string();
+    assert_eq!(
+      code(verify_manifest(bad_pqc_env.as_bytes(), &hybrid_exp)),
+      Code::Signature
+    );
+
+    // Hybrid mode refuses a classical key passed as pqc_public_key.
+    let wrong_pqc_exp = Expectations {
+      pqc_public_key: Some(&ec_pub),
+      ..exp(&ec_pub)
+    };
+    assert_eq!(
+      code(verify_manifest(hybrid_env.as_bytes(), &wrong_pqc_exp)),
+      Code::NotConfigured
+    );
+  }
 }

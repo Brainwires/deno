@@ -97,6 +97,7 @@ node_resolver = { workspace = true, features = ["sync"] }
 notify.workspace = true
 once_cell.workspace = true
 p256 = { workspace = true, features = ["ecdsa", "pkcs8"] }
+aws-lc-rs.workspace = true
 qbsdiff.workspace = true
 raw-window-handle.workspace = true
 regex.workspace = true

@@ -5091,6 +5091,14 @@ laufey::main!(|| {
         data.vfs.read_file_all(file).ok().map(|b| b.into_owned())
       },
     ),
+    pqc_public_key: app_origin::resolve_update_pqc_public_key(
+      &data.root_path,
+      &data.metadata.entrypoint_key,
+      |path| {
+        let file = data.vfs.file_entry(path).ok()?;
+        data.vfs.read_file_all(file).ok().map(|b| b.into_owned())
+      },
+    ),
     current_exe: None,
     launch_args: launch_argv.clone(),
     updated_from: app_updated_from,
