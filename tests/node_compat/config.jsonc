@@ -605,9 +605,18 @@
     "parallel/test-child-process-exec-maxbuf.js": {},
     "parallel/test-child-process-exec-std-encoding.js": {},
     "parallel/test-child-process-exec-stdout-stderr-data-string.js": {},
-    "parallel/test-child-process-exec-timeout-expire.js": {},
-    "parallel/test-child-process-exec-timeout-kill.js": {},
-    "parallel/test-child-process-exec-timeout-not-expired.js": {},
+    "parallel/test-child-process-exec-timeout-expire.js": {
+      // cleanupStaleProcess spawns WindowsPowerShell Get-CimInstance in beforeExit (>10s on windows-11-arm)
+      "timeoutMs": 30000
+    },
+    "parallel/test-child-process-exec-timeout-kill.js": {
+      // cleanupStaleProcess spawns WindowsPowerShell Get-CimInstance in beforeExit (>10s on windows-11-arm)
+      "timeoutMs": 30000
+    },
+    "parallel/test-child-process-exec-timeout-not-expired.js": {
+      // cleanupStaleProcess spawns WindowsPowerShell Get-CimInstance in beforeExit + 5s timer (>10s on windows-11-arm)
+      "timeoutMs": 30000
+    },
     "parallel/test-child-process-execFile-promisified-abortController.js": {},
     "parallel/test-child-process-execfile-maxbuf.js": {},
     "parallel/test-child-process-execfilesync-maxbuf.js": {},
@@ -7232,7 +7241,8 @@
     "parallel/test-http2-removed-stream-headers-outlive-session.js": {},
     "parallel/test-http2-reset-buffered-read.js": {},
     "parallel/test-http2-respond-with-fd-reset-inflight-read.js": {
-      "timeoutMs": 30000
+      // Runs 100 x 200k-iteration SHA-512 pbkdf2 calls (~64s on Ubuntu debug; timed out at 30s on Windows debug)
+      "timeoutMs": 90000
     },
     "parallel/test-http2-respond-with-file-cancelled-crash.js": {},
     "parallel/test-http2-server-goaway-notice-peer-end.js": {},

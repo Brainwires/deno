@@ -735,7 +735,7 @@ Deno.test("[node/fs] constants are correct across platforms", () => {
   if (Deno.build.os === "windows") {
     assert(constants.UV_FS_O_FILEMAP === 0x20000000);
     assert(constants.O_CREAT === 0x100);
-    assert(constants.O_DIRECT === undefined);
+    assert(constants.O_DIRECT === 0x02000000);
     assert(constants.O_NOATIME === undefined);
     assert(constants.O_SYMLINK === undefined);
   }
