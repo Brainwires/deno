@@ -137,13 +137,9 @@ pub fn op_get_root_certificates(
   )
 }
 
-fn parse_extra_ca_certs(sys: &(impl EnvVar + FsRead)) -> Vec<String> {
-  let Ok(extra_ca_certs_file) = sys.env_var("NODE_EXTRA_CA_CERTS") else {
-    return vec![];
-  };
-  let Ok(contents) = sys.fs_read_to_string(&extra_ca_certs_file) else {
-    return vec![];
-  };
+static WARNED_EXTRA_CA: AtomicBool = AtomicBool::new(false);
+
+fn split_extra_ca_pem(contents: &str) -> Vec<String> {
   contents
     .split("-----END CERTIFICATE-----")
     .filter_map(|cert| {
@@ -155,6 +151,46 @@ fn parse_extra_ca_certs(sys: &(impl EnvVar + FsRead)) -> Vec<String> {
       }
     })
     .collect()
+}
+
+fn warn_extra_ca_load_failed(path: &str, err: &dyn std::fmt::Display) {
+  if !WARNED_EXTRA_CA.swap(true, Ordering::Relaxed) {
+    eprintln!(
+      "Warning: Ignoring extra certs from `{path}`, load failed: {err}"
+    );
+  }
+}
+
+fn parse_extra_ca_certs(sys: &(impl EnvVar + FsRead)) -> Vec<String> {
+  let Ok(extra_ca_certs_file) = sys.env_var("NODE_EXTRA_CA_CERTS") else {
+    return vec![];
+  };
+  if extra_ca_certs_file.is_empty() {
+    return vec![];
+  }
+  match sys.fs_read_to_string(&extra_ca_certs_file) {
+    Ok(contents) => split_extra_ca_pem(&contents),
+    Err(err) => {
+      warn_extra_ca_load_failed(&extra_ca_certs_file, &err);
+      vec![]
+    }
+  }
+}
+
+pub(crate) fn load_extra_ca_certs_from_env() -> Vec<String> {
+  let Ok(extra_ca_certs_file) = std::env::var("NODE_EXTRA_CA_CERTS") else {
+    return vec![];
+  };
+  if extra_ca_certs_file.is_empty() {
+    return vec![];
+  }
+  match std::fs::read_to_string(&extra_ca_certs_file) {
+    Ok(contents) => split_extra_ca_pem(&contents),
+    Err(err) => {
+      warn_extra_ca_load_failed(&extra_ca_certs_file, &err);
+      vec![]
+    }
+  }
 }
 
 fn load_system_ca_certificates() -> Result<Vec<String>, CaCertificatesError> {

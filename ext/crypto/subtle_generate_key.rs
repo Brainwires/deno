@@ -35,6 +35,22 @@ use crate::shared::ShaHash;
 use crate::x448::generate_x448_keypair;
 use crate::x25519::generate_x25519_keypair;
 
+pub enum GenerateParamError {
+  MissingOption(String),
+  InvalidArgType(String),
+}
+
+impl From<GenerateParamError> for CryptoError {
+  fn from(err: GenerateParamError) -> Self {
+    match err {
+      GenerateParamError::MissingOption(msg) => CryptoError::MissingOption(msg),
+      GenerateParamError::InvalidArgType(msg) => {
+        CryptoError::InvalidArgType(msg)
+      }
+    }
+  }
+}
+
 /// Per-algorithm shape captured at WebIDL conversion time. Mirrors the
 /// JS `simpleAlgorithmDictionaries` table.
 pub enum GenerateKeyAlgorithm {
@@ -74,12 +90,22 @@ pub enum GenerateKeyAlgorithm {
   MlKem(crate::mlkem::MlKemVariant),
   MlDsa(u8, String),
   SlhDsa(crate::slhdsa::SlhDsaVariantId),
+  ParamError(GenerateParamError),
   /// Captured for any algorithm name not registered under `generateKey`.
   /// Deferring the error to [`run`] lets us reject with `NotSupportedError`
   /// (the WebCrypto spec's `normalizeAlgorithm` outcome) rather than the
   /// `TypeError` an `Err` here would surface. WPT
   /// `WebCryptoAPI/generateKey/failures_*.https.any.html` relies on this.
   Unknown(String),
+}
+
+macro_rules! try_gen_param {
+  ($expr:expr) => {
+    match $expr {
+      Ok(v) => v,
+      Err(e) => return Ok(Self::ParamError(e)),
+    }
+  };
 }
 
 impl<'a> WebIdlConverter<'a> for GenerateKeyAlgorithm {
@@ -103,28 +129,17 @@ impl<'a> WebIdlConverter<'a> for GenerateKeyAlgorithm {
     let obj = obj.as_ref();
     Ok(match canonical.as_str() {
       "RSASSA-PKCS1-v1_5" | "RSA-PSS" | "RSA-OAEP" => {
-        let o = obj.ok_or_else(|| {
-          make_err(prefix.clone(), context.borrowed(), "Missing RSA dict")
-        })?;
-        let modulus_length = read_u32_member(scope, *o, b"modulusLength")
-          .ok_or_else(|| {
-            make_err(
-              prefix.clone(),
-              context.borrowed(),
-              "Missing 'modulusLength'",
-            )
-          })?;
-        let public_exponent = read_buffer_bytes(scope, *o, b"publicExponent")
-          .ok_or_else(|| {
-          make_err(
-            prefix.clone(),
-            context.borrowed(),
-            "Missing 'publicExponent'",
-          )
-        })?;
-        let hash = read_hash_name(scope, *o).ok_or_else(|| {
-          make_err(prefix.clone(), context.borrowed(), "Missing 'hash'")
-        })?;
+        let o = try_gen_param!(obj.ok_or_else(|| {
+          GenerateParamError::MissingOption("Missing RSA dictionary".into())
+        }));
+        let modulus_length =
+          try_gen_param!(read_required_u32(scope, *o, "modulusLength"));
+        let public_exponent = try_gen_param!(read_required_uint8_array(
+          scope,
+          *o,
+          "publicExponent"
+        ));
+        let hash = try_gen_param!(read_required_hash_name(scope, *o));
         Self::Rsa {
           name: canonical,
           modulus_length,
@@ -133,48 +148,42 @@ impl<'a> WebIdlConverter<'a> for GenerateKeyAlgorithm {
         }
       }
       "ECDSA" | "ECDH" => {
-        let o = obj.ok_or_else(|| {
-          make_err(prefix.clone(), context.borrowed(), "Missing EC dict")
-        })?;
-        let curve_str = read_string_member(scope, *o, b"namedCurve")
-          .ok_or_else(|| {
-            make_err(prefix.clone(), context.borrowed(), "Missing 'namedCurve'")
-          })?;
+        let o = try_gen_param!(obj.ok_or_else(|| {
+          GenerateParamError::MissingOption("Missing EC dictionary".into())
+        }));
+        let curve_str =
+          try_gen_param!(read_required_string(scope, *o, "namedCurve"));
         Self::Ec {
           name: canonical,
           named_curve: curve_str,
         }
       }
       "AES-CTR" | "AES-CBC" | "AES-GCM" | "AES-OCB" | "AES-KW" => {
-        let o = obj.ok_or_else(|| {
-          make_err(prefix.clone(), context.borrowed(), "Missing AES dict")
-        })?;
-        let length =
-          read_u32_member(scope, *o, b"length").ok_or_else(|| {
-            make_err(prefix.clone(), context.borrowed(), "Missing 'length'")
-          })?;
+        let o = try_gen_param!(obj.ok_or_else(|| {
+          GenerateParamError::MissingOption("Missing AES dictionary".into())
+        }));
+        let length = try_gen_param!(read_required_u32(scope, *o, "length"));
         Self::Aes {
           name: canonical,
           length,
         }
       }
       "HMAC" => {
-        let o = obj.ok_or_else(|| {
-          make_err(prefix.clone(), context.borrowed(), "Missing HMAC dict")
-        })?;
-        let hash_name = read_hash_name(scope, *o).ok_or_else(|| {
-          make_err(prefix.clone(), context.borrowed(), "Missing 'hash'")
-        })?;
-        let length = read_u32_member(scope, *o, b"length");
+        let o = try_gen_param!(obj.ok_or_else(|| {
+          GenerateParamError::MissingOption("Missing HMAC dictionary".into())
+        }));
+        let hash_name = try_gen_param!(read_required_hash_name(scope, *o));
+        let length = try_gen_param!(read_optional_u32(scope, *o, "length"));
         Self::Hmac {
           hash: hash_name,
           length,
         }
       }
       "KMAC128" | "KMAC256" => {
-        let length = obj
-          .as_ref()
-          .and_then(|o| read_u32_member(scope, **o, b"length"));
+        let length = match obj {
+          Some(o) => try_gen_param!(read_optional_u32(scope, *o, "length")),
+          None => None,
+        };
         Self::Kmac {
           name: canonical,
           length,
@@ -335,12 +344,41 @@ pub async fn run(
       // `failures_RSA*.https.any.html` asserts `NotSupportedError`
       // wins over `SyntaxError` when the hash is bad and the usages
       // are also wrong.
-      if sha_from_name(&hash).is_none() {
+      let Some(sha) = sha_from_name(&hash) else {
         return Err(not_supported(format!(
           "Unrecognized hash algorithm: {hash}"
         )));
-      }
+      };
+      let canonical_hash = sha_name(sha);
       check_usages(&usages, &usages_for_rsa(&name))?;
+      // Validate publicExponent before modulusLength per Node's validation rules.
+      let trimmed = public_exponent
+        .iter()
+        .position(|&b| b != 0)
+        .map_or(&[][..], |i| &public_exponent[i..]);
+      if trimmed.len() > 4 {
+        return Err(op_error(
+          "algorithm.publicExponent must fit in an unsigned 32-bit integer"
+            .into(),
+        ));
+      }
+      let mut exp_val = 0u32;
+      for &b in trimmed {
+        exp_val = (exp_val << 8) | (b as u32);
+      }
+      if exp_val < 3 {
+        return Err(op_error(
+          "algorithm.publicExponent must be at least 3".into(),
+        ));
+      }
+      if exp_val % 2 == 0 {
+        return Err(op_error("algorithm.publicExponent must be odd".into()));
+      }
+      if modulus_length < 512 {
+        return Err(op_error(
+          "algorithm.modulusLength must be at least 512".into(),
+        ));
+      }
       let key_data =
         spawn_blocking(move || generate_rsa(modulus_length, &public_exponent))
           .await
@@ -352,7 +390,7 @@ pub async fn run(
           // Re-extract from the freshly-generated key for the algorithm slot.
           public_exponent_from_pkcs1(&key_data)
         })
-        .with_hash(&hash);
+        .with_hash(canonical_hash);
       let (pub_us, priv_us) = pair_usages_rsa(&name, &usages);
       Ok(GenerateKeyOutput::Pair {
         algorithm: alg,
@@ -364,9 +402,7 @@ pub async fn run(
       })
     }
     GenerateKeyAlgorithm::Ec { name, named_curve } => {
-      // Spec order: validate `namedCurve` before checking usages so a
-      // simultaneously-bad curve + bad usage rejects with
-      // `NotSupportedError`, not `SyntaxError`.
+      check_usages(&usages, &usages_for_ec(&name))?;
       let curve = match named_curve.as_str() {
         "P-256" => EcNamedCurve::P256,
         "P-384" => EcNamedCurve::P384,
@@ -377,7 +413,6 @@ pub async fn run(
           )));
         }
       };
-      check_usages(&usages, &usages_for_ec(&name))?;
       let curve_str = ec_curve_str(curve);
       let key_data = spawn_blocking(move || generate_ec(curve))
         .await
@@ -395,20 +430,15 @@ pub async fn run(
       })
     }
     GenerateKeyAlgorithm::Aes { name, length } => {
-      // Spec (WebCrypto §29.5.2): if `length` isn't a member of
-      // `{128, 192, 256}`, abort with `OperationError`. This check has
-      // to run BEFORE the usage check so that a "bad length + empty
-      // usages" combo (WPT `failures_AES-*` "Bad algorithm property"
-      // cases) rejects with `OperationError`, not `SyntaxError`.
-      if !matches!(length, 128 | 192 | 256) {
-        return Err(op_error("Invalid AES key length".into()));
-      }
       let allowed: &[&str] = if name == "AES-KW" {
         &["wrapKey", "unwrapKey"]
       } else {
         &["encrypt", "decrypt", "wrapKey", "unwrapKey"]
       };
       check_usages(&usages, allowed)?;
+      if !matches!(length, 128 | 192 | 256) {
+        return Err(op_error("Invalid AES key length".into()));
+      }
       let bytes = generate_aes(length as usize)
         .map_err(|e| CryptoError::Other(JsErrorBox::from_err(e)))?;
       Ok(GenerateKeyOutput::Symmetric {
@@ -448,8 +478,8 @@ pub async fn run(
     GenerateKeyAlgorithm::Kmac { name, length } => {
       check_usages(&usages, &["sign", "verify"])?;
       let length = length.unwrap_or(if name == "KMAC128" { 128 } else { 256 });
-      if length == 0 || !length.is_multiple_of(8) {
-        return Err(op_error("Invalid length".into()));
+      if length < 32 || !length.is_multiple_of(8) {
+        return Err(not_supported("Invalid key length".into()));
       }
       let mut bytes = vec![0u8; (length / 8) as usize];
       crate::rand::thread_rng().fill(&mut bytes[..]);
@@ -597,6 +627,7 @@ pub async fn run(
         extractable,
       })
     }
+    GenerateKeyAlgorithm::ParamError(e) => return Err(e.into()),
     GenerateKeyAlgorithm::Unknown(name) => {
       Err(CryptoError::Other(JsErrorBox::new(
         "DOMExceptionNotSupportedError",
@@ -767,108 +798,187 @@ fn not_supported(msg: String) -> CryptoError {
   CryptoError::Other(JsErrorBox::new("DOMExceptionNotSupportedError", msg))
 }
 
-fn make_err(
-  prefix: Cow<'static, str>,
-  context: ContextFn<'_>,
-  msg: &str,
-) -> WebIdlError {
-  WebIdlError::other(prefix, context, JsErrorBox::type_error(msg.to_string()))
-}
-
-fn read_string_member<'s>(
+fn read_required_string<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   obj: v8::Local<'s, v8::Object>,
-  field: &[u8],
-) -> Option<String> {
+  field: &'static str,
+) -> Result<String, GenerateParamError> {
   let key = v8::String::new_from_one_byte(
     scope,
-    field,
+    field.as_bytes(),
     v8::NewStringType::Internalized,
-  )?;
-  let v = obj.get(scope, key.into())?;
-  if v.is_undefined() || v.is_null() {
-    return None;
+  )
+  .unwrap();
+  let v = obj
+    .get(scope, key.into())
+    .unwrap_or_else(|| v8::undefined(scope).into());
+  if v.is_undefined() {
+    return Err(GenerateParamError::MissingOption(format!(
+      "The \"algorithm.{field}\" property is required"
+    )));
   }
-  Some(v.to_rust_string_lossy(scope))
+  let s = v.to_string(scope).ok_or_else(|| {
+    GenerateParamError::InvalidArgType(format!(
+      "The \"algorithm.{field}\" property must be a string"
+    ))
+  })?;
+  Ok(s.to_rust_string_lossy(scope))
 }
 
-fn read_u32_member<'s>(
+fn read_required_u32<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   obj: v8::Local<'s, v8::Object>,
-  field: &[u8],
-) -> Option<u32> {
+  field: &'static str,
+) -> Result<u32, GenerateParamError> {
   let key = v8::String::new_from_one_byte(
     scope,
-    field,
+    field.as_bytes(),
     v8::NewStringType::Internalized,
-  )?;
-  let v = obj.get(scope, key.into())?;
-  if v.is_undefined() || v.is_null() {
-    return None;
+  )
+  .unwrap();
+  let v = obj
+    .get(scope, key.into())
+    .unwrap_or_else(|| v8::undefined(scope).into());
+  if v.is_undefined() {
+    return Err(GenerateParamError::MissingOption(format!(
+      "The \"algorithm.{field}\" property is required"
+    )));
   }
-  v.uint32_value(scope)
+  let n = v.number_value(scope).ok_or_else(|| {
+    GenerateParamError::InvalidArgType(format!(
+      "The \"algorithm.{field}\" property must be a number"
+    ))
+  })?;
+  if !n.is_finite() || n.trunc() < 0.0 || n.trunc() > u32::MAX as f64 {
+    return Err(GenerateParamError::InvalidArgType(format!(
+      "The \"algorithm.{field}\" property is out of range"
+    )));
+  }
+  Ok(n.trunc() as u32)
 }
 
-fn read_buffer_bytes<'s>(
+fn read_optional_u32<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   obj: v8::Local<'s, v8::Object>,
-  field: &[u8],
-) -> Option<Vec<u8>> {
+  field: &'static str,
+) -> Result<Option<u32>, GenerateParamError> {
   let key = v8::String::new_from_one_byte(
     scope,
-    field,
+    field.as_bytes(),
     v8::NewStringType::Internalized,
-  )?;
-  let v = obj.get(scope, key.into())?;
-  if v.is_undefined() || v.is_null() {
-    return None;
+  )
+  .unwrap();
+  let v = obj
+    .get(scope, key.into())
+    .unwrap_or_else(|| v8::undefined(scope).into());
+  if v.is_undefined() {
+    return Ok(None);
   }
-  if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(v) {
-    let mut out = vec![0u8; view.byte_length()];
-    let n = view.copy_contents(&mut out);
-    out.truncate(n);
-    return Some(out);
+  let n = v.number_value(scope).ok_or_else(|| {
+    GenerateParamError::InvalidArgType(format!(
+      "The \"algorithm.{field}\" property must be a number"
+    ))
+  })?;
+  if !n.is_finite() || n.trunc() < 0.0 || n.trunc() > u32::MAX as f64 {
+    return Err(GenerateParamError::InvalidArgType(format!(
+      "The \"algorithm.{field}\" property is out of range"
+    )));
   }
-  if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(v) {
-    let len = ab.byte_length();
-    let mut out = Vec::with_capacity(len);
-    if len > 0 {
-      // SAFETY: ArrayBuffer.data valid for byte_length bytes.
-      unsafe {
-        let src = ab.data().unwrap().as_ptr() as *const u8;
-        std::ptr::copy_nonoverlapping(src, out.as_mut_ptr(), len);
-        out.set_len(len);
-      }
+  Ok(Some(n.trunc() as u32))
+}
+
+fn read_required_uint8_array<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  obj: v8::Local<'s, v8::Object>,
+  field: &'static str,
+) -> Result<Vec<u8>, GenerateParamError> {
+  let key = v8::String::new_from_one_byte(
+    scope,
+    field.as_bytes(),
+    v8::NewStringType::Internalized,
+  )
+  .unwrap();
+  let v = obj
+    .get(scope, key.into())
+    .unwrap_or_else(|| v8::undefined(scope).into());
+  if v.is_undefined() {
+    return Err(GenerateParamError::MissingOption(format!(
+      "The \"algorithm.{field}\" property is required"
+    )));
+  }
+  if !v.is_uint8_array() {
+    return Err(GenerateParamError::InvalidArgType(format!(
+      "The \"algorithm.{field}\" property must be an instance of Uint8Array"
+    )));
+  }
+  let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(v) else {
+    return Err(GenerateParamError::InvalidArgType(format!(
+      "The \"algorithm.{field}\" property must be an instance of Uint8Array"
+    )));
+  };
+  if let Some(ab) = view.buffer(scope) {
+    let ab_val: v8::Local<v8::Value> = ab.into();
+    if ab_val.is_shared_array_buffer() {
+      return Err(GenerateParamError::InvalidArgType(format!(
+        "The \"algorithm.{field}\" property must not be backed by a SharedArrayBuffer"
+      )));
     }
-    return Some(out);
   }
-  None
+  let mut out = vec![0u8; view.byte_length()];
+  let n = view.copy_contents(&mut out);
+  out.truncate(n);
+  Ok(out)
 }
 
-fn read_hash_name<'s>(
+fn read_required_hash_name<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   obj: v8::Local<'s, v8::Object>,
-) -> Option<String> {
+) -> Result<String, GenerateParamError> {
   let key = v8::String::new_from_one_byte(
     scope,
     b"hash",
     v8::NewStringType::Internalized,
-  )?;
-  let v = obj.get(scope, key.into())?;
-  if v.is_undefined() || v.is_null() {
-    return None;
+  )
+  .unwrap();
+  let v = obj
+    .get(scope, key.into())
+    .unwrap_or_else(|| v8::undefined(scope).into());
+  if v.is_undefined() {
+    return Err(GenerateParamError::MissingOption(
+      "The \"algorithm.hash\" property is required".into(),
+    ));
   }
-  if v.is_string() {
-    return Some(v.to_rust_string_lossy(scope));
+  if v.is_object()
+    && let Ok(hash_obj) = v8::Local::<v8::Object>::try_from(v)
+  {
+    let name_key = v8::String::new_from_one_byte(
+      scope,
+      b"name",
+      v8::NewStringType::Internalized,
+    )
+    .unwrap();
+    let name_val = hash_obj
+      .get(scope, name_key.into())
+      .unwrap_or_else(|| v8::undefined(scope).into());
+    if name_val.is_undefined() {
+      return Err(GenerateParamError::InvalidArgType(
+        "The \"algorithm.hash.name\" property is required".into(),
+      ));
+    }
+    let s = name_val.to_string(scope).ok_or_else(|| {
+      GenerateParamError::InvalidArgType(
+        "The \"algorithm.hash.name\" property must be a string".into(),
+      )
+    })?;
+    return Ok(s.to_rust_string_lossy(scope));
   }
-  let hash_obj = v8::Local::<v8::Object>::try_from(v).ok()?;
-  let name_key = v8::String::new_from_one_byte(
-    scope,
-    b"name",
-    v8::NewStringType::Internalized,
-  )?;
-  let name_val = hash_obj.get(scope, name_key.into())?;
-  Some(name_val.to_string(scope)?.to_rust_string_lossy(scope))
+  let s = v.to_string(scope).ok_or_else(|| {
+    GenerateParamError::InvalidArgType(
+      "The \"algorithm.hash\" property must be a HashAlgorithmIdentifier"
+        .into(),
+    )
+  })?;
+  Ok(s.to_rust_string_lossy(scope))
 }
 
 fn public_exponent_from_pkcs1(pkcs1_der: &[u8]) -> Vec<u8> {

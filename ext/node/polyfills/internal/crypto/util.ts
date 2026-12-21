@@ -1036,6 +1036,18 @@ function getOpenSSLSecLevel(): number {
 
 const kAesKeyLengths = [128, 192, 256];
 
+const kSupportedAlgorithms = {
+  digest: {
+    "SHA-1": null,
+    "SHA-256": null,
+    "SHA-384": null,
+    "SHA-512": null,
+    "SHA3-256": null,
+    "SHA3-384": null,
+    "SHA3-512": null,
+  },
+};
+
 const _defaultExport = {
   getDefaultEncoding,
   setDefaultEncoding,
@@ -1051,6 +1063,7 @@ const _defaultExport = {
   kHandle,
   kKeyObject,
   kAesKeyLengths,
+  kSupportedAlgorithms,
 };
 
 return {
@@ -1069,6 +1082,7 @@ return {
   kAesKeyLengths,
   kHandle,
   kKeyObject,
+  kSupportedAlgorithms,
   default: _defaultExport,
 };
 })();

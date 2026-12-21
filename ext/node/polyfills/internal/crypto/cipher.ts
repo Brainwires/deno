@@ -52,7 +52,9 @@ const {
   op_node_decipheriv_final,
   op_node_decipheriv_set_aad,
   op_node_export_private_key_pem,
+  op_node_export_public_key_pem,
   op_node_export_secret_key,
+  op_node_get_asymmetric_key_type,
   op_node_private_decrypt,
   op_node_private_encrypt,
   op_node_public_decrypt,
@@ -71,15 +73,21 @@ const {
   keyObjectFromCryptoKey,
   warnCryptoKeyArgument,
 } = core.loadExtScript("ext:deno_node/internal/crypto/keys.ts");
-const { isCryptoKey, isKeyObject } = core.loadExtScript(
+const {
+  getKeyObjectHandleRaw,
+  getKeyObjectSlot,
+  isCryptoKey,
+  isKeyObject,
+} = core.loadExtScript(
   "ext:deno_node/internal/crypto/_keys.ts",
-);
-const { kHandle } = core.loadExtScript(
-  "ext:deno_node/internal/crypto/constants.ts",
 );
 const { getDefaultEncoding } = core.loadExtScript(
   "ext:deno_node/internal/crypto/util.ts",
 );
+const {
+  validateOneOf,
+  validateString,
+} = core.loadExtScript("ext:deno_node/internal/validators.mjs");
 const {
   ERR_INVALID_ARG_TYPE,
   ERR_INVALID_ARG_VALUE,
@@ -247,41 +255,64 @@ function toU8(
     return new Uint8Array(0);
   }
   if (isKeyObject(input)) {
-    return op_node_export_secret_key(input[kHandle]);
+    return op_node_export_secret_key(getKeyObjectHandleRaw(input));
   }
   if (isCryptoKey(input)) {
     warnCryptoKeyArgument();
-    return op_node_export_secret_key(keyObjectFromCryptoKey(input)[kHandle]);
+    return op_node_export_secret_key(
+      getKeyObjectHandleRaw(keyObjectFromCryptoKey(input)),
+    );
   }
   return typeof input === "string" ? encode(input) : input;
 }
 
-function validateXtsStandard(cipher: string, options: any) {
-  const xtsStandard = options?.xtsStandard;
-  if (xtsStandard === undefined) return;
-  if (typeof xtsStandard !== "string") {
-    throw new ERR_INVALID_ARG_TYPE(
-      "options.xtsStandard",
-      "string",
-      xtsStandard,
-    );
+const kCtsModes = ["CS1", "CS2", "CS3"];
+const kXtsStandards = ["GB", "IEEE"];
+
+function getStringOption(options: any, key: string): string | undefined {
+  let value;
+  if (options && (value = options[key]) != null) {
+    validateString(value, `options.${key}`);
   }
-  if (xtsStandard !== "GB" && xtsStandard !== "IEEE") {
-    throw new ERR_INVALID_ARG_VALUE(
-      "options.xtsStandard",
-      xtsStandard,
-      "must be 'GB' or 'IEEE'",
-    );
+  return value;
+}
+
+function parseCipherOptions(cipher: string, options: any): number {
+  let authTagLength = -1;
+  let ctsMode;
+  let xtsStandard;
+  if (options != null) {
+    authTagLength = getUIntOption(options, "authTagLength");
+    ctsMode = getStringOption(options, "ctsMode") ?? undefined;
+    xtsStandard = getStringOption(options, "xtsStandard") ?? undefined;
+    if (ctsMode !== undefined) {
+      validateOneOf(ctsMode, "options.ctsMode", kCtsModes);
+    }
+    if (xtsStandard !== undefined) {
+      validateOneOf(xtsStandard, "options.xtsStandard", kXtsStandards);
+    }
   }
+  const cipherLower = StringPrototypeToLowerCase(cipher);
   if (
-    xtsStandard === "GB" &&
-    StringPrototypeToLowerCase(cipher) !== "sm4-xts"
+    ctsMode !== undefined &&
+    !StringPrototypeEndsWith(cipherLower, "-cbc-cts")
   ) {
     throw new NodeError(
       "ERR_CRYPTO_UNSUPPORTED_OPERATION",
       "Unsupported crypto operation",
     );
   }
+  if (
+    xtsStandard !== undefined &&
+    (!StringPrototypeEndsWith(cipherLower, "-xts") ||
+      (xtsStandard === "GB" && cipherLower !== "sm4-xts"))
+  ) {
+    throw new NodeError(
+      "ERR_CRYPTO_UNSUPPORTED_OPERATION",
+      "Unsupported crypto operation",
+    );
+  }
+  return authTagLength;
 }
 
 function Cipheriv(
@@ -294,28 +325,19 @@ function Cipheriv(
     return new Cipheriv(cipher, key, iv, options);
   }
 
-  validateXtsStandard(cipher, options);
-  const authTagLength = getUIntOption(options, "authTagLength");
+  const authTagLength = parseCipherOptions(cipher, options);
 
-  FunctionPrototypeCall(getTransform(), this, {
-    transform(chunk, encoding, cb) {
-      // deno-lint-ignore deno-internal/prefer-primordials -- `this` is a Transform stream
-      this.push(this.update(chunk, encoding));
-      cb();
-    },
-    final(cb) {
-      // deno-lint-ignore deno-internal/prefer-primordials -- `this` is a Transform stream
-      this.push(this.final());
-      cb();
-    },
-    ...options,
-  });
+  FunctionPrototypeCall(getTransform(), this, options ?? undefined);
 
   this._blockSize = getBlockSize(cipher);
   this._cache = new BlockModeCache(false, this._blockSize);
   this._isAesWrap = isAesWrap(cipher);
-  checkAeadOptions(cipher, authTagLength);
-  if (StringPrototypeEndsWith(cipher, "-xts")) {
+  this._isXts = StringPrototypeEndsWith(
+    StringPrototypeToLowerCase(cipher),
+    "-xts",
+  );
+  this._xtsUpdated = false;
+  if (this._isXts) {
     // OpenSSL refuses an XTS key whose halves are equal, when encrypting
     const k = toU8(key);
     const half = TypedArrayPrototypeGetByteLength(k) / 2;
@@ -341,6 +363,13 @@ function Cipheriv(
         authTagLength,
       );
     } catch (e) {
+      if (
+        (isCcm(cipher) || isOcb(cipher)) && authTagLength === -1 &&
+        ObjectPrototypeIsPrototypeOf(TypeErrorPrototype, e) &&
+        e.message === "Invalid authentication tag length: 0"
+      ) {
+        checkAeadOptions(cipher, authTagLength);
+      }
       // The op reports an unrecognized algorithm as a TypeError that includes
       // the cipher name; surface Node's ERR_CRYPTO_UNKNOWN_CIPHER instead.
       if (
@@ -368,11 +397,32 @@ function Cipheriv(
 ObjectSetPrototypeOf(Cipheriv.prototype, getTransform().prototype);
 ObjectSetPrototypeOf(Cipheriv, getTransform());
 
+Cipheriv.prototype._transform = function (chunk, encoding, cb) {
+  // deno-lint-ignore deno-internal/prefer-primordials -- `this` is a Transform stream
+  this.push(this.update(chunk, encoding));
+  cb();
+};
+
+Cipheriv.prototype._flush = function (cb) {
+  try {
+    // deno-lint-ignore deno-internal/prefer-primordials -- `this` is a Transform stream
+    this.push(this.final());
+  } catch (e) {
+    cb(e);
+    return;
+  }
+  cb();
+};
+
 Cipheriv.prototype.final = function (
   encoding: string = getDefaultEncoding(),
 ): Buffer | string {
   if (this._finalized) {
     throw new ERR_CRYPTO_INVALID_STATE("final");
+  }
+
+  if (this._isXts && !this._xtsUpdated) {
+    throw new Error("Unsupported state");
   }
 
   _lazyInitCipherDecoder(this, encoding);
@@ -524,9 +574,17 @@ Cipheriv.prototype.update = function (
     return output;
   }
   if (!this._needsBlockCache) {
+    if (this._isXts) {
+      if (this._xtsUpdated || inputByteLength < 16) {
+        throw new Error("Trying to add data in unsupported state");
+      }
+    }
     output = new FastBuffer(inputByteLength);
     if (!op_node_cipheriv_encrypt(this._context, buf, output)) {
       throw new Error("Trying to add data in unsupported state");
+    }
+    if (this._isXts) {
+      this._xtsUpdated = true;
     }
 
     if (outputEncoding !== "buffer") {
@@ -662,28 +720,19 @@ function Decipheriv(
     return new Decipheriv(cipher, key, iv, options);
   }
 
-  validateXtsStandard(cipher, options);
-  const authTagLength = getUIntOption(options, "authTagLength");
+  const authTagLength = parseCipherOptions(cipher, options);
 
-  FunctionPrototypeCall(getTransform(), this, {
-    transform(chunk, encoding, cb) {
-      // deno-lint-ignore deno-internal/prefer-primordials -- `this` is a Transform stream
-      this.push(this.update(chunk, encoding));
-      cb();
-    },
-    final(cb) {
-      // deno-lint-ignore deno-internal/prefer-primordials -- `this` is a Transform stream
-      this.push(this.final());
-      cb();
-    },
-    ...options,
-  });
+  FunctionPrototypeCall(getTransform(), this, options ?? undefined);
 
   this._autoPadding = true;
   this._blockSize = getBlockSize(cipher);
   this._cache = new BlockModeCache(this._autoPadding, this._blockSize);
   this._isAesWrap = isAesWrap(cipher);
-  checkAeadOptions(cipher, authTagLength);
+  this._isXts = StringPrototypeEndsWith(
+    StringPrototypeToLowerCase(cipher),
+    "-xts",
+  );
+  this._xtsUpdated = false;
 
   if (this._isAesWrap) {
     this._aesWrapAlgorithm = cipher;
@@ -700,6 +749,13 @@ function Decipheriv(
         authTagLength,
       );
     } catch (e) {
+      if (
+        (isCcm(cipher) || isOcb(cipher)) && authTagLength === -1 &&
+        ObjectPrototypeIsPrototypeOf(TypeErrorPrototype, e) &&
+        e.message === "Invalid authentication tag length: 0"
+      ) {
+        checkAeadOptions(cipher, authTagLength);
+      }
       // The op reports an unrecognized algorithm as a TypeError that includes
       // the cipher name; surface Node's ERR_CRYPTO_UNKNOWN_CIPHER instead.
       if (
@@ -728,11 +784,32 @@ function Decipheriv(
 ObjectSetPrototypeOf(Decipheriv.prototype, getTransform().prototype);
 ObjectSetPrototypeOf(Decipheriv, getTransform());
 
+Decipheriv.prototype._transform = function (chunk, encoding, cb) {
+  // deno-lint-ignore deno-internal/prefer-primordials -- `this` is a Transform stream
+  this.push(this.update(chunk, encoding));
+  cb();
+};
+
+Decipheriv.prototype._flush = function (cb) {
+  try {
+    // deno-lint-ignore deno-internal/prefer-primordials -- `this` is a Transform stream
+    this.push(this.final());
+  } catch (e) {
+    cb(e);
+    return;
+  }
+  cb();
+};
+
 Decipheriv.prototype.final = function (
   encoding: string = getDefaultEncoding(),
 ): Buffer | string {
   if (this._finalized) {
     throw new ERR_CRYPTO_INVALID_STATE("final");
+  }
+
+  if (this._isXts && !this._xtsUpdated) {
+    throw new Error("Unsupported state");
   }
 
   // The decoder is set up only once the data is through: a failed
@@ -949,9 +1026,17 @@ Decipheriv.prototype.update = function (
     return output;
   }
   if (!this._needsBlockCache) {
+    if (this._isXts) {
+      if (this._xtsUpdated || inputByteLength < 16) {
+        throw new Error("Trying to add data in unsupported state");
+      }
+    }
     output = new FastBuffer(inputByteLength);
     if (!op_node_decipheriv_decrypt(this._context, buf, output)) {
       throw new Error("Trying to add data in unsupported state");
+    }
+    if (this._isXts) {
+      this._xtsUpdated = true;
     }
 
     if (outputEncoding !== "buffer") {
@@ -1006,9 +1091,13 @@ const ENCRYPT_UNSUPPORTED_KEY_TYPES = new SafeSet([
 ]);
 
 function checkUnsupportedKeyType(key) {
-  const keyType = isKeyObject(key)
-    ? key.asymmetricKeyType
-    : key?.key?.asymmetricKeyType;
+  const target = isKeyObject(key)
+    ? key
+    : (key && typeof key === "object" && isKeyObject(key.key) ? key.key : null);
+  if (target === null) return;
+  const slot = getKeyObjectSlot(target);
+  if (!slot || slot.type === "secret") return;
+  const keyType = op_node_get_asymmetric_key_type(slot.handle);
   if (keyType && SetPrototypeHas(ENCRYPT_UNSUPPORTED_KEY_TYPES, keyType)) {
     throw new Error("operation not supported for this keytype");
   }
@@ -1016,10 +1105,13 @@ function checkUnsupportedKeyType(key) {
 
 const WEBCRYPTO_SHA_HYPHEN_RE = new SafeRegExp("^(sha)-(?!3-)");
 
-function normalizeOaepHash(hash: unknown): string | undefined {
+function normalizeOaepHash(
+  hash: unknown,
+  name = "oaepHash",
+): string | undefined {
   if (hash === undefined) return undefined;
   if (typeof hash !== "string") {
-    throw new ERR_INVALID_ARG_TYPE("oaepHash", "string", hash);
+    throw new ERR_INVALID_ARG_TYPE(name, "string", hash);
   }
   if (!hash) return undefined;
   // Normalize to lowercase and strip WebCrypto-style hyphens
@@ -1061,7 +1153,8 @@ function privateEncrypt(
   checkUnsupportedKeyType(privateKey);
   const { data } = prepareKey(privateKey);
   const padding = privateKey.padding || 1;
-  const oaepHash = normalizeOaepHash(privateKey.oaepHash);
+  const oaepHash = normalizeOaepHash(privateKey.oaepHash, "key.oaepHash");
+  const mgf1Hash = normalizeOaepHash(privateKey.mgf1Hash, "key.mgf1Hash");
   const oaepLabel = validateOaepLabel(privateKey.oaepLabel);
 
   buffer = getArrayBufferOrView(
@@ -1070,7 +1163,14 @@ function privateEncrypt(
     bufferEncodingFrom(privateKey),
   );
   return Buffer.from(
-    op_node_private_encrypt(data, buffer, padding, oaepHash, oaepLabel),
+    op_node_private_encrypt(
+      data,
+      buffer,
+      padding,
+      oaepHash,
+      oaepLabel,
+      mgf1Hash,
+    ),
   );
 }
 
@@ -1082,7 +1182,8 @@ function privateDecrypt(
   const { data } = prepareKey(privateKey);
   // Node.js defaults privateDecrypt to RSA_PKCS1_OAEP_PADDING (4)
   const padding = privateKey.padding || 4;
-  const oaepHash = normalizeOaepHash(privateKey.oaepHash);
+  const oaepHash = normalizeOaepHash(privateKey.oaepHash, "key.oaepHash");
+  const mgf1Hash = normalizeOaepHash(privateKey.mgf1Hash, "key.mgf1Hash");
   const oaepLabel = validateOaepLabel(privateKey.oaepLabel);
 
   buffer = getArrayBufferOrView(
@@ -1091,7 +1192,14 @@ function privateDecrypt(
     bufferEncodingFrom(privateKey),
   );
   return Buffer.from(
-    op_node_private_decrypt(data, buffer, padding, oaepHash, oaepLabel),
+    op_node_private_decrypt(
+      data,
+      buffer,
+      padding,
+      oaepHash,
+      oaepLabel,
+      mgf1Hash,
+    ),
   );
 }
 
@@ -1103,7 +1211,8 @@ function publicEncrypt(
   const { data } = prepareKey(publicKey);
   // Node.js defaults publicEncrypt to RSA_PKCS1_OAEP_PADDING (4)
   const padding = publicKey.padding || 4;
-  const oaepHash = normalizeOaepHash(publicKey.oaepHash);
+  const oaepHash = normalizeOaepHash(publicKey.oaepHash, "key.oaepHash");
+  const mgf1Hash = normalizeOaepHash(publicKey.mgf1Hash, "key.mgf1Hash");
   const oaepLabel = validateOaepLabel(publicKey.oaepLabel);
 
   buffer = getArrayBufferOrView(
@@ -1112,7 +1221,14 @@ function publicEncrypt(
     bufferEncodingFrom(publicKey),
   );
   return Buffer.from(
-    op_node_public_encrypt(data, buffer, padding, oaepHash, oaepLabel),
+    op_node_public_encrypt(
+      data,
+      buffer,
+      padding,
+      oaepHash,
+      oaepLabel,
+      mgf1Hash,
+    ),
   );
 }
 
@@ -1121,12 +1237,20 @@ function prepareKey(key) {
   // - web CryptoKey
   if (isStringOrBuffer(key)) {
     return { data: getArrayBufferOrView(key, "key") };
-  } else if (isKeyObject(key) && key.type === "public") {
-    const data = key.export({ type: "spki", format: "pem" });
-    return { data: getArrayBufferOrView(data, "key") };
-  } else if (isKeyObject(key) && key.type === "private") {
-    const data = key.export({ type: "pkcs8", format: "pem" });
-    return { data: getArrayBufferOrView(data, "key") };
+  } else if (isKeyObject(key)) {
+    const slot = getKeyObjectSlot(key);
+    if (slot.type === "public") {
+      const data = op_node_export_public_key_pem(slot.handle, "spki");
+      return { data: getArrayBufferOrView(data, "key") };
+    } else if (slot.type === "private") {
+      const data = op_node_export_private_key_pem(
+        slot.handle,
+        "pkcs8",
+        null,
+        null,
+      );
+      return { data: getArrayBufferOrView(data, "key") };
+    }
   } else if (typeof key == "object") {
     const { key: data, encoding, passphrase, format, type } = key;
     if (isKeyObject(data)) {

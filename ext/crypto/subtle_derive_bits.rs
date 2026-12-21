@@ -37,6 +37,7 @@ use crate::x25519::x25519_derive_bits;
 pub enum DeriveParamError {
   MissingOption(String),
   InvalidArgType(String),
+  OutOfRange(String),
 }
 
 impl From<DeriveParamError> for CryptoError {
@@ -44,6 +45,7 @@ impl From<DeriveParamError> for CryptoError {
     match err {
       DeriveParamError::MissingOption(msg) => CryptoError::MissingOption(msg),
       DeriveParamError::InvalidArgType(msg) => CryptoError::InvalidArgType(msg),
+      DeriveParamError::OutOfRange(msg) => CryptoError::OutOfRange(msg),
     }
   }
 }
@@ -230,7 +232,7 @@ fn read_required_u32_param<'a>(
     ))
   })?;
   if !n.is_finite() || n.trunc() < 0.0 || n.trunc() > u32::MAX as f64 {
-    return Err(DeriveParamError::InvalidArgType(format!(
+    return Err(DeriveParamError::OutOfRange(format!(
       "'{field}' is outside the accepted range for [EnforceRange] unsigned long"
     )));
   }
@@ -361,55 +363,7 @@ fn read_required_public_key<'a>(
       "The \"algorithm.{field}\" property must be an instance of CryptoKey"
     )));
   };
-  let cryptokey: &CryptoKey = &key_ptr;
-
-  let algorithm_name = cryptokey.algorithm_name(scope).ok_or_else(|| {
-    DeriveParamError::InvalidArgType(
-      "CryptoKey.algorithm.name is not a string".into(),
-    )
-  })?;
-
-  let usages = cryptokey.usages_as_vec(scope).ok_or_else(|| {
-    DeriveParamError::InvalidArgType(
-      "CryptoKey.usages has been tampered with".into(),
-    )
-  })?;
-  let Some(handle_ptr) = cryptokey.key_handle(scope) else {
-    return Err(DeriveParamError::InvalidArgType(
-      "CryptoKey handle has been tampered with".into(),
-    ));
-  };
-  let raw = handle_ptr.data().clone();
-  let algorithm_named_curve = read_algorithm_named_curve(scope, cryptokey);
-
-  Ok(SubtleKey {
-    algorithm_name,
-    algorithm_length: None,
-    algorithm_hash: None,
-    algorithm_named_curve,
-    usages,
-    key_type: cryptokey.key_type(),
-    extractable: cryptokey.extractable_(),
-    raw,
-  })
-}
-
-fn read_algorithm_named_curve<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  key: &CryptoKey,
-) -> Option<String> {
-  let alg = key.algorithm_local(scope)?;
-  let key_v8 = v8::String::new_from_one_byte(
-    scope,
-    b"namedCurve",
-    v8::NewStringType::Internalized,
-  )?;
-  let val = alg.get(scope, key_v8.into())?;
-  if val.is_undefined() || val.is_null() {
-    return None;
-  }
-  let s = val.to_string(scope)?;
-  Some(s.to_rust_string_lossy(scope))
+  Ok(SubtleKey::from_crypto_key(&key_ptr))
 }
 
 const SUPPORTED_NAMED_CURVES: &[&str] = &["P-256", "P-384", "P-521"];
@@ -450,24 +404,24 @@ pub fn run(
     } => {
       let hash = parse_sha_hash(&hash_name)
         .ok_or_else(|| not_supported("Unrecognized algorithm name".into()))?;
-      let length =
-        length_u32.ok_or_else(|| op_error("Invalid length".to_string()))?;
-      if length % 8 != 0 {
-        return Err(op_error("Invalid length".to_string()));
+      let length = length_u32
+        .ok_or_else(|| op_error("length cannot be null".to_string()))?;
+      if !length.is_multiple_of(8) {
+        return Err(op_error("length must be a multiple of 8".to_string()));
       }
       if iterations == 0 {
         return Err(op_error("iterations must not be zero".to_string()));
+      }
+      // Per w3c/webcrypto#380 a length of 0 derives an empty bit string.
+      // Check before the OpenSSL i32::MAX iteration cap so iterations in
+      // [2**31, 2**32 - 1] with length 0 still succeed with an empty buffer.
+      if length == 0 {
+        return Ok(Vec::new());
       }
       if iterations > i32::MAX as u32 {
         return Err(op_error(
           "iterations must not exceed 2147483647".to_string(),
         ));
-      }
-      // Per w3c/webcrypto#380 a length of 0 derives an empty bit string.
-      // Short-circuit before `derive_bits_sync`, which asserts a positive
-      // length (and the underlying PBKDF2 primitive panics on empty output).
-      if length == 0 {
-        return Ok(Vec::new());
       }
       let key_data: KeyData = (&key.raw).into();
       derive_bits_sync(

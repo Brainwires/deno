@@ -14,7 +14,6 @@ use deno_core::v8;
 use deno_core::webidl::ContextFn;
 use deno_core::webidl::WebIdlConverter;
 use deno_core::webidl::WebIdlError;
-use deno_core::webidl::WebIdlErrorKind;
 use deno_error::JsErrorBox;
 
 use crate::CryptoError;
@@ -236,11 +235,9 @@ pub(crate) fn extract_name_and_obj<'a, 'b>(
   prefix: Cow<'static, str>,
   context: ContextFn<'b>,
 ) -> Result<(String, Option<v8::Local<'a, v8::Object>>), WebIdlError> {
-  if value.is_string() {
-    let s = value.to_rust_string_lossy(scope);
-    return Ok((s, None));
-  }
-  if let Ok(obj) = v8::Local::<v8::Object>::try_from(value) {
+  if value.is_object()
+    && let Ok(obj) = v8::Local::<v8::Object>::try_from(value)
+  {
     let name_key = v8_str(scope, "name");
     let name_val = obj
       .get(scope, name_key.into())
@@ -266,11 +263,17 @@ pub(crate) fn extract_name_and_obj<'a, 'b>(
       .to_rust_string_lossy(scope);
     return Ok((s, Some(obj)));
   }
-  Err(WebIdlError::new(
-    prefix,
-    context,
-    WebIdlErrorKind::ConvertToConverterType("AlgorithmIdentifier"),
-  ))
+  let s = value
+    .to_string(scope)
+    .ok_or_else(|| {
+      WebIdlError::other(
+        prefix,
+        context,
+        JsErrorBox::type_error("algorithm is not convertible to DOMString"),
+      )
+    })?
+    .to_rust_string_lossy(scope);
+  Ok((s, None))
 }
 
 pub(crate) fn v8_str<'s>(

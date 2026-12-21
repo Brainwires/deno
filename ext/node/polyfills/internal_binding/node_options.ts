@@ -92,6 +92,12 @@ function parseOption(options: Map<string, OptionValue>, arg: string) {
     });
     return;
   }
+  if (StringPrototypeStartsWith(arg, "--tls-keylog=")) {
+    options.set("--tls-keylog", {
+      value: StringPrototypeSlice(arg, "--tls-keylog=".length),
+    });
+    return;
+  }
   if (StringPrototypeStartsWith(arg, "--max-http-header-size=")) {
     options.set("--max-http-header-size", {
       value: StringPrototypeSlice(arg, "--max-http-header-size=".length),

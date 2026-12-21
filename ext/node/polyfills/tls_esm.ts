@@ -17,18 +17,21 @@ export const connect = tlsWrap.connect;
 export const createSecureContext = tlsCommon.createSecureContext;
 export const createServer = tlsWrap.createServer;
 export const convertALPNProtocols = mod.convertALPNProtocols;
+export const getCertificateCompressionAlgorithms =
+  mod.getCertificateCompressionAlgorithms;
 export const getCiphers = mod.getCiphers;
 export const getCACertificates = mod.getCACertificates;
 export const setDefaultCACertificates = mod.setDefaultCACertificates;
 export const createSecurePair = mod.createSecurePair;
 export const rootCertificates = mod.rootCertificates;
-export const DEFAULT_CIPHERS = tlsWrap.DEFAULT_CIPHERS;
+export const DEFAULT_CIPHERS = mod.DEFAULT_CIPHERS;
 export const DEFAULT_ECDH_CURVE = mod.DEFAULT_ECDH_CURVE;
 export const DEFAULT_MAX_VERSION = mod.DEFAULT_MAX_VERSION;
 export const DEFAULT_MIN_VERSION = mod.DEFAULT_MIN_VERSION;
 export const CLIENT_RENEG_LIMIT = mod.CLIENT_RENEG_LIMIT;
 export const CLIENT_RENEG_WINDOW = mod.CLIENT_RENEG_WINDOW;
 
+let defaultCiphersOverride: string | undefined;
 let defaultMaxVersionOverride: string | undefined;
 let defaultMinVersionOverride: string | undefined;
 
@@ -43,19 +46,28 @@ const defaultExport = {
   createSecurePair,
   createServer,
   convertALPNProtocols,
+  getCertificateCompressionAlgorithms,
   getCiphers,
   getCACertificates,
   setDefaultCACertificates,
-  DEFAULT_CIPHERS,
   DEFAULT_ECDH_CURVE,
   CLIENT_RENEG_LIMIT,
   CLIENT_RENEG_WINDOW,
 };
 const defaultExportWithAccessors = defaultExport as typeof defaultExport & {
+  DEFAULT_CIPHERS: string;
   DEFAULT_MAX_VERSION: string;
   DEFAULT_MIN_VERSION: string;
   rootCertificates: typeof rootCertificates;
 };
+
+ObjectDefineProperty(defaultExportWithAccessors, "DEFAULT_CIPHERS", {
+  __proto__: null,
+  configurable: true,
+  enumerable: true,
+  get: () => defaultCiphersOverride ?? mod.DEFAULT_CIPHERS,
+  set: (value) => defaultCiphersOverride = value,
+});
 
 ObjectDefineProperty(defaultExportWithAccessors, "DEFAULT_MAX_VERSION", {
   __proto__: null,

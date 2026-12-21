@@ -15,19 +15,18 @@ use deno_core::v8;
 use deno_core::webidl::ContextFn;
 use deno_core::webidl::WebIdlConverter;
 use deno_core::webidl::WebIdlError;
-use deno_core::webidl::WebIdlErrorKind;
-use deno_error::JsErrorBox;
 
+use crate::CryptoError;
 use crate::crypto_key::CryptoKey;
 use crate::crypto_key::CryptoKeyType;
 use crate::shared::RawKeyData;
 use crate::shared::ShaHash;
 
 /// A snapshot of the `CryptoKey` slots a `SubtleCrypto` method body cares
-/// about. Built once during argument coercion so the spec-mandated
-/// `InvalidAccessError` / `OperationError` checks in the impl can run
-/// without re-entering JS, and so the per-algorithm dispatch can hand
-/// the captured `RawKeyData` to `spawn_blocking`.
+/// about. Built once during argument coercion from the immutable native
+/// internal slots on `CryptoKey` so the per-algorithm dispatch is immune to
+/// user mutations on `key.algorithm` / `key.usages` and can run off the v8
+/// stack inside `spawn_blocking`.
 #[allow(
   dead_code,
   reason = "fields are read by SubtleCrypto methods that are still being ported"
@@ -49,12 +48,80 @@ pub struct SubtleKey {
 }
 
 impl SubtleKey {
+  pub fn from_crypto_key(key: &CryptoKey) -> Self {
+    Self {
+      algorithm_name: key.algorithm_name().to_string(),
+      algorithm_length: key.algorithm_length(),
+      algorithm_hash: key.algorithm_hash(),
+      algorithm_named_curve: key.algorithm_named_curve().map(str::to_string),
+      usages: key.internal_usages().to_vec(),
+      key_type: key.key_type(),
+      extractable: key.extractable_(),
+      raw: key.raw_data().clone(),
+    }
+  }
+
   pub fn has_usage(&self, usage: &str) -> bool {
     self.usages.iter().any(|u| u == usage)
   }
 }
 
-impl<'a> WebIdlConverter<'a> for SubtleKey {
+/// Converter wrapper for `CryptoKey` arguments that defers non-`CryptoKey`
+/// failures to the op body so they surface as `TypeError` with
+/// `code = "ERR_INVALID_ARG_TYPE"`.
+pub enum SubtleKeyArg {
+  Valid(SubtleKey),
+  Invalid(String),
+}
+
+impl SubtleKeyArg {
+  pub fn into_key(self) -> Result<SubtleKey, CryptoError> {
+    match self {
+      Self::Valid(k) => Ok(k),
+      Self::Invalid(msg) => Err(CryptoError::InvalidArgType(msg)),
+    }
+  }
+}
+
+impl<'a> WebIdlConverter<'a> for SubtleKeyArg {
+  type Options = ();
+
+  fn convert<'b>(
+    scope: &mut v8::PinScope<'a, '_>,
+    value: v8::Local<'a, v8::Value>,
+    _prefix: Cow<'static, str>,
+    _context: ContextFn<'b>,
+    _options: &Self::Options,
+  ) -> Result<Self, WebIdlError> {
+    let Some(key_ptr) =
+      deno_core::cppgc::try_unwrap_cppgc_object::<CryptoKey>(scope, value)
+    else {
+      return Ok(Self::Invalid(
+        "The \"key\" argument must be an instance of CryptoKey".to_string(),
+      ));
+    };
+    Ok(Self::Valid(SubtleKey::from_crypto_key(&key_ptr)))
+  }
+}
+
+/// Converter wrapper for `sequence<KeyUsage>` arguments that rejects
+/// non-object primitives (e.g. `""`, `1`, `false`) and non-iterables (`{}`)
+/// with `TypeError [ERR_INVALID_ARG_TYPE]`.
+pub enum KeyUsages {
+  Valid(Vec<String>),
+  Invalid(String),
+}
+
+impl KeyUsages {
+  pub fn into_vec(self) -> Result<Vec<String>, CryptoError> {
+    match self {
+      Self::Valid(v) => Ok(v),
+      Self::Invalid(msg) => Err(CryptoError::InvalidArgType(msg)),
+    }
+  }
+}
+
+impl<'a> WebIdlConverter<'a> for KeyUsages {
   type Options = ();
 
   fn convert<'b>(
@@ -64,141 +131,20 @@ impl<'a> WebIdlConverter<'a> for SubtleKey {
     context: ContextFn<'b>,
     _options: &Self::Options,
   ) -> Result<Self, WebIdlError> {
-    let Some(key_ptr) =
-      deno_core::cppgc::try_unwrap_cppgc_object::<CryptoKey>(scope, value)
-    else {
-      return Err(WebIdlError::new(
-        prefix,
-        context,
-        WebIdlErrorKind::ConvertToConverterType("CryptoKey"),
+    if !value.is_object() {
+      return Ok(Self::Invalid(
+        "The \"keyUsages\" argument must be an iterable object".to_string(),
       ));
-    };
-    let key: &CryptoKey = &key_ptr;
-
-    let algorithm_name = key.algorithm_name(scope).ok_or_else(|| {
-      WebIdlError::other(
-        prefix.clone(),
-        context.borrowed(),
-        JsErrorBox::type_error("CryptoKey.algorithm.name is not a string"),
-      )
-    })?;
-
-    let algorithm_length = read_algorithm_field_u32(scope, key, "length");
-    let algorithm_hash = read_algorithm_hash(scope, key);
-    let algorithm_named_curve =
-      read_algorithm_field_string(scope, key, "namedCurve");
-
-    // Mirrors the `key_handle` check below: a "can't happen on a
-    // spec-conformant instance" tampering case should surface as a
-    // TypeError, not silently coerce to an empty list (which later
-    // produces a less-precise usage-check failure).
-    let usages = key.usages_as_vec(scope).ok_or_else(|| {
-      WebIdlError::other(
-        prefix.clone(),
-        context.borrowed(),
-        JsErrorBox::type_error("CryptoKey.usages has been tampered with"),
-      )
-    })?;
-
-    let Some(handle_ptr) = key.key_handle(scope) else {
-      return Err(WebIdlError::other(
-        prefix,
-        context,
-        JsErrorBox::type_error("CryptoKey handle has been tampered with"),
-      ));
-    };
-    let raw = handle_ptr.data().clone();
-
-    Ok(SubtleKey {
-      algorithm_name,
-      algorithm_length,
-      algorithm_hash,
-      algorithm_named_curve,
-      usages,
-      key_type: key.key_type(),
-      extractable: key.extractable_(),
-      raw,
-    })
-  }
-}
-
-fn read_algorithm_field_u32<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  key: &CryptoKey,
-  field: &str,
-) -> Option<u32> {
-  let alg = key.algorithm_local(scope)?;
-  let key_v8 = v8::String::new_from_one_byte(
-    scope,
-    field.as_bytes(),
-    v8::NewStringType::Internalized,
-  )?;
-  let val = alg.get(scope, key_v8.into())?;
-  if val.is_undefined() || val.is_null() {
-    return None;
-  }
-  val.uint32_value(scope)
-}
-
-fn read_algorithm_field_string<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  key: &CryptoKey,
-  field: &str,
-) -> Option<String> {
-  let alg = key.algorithm_local(scope)?;
-  let key_v8 = v8::String::new_from_one_byte(
-    scope,
-    field.as_bytes(),
-    v8::NewStringType::Internalized,
-  )?;
-  let val = alg.get(scope, key_v8.into())?;
-  if val.is_undefined() || val.is_null() {
-    return None;
-  }
-  let s = val.to_string(scope)?;
-  Some(s.to_rust_string_lossy(scope))
-}
-
-/// RSA-* keys (`RSASSA-PKCS1-v1_5`, `RSA-PSS`, `RSA-OAEP`) and HMAC keys
-/// carry their hash on the `algorithm.hash` slot, which is either a
-/// `HashAlgorithmIdentifier` dictionary `{ name: <DOMString> }` or the
-/// bare name string. Both shapes are normalized into the canonical name
-/// here.
-fn read_algorithm_hash<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  key: &CryptoKey,
-) -> Option<ShaHash> {
-  let alg = key.algorithm_local(scope)?;
-  let hash_key = v8::String::new_from_one_byte(
-    scope,
-    b"hash",
-    v8::NewStringType::Internalized,
-  )?;
-  let hash_val = alg.get(scope, hash_key.into())?;
-  if hash_val.is_undefined() || hash_val.is_null() {
-    return None;
-  }
-  let name_str = if hash_val.is_string() {
-    hash_val.to_rust_string_lossy(scope)
-  } else {
-    let obj = v8::Local::<v8::Object>::try_from(hash_val).ok()?;
-    let name_key = v8::String::new_from_one_byte(
+    }
+    match Vec::<String>::convert(
       scope,
-      b"name",
-      v8::NewStringType::Internalized,
-    )?;
-    let name_val = obj.get(scope, name_key.into())?;
-    let s = name_val.to_string(scope)?;
-    s.to_rust_string_lossy(scope)
-  };
-  match name_str.as_str() {
-    "SHA-1" => Some(ShaHash::Sha1),
-    "SHA-256" => Some(ShaHash::Sha256),
-    "SHA-384" => Some(ShaHash::Sha384),
-    "SHA-512" => Some(ShaHash::Sha512),
-    "SHA3-256" => Some(ShaHash::Sha3_256),
-    "SHA3-384" => Some(ShaHash::Sha3_384),
-    "SHA3-512" => Some(ShaHash::Sha3_512),
-    _ => None,
+      value,
+      prefix,
+      context,
+      &Default::default(),
+    ) {
+      Ok(v) => Ok(Self::Valid(v)),
+      Err(e) => Ok(Self::Invalid(e.to_string())),
+    }
   }
 }

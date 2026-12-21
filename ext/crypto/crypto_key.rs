@@ -11,13 +11,17 @@
 use std::ffi::CStr;
 
 use deno_core::GarbageCollected;
-use deno_core::cppgc::UnsafePtr;
 use deno_core::cppgc::try_unwrap_cppgc_object;
 use deno_core::op2;
 use deno_core::v8;
 use deno_core::webidl::WebIdlInterfaceConverter;
 
-use crate::key_store::CryptoKeyHandle;
+use crate::make_key::AlgorithmDict;
+use crate::make_key::build_algorithm_object;
+use crate::make_key::build_host_object_snapshot;
+use crate::make_key::build_usages_array;
+use crate::shared::RawKeyData;
+use crate::shared::ShaHash;
 use crate::shared::SharedError;
 
 /// `CryptoKey.type` — the lowercase string returned by the `type` getter.
@@ -41,17 +45,19 @@ impl CryptoKeyType {
 pub struct CryptoKey {
   key_type: CryptoKeyType,
   extractable: bool,
-  /// The frozen-array of `KeyUsage` strings returned by the `usages` getter.
-  /// Stored as `v8::Global` so the getter satisfies `SameObject` per spec.
+  /// The cached `KeyUsage` array returned by the `usages` getter (`SameObject`).
+  /// Mutable from user JS; internal operations read `internal_usages` instead.
   usages: v8::Global<v8::Value>,
-  /// The algorithm dictionary returned by the `algorithm` getter (also
-  /// `SameObject`).
+  /// The cached algorithm dictionary returned by the `algorithm` getter
+  /// (`SameObject`). Mutable from user JS; internal operations read
+  /// `internal_algorithm` instead.
   algorithm: v8::Global<v8::Value>,
-  /// Opaque, JS-side wrapper carrying a cppgc-tracked
-  /// [`crate::key_store::CryptoKeyHandle`] on its `cppgc` property. Held by
-  /// reference so two `CryptoKey`s representing the two halves of a key pair
-  /// can share the same underlying key material.
-  handle: v8::Global<v8::Value>,
+  /// Immutable native internal `[[algorithm]]` slot.
+  internal_algorithm: AlgorithmDict,
+  /// Immutable native internal `[[usages]]` slot.
+  internal_usages: Vec<String>,
+  /// Immutable native key material backing this key.
+  raw: RawKeyData,
 }
 
 impl WebIdlInterfaceConverter for CryptoKey {
@@ -170,113 +176,172 @@ impl CryptoKey {
     self.extractable
   }
 
-  /// Snapshot the `algorithm` dictionary's `.name` field as a Rust String.
-  /// Returns `None` if the slot doesn't expose a string-coercible `name`,
-  /// which on a spec-conformant `CryptoKey` cannot happen (the prototype
-  /// `algorithm` getter always yields a frozen object with a string `name`).
-  pub fn algorithm_name<'s>(
-    &self,
-    scope: &mut v8::PinScope<'s, '_>,
-  ) -> Option<String> {
-    let alg = v8::Local::new(scope, &self.algorithm);
-    let obj = v8::Local::<v8::Object>::try_from(alg).ok()?;
-    let key = v8::String::new_from_one_byte(
-      scope,
-      b"name",
-      v8::NewStringType::Internalized,
-    )?;
-    let val = obj.get(scope, key.into())?;
-    let s = val.to_string(scope)?;
-    Some(s.to_rust_string_lossy(scope))
+  pub fn algorithm_name(&self) -> &str {
+    &self.internal_algorithm.name
   }
 
-  /// Membership test for the `usages` frozen array. Spec callers use this
-  /// to enforce the "valid usage" InvalidAccessError throw on every method
-  /// that takes a key. Returns `false` if the slot isn't an array (which
-  /// can't happen on a spec-conformant instance).
-  pub fn has_usage<'s>(
-    &self,
-    scope: &mut v8::PinScope<'s, '_>,
-    usage: &str,
-  ) -> bool {
-    let Some(usages) = self.usages_as_vec(scope) else {
-      return false;
-    };
-    usages.iter().any(|u| u == usage)
+  pub fn algorithm_length(&self) -> Option<u32> {
+    self.internal_algorithm.length
   }
 
-  /// Materialize the `usages` frozen array as a Rust `Vec<String>`. Returns
-  /// `None` if the slot has been tampered with from JS, which can't happen
-  /// on a spec-conformant instance. Used by the [`SubtleKey`] converter so
-  /// every method that takes a key can validate its usage list in plain
-  /// Rust, off the v8 stack.
-  ///
-  /// [`SubtleKey`]: crate::subtle_key::SubtleKey
-  pub fn usages_as_vec<'s>(
-    &self,
-    scope: &mut v8::PinScope<'s, '_>,
-  ) -> Option<Vec<String>> {
-    let usages = v8::Local::new(scope, &self.usages);
-    let arr = v8::Local::<v8::Array>::try_from(usages).ok()?;
-    let len = arr.length();
-    let mut out = Vec::with_capacity(len as usize);
-    for i in 0..len {
-      let item = arr.get_index(scope, i)?;
-      let s = item.to_string(scope)?;
-      out.push(s.to_rust_string_lossy(scope));
+  pub fn algorithm_hash(&self) -> Option<ShaHash> {
+    match self.internal_algorithm.hash_name.as_deref()? {
+      "SHA-1" => Some(ShaHash::Sha1),
+      "SHA-256" => Some(ShaHash::Sha256),
+      "SHA-384" => Some(ShaHash::Sha384),
+      "SHA-512" => Some(ShaHash::Sha512),
+      "SHA3-256" => Some(ShaHash::Sha3_256),
+      "SHA3-384" => Some(ShaHash::Sha3_384),
+      "SHA3-512" => Some(ShaHash::Sha3_512),
+      _ => None,
     }
-    Some(out)
   }
 
-  /// Borrow the algorithm dictionary as a v8 `Object`. Returns `None` when
-  /// the slot has been replaced from JS with a non-object, which can't
-  /// happen on a spec-conformant instance.
-  pub fn algorithm_local<'s>(
-    &self,
-    scope: &mut v8::PinScope<'s, '_>,
-  ) -> Option<v8::Local<'s, v8::Object>> {
-    let alg = v8::Local::new(scope, &self.algorithm);
-    v8::Local::<v8::Object>::try_from(alg).ok()
+  pub fn algorithm_named_curve(&self) -> Option<&str> {
+    self.internal_algorithm.named_curve.as_deref()
   }
 
-  /// Unwrap the cppgc-tracked [`CryptoKeyHandle`] hidden behind the JS-side
-  /// `{ cppgc: CryptoKeyHandle }` handle object stored on this `CryptoKey`.
-  /// Returns `None` only if the handle slot has been tampered with from
-  /// JS, in which case the caller should propagate that as an
-  /// `InvalidAccessError` via [`SharedError::InvalidKeyHandle`].
-  pub fn key_handle<'s>(
-    &self,
-    scope: &mut v8::PinScope<'s, '_>,
-  ) -> Option<UnsafePtr<CryptoKeyHandle>> {
-    let handle = v8::Local::new(scope, &self.handle);
-    let obj = v8::Local::<v8::Object>::try_from(handle).ok()?;
-    let key = v8::String::new_from_one_byte(
-      scope,
-      b"cppgc",
-      v8::NewStringType::Internalized,
-    )?;
-    let cppgc_val = obj.get(scope, key.into())?;
-    try_unwrap_cppgc_object::<CryptoKeyHandle>(scope, cppgc_val)
+  pub fn internal_algorithm(&self) -> &AlgorithmDict {
+    &self.internal_algorithm
+  }
+
+  pub fn internal_usages(&self) -> &[String] {
+    &self.internal_usages
+  }
+
+  pub fn raw_data(&self) -> &RawKeyData {
+    &self.raw
   }
 }
 
 impl CryptoKey {
   /// Construct a `CryptoKey` from its slot values. Used by the Rust-side
   /// `make_crypto_key` helper that replaces the legacy JS `constructKey`.
+  #[allow(clippy::too_many_arguments, reason = "slot-by-slot constructor")]
   pub fn from_parts(
     scope: &mut v8::PinScope<'_, '_>,
     key_type: CryptoKeyType,
     extractable: bool,
     usages: v8::Local<v8::Value>,
     algorithm: v8::Local<v8::Value>,
-    handle: v8::Local<v8::Value>,
+    internal_algorithm: AlgorithmDict,
+    internal_usages: Vec<String>,
+    raw: RawKeyData,
   ) -> Self {
     Self {
       key_type,
       extractable,
       usages: v8::Global::new(scope, usages),
       algorithm: v8::Global::new(scope, algorithm),
-      handle: v8::Global::new(scope, handle),
+      internal_algorithm,
+      internal_usages,
+      raw,
     }
   }
+}
+
+/// Brand check for `CryptoKey` cppgc objects without touching JS prototypes,
+/// symbols, or `Symbol.hasInstance`.
+#[op2(fast)]
+pub fn op_crypto_is_crypto_key<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  value: v8::Local<'s, v8::Value>,
+) -> bool {
+  try_unwrap_cppgc_object::<CryptoKey>(scope, value).is_some()
+}
+
+/// Produce the structured-clone snapshot directly from the immutable native
+/// internal slots of a `CryptoKey`. Rejects non-`CryptoKey` receivers with
+/// `TypeError [ERR_INVALID_THIS]`.
+#[op2]
+pub fn op_crypto_key_clone_data<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  value: v8::Local<'s, v8::Value>,
+) -> Result<v8::Local<'s, v8::Value>, SharedError> {
+  let key = try_unwrap_cppgc_object::<CryptoKey>(scope, value)
+    .ok_or(SharedError::InvalidThis)?;
+  let usages: Vec<&str> =
+    key.internal_usages.iter().map(String::as_str).collect();
+  Ok(build_host_object_snapshot(
+    scope,
+    key.key_type,
+    key.extractable,
+    &usages,
+    &key.internal_algorithm,
+    &key.raw,
+  ))
+}
+
+/// Build a fresh `{ type, extractable, algorithm, usages }` snapshot from
+/// the native internal slots for `Deno.privateCustomInspect` / `util.inspect`.
+/// Rejects non-`CryptoKey` receivers with `TypeError [ERR_INVALID_THIS]`.
+#[op2]
+pub fn op_crypto_key_inspect_slots<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  value: v8::Local<'s, v8::Value>,
+) -> Result<v8::Local<'s, v8::Object>, SharedError> {
+  let key = try_unwrap_cppgc_object::<CryptoKey>(scope, value)
+    .ok_or(SharedError::InvalidThis)?;
+  let obj = v8::Object::new(scope);
+
+  let type_key = v8::String::new_from_one_byte(
+    scope,
+    b"type",
+    v8::NewStringType::Internalized,
+  )
+  .unwrap();
+  let type_val = v8::String::new(scope, key.key_type.as_str()).unwrap();
+  obj.create_data_property(scope, type_key.into(), type_val.into());
+
+  let ext_key = v8::String::new_from_one_byte(
+    scope,
+    b"extractable",
+    v8::NewStringType::Internalized,
+  )
+  .unwrap();
+  let ext_val = v8::Boolean::new(scope, key.extractable);
+  obj.create_data_property(scope, ext_key.into(), ext_val.into());
+
+  let alg_key = v8::String::new_from_one_byte(
+    scope,
+    b"algorithm",
+    v8::NewStringType::Internalized,
+  )
+  .unwrap();
+  let alg_val = build_algorithm_object(scope, &key.internal_algorithm);
+  obj.create_data_property(scope, alg_key.into(), alg_val.into());
+
+  let usages_key = v8::String::new_from_one_byte(
+    scope,
+    b"usages",
+    v8::NewStringType::Internalized,
+  )
+  .unwrap();
+  let usages_refs: Vec<&str> =
+    key.internal_usages.iter().map(String::as_str).collect();
+  let usages_val = build_usages_array(scope, &usages_refs);
+  obj.create_data_property(scope, usages_key.into(), usages_val.into());
+
+  Ok(obj)
+}
+
+/// Deep-equality comparison of the native internal slots of two `CryptoKey`s
+/// for `assert.deepStrictEqual`.
+#[op2(fast)]
+pub fn op_crypto_key_equals<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  a: v8::Local<'s, v8::Value>,
+  b: v8::Local<'s, v8::Value>,
+) -> bool {
+  let Some(ka) = try_unwrap_cppgc_object::<CryptoKey>(scope, a) else {
+    return false;
+  };
+  let Some(kb) = try_unwrap_cppgc_object::<CryptoKey>(scope, b) else {
+    return false;
+  };
+  ka.key_type == kb.key_type
+    && ka.extractable == kb.extractable
+    && ka.internal_algorithm == kb.internal_algorithm
+    && ka.internal_usages == kb.internal_usages
+    && ka.raw == kb.raw
 }

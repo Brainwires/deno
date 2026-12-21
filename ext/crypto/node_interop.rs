@@ -47,14 +47,9 @@ pub fn export_node_key_material<'s>(
     })?;
   let key_obj = &ptr;
   let key_type = key_obj.key_type();
-  let alg_name = key_obj.algorithm_name(scope).ok_or_else(|| {
-    CryptoError::Other(JsErrorBox::type_error("Missing algorithm.name"))
-  })?;
-  let handle_ptr = key_obj.key_handle(scope).ok_or_else(|| {
-    CryptoError::Other(JsErrorBox::type_error("CryptoKey handle missing"))
-  })?;
-  let raw = handle_ptr.data();
-  let alg_named_curve = read_named_curve(scope, key_obj);
+  let alg_name = key_obj.algorithm_name();
+  let raw = key_obj.raw_data();
+  let alg_named_curve = key_obj.algorithm_named_curve();
 
   let mat = match key_type {
     CryptoKeyType::Secret => NodeKeyMaterial {
@@ -62,14 +57,14 @@ pub fn export_node_key_material<'s>(
       data: raw.bytes().to_vec(),
     },
     CryptoKeyType::Public => {
-      let data = export_asym_spki(&alg_name, alg_named_curve.as_deref(), raw)?;
+      let data = export_asym_spki(alg_name, alg_named_curve, raw)?;
       NodeKeyMaterial {
         key_type: "public",
         data,
       }
     }
     CryptoKeyType::Private => {
-      let data = export_asym_pkcs8(&alg_name, alg_named_curve.as_deref(), raw)?;
+      let data = export_asym_pkcs8(alg_name, alg_named_curve, raw)?;
       NodeKeyMaterial {
         key_type: "private",
         data,
@@ -95,23 +90,6 @@ pub fn export_node_key_material<'s>(
   let u8 = v8::Uint8Array::new(scope, backing, 0, mat.data.len()).unwrap();
   obj.set(scope, dk.into(), u8.into());
   Ok(obj.into())
-}
-
-fn read_named_curve<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  key: &CryptoKey,
-) -> Option<String> {
-  let alg = key.algorithm_local(scope)?;
-  let k = v8::String::new_from_one_byte(
-    scope,
-    b"namedCurve",
-    v8::NewStringType::Internalized,
-  )?;
-  let v = alg.get(scope, k.into())?;
-  if v.is_undefined() || v.is_null() {
-    return None;
-  }
-  Some(v.to_rust_string_lossy(scope))
 }
 
 fn export_asym_spki(
@@ -411,27 +389,32 @@ fn build_algorithm_dict_from_v8<'s>(
     && let Ok(alg_obj) = v8::Local::<v8::Object>::try_from(alg_val)
   {
     let length_key = v8::String::new(scope, "length").unwrap();
-    if let Some(l) = alg_obj.get(scope, length_key.into()).and_then(|v| {
-      if v.is_undefined() {
-        None
-      } else {
-        v.uint32_value(scope)
-      }
-    }) {
+    if alg_obj.has_own_property(scope, length_key.into()) == Some(true)
+      && let Some(l) = alg_obj.get(scope, length_key.into()).and_then(|v| {
+        if v.is_undefined() {
+          None
+        } else {
+          v.uint32_value(scope)
+        }
+      })
+    {
       dict.length = Some(l);
     }
     let curve_key = v8::String::new(scope, "namedCurve").unwrap();
-    if let Some(s) = alg_obj.get(scope, curve_key.into()).and_then(|v| {
-      if v.is_undefined() {
-        None
-      } else {
-        Some(v.to_rust_string_lossy(scope))
-      }
-    }) {
+    if alg_obj.has_own_property(scope, curve_key.into()) == Some(true)
+      && let Some(s) = alg_obj.get(scope, curve_key.into()).and_then(|v| {
+        if v.is_undefined() {
+          None
+        } else {
+          Some(v.to_rust_string_lossy(scope))
+        }
+      })
+    {
       dict.named_curve = Some(s);
     }
     let hash_key = v8::String::new(scope, "hash").unwrap();
-    if let Some(h) = alg_obj.get(scope, hash_key.into())
+    if alg_obj.has_own_property(scope, hash_key.into()) == Some(true)
+      && let Some(h) = alg_obj.get(scope, hash_key.into())
       && !h.is_undefined()
       && !h.is_null()
     {
@@ -447,17 +430,20 @@ fn build_algorithm_dict_from_v8<'s>(
       dict.hash_name = h_name;
     }
     let ml_key = v8::String::new(scope, "modulusLength").unwrap();
-    if let Some(ml) = alg_obj.get(scope, ml_key.into()).and_then(|v| {
-      if v.is_undefined() {
-        None
-      } else {
-        v.uint32_value(scope)
-      }
-    }) {
+    if alg_obj.has_own_property(scope, ml_key.into()) == Some(true)
+      && let Some(ml) = alg_obj.get(scope, ml_key.into()).and_then(|v| {
+        if v.is_undefined() {
+          None
+        } else {
+          v.uint32_value(scope)
+        }
+      })
+    {
       dict.modulus_length = Some(ml);
     }
     let pe_key = v8::String::new(scope, "publicExponent").unwrap();
-    if let Some(pe) = alg_obj.get(scope, pe_key.into())
+    if alg_obj.has_own_property(scope, pe_key.into()) == Some(true)
+      && let Some(pe) = alg_obj.get(scope, pe_key.into())
       && let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(pe)
     {
       let mut out = vec![0u8; view.byte_length()];
@@ -541,14 +527,18 @@ pub fn import_sync<'s>(
   extractable: bool,
   usages: Vec<String>,
 ) -> Result<v8::Local<'s, v8::Object>, CryptoError> {
-  // ChaCha20-Poly1305 only knows `raw-secret`; legacy node interop
+  algorithm.validate()?;
+  // ChaCha20-Poly1305 and KMAC only know `raw-secret`; legacy node interop
   // passes `raw` so map it on the way in.
-  let format =
-    if format == KeyFormat::Raw && algorithm.name == "ChaCha20-Poly1305" {
-      KeyFormat::RawSecret
-    } else {
-      format
-    };
+  let format = if format == KeyFormat::Raw
+    && matches!(
+      algorithm.name.as_str(),
+      "ChaCha20-Poly1305" | "KMAC128" | "KMAC256"
+    ) {
+    KeyFormat::RawSecret
+  } else {
+    format
+  };
   let data = ImportKeyData::from_v8(scope, key_data, format)?;
   run_import_key(scope, format, &algorithm, data, extractable, &usages)
 }

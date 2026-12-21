@@ -121,6 +121,13 @@ impl Crypto {
   ) -> Result<v8::Local<'s, v8::Value>, CryptoError> {
     let view = v8::Local::<v8::ArrayBufferView>::try_from(typed_array)
       .map_err(|_| CryptoError::NotArrayBufferView)?;
+    if let Some(ab) = view.buffer(scope) {
+      let ab_val: v8::Local<v8::Value> = ab.into();
+      if ab_val.is_shared_array_buffer() || ab.is_resizable_by_user_javascript()
+      {
+        return Err(CryptoError::NotArrayBufferView);
+      }
+    }
     if !(view.is_int8_array()
       || view.is_uint8_array()
       || view.is_uint8_clamped_array()

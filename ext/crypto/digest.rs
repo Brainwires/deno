@@ -12,7 +12,6 @@ use deno_core::v8;
 use deno_core::webidl::ContextFn;
 use deno_core::webidl::WebIdlConverter;
 use deno_core::webidl::WebIdlError;
-use deno_core::webidl::WebIdlErrorKind;
 use deno_error::JsErrorBox;
 use serde::Deserialize;
 
@@ -192,11 +191,9 @@ fn extract_name_and_obj<'a, 'b>(
   prefix: Cow<'static, str>,
   context: ContextFn<'b>,
 ) -> Result<(String, Option<v8::Local<'a, v8::Object>>), WebIdlError> {
-  if value.is_string() {
-    let s = value.to_rust_string_lossy(scope);
-    return Ok((s, None));
-  }
-  if let Ok(obj) = v8::Local::<v8::Object>::try_from(value) {
+  if value.is_object()
+    && let Ok(obj) = v8::Local::<v8::Object>::try_from(value)
+  {
     let name_key = v8_str(scope, "name");
     let name_val = obj
       .get(scope, name_key.into())
@@ -225,11 +222,20 @@ fn extract_name_and_obj<'a, 'b>(
       .to_rust_string_lossy(scope);
     return Ok((s, Some(obj)));
   }
-  Err(WebIdlError::new(
-    prefix,
-    context,
-    WebIdlErrorKind::ConvertToConverterType("AlgorithmIdentifier"),
-  ))
+  // Per WebIDL, `AlgorithmIdentifier` is `(object or DOMString)`: any
+  // non-object value (including `1`, `null`, `undefined`, booleans) coerces
+  // to `DOMString`, which then fails algorithm lookup with NotSupportedError.
+  let s = value
+    .to_string(scope)
+    .ok_or_else(|| {
+      WebIdlError::other(
+        prefix,
+        context,
+        JsErrorBox::type_error("algorithm is not convertible to DOMString"),
+      )
+    })?
+    .to_rust_string_lossy(scope);
+  Ok((s, None))
 }
 
 fn parse_xof_dict<'a, 'b>(
@@ -479,7 +485,19 @@ fn value_to_byte_vec<'a>(
 /// SAB-backed `subtle.digest('SHA-256', new Uint8Array(new SharedArrayBuffer))`
 /// call required by the `crypto-subtle-cross-realm` node compat test must
 /// reject with a `TypeError`.
-pub struct BufferSource(pub Vec<u8>);
+pub enum BufferSource {
+  Bytes(Vec<u8>),
+  Invalid(String),
+}
+
+impl BufferSource {
+  pub fn into_bytes(self) -> Result<Vec<u8>, CryptoError> {
+    match self {
+      Self::Bytes(b) => Ok(b),
+      Self::Invalid(msg) => Err(CryptoError::InvalidArgType(msg)),
+    }
+  }
+}
 
 impl<'a> WebIdlConverter<'a> for BufferSource {
   type Options = ();
@@ -487,39 +505,33 @@ impl<'a> WebIdlConverter<'a> for BufferSource {
   fn convert<'b>(
     scope: &mut v8::PinScope<'a, '_>,
     value: v8::Local<'a, v8::Value>,
-    prefix: Cow<'static, str>,
-    context: ContextFn<'b>,
+    _prefix: Cow<'static, str>,
+    _context: ContextFn<'b>,
     _options: &Self::Options,
   ) -> Result<Self, WebIdlError> {
     if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(value) {
       if let Some(ab) = view.buffer(scope) {
         let ab_val: v8::Local<v8::Value> = ab.into();
         if ab_val.is_shared_array_buffer() {
-          return Err(WebIdlError::other(
-            prefix,
-            context,
-            JsErrorBox::type_error(
-              "is a view on a SharedArrayBuffer, which is not allowed",
-            ),
+          return Ok(BufferSource::Invalid(
+            "BufferSource is a view on a SharedArrayBuffer, which is not allowed"
+              .to_string(),
           ));
         }
       }
-      return Ok(BufferSource(value_to_byte_vec(scope, value)));
+      return Ok(BufferSource::Bytes(value_to_byte_vec(scope, value)));
     }
     if value.is_shared_array_buffer() {
-      return Err(WebIdlError::other(
-        prefix,
-        context,
-        JsErrorBox::type_error("is not an ArrayBuffer or a view on one"),
+      return Ok(BufferSource::Invalid(
+        "BufferSource is not an ArrayBuffer or a view on one".to_string(),
       ));
     }
     if v8::Local::<v8::ArrayBuffer>::try_from(value).is_ok() {
-      return Ok(BufferSource(value_to_byte_vec(scope, value)));
+      return Ok(BufferSource::Bytes(value_to_byte_vec(scope, value)));
     }
-    Err(WebIdlError::new(
-      prefix,
-      context,
-      WebIdlErrorKind::ConvertToConverterType("BufferSource"),
+    Ok(BufferSource::Invalid(
+      "The \"data\" argument must be an instance of ArrayBuffer or ArrayBufferView"
+        .to_string(),
     ))
   }
 }
@@ -586,6 +598,15 @@ fn run_xof(
     ))
   };
   if !output_length.is_multiple_of(8) {
+    if matches!(
+      algorithm,
+      SubtleDigestXof::CShake128 { .. } | SubtleDigestXof::CShake256 { .. }
+    ) {
+      return Err(CryptoError::Other(JsErrorBox::new(
+        "DOMExceptionNotSupportedError",
+        "Invalid CShakeParams outputLength",
+      )));
+    }
     return Err(invalid("outputLength"));
   }
   let is_turbo = matches!(

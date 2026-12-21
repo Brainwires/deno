@@ -5,7 +5,7 @@
 (function () {
 const { core, primordials } = __bootstrap;
 
-const { internalRidSymbol } = core;
+const { internalRidSymbol, processTicksAndRejections } = core;
 const {
   ArrayFrom,
   ArrayIsArray,
@@ -92,6 +92,7 @@ const {
   kLastWriteWasAsync,
   ShutdownWrap,
   streamBaseState,
+  WriteWrap,
 } = core.loadExtScript("ext:deno_node/internal_binding/stream_wrap.ts");
 const {
   Http2Session: BindingHttp2Session,
@@ -143,6 +144,7 @@ const { customInspectSymbol: kInspect } = core.loadExtScript(
 const {
   AbortError,
   aggregateTwoErrors,
+  codes,
   ERR_HTTP2_ALTSVC_INVALID_ORIGIN,
   ERR_HTTP2_ALTSVC_LENGTH,
   ERR_HTTP2_GOAWAY_SESSION,
@@ -209,11 +211,14 @@ const {
   buildNgHeaderString,
   getAuthority,
   getDefaultSettings,
+  getQueuedDataSize,
   getSessionState,
   getSettings,
   getStreamState,
   isPayloadMeaningless,
   kAuthority,
+  kConsumeInbound,
+  kIncomplete,
   kProtocol,
   kProxySocket,
   kRequest,
@@ -535,6 +540,10 @@ const kType = Symbol("type");
 const kWriteGeneric = Symbol("write-generic");
 const kSessions = Symbol("sessions");
 const kOtelSpan = Symbol("kOtelSpan");
+const kMaxOriginSetSize = Symbol("max-origin-set-size");
+const kIsNativeSocket = Symbol("kIsNativeSocket");
+const kDeferInitialSend = Symbol("kDeferInitialSend");
+const kSocketErrored = Symbol("kSocketErrored");
 
 // Server-side helper: record HTTP response status on the OTel span attached
 // to a stream by onSessionHeaders. Per OTel HTTP semconv, server spans are
@@ -561,6 +570,7 @@ const kMaxOutstandingPings = Symbol("maxOutstandingPings");
 
 const kMaxFrameSize = (2 ** 24) - 1;
 const kMaxInt = (2 ** 32) - 1;
+const kMinConnectionWindowSize = 1;
 const kMaxInitWindowSize = (2 ** 31) - 1;
 const kMaxStreams = (2 ** 32) - 1;
 const kMaxALTSVC = (2 ** 14) - 2;
@@ -672,6 +682,10 @@ function submitSettings(settings, callback) {
     )
   ) {
     this.destroy(new ERR_HTTP2_MAX_PENDING_SETTINGS_ACK());
+    return;
+  }
+  if (!this[kDeferInitialSend]) {
+    scheduleSendPending(this);
   }
 }
 
@@ -888,7 +902,7 @@ function onPing(payload, isAck) {
 // point, close them. If there is an open fd for file send, close that also.
 // At this point the underlying node::http2:Http2Stream handle is no
 // longer usable so destroy it also.
-function onStreamClose(code) {
+function onStreamClose(code, peerReset = false) {
   const stream = this[kOwner];
   if (!stream || stream.destroyed) {
     return false;
@@ -904,7 +918,7 @@ function onStreamClose(code) {
   // error code keeps the nextTick below, so the stream errors before the
   // session can tear it down.
   if (code === NGHTTP2_NO_ERROR && stream[kResponseEventPending]) {
-    setImmediate(onStreamCloseDeferred, stream, code);
+    setImmediate(onStreamCloseDeferred, stream, code, peerReset);
     return true;
   }
 
@@ -920,20 +934,20 @@ function onStreamClose(code) {
   // a nextTick keeps the order: emit('stream') -> handler runs ->
   // closeStream/destroy -> emit('error')/emit('close').
   if (!stream[kStreamEventEmitted]) {
-    process.nextTick(onStreamCloseDeferred, stream, code);
+    process.nextTick(onStreamCloseDeferred, stream, code, peerReset);
     return true;
   }
-  return doStreamClose(stream, code);
+  return doStreamClose(stream, code, peerReset);
 }
 
-function onStreamCloseDeferred(stream, code) {
-  if (stream.destroyed) {
+function onStreamCloseDeferred(stream, code, peerReset) {
+  if (stream.destroyed || stream[kSession]?.destroyed) {
     return;
   }
-  doStreamClose(stream, code);
+  doStreamClose(stream, code, peerReset);
 }
 
-function doStreamClose(stream, code) {
+function doStreamClose(stream, code, peerReset) {
   debugStreamObj(
     stream,
     "closed with code %d, closed %s, readable %s",
@@ -947,17 +961,16 @@ function doStreamClose(stream, code) {
   }
 
   stream[kState].fd = -1;
+  // nghttp2 has already closed the stream, a deferred RST_STREAM is moot.
+  stream[kState].flags &= ~STREAM_FLAGS_RST_DEFERRED;
   // Defer destroy we actually emit end.
   if (!stream.readable || code !== NGHTTP2_NO_ERROR) {
     // If the writable side is still finalising (state.ending observed but
-    // 'finish' not yet emitted) wait for it. The native EOF DATA frame can
-    // be flushed via the deferred process.nextTick scheduleSendPending,
-    // which fires before kWriteGeneric's setImmediate runs shutdownWritable
-    // and the Writable state machine emits 'finish'. Destroying immediately
-    // would short-circuit the state machine and emit 'close' before
-    // writableFinished flips to true (test-http2-server-close-idle-connection).
+    // 'finish' not yet emitted) wait for it unless the peer reset the stream
+    // (a peer reset may prevent pending writes from ever finishing).
     const ws = stream._writableState;
     if (
+      !peerReset &&
       code === NGHTTP2_NO_ERROR && ws && ws.ending && !ws.finished &&
       !ws.destroyed
     ) {
@@ -967,8 +980,9 @@ function doStreamClose(stream, code) {
     // If errored or ended, we can destroy immediately.
     stream.destroy();
   } else {
-    // Wait for end to destroy.
-    stream.on("end", stream[kMaybeDestroy]);
+    // Preserve buffered reads after a clean reset, but do not wait for
+    // pending writes: the peer reset may prevent them from finishing.
+    stream.on("end", peerReset ? stream.destroy : stream[kMaybeDestroy]);
     // Push a null so the stream can end whenever the client consumes
     // it completely.
     // deno-lint-ignore deno-internal/prefer-primordials
@@ -1108,7 +1122,21 @@ function onOrigin(origins) {
     return undefined;
   }
   const originSet = initOriginSet(session);
+  const maxOriginSetSize = session[kMaxOriginSetSize] ?? 128;
   for (let n = 0; n < origins.length; n++) {
+    if (originSet.size >= maxOriginSetSize) {
+      const ErrTooManyOrigins = codes.ERR_HTTP2_TOO_MANY_ORIGINS;
+      const err = ErrTooManyOrigins
+        ? new ErrTooManyOrigins(maxOriginSetSize)
+        : ObjectAssign(
+          new Error(
+            `The server sent more ORIGIN frames than the allowed number of ${maxOriginSetSize}`,
+          ),
+          { code: "ERR_HTTP2_TOO_MANY_ORIGINS" },
+        );
+      session.destroy(err);
+      return;
+    }
     originSet.add(origins[n]);
   }
   session.emit("origin", origins);
@@ -1347,6 +1375,10 @@ function requestOnConnect(headersList, options) {
   }
 }
 
+function requestOnError(error) {
+  this.destroy(error);
+}
+
 // pingCallback() returns a function that is invoked when an HTTP2 PING
 // frame acknowledgement is received. The ack is either true or false to
 // indicate if the ping was successful or not. The duration indicates the
@@ -1486,6 +1518,7 @@ const STREAM_FLAGS_HEADERS_SENT = 0x4;
 const STREAM_FLAGS_HEAD_REQUEST = 0x8;
 const STREAM_FLAGS_ABORTED = 0x10;
 const STREAM_FLAGS_HAS_TRAILERS = 0x20;
+const STREAM_FLAGS_RST_DEFERRED = 0x40;
 
 const SESSION_FLAGS_PENDING = 0x0;
 const SESSION_FLAGS_READY = 0x1;
@@ -1507,6 +1540,13 @@ function emitHeadersEvent(stream, event, obj, flags, headers) {
 // Mark the stream so onStreamClose stops deferring before user code
 // runs, then emit the 'stream' event on the session.
 function emitStreamNT(session, stream, obj, flags, headers) {
+  if (session[kSocket]?.destroyed || session.destroyed || stream.destroyed) {
+    stream.on("error", () => {});
+    if (!stream.destroyed) {
+      stream.destroy();
+    }
+    return;
+  }
   stream[kStreamEventEmitted] = true;
   ReflectApply(session.emit, session, ["stream", stream, obj, flags, headers]);
 }
@@ -1516,16 +1556,17 @@ function callTimeout(self, session) {
     return;
   }
   if (self[kState].writeQueueSize > 0) {
-    const handle = session[kHandle];
+    const handle = session?.[kHandle];
     const chunksSentSinceLastWrite = handle !== undefined
       ? handle.chunksSentSinceLastWrite
       : null;
-    if (
-      chunksSentSinceLastWrite !== null &&
-      chunksSentSinceLastWrite !== handle.updateChunksSent()
-    ) {
-      self[kUpdateTimer]();
-      return;
+    if (chunksSentSinceLastWrite !== null) {
+      const updated = handle.updateChunksSent();
+      if (chunksSentSinceLastWrite !== updated) {
+        handle.chunksSentSinceLastWrite = updated;
+        self[kUpdateTimer]();
+        return;
+      }
     }
   }
   self.emit("timeout");
@@ -1740,6 +1781,17 @@ function onSessionHeaders(
       stream.push(null);
     }
   }
+  // On native TCP/TLS sockets, match Node's MakeCallback semantics by draining
+  // nextTick after each HEADERS frame callback returns so queued 'stream' /
+  // 'response' handlers run before nghttp2 parses subsequent frames in the same
+  // socket read buffer. If the handler destroyed the socket or session, abort
+  // mem_recv immediately so later frames in the buffer do not reach user code.
+  if (session[kIsNativeSocket] && !session.destroyed) {
+    processTicksAndRejections();
+    if (session.destroyed || session[kSocket]?.destroyed) {
+      this.abortRecv();
+    }
+  }
 }
 
 // Called when the Http2Stream has finished sending data and is ready for
@@ -1786,7 +1838,8 @@ function trackWriteState(stream, bytes) {
 
 function streamOnResume() {
   if (!this.destroyed) {
-    this[kHandle].readStart();
+    this[kConsumeInbound]();
+    this[kHandle]?.readStart();
     // readStart() may have flushed deferred consume_stream calls, queueing
     // WINDOW_UPDATE frames inside nghttp2. Flush the session's send queue
     // so the peer actually receives them and resumes sending data.
@@ -1794,8 +1847,27 @@ function streamOnResume() {
   }
 }
 
+function onHttp2StreamRead(arrayBuffer, nread) {
+  const stream = this[kOwner];
+  if (stream !== undefined && nread > 0) {
+    stream[kState].inboundDataUnreported += nread;
+  }
+  const result = FunctionPrototypeCall(onStreamRead, this, arrayBuffer, nread);
+  if (stream !== undefined) {
+    stream[kConsumeInbound]();
+    const session = stream[kSession];
+    if (
+      session !== undefined &&
+      (session.destroyed || session[kSocket]?.destroyed)
+    ) {
+      session[kHandle]?.abortRecv();
+    }
+  }
+  return result;
+}
+
 function streamOnPause() {
-  if (!this.destroyed && !this.pending) {
+  if (!this.destroyed && !this.pending && this[kHandle] !== undefined) {
     this[kHandle].readStop();
   }
 }
@@ -1934,6 +2006,9 @@ function closeStream(stream, code, rstStreamStatus = kSubmitRstStream) {
     ) {
       finishFn();
     } else {
+      // Remember that the RST_STREAM is still owed, so that destroying the
+      // stream before 'finish' can submit it. See Http2Stream#_destroy().
+      state.flags |= STREAM_FLAGS_RST_DEFERRED;
       stream.once("finish", finishFn);
     }
   }
@@ -1948,6 +2023,7 @@ function closeStream(stream, code, rstStreamStatus = kSubmitRstStream) {
 }
 
 function finishCloseStream(code) {
+  this[kState].flags &= ~STREAM_FLAGS_RST_DEFERRED;
   const rstStreamFn = FunctionPrototypeBind(submitRstStream, this, code);
   // If the handle has not yet been assigned, queue up the request to
   // ensure that the RST_STREAM frame is sent after the stream ID has
@@ -1986,6 +2062,7 @@ class Http2Stream extends Duplex {
 
     this[kState] = {
       didRead: false,
+      inboundDataUnreported: 0,
       flags: STREAM_FLAGS_PENDING,
       rstCode: NGHTTP2_NO_ERROR,
       writeQueueSize: 0,
@@ -2130,14 +2207,14 @@ class Http2Stream extends Duplex {
     if (reqAsync) {
       handle.onread = function (arrayBuffer, nread) {
         return reqAsync.runInAsyncScope(
-          onStreamRead,
+          onHttp2StreamRead,
           handle,
           arrayBuffer,
           nread,
         );
       };
     } else {
-      handle.onread = onStreamRead;
+      handle.onread = onHttp2StreamRead;
     }
     this.uncork();
     this.emit("ready");
@@ -2250,7 +2327,7 @@ class Http2Stream extends Duplex {
   // State information for the Http2Stream
   get state() {
     const id = this[kID];
-    if (this.destroyed || id === undefined) {
+    if (this.destroyed || id === undefined || this[kHandle] === undefined) {
       return {};
     }
     return getStreamState(this[kHandle], id);
@@ -2299,6 +2376,11 @@ class Http2Stream extends Duplex {
     // emitted.
     if (this.destroyed) {
       return;
+    }
+
+    // The stream was detached from its session, nothing can be written.
+    if (this[kHandle] === undefined) {
+      return cb(new ERR_HTTP2_INVALID_STREAM());
     }
 
     this[kUpdateTimer]();
@@ -2497,6 +2579,41 @@ class Http2Stream extends Duplex {
     }
   }
 
+  read(n) {
+    const chunk = super.read(n);
+    if (chunk !== null) {
+      this[kConsumeInbound]();
+    }
+    return chunk;
+  }
+
+  [kConsumeInbound]() {
+    if (this.destroyed) return;
+
+    const state = this[kState];
+    let remaining = getQueuedDataSize(this);
+    const request = this[kRequest];
+    if (request !== null && request !== undefined && !request.destroyed) {
+      remaining += getQueuedDataSize(request);
+    }
+    if (remaining >= state.inboundDataUnreported) {
+      return;
+    }
+
+    const handle = this[kHandle];
+    if (handle !== undefined && typeof handle.consumeInbound === "function") {
+      const shouldResume = handle.consumeInbound(remaining);
+      if (shouldResume) {
+        const session = this[kSession];
+        const socket = session?.[kSocket];
+        if (socket && !socket.destroyed && !session.destroyed) {
+          socket.resume();
+        }
+      }
+    }
+    state.inboundDataUnreported = remaining;
+  }
+
   sendTrailers(headers) {
     if (this.destroyed || this.closed) {
       throw new ERR_HTTP2_INVALID_STREAM();
@@ -2598,6 +2715,24 @@ class Http2Stream extends Duplex {
 
     if (!this.closed) {
       closeStream(this, code, hasHandle ? kForceRstStream : kNoRstStream);
+    } else if (state.flags & STREAM_FLAGS_RST_DEFERRED) {
+      // close() deferred the RST_STREAM until 'finish', which will never be
+      // emitted now. Submit it here, otherwise nghttp2 keeps the stream open
+      // with a data provider that no longer has a stream to read from.
+      state.flags &= ~STREAM_FLAGS_RST_DEFERRED;
+      if (hasHandle) {
+        handle.rstStream(code);
+        scheduleSendPending(session);
+      }
+    }
+
+    // If the peer never sent END_STREAM, the readable side was torn down
+    // before reaching EOF, so the incoming message is incomplete. _destroy()
+    // always ends the readable below, so record it here for the compat layer
+    // (onStreamCloseRequest). Doing it in one place covers remote reset,
+    // local close, and unexpected session teardown alike.
+    if (!this._readableState.ended) {
+      this[kIncomplete] = true;
     }
     // deno-lint-ignore deno-internal/prefer-primordials
     this.push(null);
@@ -2605,6 +2740,14 @@ class Http2Stream extends Duplex {
     if (hasHandle) {
       handle.destroy();
       sessionState.streams.delete(id);
+      if (
+        !session.destroyed &&
+        session[kHandle]?.checkMemoryResume() &&
+        session[kSocket] &&
+        !session[kSocket].destroyed
+      ) {
+        session[kSocket].resume();
+      }
     } else {
       sessionState.pendingStreams.delete(this);
     }
@@ -2698,8 +2841,10 @@ class Http2Stream extends Duplex {
       }
 
       // We've submitted a response from our server session, have not attempted
-      // to process any incoming data, and have no trailers. This means we can
-      // attempt to gracefully close the session.
+      // to process any incoming data, and have no trailers. If the client may
+      // still be sending a request body, gracefully close the stream to stop it.
+      // If the request already ended with its headers, there is nothing to stop,
+      // and closing early could reset the stream before END_STREAM is sent.
       const state = this[kState];
       if (
         this.headersSent &&
@@ -2707,7 +2852,8 @@ class Http2Stream extends Duplex {
         this[kSession][kType] === NGHTTP2_SESSION_SERVER &&
         !(state.flags & STREAM_FLAGS_HAS_TRAILERS) &&
         !state.didRead &&
-        this.readableFlowing === null
+        this.readableFlowing === null &&
+        !this.endAfterHeaders
       ) {
         // By using setImmediate we allow pushStreams to make it through
         // before the stream is officially closed. This prevents a bug
@@ -2861,7 +3007,14 @@ function processRespondWithFD(
   }
   self[kSentHeaders] = headers;
 
-  // Read file data synchronously and write to the stream, then respond
+  // Close the writable side of the stream, but only as far as the writable
+  // stream implementation is concerned. Subsequent user calls to stream.end()
+  // become harmless no-ops while file chunks are written directly to kHandle.
+  self._final = null;
+  self.end();
+
+  // Read file data and write directly to the native handle (matching Node's
+  // StreamPipe -> Http2Stream handle writes).
   const buf = Buffer.allocUnsafe(16384);
   // offset < 0 signals a non-seekable source (e.g. pipe); read sequentially
   // from the current file offset by always passing position=null to fs.read.
@@ -2902,7 +3055,7 @@ function processRespondWithFD(
   }
 
   function readAndWrite(err) {
-    if (err || self.destroyed || self.closed) {
+    if (err || stopped || self.destroyed || self.closed) {
       stopReading();
       return;
     }
@@ -2928,9 +3081,31 @@ function processRespondWithFD(
           return;
         }
         if (seekable) pos += bytesRead;
-        // deno-lint-ignore deno-internal/prefer-primordials
-        const chunk = buf.slice(0, bytesRead);
-        self.write(chunk, readAndWrite);
+        const handle = self[kHandle];
+        if (!handle) {
+          stopReading();
+          return;
+        }
+        const chunk = Buffer.allocUnsafe(bytesRead);
+        buf.copy(chunk, 0, 0, bytesRead);
+        self[kUpdateTimer]();
+        const req = new WriteWrap();
+        req.handle = handle;
+        req.bytes = bytesRead;
+        req.oncomplete = (status) => {
+          self[kAfterAsyncWrite]({ bytes: bytesRead });
+          if (status < 0 || stopped || self.destroyed || self.closed) {
+            stopReading();
+            return;
+          }
+          readAndWrite();
+        };
+        const writeErr = handle.writeBuffer(req, chunk);
+        if (writeErr !== 0) {
+          stopReading();
+          return;
+        }
+        trackWriteState(self, bytesRead);
       });
     } catch {
       reading = false;
@@ -2941,7 +3116,11 @@ function processRespondWithFD(
   function finish() {
     stopReading();
     if (!self.destroyed && !self.closed) {
-      self.end();
+      FunctionPrototypeCall(shutdownWritable, self, () => {
+        if (!self.destroyed) {
+          self[kMaybeDestroy]();
+        }
+      });
     }
   }
 
@@ -3521,7 +3700,12 @@ class ServerHttp2Stream extends Http2Stream {
       ArrayPrototypePush(this[kInfoHeaders], headers);
     }
 
-    const ret = this[kHandle].info(headersList[0], headersList[1]);
+    const infoFn = BindingHttp2Stream.prototype.info || this[kHandle].info;
+    const ret = ReflectApply(infoFn, this[kHandle], [
+      headersList[0],
+      headersList[1],
+    ]);
+    scheduleSendPending(this[kSession]);
     if (ret < 0) {
       this.destroy(new NghttpError(ret));
     }
@@ -3583,37 +3767,69 @@ function setupHandle(socket, type, options) {
   );
   handle[kOwner] = this;
 
+  // Distinguish real TCP / TLS-over-TCP sockets from JS streams (e.g.
+  // duplexPair or TLS wrapping a duplexPair). Native sockets drain nextTick
+  // between frames (matching Node's MakeCallback on libuv reads), whereas
+  // JS streams process the full chunk before nextTicks run and pace socket
+  // writes one-at-a-time so custom _write hooks never see flooded writes.
+  const isNativeSocket = !!(
+    socket._handle &&
+    !(socket._handle.constructor?.name === "TLSWrap" && !socket._parent)
+  );
+  this[kIsNativeSocket] = isNativeSocket;
+
+  let writeInProgress = false;
+
+  // When session.destroy() runs inside mem_recv or getOutgoingChunk(), the
+  // native handle defers teardown and `ondone` so queued GOAWAY / RST_STREAM
+  // frames can be drained to the socket before finishSessionClose() tears down
+  // the session and ends the socket.
+  const flushPendingDestroy = () => {
+    if (!handle.hasPendingDestroy()) {
+      return false;
+    }
+    if (!socket.destroyed && !socket[kSocketErrored]) {
+      while (!socket.destroyed) {
+        const chunk = handle.getOutgoingChunk();
+        if (!chunk || chunk.byteLength === 0) break;
+        socket.write(chunk);
+      }
+    }
+    handle.finishPendingDestroy();
+    return true;
+  };
+
   // Pump data from socket to session via JS events.
   // After receiving data, flush outgoing h2 frames back to the socket.
   const socketOnData = (buf) => {
-    if (!this.destroyed) {
+    if (!this.destroyed && !socket.destroyed) {
       handle.receive(buf);
+      if (flushPendingDestroy()) {
+        return;
+      }
+      if (this.destroyed || socket.destroyed) {
+        return;
+      }
+      if (handle.isMemoryPaused()) {
+        socket.pause();
+      }
       // After receiving, nghttp2 may have generated response frames
       // (SETTINGS_ACK, WINDOW_UPDATE, etc.). Flush them to the socket.
       handle.sendPending();
+      // Match Node's MakeCallback exit on native sockets: drain nextTick after
+      // mem_send so stream end/close -> response finish -> session.close()
+      // queues GOAWAY before the event loop polls the peer's read.
+      if (isNativeSocket && !this.destroyed && !socket.destroyed) {
+        processTicksAndRejections();
+      }
       // If nghttp2 has terminated the session (e.g. sent GOAWAY due to a
       // protocol error or HTTP semantic violation), it stops wanting to read
       // or write. Tear down the JS session so the socket closes; otherwise
       // the peer would never see the connection end and would hang.
-      //
-      // Defer the teardown via process.nextTick so that any 'stream' (or
-      // similar) events that mem_recv queued (also via nextTick) run
-      // *first*. Otherwise the user's stream handler would observe an
-      // already-destroyed stream -- see test-http2-misbehaving-flow-control,
-      // where nghttp2 emits a stream-level RST_STREAM and a connection-level
-      // GOAWAY in the same mem_recv batch as the HEADERS frame.
-      if (!handle.hasPendingData() && !this.destroyed) {
+      if (!writeInProgress && !handle.hasPendingData() && !this.destroyed) {
         process.nextTick(() => {
-          if (this.destroyed) return;
+          if (this.destroyed || socket.destroyed) return;
           handle.onstreamclose();
-          // After GOAWAY has been written, gracefully shut down the
-          // underlying socket. We must NOT call socket.destroy() here while
-          // socket.write(GOAWAY) is still pending in the writable stream
-          // buffer -- destroy() abandons buffered writes, so the peer never
-          // sees the GOAWAY frame. Use socket.end() so the GOAWAY is flushed
-          // before FIN is sent, then destroy after the writable side drains
-          // to ensure the peer's read side observes connection close (some
-          // peers won't surface an error on a half-open FIN alone).
           if (!socket.destroyed) {
             socket.end(() => {
               if (!socket.destroyed) {
@@ -3633,39 +3849,76 @@ function setupHandle(socket, type, options) {
   // Override sendPending to write via JS socket instead of native uv_write.
   // This is needed because consume_stream is not used - self.stream is None
   // in the Rust session, so send_pending_data is a no-op.
-  //
-  // Drain nghttp2's send queue one chunk at a time and issue one
-  // socket.write per chunk. nghttp2_session_mem_send returns one frame
-  // per call; matching that on the wire keeps frame boundaries (preface,
-  // SETTINGS, HEADERS, DATA, ...) visible to the peer's data events,
-  // which is what Node's per-uv_buf_t writes do (and is what
-  // test-http2-padding-aligned asserts byte-by-byte).
   const origSendPending = FunctionPrototypeBind(handle.sendPending, handle);
-  handle.sendPending = () => {
-    while (true) {
-      const chunk = handle.getOutgoingChunk();
-      if (!chunk || chunk.byteLength === 0) break;
-      socket.write(chunk);
-    }
-    // Trigger graceful-close check AFTER the data has been queued on the
-    // socket.  Draining nghttp2's output must not trigger the destroy
-    // chain itself -- the data would never be written because destroy ->
-    // socket.end() would run before socket.write(). The native
-    // send_pending_data() (stream==None path) only checks
-    // maybe_notify_graceful_close_complete, so this is safe.
-    origSendPending();
-  };
+  if (isNativeSocket) {
+    handle.sendPending = () => {
+      if (socket.destroyed) {
+        origSendPending();
+        flushPendingDestroy();
+        return;
+      }
+      while (!socket.destroyed) {
+        const chunk = handle.getOutgoingChunk();
+        if (!chunk || chunk.byteLength === 0) break;
+        socket.write(chunk);
+      }
+      origSendPending();
+      flushPendingDestroy();
+    };
+  } else {
+    const drainOutgoing = () => {
+      while (!writeInProgress && !socket.destroyed) {
+        const chunk = handle.getOutgoingChunk();
+        if (!chunk || chunk.byteLength === 0) {
+          origSendPending();
+          flushPendingDestroy();
+          return;
+        }
+        writeInProgress = true;
+        let syncFinished = false;
+        let completedSync = false;
+        socket.write(chunk, () => {
+          writeInProgress = false;
+          if (syncFinished) {
+            drainOutgoing();
+          } else {
+            completedSync = true;
+          }
+        });
+        syncFinished = true;
+        if (!completedSync) {
+          return;
+        }
+      }
+      if (socket.destroyed) {
+        origSendPending();
+        flushPendingDestroy();
+      }
+    };
+    handle.sendPending = drainOutgoing;
+  }
 
   // Process data on the next tick - a remoteSettings handler may be attached.
   // Also drain any already-buffered data from the socket.
   // https://github.com/nodejs/node/issues/35981
   // https://github.com/nodejs/node/issues/35475
   process.nextTick(() => {
+    if (this.destroyed || socket.destroyed) return;
     if (socket.readableLength) {
       let buf;
       while ((buf = socket.read()) !== null) {
+        if (this.destroyed || socket.destroyed) break;
         debug(`${buf.length} bytes already in buffer`);
         handle.receive(buf);
+        if (flushPendingDestroy()) {
+          return;
+        }
+      }
+      if (!this.destroyed && !socket.destroyed) {
+        if (handle.isMemoryPaused()) {
+          socket.pause();
+        }
+        handle.sendPending();
       }
     }
   });
@@ -3676,46 +3929,54 @@ function setupHandle(socket, type, options) {
     null,
   );
 
-  // Called from Rust when EOF is received on the consumed TCP stream.
-  // Mirrors Node.js's socketOnClose handler: when the underlying
-  // transport closes, all open streams must be closed and the session
-  // destroyed. In Node.js this flows through PassReadErrorToPreviousListener
-  // -> socket 'close' event -> socketOnClose. Since consume_stream bypasses
-  // the socket layer, we call this directly from h2_read_cb on EOF.
   handle.onstreamclose = () => {
     const session = this;
     if (!session.destroyed) {
       const err = session.connecting ? new ERR_SOCKET_CLOSED() : null;
       const state = session[kState];
-      // When nghttp2 1.68 escalates a peer stream-level flow-control
-      // violation directly to a connection-level GOAWAY (skipping the
-      // RST_STREAM that would have fired on_stream_close in 1.67), the
-      // offending stream is still open in JS. Surface the GOAWAY's
-      // FLOW_CONTROL_ERROR on each torn-down stream so user code sees
-      // a real ERR_HTTP2_STREAM_ERROR (test-http2-misbehaving-flow-
-      // control{,-paused}) instead of the silent NGHTTP2_CANCEL.
-      //
-      // Limit this to FLOW_CONTROL_ERROR -- other GOAWAY codes
-      // (PROTOCOL_ERROR, COMPRESSION_ERROR, ...) are connection-level
-      // failures that should surface as session errors, not synthetic
-      // per-stream errors that can mask the real cause (e.g.
-      // test-http2-options-max-headers-exceeds-nghttp2 wants
-      // ERR_HTTP2_SESSION_ERROR, not a stream error).
-      const goawayCode = handle.lastSentGoawayCode();
-      const closeCode = goawayCode === NGHTTP2_FLOW_CONTROL_ERROR
-        ? NGHTTP2_FLOW_CONTROL_ERROR
-        : NGHTTP2_CANCEL;
-      // deno-lint-ignore deno-internal/prefer-primordials
-      state.streams.forEach((stream) => stream.close(closeCode));
       // deno-lint-ignore deno-internal/prefer-primordials
       state.pendingStreams.forEach((stream) => stream.close(NGHTTP2_CANCEL));
+      if (
+        err === null &&
+        session.closed &&
+        state.streams.size > 0 &&
+        !handle.hasPendingData()
+      ) {
+        debugSessionObj(session, "socket closed with streams left to drain");
+        const detached = [];
+        // deno-lint-ignore deno-internal/prefer-primordials
+        state.streams.forEach((stream) => {
+          if (
+            stream.closed &&
+            stream._readableState.ended &&
+            stream.readable
+          ) {
+            ArrayPrototypePush(detached, stream);
+          } else {
+            stream.close(NGHTTP2_CANCEL);
+          }
+        });
+        for (let i = 0; i < detached.length; i++) {
+          state.streams.delete(detached[i][kID]);
+        }
+        if (!session.closed) {
+          session.close();
+        }
+        if (!session.destroyed) {
+          closeSession(session, NGHTTP2_NO_ERROR, err ?? undefined);
+        }
+        for (let i = 0; i < detached.length; i++) {
+          releaseDetachedStream(detached[i]);
+        }
+        return;
+      }
+      // deno-lint-ignore deno-internal/prefer-primordials
+      state.streams.forEach((stream) => stream.close(NGHTTP2_CANCEL));
       if (!session.closed) {
         session.close();
       }
-      // session.close() may synchronously destroy the session when it has no
-      // streams. Otherwise EOF must still tear down its remaining streams.
       if (!session.destroyed) {
-        closeSession(session, NGHTTP2_NO_ERROR, err);
+        closeSession(session, NGHTTP2_NO_ERROR, err ?? undefined);
       }
     }
   };
@@ -3766,13 +4027,12 @@ function setupHandle(socket, type, options) {
 
   const settings = typeof options.settings === "object" ? options.settings : {};
 
+  // Defer the initial SETTINGS/ORIGIN wire flush via setImmediate (matching
+  // Node's ScheduleWrite) so synchronous 'secureConnection' / 'connection' /
+  // 'stream' handlers that destroy the socket before I/O don't send a stray
+  // SETTINGS frame to the peer.
+  this[kDeferInitialSend] = true;
   this.settings(settings);
-
-  // Flush the client connection preface + SETTINGS frame to the socket.
-  // The Rust send_pending_data() is a no-op when the stream is not consumed
-  // (JS write path), so we must explicitly drain nghttp2's output buffer
-  // via the JS sendPending override that loops getOutgoingChunk + socket.write.
-  handle.sendPending();
 
   if (
     type === NGHTTP2_SESSION_SERVER &&
@@ -3780,6 +4040,8 @@ function setupHandle(socket, type, options) {
   ) {
     ReflectApply(this.origin, this, options.origins);
   }
+  this[kDeferInitialSend] = false;
+  setImmediate(scheduleSendPending, this);
 
   process.nextTick(emit, this, "connect", this, socket);
 }
@@ -3838,6 +4100,13 @@ function finishSessionClose(session, error) {
       socket.removeListener("close", socketOnClose);
       emitClose(session, error);
     });
+    if (socket[kSocketErrored]) {
+      // The socket already emitted a transport error (e.g. a TLS fatal alert).
+      // Destroy it immediately without passing `error` again so it doesn't
+      // emit a duplicate 'error' event or stall waiting for socket.end().
+      socket.destroy();
+      return;
+    }
     if (session.closed) {
       // If we're gracefully closing the socket, call resume() so we can
       // detect the peer closing in case Http2Session is already gone.
@@ -3864,6 +4133,13 @@ function closeSession(session, code, error) {
   debugSessionObj(session, "start closing/destroying", error);
 
   const state = session[kState];
+
+  // Clear timeout and remove timeout listeners BEFORE marking the session
+  // destroyed: setTimeout() is a no-op once destroyed, so the idle timer
+  // would otherwise stay armed and retain the session.
+  session.setTimeout(0);
+  session.removeAllListeners("timeout");
+
   state.flags |= SESSION_FLAGS_DESTROYED;
   state.destroyCode = code;
 
@@ -3878,42 +4154,16 @@ function closeSession(session, code, error) {
     }
   }
 
-  // Clear timeout and remove timeout listeners.
-  session.setTimeout(0);
-  session.removeAllListeners("timeout");
-
   // Disassociate from the socket and server.
   const socket = session[kSocket];
   const handle = session[kHandle];
 
-  // Match Node.js's Http2Session::Close (src/node_http2.cc): submit a
-  // GOAWAY before destroying so the peer gets a graceful shutdown
-  // notification instead of an abrupt socket close. Without this, a
-  // peer seeing ECONNRESET/RST on Windows (from the local close-with-
-  // unread-data path) has no goawayCode set and socketOnError bubbles
-  // the error as uncaught (e.g. test-http2-zero-length-header.js).
-  //
-  // Submit the GOAWAY *before* destroying open streams (which queues
-  // RST_STREAM frames via per-stream submitRstStream + scheduleSendPending
-  // synchronous drains). When the GOAWAY frame is serialized to the wire
-  // first, the peer sets goawayCode on its session before the RST_STREAM
-  // arrives, so the peer's stream destroy path picks up the session-level
-  // error code (ERR_HTTP2_SESSION_ERROR) instead of falling back to
-  // ERR_HTTP2_STREAM_ERROR (test-http2-propagate-session-destroy-code).
-  //
-  // Skip when the session already walked the graceful close() path
-  // (SESSION_FLAGS_CLOSED): that path submitted the GOAWAY via
-  // submitGoaway + scheduleSendPending, and the later destroy() here
-  // is the ongracefulclosecomplete follow-up. Also skip when code is
-  // not a numeric code (same path: destroy(null) from kMaybeDestroy).
-  // The state.flags |= SESSION_FLAGS_DESTROYED above ensures the
-  // getOutgoingChunk -> maybe_notify_graceful_close_complete ->
-  // kMaybeDestroy -> destroy re-entry short-circuits on this.destroyed.
   if (
     handle !== undefined &&
     typeof code === "number" &&
     (state.flags & SESSION_FLAGS_CLOSED) === 0 &&
-    socket && !socket.destroyed && typeof handle.goaway === "function"
+    socket && !socket.destroyed && !socket[kSocketErrored] &&
+    typeof handle.goaway === "function"
   ) {
     handle.goaway(code, 0);
     while (!socket.destroyed) {
@@ -3953,6 +4203,7 @@ function closeSession(session, code, error) {
 function socketOnError(error) {
   const session = this[kBoundSession];
   if (session !== undefined) {
+    this[kSocketErrored] = true;
     // We can ignore ECONNRESET after GOAWAY was received as there's nothing
     // we can do and the other side is fully within its rights to do so.
     // Similarly, EPIPE can coccure when the peer closes the connection during
@@ -3969,22 +4220,61 @@ function socketOnError(error) {
   }
 }
 
+// Releases the native handle of a stream that nghttp2 already closed and that
+// was left out of a destroyed session. The data it received is already in its
+// readable buffer, so it can still be read.
+function releaseDetachedStream(stream) {
+  const handle = stream[kHandle];
+  stream[kHandle] = undefined;
+  if (handle !== undefined) {
+    handle.destroy();
+  }
+}
+
 function socketOnClose() {
   const session = this[kBoundSession];
   if (session !== undefined) {
     debugSessionObj(session, "socket closed");
     const err = session.connecting ? new ERR_SOCKET_CLOSED() : null;
     const state = session[kState];
-    // deno-lint-ignore deno-internal/prefer-primordials
-    state.streams.forEach((stream) => stream.close(NGHTTP2_CANCEL));
+    const handle = session[kHandle];
     // deno-lint-ignore deno-internal/prefer-primordials
     state.pendingStreams.forEach((stream) => stream.close(NGHTTP2_CANCEL));
+    if (
+      err === null &&
+      session.closed &&
+      state.streams.size > 0 &&
+      handle !== undefined &&
+      !handle.hasPendingData()
+    ) {
+      debugSessionObj(session, "socket closed with streams left to drain");
+      const detached = [];
+      // deno-lint-ignore deno-internal/prefer-primordials
+      state.streams.forEach((stream) => {
+        if (stream.closed && stream._readableState.ended && stream.readable) {
+          ArrayPrototypePush(detached, stream);
+        } else {
+          stream.close(NGHTTP2_CANCEL);
+        }
+      });
+      for (let i = 0; i < detached.length; i++) {
+        state.streams.delete(detached[i][kID]);
+      }
+      session.close();
+      if (!session.destroyed) {
+        closeSession(session, NGHTTP2_NO_ERROR, err ?? undefined);
+      }
+      for (let i = 0; i < detached.length; i++) {
+        releaseDetachedStream(detached[i]);
+      }
+      return;
+    }
+    // deno-lint-ignore deno-internal/prefer-primordials
+    state.streams.forEach((stream) => stream.close(NGHTTP2_CANCEL));
     session.close();
-    // Route through kMaybeDestroy -> destroy(err) so the `if (this.destroyed)`
-    // guard in destroy() prevents a second emit("close") when the Rust-side
-    // EOF (handle.onstreamclose) and the JS-side socket "close" both fire
-    // for the same socket teardown (e.g. external client[kSocket].destroy()).
-    session[kMaybeDestroy](err);
+    if (!session.destroyed) {
+      closeSession(session, NGHTTP2_NO_ERROR, err ?? undefined);
+    }
   }
 }
 
@@ -4213,6 +4503,7 @@ class Http2Session extends EventEmitter {
 
     validateInt32(windowSize, "windowSize", 0);
     const ret = this[kHandle].setLocalWindowSize(windowSize);
+    scheduleSendPending(this);
 
     if (ret === NGHTTP2_ERR_NOMEM) {
       this.destroy(new Error("HTTP2 session out of memory"));
@@ -4673,6 +4964,7 @@ class ServerHttp2Session extends Http2Session {
     }
 
     this[kHandle].altsvc(stream, origin || "", alt);
+    scheduleSendPending(this);
   }
 
   // Submits an origin frame to be sent.
@@ -4709,6 +5001,9 @@ class ServerHttp2Session extends Http2Session {
     }
 
     this[kHandle].origin(arr, count);
+    if (!this[kDeferInitialSend]) {
+      scheduleSendPending(this);
+    }
   }
 }
 
@@ -4728,12 +5023,14 @@ class ClientHttp2Session extends Http2Session {
   request(headersParam, options) {
     debugSessionObj(this, "initiating request");
 
+    // Keep argument validation synchronous, but defer session-state failures
+    // to the returned stream so request retries from stream callbacks do not
+    // throw before session lifecycle handlers run.
+    let requestError;
     if (this.destroyed) {
-      throw new ERR_HTTP2_INVALID_SESSION();
-    }
-
-    if (this.closed) {
-      throw new ERR_HTTP2_GOAWAY_SESSION();
+      requestError = new ERR_HTTP2_INVALID_SESSION();
+    } else if (this.closed) {
+      requestError = new ERR_HTTP2_GOAWAY_SESSION();
     }
 
     this[kUpdateTimer]();
@@ -4914,24 +5211,31 @@ class ClientHttp2Session extends Http2Session {
         }
       }
 
-      const onConnect = FunctionPrototypeBind(
-        requestOnConnect,
-        stream,
-        headersList,
-        options,
-      );
-      if (this.connecting) {
-        if (this[kPendingRequestCalls] !== null) {
-          ArrayPrototypePush(this[kPendingRequestCalls], onConnect);
-        } else {
-          this[kPendingRequestCalls] = [onConnect];
-          this.once("connect", () => {
-            ArrayPrototypeForEach(this[kPendingRequestCalls], (f) => f());
-            this[kPendingRequestCalls] = null;
-          });
-        }
+      if (requestError) {
+        const reqAsync = stream[kRequestAsyncResource];
+        process.nextTick(() => {
+          reqAsync.runInAsyncScope(requestOnError, stream, requestError);
+        });
       } else {
-        onConnect();
+        const onConnect = FunctionPrototypeBind(
+          requestOnConnect,
+          stream,
+          headersList,
+          options,
+        );
+        if (this.connecting) {
+          if (this[kPendingRequestCalls] !== null) {
+            ArrayPrototypePush(this[kPendingRequestCalls], onConnect);
+          } else {
+            this[kPendingRequestCalls] = [onConnect];
+            this.once("connect", () => {
+              ArrayPrototypeForEach(this[kPendingRequestCalls], (f) => f());
+              this[kPendingRequestCalls] = null;
+            });
+          }
+        } else {
+          onConnect();
+        }
       }
 
       if (onClientStreamCreatedChannel.hasSubscribers) {
@@ -5076,12 +5380,26 @@ function setupCompat(ev) {
   }
 }
 
+// Validates the session options that apply to both client and server sessions
+function validateSessionOptions(options) {
+  if (options.connectionWindowSize !== undefined) {
+    validateInt32(
+      options.connectionWindowSize,
+      "options.connectionWindowSize",
+      kMinConnectionWindowSize,
+      kMaxInitWindowSize,
+    );
+  }
+}
+
 function initializeOptions(options) {
   assertIsObject(options, "options");
   options = { ...options };
   assertIsObject(options.settings, "options.settings");
   options.settings = { ...options.settings };
   assertIsObject(options.http1Options, "options.http1Options");
+
+  validateSessionOptions(options);
 
   if (options.remoteCustomSettings !== undefined) {
     validateArray(options.remoteCustomSettings, "options.remoteCustomSettings");
@@ -5394,6 +5712,15 @@ function connect(authority, options, listener) {
   assertIsObject(options, "options");
   options = { ...options };
 
+  let { maxOriginSetSize } = options;
+  if (maxOriginSetSize != null) {
+    validateNumber(maxOriginSetSize, "options.maxOriginSetSize", 0);
+  } else {
+    maxOriginSetSize = 128;
+  }
+
+  validateSessionOptions(options);
+
   assertIsArray(options.remoteCustomSettings, "options.remoteCustomSettings");
   if (options.remoteCustomSettings) {
     options.remoteCustomSettings = ArrayFrom(options.remoteCustomSettings);
@@ -5449,6 +5776,7 @@ function connect(authority, options, listener) {
 
   session[kAuthority] = `${options.servername || host}:${port}`;
   session[kProtocol] = protocol;
+  session[kMaxOriginSetSize] = maxOriginSetSize;
 
   if (typeof listener === "function") {
     session.once("connect", listener);

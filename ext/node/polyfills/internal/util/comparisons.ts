@@ -33,11 +33,10 @@ const {
   isWeakMap,
   isWeakSet,
 } = core.loadExtScript("ext:deno_node/internal/util/types.ts");
-const { kKeyObject } = core.loadExtScript(
-  "ext:deno_node/internal/crypto/constants.ts",
-);
 const { isError } = core.loadExtScript("ext:deno_node/internal/util.mjs");
 const lazyUrl = () => core.loadExtScript("ext:deno_node/internal/url.ts");
+let _keyObjectEquals: ((a: unknown, b: unknown) => boolean) | undefined;
+let _cryptoKeyEquals: ((a: unknown, b: unknown) => boolean) | undefined;
 
 const {
   Array,
@@ -464,17 +463,16 @@ function objectComparisonStart(
       return false;
     }
   } else if (isKeyObject(val1)) {
-    if (!isKeyObject(val2) || !val1.equals(val2)) {
+    _keyObjectEquals ??= core.loadExtScript(
+      "ext:deno_node/internal/crypto/keys.ts",
+    ).keyObjectEquals;
+    if (!isKeyObject(val2) || !_keyObjectEquals!(val1, val2)) {
       return false;
     }
   } else if (isCryptoKey(val1)) {
-    if (
-      !isCryptoKey(val2) ||
-      val1.extractable !== val2.extractable ||
-      !innerDeepEqual(val1.algorithm, val2.algorithm, mode, memos) ||
-      !innerDeepEqual(val1.usages, val2.usages, mode, memos) ||
-      !innerDeepEqual(val1[kKeyObject], val2[kKeyObject], mode, memos)
-    ) {
+    _cryptoKeyEquals ??= core.loadExtScript("ext:deno_crypto/00_crypto.js")
+      .cryptoKeyEquals;
+    if (!isCryptoKey(val2) || !_cryptoKeyEquals!(val1, val2)) {
       return false;
     }
   } else if (isWeakMap(val1) || isWeakSet(val1)) {

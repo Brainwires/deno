@@ -105,6 +105,7 @@ pub fn run_encapsulate_key<'s>(
     ..encapsulation_key
   };
   let out = run_encapsulate_bits(params, bits_input)?;
+  shared_key_algorithm.validate()?;
   let shared_key = run_import_key(
     scope,
     KeyFormat::RawSecret,
@@ -148,6 +149,7 @@ pub fn run_decapsulate_key<'s>(
     ..decapsulation_key
   };
   let shared_bytes = run_decapsulate_bits(params, bits_input, ciphertext)?;
+  shared_key_algorithm.validate()?;
   let shared_key = run_import_key(
     scope,
     KeyFormat::RawSecret,

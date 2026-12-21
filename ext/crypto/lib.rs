@@ -46,6 +46,7 @@ mod export_key;
 mod generate_key;
 mod import_key;
 mod key;
+#[allow(dead_code, reason = "legacy handle wrapper kept for compatibility")]
 mod key_store;
 mod make_key;
 mod mldsa;
@@ -108,6 +109,10 @@ deno_core::extension!(deno_crypto,
   ops = [
     crypto::op_crypto_random_uuid_batch,
     op_crypto_is_seeded,
+    crypto_key::op_crypto_is_crypto_key,
+    crypto_key::op_crypto_key_clone_data,
+    crypto_key::op_crypto_key_inspect_slots,
+    crypto_key::op_crypto_key_equals,
   ],
   objects = [
     crypto::Crypto,
@@ -156,7 +161,7 @@ pub enum CryptoError {
   #[class(generic)]
   #[error(transparent)]
   KeyRejected(#[from] aws_lc_rs::error::KeyRejected),
-  #[class(generic)]
+  #[class("DOMExceptionOperationError")]
   #[error(transparent)]
   RSA(#[from] rsa::Error),
   #[class(generic)]
@@ -201,6 +206,14 @@ pub enum CryptoError {
   #[property("code" = "ERR_INVALID_ARG_TYPE")]
   InvalidArgType(String),
   #[class(type)]
+  #[error("{0}")]
+  #[property("code" = "ERR_INVALID_ARG_VALUE")]
+  InvalidArgValue(String),
+  #[class(type)]
+  #[error("{0}")]
+  #[property("code" = "ERR_OUT_OF_RANGE")]
+  OutOfRange(String),
+  #[class(type)]
   #[error("Invalid key length")]
   InvalidKeyLength,
   #[class("DOMExceptionOperationError")]
@@ -226,7 +239,7 @@ pub enum CryptoError {
   #[error("The provided value is not an integer-type TypedArray")]
   TypedArrayNotInteger,
   #[class("DOMExceptionNotSupportedError")]
-  #[error("Algorithm '{0}' is not supported")]
+  #[error("Unrecognized algorithm name")]
   UnsupportedDigestAlgorithm(String),
   #[class(generic)]
   #[error("failed to allocate UUID string")]

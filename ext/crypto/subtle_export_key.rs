@@ -18,7 +18,6 @@ use deno_core::v8;
 use deno_core::webidl::ContextFn;
 use deno_core::webidl::WebIdlConverter;
 use deno_core::webidl::WebIdlError;
-use deno_core::webidl::WebIdlErrorKind;
 use deno_error::JsErrorBox;
 
 use crate::CryptoError;
@@ -71,6 +70,55 @@ impl KeyFormat {
   }
 }
 
+/// Converter wrapper for `KeyFormat` that defers invalid-enum errors to the
+/// op body so they surface as `TypeError [ERR_INVALID_ARG_VALUE]`.
+pub enum KeyFormatArg {
+  Valid(KeyFormat),
+  Invalid(String),
+}
+
+impl KeyFormatArg {
+  pub fn into_format(self) -> Result<KeyFormat, CryptoError> {
+    match self {
+      Self::Valid(f) => Ok(f),
+      Self::Invalid(msg) => Err(CryptoError::InvalidArgValue(msg)),
+    }
+  }
+}
+
+impl<'a> WebIdlConverter<'a> for KeyFormatArg {
+  type Options = ();
+
+  fn convert<'b>(
+    scope: &mut v8::PinScope<'a, '_>,
+    value: v8::Local<'a, v8::Value>,
+    _prefix: Cow<'static, str>,
+    _context: ContextFn<'b>,
+    _options: &Self::Options,
+  ) -> Result<Self, WebIdlError> {
+    let Some(s) = value.to_string(scope) else {
+      return Ok(Self::Invalid(
+        "The provided value is not a valid enum value of type KeyFormat"
+          .to_string(),
+      ));
+    };
+    let s = s.to_rust_string_lossy(scope);
+    Ok(match s.as_str() {
+      "raw" => Self::Valid(KeyFormat::Raw),
+      "raw-secret" => Self::Valid(KeyFormat::RawSecret),
+      "raw-public" => Self::Valid(KeyFormat::RawPublic),
+      "raw-private" => Self::Valid(KeyFormat::RawPrivate),
+      "raw-seed" => Self::Valid(KeyFormat::RawSeed),
+      "spki" => Self::Valid(KeyFormat::Spki),
+      "pkcs8" => Self::Valid(KeyFormat::Pkcs8),
+      "jwk" => Self::Valid(KeyFormat::Jwk),
+      _ => Self::Invalid(format!(
+        "The provided value '{s}' is not a valid enum value of type KeyFormat"
+      )),
+    })
+  }
+}
+
 impl<'a> WebIdlConverter<'a> for KeyFormat {
   type Options = ();
 
@@ -81,33 +129,20 @@ impl<'a> WebIdlConverter<'a> for KeyFormat {
     context: ContextFn<'b>,
     _options: &Self::Options,
   ) -> Result<Self, WebIdlError> {
-    let Some(s) = value.to_string(scope) else {
-      return Err(WebIdlError::new(
+    match KeyFormatArg::convert(
+      scope,
+      value,
+      prefix.clone(),
+      context.borrowed(),
+      &(),
+    )? {
+      KeyFormatArg::Valid(f) => Ok(f),
+      KeyFormatArg::Invalid(msg) => Err(WebIdlError::other(
         prefix,
         context,
-        WebIdlErrorKind::ConvertToConverterType("KeyFormat"),
-      ));
-    };
-    let s = s.to_rust_string_lossy(scope);
-    Ok(match s.as_str() {
-      "raw" => Self::Raw,
-      "raw-secret" => Self::RawSecret,
-      "raw-public" => Self::RawPublic,
-      "raw-private" => Self::RawPrivate,
-      "raw-seed" => Self::RawSeed,
-      "spki" => Self::Spki,
-      "pkcs8" => Self::Pkcs8,
-      "jwk" => Self::Jwk,
-      _ => {
-        return Err(WebIdlError::other(
-          prefix,
-          context,
-          JsErrorBox::type_error(format!(
-            "The provided value '{s}' is not a valid enum value of type KeyFormat"
-          )),
-        ));
-      }
-    })
+        JsErrorBox::type_error(msg),
+      )),
+    }
   }
 }
 

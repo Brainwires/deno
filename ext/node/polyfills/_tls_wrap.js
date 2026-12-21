@@ -58,14 +58,13 @@ const assert = core.loadExtScript(
 );
 const net = core.createLazyLoader("node:net")().default;
 const {
+  SecureContext,
+  convertALPNProtocols,
   createSecureContext,
   translatePeerCertificate,
 } = core.loadExtScript("ext:deno_node/_tls_common.ts");
 const { JSStreamSocket } = core.loadExtScript(
   "ext:deno_node/internal/js_stream_socket.js",
-);
-const { convertALPNProtocols } = core.loadExtScript(
-  "ext:deno_node/internal/tls_common.js",
 );
 const { Buffer } = core.loadExtScript("ext:deno_node/internal/buffer.mjs");
 const {
@@ -75,9 +74,14 @@ const {
   ERR_TLS_ALPN_CALLBACK_INVALID_RESULT,
   ERR_TLS_ALPN_CALLBACK_WITH_PROTOCOLS,
   ERR_TLS_CERT_ALTNAME_INVALID,
+  ERR_TLS_HANDSHAKE_TIMEOUT,
+  ERR_TLS_INVALID_STATE,
   ERR_TLS_REQUIRED_SERVER_NAME,
   ERR_TLS_SNI_FROM_SERVER,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
+const { getOptionValue } = core.loadExtScript(
+  "ext:deno_node/internal/options.ts",
+);
 const { debuglog } = core.loadExtScript(
   "ext:deno_node/internal/util/debuglog.ts",
 );
@@ -103,10 +107,13 @@ const { domainToASCII } = core.loadExtScript(
   "ext:deno_node/internal/idna.ts",
 );
 const {
+  validateBuffer,
   validateFunction,
   validateInt32,
   validateNumber,
   validateObject,
+  validateString,
+  validateUint32,
 } = core.loadExtScript("ext:deno_node/internal/validators.mjs");
 const { isArrayBufferView, isTypedArray } = core.loadExtScript(
   "ext:deno_node/internal/util/types.ts",
@@ -123,14 +130,37 @@ const { X509Certificate } = core.loadExtScript(
 );
 
 const lazyTls = core.createLazyLoader("node:tls");
+const lazyFs = core.createLazyLoader("node:fs");
+const lazyTimers = core.createLazyLoader("node:timers");
 
 const kConnectOptions = Symbol("connect-options");
 const kHandshakeTimer = Symbol("handshake-timer");
 const kIsVerified = Symbol("verified");
 const kPendingSession = Symbol("pendingSession");
 const kRes = Symbol("res");
+const kSecureContext = Symbol("secureContext");
 const kErrorEmitted = Symbol("error-emitted");
 const noop = () => {};
+
+function getTlsKeylogPath() {
+  const fromOpt = getOptionValue("--tls-keylog");
+  if (typeof fromOpt === "string" && fromOpt.length > 0) {
+    return fromOpt;
+  }
+  const execArgv = globalThis.process?.execArgv;
+  if (ArrayIsArray(execArgv)) {
+    for (let i = 0; i < execArgv.length; i++) {
+      const arg = execArgv[i];
+      if (
+        typeof arg === "string" &&
+        StringPrototypeStartsWith(arg, "--tls-keylog=")
+      ) {
+        return StringPrototypeSlice(arg, "--tls-keylog=".length);
+      }
+    }
+  }
+  return undefined;
+}
 
 // Use the matching prototype getter so a forged accessor on the view can't
 // redirect us to a different ArrayBuffer / out-of-bounds region.
@@ -284,14 +314,16 @@ function emitPendingSession(socket) {
 
 // A new client session arrived (a TLS 1.2 handshake, or a TLS 1.3
 // NewSessionTicket). Like Node, hold it until the server's identity was
-// checked in onConnectSecure.
-function onnewsessionclient(session) {
+// checked in onConnectSecure. Signature matches Node's (sessionId, session).
+function onnewsessionclient(sessionId, session) {
   const owner = this._owner;
   if (!owner) return;
+  const raw = session !== undefined ? session : sessionId;
+  if (!raw) return;
   const buf = Buffer.from(
-    getViewBuffer(session),
-    getViewByteOffset(session),
-    getViewByteLength(session),
+    getViewBuffer(raw),
+    getViewByteOffset(raw),
+    getViewByteLength(raw),
   );
   owner._session = buf;
   if (owner[kIsVerified]) {
@@ -304,6 +336,37 @@ function onnewsessionclient(session) {
     if (!owner[kPendingSession]) owner[kPendingSession] = [];
     ArrayPrototypePush(owner[kPendingSession], buf);
   }
+}
+
+function onkeylog(line) {
+  const owner = this._owner;
+  if (!owner || !line) return;
+  const buf = Buffer.from(
+    getViewBuffer(line),
+    getViewByteOffset(line),
+    getViewByteLength(line),
+  );
+  owner.emit("keylog", buf);
+  if (
+    owner._tlsOptions?.isServer &&
+    owner._tlsOptions.server &&
+    owner._tlsOptions.server.listenerCount("keylog") > 0
+  ) {
+    owner._tlsOptions.server.emit("keylog", buf, owner);
+  }
+}
+
+function onocspresponse(resp) {
+  const owner = this._owner;
+  if (!owner) return;
+  const buf = resp
+    ? Buffer.from(
+      getViewBuffer(resp),
+      getViewByteOffset(resp),
+      getViewByteLength(resp),
+    )
+    : null;
+  owner.emit("OCSPResponse", buf);
 }
 
 function toBufferLike(value) {
@@ -466,12 +529,16 @@ function onerror(err) {
   if (owner._hadError) return;
   owner._hadError = true;
 
-  if (!owner._secureEstablished) {
-    owner._closeAfterHandlingError = true;
-    owner.destroy(err);
-  } else {
-    owner._emitTLSError(err);
+  // Snapshot peer address and handle before destroy() clears `_handle` so
+  // `remoteAddress`/`remoteFamily`/`remotePort` and `getProtocol()` remain
+  // readable inside 'error' / 'tlsClientError' listeners, then clear before
+  // 'close' fires (matching Node's `_closeAfterHandlingError`).
+  if (typeof owner._getpeername === "function") {
+    owner._getpeername();
   }
+  owner._closingHandle = owner._handle;
+  owner._closeAfterHandlingError = true;
+  owner.destroy(err);
 }
 
 // ---------------------------------------------------------------------------
@@ -506,11 +573,18 @@ function initRead(tlsSocket, socket) {
 function TLSSocket(socket, opts) {
   const tlsOptions = { ...opts };
 
+  if (tlsOptions.ALPNProtocols) {
+    convertALPNProtocols(tlsOptions.ALPNProtocols, tlsOptions);
+  }
+
   this._tlsOptions = tlsOptions;
   this._secureEstablished = false;
   this._securePending = false;
   this._newSessionPending = false;
   this._controlReleased = false;
+  this._started = false;
+  this._closingHandle = null;
+  this._keyCertContext = null;
   this.secureConnecting = true;
   this._SNICallback = null;
   this.servername = null;
@@ -518,6 +592,7 @@ function TLSSocket(socket, opts) {
   this.authorized = false;
   this.authorizationError = null;
   this[kRes] = null;
+  this[kSecureContext] = null;
   this[kIsVerified] = false;
   this[kPendingSession] = null;
   this._session = null;
@@ -572,6 +647,7 @@ function TLSSocket(socket, opts) {
 
   // Proxy for API compatibility
   this.ssl = this._handle;
+  this.socket = socket ?? null;
 
   this.on("error", this._tlsError);
 
@@ -610,9 +686,17 @@ TLSSocket.prototype[kReinitializeHandle] = function (handle) {
   const savedOnhandshakestart = oldHandle?.onhandshakestart;
   const savedOnerror = oldHandle?.onerror;
   const savedOnnewsession = oldHandle?.onnewsession;
+  const savedOnkeylog = oldHandle?.onkeylog;
+  const savedOnocspresponse = oldHandle?.onocspresponse;
 
   if (oldHandle) {
     oldHandle.close();
+  }
+
+  // Keep the same SecureContext across handle swaps (autoSelectFamily), so a
+  // single-use context is shared and released only when the socket closes.
+  if (this[kSecureContext] && !this._tlsOptions.secureContext) {
+    this._tlsOptions.secureContext = this[kSecureContext];
   }
 
   // Re-wrap the new TCP handle with a TLSWrap. This creates the
@@ -635,6 +719,8 @@ TLSSocket.prototype[kReinitializeHandle] = function (handle) {
   }
   if (savedOnerror) this._handle.onerror = savedOnerror;
   if (savedOnnewsession) this._handle.onnewsession = savedOnnewsession;
+  if (savedOnkeylog) this._handle.onkeylog = savedOnkeylog;
+  if (savedOnocspresponse) this._handle.onocspresponse = savedOnocspresponse;
 
   // Re-apply verify mode and ALPN from TLS options.
   const options = this._tlsOptions;
@@ -658,20 +744,44 @@ TLSSocket.prototype[kReinitializeHandle] = function (handle) {
   this._sockname = undefined;
 };
 
+function closeSingleUseContext(secureContext) {
+  if (
+    secureContext != null && secureContext.singleUse &&
+    secureContext.context != null
+  ) {
+    secureContext.context.close?.();
+    secureContext.context = null;
+  }
+}
+
+function onSocketCloseDestroySSL() {
+  // Run after 'close' listeners, matching Node's setImmediate(destroySSL, this).
+  lazyTimers().default.setImmediate(destroySSL, this);
+  this[kRes] = null;
+}
+
+function destroySSL(self) {
+  self._destroySSL();
+}
+
 tlsWrap.TLSWrap.prototype.close = function close(cb) {
   // Signal to Rust that this TLSWrap is being closed, so it won't
   // send buffered application data after a failed identity check.
   this.setClosing();
 
   let ssl;
-  if (this._owner) {
-    ssl = this._owner.ssl;
-    this._owner.ssl = null;
+  const owner = this._owner;
+  if (owner) {
+    ssl = owner.ssl;
+    owner.ssl = null;
   }
 
   // deno-lint-ignore no-this-alias
   const self = this;
   const done = () => {
+    if (owner && owner._closingHandle === self) {
+      owner._closingHandle = null;
+    }
     self.cancelWrite();
     if (ssl) {
       ssl.destroySsl();
@@ -718,6 +828,7 @@ TLSSocket.prototype._wrapHandle = function (wrap, handle) {
     ...(context?.context ?? context),
     rejectUnauthorized: options.rejectUnauthorized !== false,
     requestCert: options.requestCert === true,
+    requestOCSP: options.requestOCSP === true,
   };
 
   // Get the native TCP handle for attachment
@@ -745,10 +856,24 @@ TLSSocket.prototype._wrapHandle = function (wrap, handle) {
   res._parent = handle; // C++ "wrap" object: TCPWrap, etc.
   res._parentWrap = wrap; // JS object: net.Socket, etc.
   res._secureContext = context;
+  this[kSecureContext] = context;
   res.reading = handle.reading;
   res._owner = this;
   res[ownerSymbol] = this; // For onWriteComplete to find the socket
   this[kRes] = res;
+
+  // Wrap native verifyError() (which returns a string code) so direct
+  // `socket.ssl.verifyError()` calls return an Error | null, matching Node.
+  const nativeVerifyError = res.verifyError;
+  if (typeof nativeVerifyError === "function") {
+    res.verifyError = function verifyError() {
+      return makeVerifyError(FunctionPrototypeCall(nativeVerifyError, res));
+    };
+  }
+
+  if (this.listenerCount("close", onSocketCloseDestroySSL) === 0) {
+    this.on("close", onSocketCloseDestroySSL);
+  }
 
   // Set ownerSymbol on the parent handle so that connect callbacks
   // (which receive the TCP handle, not the TLSWrap) can find the socket.
@@ -832,15 +957,29 @@ function defineHandleReading(socket, handle) {
 }
 
 TLSSocket.prototype._destroySSL = function _destroySSL() {
-  if (!this.ssl) return;
-  this.ssl.destroySsl();
-  this.ssl = null;
+  if (this.ssl) {
+    this.ssl.destroySsl();
+    this.ssl = null;
+  }
+  closeSingleUseContext(this[kSecureContext]);
+  this[kSecureContext] = null;
   this[kPendingSession] = null;
   this[kIsVerified] = false;
 };
 
 TLSSocket.prototype.disableRenegotiation = function disableRenegotiation() {
   // Renegotiation not supported by rustls - this is a no-op
+};
+
+TLSSocket.prototype.setKeyCert = function setKeyCert(context) {
+  const sc = ObjectPrototypeIsPrototypeOf(SecureContext.prototype, context)
+    ? context
+    : createSecureContext(context);
+  const ctx = sc?.context;
+  if (!ctx || (!ctx.cert && !ctx.hasExplicitCa && !ctx.crls?.length)) {
+    throw new Error("SetKeyCert");
+  }
+  this._keyCertContext = sc;
 };
 
 // Constructor guts - sets up callbacks on the TLSWrap handle
@@ -865,6 +1004,19 @@ TLSSocket.prototype._init = function (socket, wrap) {
     ssl.setVerifyMode(requestCert, rejectUnauthorized);
   }
 
+  ssl.onkeylog = onkeylog;
+
+  const tlsKeylogPath = getTlsKeylogPath();
+  if (tlsKeylogPath) {
+    this.on("keylog", (line) => {
+      try {
+        lazyFs().default.appendFileSync(tlsKeylogPath, line, { mode: 0o600 });
+      } catch {
+        // Ignore keylog write failures (matches Node warning behavior).
+      }
+    });
+  }
+
   if (options.isServer) {
     ssl.onhandshakestart = noop;
     ssl.onhandshakedone = function () {
@@ -878,86 +1030,183 @@ TLSSocket.prototype._init = function (socket, wrap) {
       owner._finishInit();
     };
 
-    // Enable Acceptor-based handshake when SNICallback or ALPNCallback
-    // is set so we can intercept the ClientHello and invoke the callbacks
-    // before completing the TLS handshake.
+    // Enable Acceptor-based handshake when SNICallback, ALPNCallback, or
+    // OCSPRequest listener is set so we can intercept the ClientHello and
+    // invoke the callbacks before completing the TLS handshake.
     const sniCb = options.SNICallback;
     const alpnCb = options.ALPNCallback;
-    if (sniCb || alpnCb) {
+    const hasOcspListener = !!(
+      this.server && this.server.listenerCount("OCSPRequest") > 0
+    );
+    if (sniCb || alpnCb || hasOcspListener) {
       ssl.enableClientHelloCb();
       ssl.onclienthello = function () {
         const owner = this._owner;
-        if (!owner) return;
+        if (!owner || owner.destroyed) return;
         const handle = owner._handle;
         if (!handle) return;
 
         const servername = handle.getServername() || "";
+        // Pin servername early so tlsClientError handlers see it (matches Node).
+        owner.servername = servername || false;
         const alpnProtocols = handle.getClientHelloAlpn();
 
-        const finish = (ctx, selectedAlpn) => {
-          if (owner.destroyed) return;
-          let context;
-          if (ctx) {
-            // ctx must be a SecureContext (has .context) or a raw context
-            // object with cert/key.  An empty object like {} is invalid --
-            // Node's C++ layer rejects it as "Invalid SNI context".
-            context = ctx.context;
-            if (!context) {
-              // ctx is not a valid SecureContext -- Node's C++ layer
-              // rejects this as "Invalid SNI context".  Destroy the
-              // underlying TCP socket so the client sees ECONNRESET,
-              // then destroy the TLS socket with an error which
-              // triggers the "tlsClientError" event via onSocketTLSError.
-              const rawSocket = owner._parent || handle._parentWrap;
-              if (rawSocket && typeof rawSocket.destroy === "function") {
-                rawSocket.destroy();
-              }
-              owner.destroy(new Error("Invalid SNI context"));
-              return;
-            }
-          } else {
-            context = owner._tlsOptions.secureContext?.context;
+        const mergeWithDefaultContext = (sniCtx) => {
+          const defaultCtx = owner._tlsOptions.secureContext?.context;
+          if (!sniCtx) {
+            return defaultCtx;
           }
-          if (!context) {
-            owner.destroy(new Error("No SecureContext available"));
-            return;
+          const ctx = sniCtx.context;
+          if (!ctx) {
+            return null; // Signals invalid SNI context
           }
-          // Merge server-level requestCert/rejectUnauthorized into the
-          // context so build_server_config picks them up.  The
-          // SecureContext's .context only has cert/key/ca/protocol
-          // options, not connection-level settings.
-          const mergedContext = {
-            ...context,
-            requestCert: owner._tlsOptions.requestCert === true,
-            rejectUnauthorized: owner._tlsOptions.rejectUnauthorized !== false,
+          if (!defaultCtx) {
+            return ctx;
+          }
+          const mergedCrls = [];
+          if (defaultCtx.crls?.length) {
+            ArrayPrototypePush(
+              mergedCrls,
+              ...new SafeArrayIterator(defaultCtx.crls),
+            );
+          }
+          if (ctx.crls?.length) {
+            ArrayPrototypePush(mergedCrls, ...new SafeArrayIterator(ctx.crls));
+          }
+          const hasExplicitCa = !!ctx.hasExplicitCa;
+          return {
+            ...defaultCtx,
+            ...ctx,
+            cert: ctx.cert ?? defaultCtx.cert,
+            key: ctx.key ?? defaultCtx.key,
+            ca: hasExplicitCa ? ctx.ca : defaultCtx.ca,
+            useDefaultCA: hasExplicitCa
+              ? false
+              : (defaultCtx.useDefaultCA ?? true),
+            hasExplicitCa: hasExplicitCa || !!defaultCtx.hasExplicitCa,
+            crls: mergedCrls.length > 0 ? mergedCrls : undefined,
+            minVersion: ctx.minVersion ?? defaultCtx.minVersion,
+            maxVersion: ctx.maxVersion ?? defaultCtx.maxVersion,
+            ecdhCurve: ctx.ecdhCurve ?? defaultCtx.ecdhCurve,
+            sigalgs: ctx.sigalgs ?? defaultCtx.sigalgs,
+            ciphers: ctx.ciphers ?? defaultCtx.ciphers,
+            cipherSuites: ctx.ciphers != null
+              ? ctx.cipherSuites
+              : defaultCtx.cipherSuites,
+            ticketKeys: ctx.ticketKeys ?? defaultCtx.ticketKeys,
+            sessionTimeout: ctx.sessionTimeout ?? defaultCtx.sessionTimeout,
+            sessionIdContext: ctx.sessionIdContext ??
+              defaultCtx.sessionIdContext,
+            honorCipherOrder: ctx.honorCipherOrder ??
+              defaultCtx.honorCipherOrder,
+            secureOptions: ctx.secureOptions ?? defaultCtx.secureOptions,
           };
+        };
+
+        const completeAccept = (mergedContext, selectedAlpn, ocspResp) => {
+          if (owner.destroyed || !owner._handle) return;
           handle.finishAccept(
             mergedContext,
             selectedAlpn != null ? String(selectedAlpn) : null,
+            ocspResp ?? null,
           );
         };
 
+        const finish = (ctx, selectedAlpn) => {
+          if (owner.destroyed) return;
+          const baseCtx = mergeWithDefaultContext(ctx);
+          if (ctx && baseCtx === null) {
+            // ctx is not a valid SecureContext -- Node's C++ layer
+            // rejects this as "Invalid SNI context". Destroy the
+            // underlying TCP socket so the client sees ECONNRESET,
+            // then destroy the TLS socket with an error which
+            // triggers the "tlsClientError" event via onSocketTLSError.
+            const rawSocket = owner._parent || handle._parentWrap;
+            if (rawSocket && typeof rawSocket.destroy === "function") {
+              rawSocket.destroy();
+            }
+            owner.destroy(new Error("Invalid SNI context"));
+            return;
+          }
+          if (!baseCtx) {
+            owner.destroy(new Error("No SecureContext available"));
+            return;
+          }
+          const mergedContext = {
+            ...baseCtx,
+            requestCert: owner._tlsOptions.requestCert === true,
+            rejectUnauthorized: owner._tlsOptions.rejectUnauthorized !== false,
+          };
+
+          // Handle server-side OCSPRequest event if listeners exist.
+          if (
+            owner.server &&
+            owner.server.listenerCount("OCSPRequest") > 0 &&
+            mergedContext.cert
+          ) {
+            const pems = splitPEMCertificates(mergedContext.cert);
+            const leafDer = pems.length > 0
+              ? new X509Certificate(pems[0]).raw
+              : null;
+            let issuerDer = pems.length > 1
+              ? new X509Certificate(pems[1]).raw
+              : null;
+            if (!issuerDer && mergedContext.ca) {
+              const caVals = ArrayIsArray(mergedContext.ca)
+                ? mergedContext.ca
+                : [mergedContext.ca];
+              for (const cv of new SafeArrayIterator(caVals)) {
+                const caPems = splitPEMCertificates(cv);
+                if (caPems.length > 0) {
+                  issuerDer = new X509Certificate(caPems[0]).raw;
+                  break;
+                }
+              }
+            }
+            let ocspOnce = false;
+            try {
+              owner.server.emit(
+                "OCSPRequest",
+                leafDer,
+                issuerDer,
+                (err, resp) => {
+                  if (ocspOnce || owner.destroyed) return;
+                  ocspOnce = true;
+                  if (err) {
+                    owner.destroy(err);
+                    return;
+                  }
+                  const respBuf = resp ? toBufferLike(resp) : null;
+                  completeAccept(mergedContext, selectedAlpn, respBuf);
+                },
+              );
+              return;
+            } catch (err) {
+              owner.destroy(err);
+              return;
+            }
+          }
+
+          completeAccept(mergedContext, selectedAlpn, null);
+        };
+
         const handleAlpn = (sniCtx) => {
+          if (owner.destroyed) return;
           let selectedAlpn = null;
-          let keyCertCtx = null;
+          owner._keyCertContext = null;
           if (alpnCb && alpnProtocols.length > 0) {
             const protocols = ArrayFrom(alpnProtocols);
-            const alpnThis = {
-              setKeyCert(keyCert) {
-                if (keyCert?.context) {
-                  keyCertCtx = keyCert;
-                } else {
-                  keyCertCtx = createSecureContext(keyCert);
-                }
-              },
-            };
-            selectedAlpn = FunctionPrototypeCall(alpnCb, alpnThis, {
-              servername,
-              protocols,
-            });
+            try {
+              selectedAlpn = FunctionPrototypeCall(alpnCb, owner, {
+                servername,
+                protocols,
+              });
+            } catch (err) {
+              owner.destroy(err);
+              return;
+            }
             if (selectedAlpn == null) {
               // Callback returned undefined/null -- reject ALPN.
-              // Destroy the socket which sends a connection reset.
               owner.destroy();
               return;
             }
@@ -967,17 +1216,24 @@ TLSSocket.prototype._init = function (socket, wrap) {
               return;
             }
           }
-          finish(keyCertCtx || sniCtx, selectedAlpn);
+          finish(owner._keyCertContext || sniCtx, selectedAlpn);
         };
 
-        if (sniCb) {
-          sniCb(servername, (err, ctx) => {
-            if (err) {
-              owner.destroy(err);
-              return;
-            }
-            handleAlpn(ctx);
-          });
+        // Node only invokes SNICallback when the ClientHello actually
+        // contains a servername (empty servername skips SNICallback).
+        if (sniCb && servername !== "") {
+          try {
+            sniCb(servername, (err, ctx) => {
+              if (owner.destroyed) return;
+              if (err) {
+                owner.destroy(err);
+                return;
+              }
+              handleAlpn(ctx);
+            });
+          } catch (err) {
+            owner.destroy(err);
+          }
         } else {
           handleAlpn(null);
         }
@@ -987,6 +1243,7 @@ TLSSocket.prototype._init = function (socket, wrap) {
     ssl.onhandshakestart = noop;
     ssl.onhandshakedone = onhandshakedone;
     ssl.onnewsession = onnewsessionclient;
+    ssl.onocspresponse = onocspresponse;
 
     if (options.session) {
       const session = getSessionForReuse(options.session, options, this);
@@ -1020,7 +1277,10 @@ TLSSocket.prototype._init = function (socket, wrap) {
     );
   }
 
-  if (ObjectPrototypeIsPrototypeOf(net.Socket.prototype, socket)) {
+  if (
+    wrap === socket &&
+    ObjectPrototypeIsPrototypeOf(net.Socket.prototype, socket)
+  ) {
     this._parent = socket;
 
     this.connecting = socket.connecting || !socket._handle;
@@ -1047,6 +1307,11 @@ TLSSocket.prototype._init = function (socket, wrap) {
         }
       });
     });
+  } else if (ObjectPrototypeIsPrototypeOf(net.Socket.prototype, socket)) {
+    // Wrapped via JSStreamSocket (e.g. TLS-over-TLS inception). Do not
+    // try to attach the inner socket's TLSWrap handle as a native TCPWrap.
+    this._parent = socket;
+    this.connecting = false;
   }
 
   if (wrap) {
@@ -1054,6 +1319,16 @@ TLSSocket.prototype._init = function (socket, wrap) {
   } else {
     assert(!socket);
     this.connecting = true;
+    // If the user creates `new tls.TLSSocket()` directly and calls
+    // `.connect(port)` without going through `tls.connect()`, start the TLS
+    // handshake automatically once the underlying TCP connection establishes.
+    if (!options.isServer) {
+      this.once("connect", () => {
+        if (!this.destroyed && !this._started) {
+          this._start();
+        }
+      });
+    }
   }
 
   // Auto-start server-side TLS when the underlying socket is already
@@ -1069,12 +1344,51 @@ TLSSocket.prototype._init = function (socket, wrap) {
   }
 };
 
-TLSSocket.prototype.renegotiate = function (_options, callback) {
-  // Renegotiation not supported by rustls
+TLSSocket.prototype.renegotiate = function (options, callback) {
+  validateObject(options, "options");
+  if (callback !== undefined) {
+    validateFunction(callback, "callback");
+  }
+  if (this.destroyed) {
+    return;
+  }
+  // Renegotiation is unsupported by BoringSSL/rustls.
   if (callback) {
-    nextTick(callback, new Error("Renegotiation not supported"));
+    const err = new Error(
+      "TLS session renegotiation is unsupported by this TLS implementation",
+    );
+    err.code = "ERR_TLS_RENEGOTIATION_UNSUPPORTED";
+    nextTick(callback, err);
   }
   return false;
+};
+
+TLSSocket.prototype.exportKeyingMaterial = function exportKeyingMaterial(
+  length,
+  label,
+  context,
+) {
+  validateUint32(length, "length", true);
+  validateString(label, "label");
+  if (context !== undefined) {
+    validateBuffer(context, "context");
+  }
+  if (!this._secureEstablished || !this._handle) {
+    throw new ERR_TLS_INVALID_STATE();
+  }
+  const out = this._handle.exportKeyingMaterial(
+    length,
+    label,
+    context !== undefined ? context : null,
+  );
+  if (!out) {
+    throw new ERR_TLS_INVALID_STATE();
+  }
+  return Buffer.from(
+    getViewBuffer(out),
+    getViewByteOffset(out),
+    getViewByteLength(out),
+  );
 };
 
 TLSSocket.prototype.setMaxSendFragment = function setMaxSendFragment(size) {
@@ -1088,7 +1402,7 @@ TLSSocket.prototype.setMaxSendFragment = function setMaxSendFragment(size) {
 };
 
 TLSSocket.prototype._handleTimeout = function () {
-  this._emitTLSError(new Error("TLS handshake timeout"));
+  this._emitTLSError(new ERR_TLS_HANDSHAKE_TIMEOUT());
 };
 
 TLSSocket.prototype._emitTLSError = function (err) {
@@ -1118,9 +1432,13 @@ TLSSocket.prototype._finishInit = function () {
     this.alpnProtocol = alpnOut.alpnProtocol || false;
     if (this.servername === null) {
       const sni = this._handle.getServername?.();
-      this.servername = (sni !== undefined && sni !== null && sni !== "")
-        ? sni
-        : (this._tlsOptions?.servername ?? null);
+      if (sni !== undefined && sni !== null && sni !== "") {
+        this.servername = sni;
+      } else if (this._tlsOptions?.isServer) {
+        this.servername = false;
+      } else {
+        this.servername = this._tlsOptions?.servername ?? null;
+      }
     }
   } catch (_e) {
     // getAlpnNegotiatedProtocol/getServername may not be available
@@ -1161,6 +1479,7 @@ TLSSocket.prototype._start = function () {
   }
 
   if (!this._handle) return;
+  this._started = true;
 
   // If TLS init failed (e.g. unsupported protocol on client side),
   // emit the error and tear down instead of proceeding with the handshake.
@@ -1263,7 +1582,19 @@ TLSSocket.prototype.getCertificate = function () {
 };
 
 TLSSocket.prototype.getEphemeralKeyInfo = function () {
-  return {};
+  if (!this._handle || this._tlsOptions?.isServer) {
+    return null;
+  }
+  const out = {};
+  return this._handle.getEphemeralKeyInfo?.(out) === 0 ? out : {};
+};
+
+TLSSocket.prototype.getSharedSigalgs = function getSharedSigalgs() {
+  if (!this._handle) {
+    return null;
+  }
+  // BoringSSL's SSL_get_shared_sigalgs() always returns an empty list.
+  return [];
 };
 
 TLSSocket.prototype.isSessionReused = function () {
@@ -1295,11 +1626,12 @@ TLSSocket.prototype.getCipher = function getCipher() {
 };
 
 TLSSocket.prototype.getProtocol = function getProtocol() {
-  if (!this._handle) {
+  const handle = this._handle || this._closingHandle;
+  if (!handle) {
     return null;
   }
   const out = {};
-  return this._handle.getProtocol(out) === 0 ? out.protocol : null;
+  return handle.getProtocol(out) === 0 ? out.protocol : null;
 };
 
 TLSSocket.prototype.getFinished = function getFinished() {
@@ -1339,9 +1671,14 @@ TLSSocket.prototype.getPeerX509Certificate = function getPeerX509Certificate() {
   if (!chain?.length) {
     return undefined;
   }
-  const cert = new X509Certificate(chain[0]);
-  const issuer = chain[1] ? new X509Certificate(chain[1]) : undefined;
-  return setIssuerCertificate(cert, issuer);
+  const leaf = new X509Certificate(chain[0]);
+  let current = leaf;
+  for (let i = 1; i < chain.length; i++) {
+    const issuer = new X509Certificate(chain[i]);
+    setIssuerCertificate(current, issuer);
+    current = issuer;
+  }
+  return leaf;
 };
 
 TLSSocket.prototype.getX509Certificate = function getX509Certificate() {
@@ -1359,9 +1696,11 @@ ArrayPrototypeForEach(["enableTrace"], (method) => {
 
 function makeVerifyError(code) {
   if (!code) return null;
+  if (typeof code !== "string") return code;
   const message = {
     CERT_HAS_EXPIRED: "certificate has expired",
     CERT_NOT_YET_VALID: "certificate is not yet valid",
+    CERT_REVOKED: "certificate revoked",
     CERT_SIGNATURE_FAILURE: "certificate signature failure",
     DEPTH_ZERO_SELF_SIGNED_CERT: "self-signed certificate",
     INVALID_PURPOSE: "unsupported certificate purpose",
@@ -1373,6 +1712,7 @@ function makeVerifyError(code) {
     UNABLE_TO_VERIFY_LEAF_SIGNATURE:
       "unable to verify the first certificate (if this certificate is trusted by your system, try running Node.js with --use-system-ca)",
     UNHANDLED_CRITICAL_EXTENSION: "unhandled critical extension",
+    UNSPECIFIED: "Issuer has name constraints but leaf has no SANs",
   }[code] ?? code;
   const err = new Error(message);
   err.code = code;
@@ -1397,6 +1737,10 @@ function onServerSocketSecure() {
       // and surface "no client cert" as an authorization error rather
       // than reporting `authorized = true`.
       this.authorizationError = "UNABLE_TO_GET_ISSUER_CERT";
+      if (this._rejectUnauthorized) {
+        this.destroy();
+        return;
+      }
     } else {
       this.authorized = true;
     }
@@ -1434,13 +1778,15 @@ function onSocketClose(err) {
 function matchContextByServername(contexts, servername) {
   if (!servername || contexts.length === 0) return null;
   const name = StringPrototypeToLowerCase(servername);
-  for (let i = 0; i < contexts.length; i++) {
+  for (let i = contexts.length - 1; i >= 0; i--) {
     const pair = contexts[i];
     const pattern = pair[0];
     const ctx = pair[1];
     const pat = StringPrototypeToLowerCase(pattern);
     if (pat === name) {
-      return createSecureContext(ctx);
+      return ObjectPrototypeIsPrototypeOf(SecureContext.prototype, ctx)
+        ? ctx
+        : createSecureContext(ctx);
     }
     // Wildcard match: "*.test.com" matches "b.test.com" but not
     // "a.b.test.com" (only one level).
@@ -1450,7 +1796,9 @@ function matchContextByServername(contexts, servername) {
         StringPrototypeEndsWith(name, suffix) &&
         StringPrototypeIndexOf(name, ".") === name.length - suffix.length
       ) {
-        return createSecureContext(ctx);
+        return ObjectPrototypeIsPrototypeOf(SecureContext.prototype, ctx)
+          ? ctx
+          : createSecureContext(ctx);
       }
     }
   }
@@ -1612,6 +1960,10 @@ Server.prototype.setSecureContext = function (options) {
     ? getDefaultProtocolVersions()
     : undefined;
 
+  // Server always has a default sessionIdContext (matching Node's wrap.js),
+  // unlike a raw `new tls.TLSSocket({ isServer: true, secureContext })`.
+  const sessionIdContext = options.sessionIdContext ?? "deno-tls-server";
+
   this._sharedCreds = createSecureContext({
     allowPartialTrustChain: options.allowPartialTrustChain,
     ca: options.ca,
@@ -1633,7 +1985,7 @@ Server.prototype.setSecureContext = function (options) {
     privateKeyIdentifier: options.privateKeyIdentifier,
     secureOptions: options.secureOptions,
     secureProtocol: options.secureProtocol,
-    sessionIdContext: options.sessionIdContext,
+    sessionIdContext,
     sessionTimeout: options.sessionTimeout,
     sigalgs: options.sigalgs,
     ticketKeys: options.ticketKeys,
@@ -1671,7 +2023,10 @@ Server.prototype.addContext = function (servername, context) {
   if (!servername) {
     throw new ERR_TLS_REQUIRED_SERVER_NAME();
   }
-  ArrayPrototypePush(this._contexts, [servername, context]);
+  const sc = ObjectPrototypeIsPrototypeOf(SecureContext.prototype, context)
+    ? context
+    : createSecureContext(context);
+  ArrayPrototypePush(this._contexts, [servername, sc]);
 };
 
 Server.prototype.getTicketKeys = function getTicketKeys() {
@@ -1791,8 +2146,12 @@ function normalizeConnectArgs(listArgs) {
 }
 
 function connect(...args) {
+  const tlsMod = lazyTls().default;
+  const defaultCiphers = tlsMod?.DEFAULT_CIPHERS ?? DEFAULT_CIPHERS;
+  const makeSecureContext = tlsMod?.createSecureContext ?? createSecureContext;
+
   if (args.length === 0) {
-    createSecureContext({ ciphers: DEFAULT_CIPHERS });
+    makeSecureContext({ ciphers: defaultCiphers });
   }
   args = normalizeConnectArgs(args);
   let options = args[0];
@@ -1801,7 +2160,7 @@ function connect(...args) {
 
   options = {
     rejectUnauthorized: !allowUnauthorized,
-    ciphers: DEFAULT_CIPHERS,
+    ciphers: defaultCiphers,
     checkServerIdentity,
     minDHSize: 1024,
     ...options,
@@ -1832,7 +2191,7 @@ function connect(...args) {
     );
   }
 
-  const context = options.secureContext || createSecureContext(options);
+  const context = options.secureContext || makeSecureContext(options);
 
   // Default servername to host for SNI (matches Node.js behavior)
   if (!options.servername && options.host && !net.isIP(options.host)) {
@@ -1847,6 +2206,7 @@ function connect(...args) {
     requestCert: true,
     rejectUnauthorized: options.rejectUnauthorized !== false,
     ALPNProtocols: options.ALPNProtocols,
+    requestOCSP: options.requestOCSP,
     highWaterMark: options.highWaterMark,
     host: options.host,
     servername: options.servername,

@@ -84,6 +84,7 @@ deno_core::extension!(
     op_node_decipheriv_auth_tag,
     op_node_dh_check,
     op_node_dh_compute_secret,
+    op_node_dh_generate_prime,
     op_node_diffie_hellman,
     op_node_ecdh_compute_public_key,
     op_node_ecdh_compute_secret,
@@ -180,6 +181,7 @@ deno_core::extension!(
     keys::op_node_key_equals,
     keys::op_node_key_type,
     keys::op_node_load_pfx,
+    keys::op_node_parse_pkcs12,
     keys::op_node_validate_crl,
     x509::op_node_x509_parse,
     x509::op_node_x509_ca,
@@ -396,13 +398,12 @@ fn pkcs1v15_type1_unpad(
   Ok(em[sep + 1..].to_vec())
 }
 
-/// The OAEP digest named `hash` (SHA-1 by default), for both the label
-/// digest and MGF1, as Node uses it.
+/// The OAEP digest named `hash` (SHA-1 by default).
 macro_rules! with_oaep_digest {
-  ($hash:expr, fn <$type:ident>() $body:block) => {{
+  ($hash:expr, fn <$type:ident, $raw:ident>() $body:block) => {{
     let hash = $hash.unwrap_or("sha1");
-    digest::match_fixed_digest!(hash, fn <OaepDigest010>() {
-      type $type = Digest011<OaepDigest010>;
+    digest::match_fixed_digest!(hash, fn <$raw>() {
+      type $type = Digest011<$raw>;
       $body
     }, _ => {
       return Err(PrivateEncryptDecryptError::InvalidDigest);
@@ -414,17 +415,32 @@ macro_rules! with_oaep_digest {
 fn oaep_encrypt(
   key: &RsaPublicKey,
   hash: Option<&str>,
+  mgf1_hash: Option<&str>,
   label: Option<&[u8]>,
   msg: &[u8],
 ) -> Result<Vec<u8>, PrivateEncryptDecryptError> {
   let label = label.unwrap_or_default();
-  let encrypted = with_oaep_digest!(hash, fn <D>() {
-    key.encrypt(
-      &mut rsa_getrandom::SysRng,
-      rsa::Oaep::<D>::new_with_label(label),
-      msg,
-    )
-  })?;
+  let effective_hash = hash.unwrap_or("sha1");
+  let effective_mgf1 = mgf1_hash.unwrap_or(effective_hash);
+  let encrypted = if effective_mgf1 == effective_hash {
+    with_oaep_digest!(Some(effective_hash), fn <D, RawD>() {
+      key.encrypt(
+        &mut rsa_getrandom::SysRng,
+        rsa::Oaep::<D>::new_with_label(label),
+        msg,
+      )
+    })?
+  } else {
+    with_oaep_digest!(Some(effective_hash), fn <D, RawD>() {
+      with_oaep_digest!(Some(effective_mgf1), fn <M, RawM>() {
+        key.encrypt(
+          &mut rsa_getrandom::SysRng,
+          rsa::Oaep::<D, M>::new_with_mgf_hash_and_label(label),
+          msg,
+        )
+      })
+    })?
+  };
   Ok(encrypted)
 }
 
@@ -432,14 +448,25 @@ fn oaep_encrypt(
 fn oaep_decrypt(
   key: &RsaPrivateKey,
   hash: Option<&str>,
+  mgf1_hash: Option<&str>,
   label: Option<&[u8]>,
   msg: &[u8],
 ) -> Result<Vec<u8>, PrivateEncryptDecryptError> {
   let label = label.unwrap_or_default();
-  with_oaep_digest!(hash, fn <D>() {
-    key.decrypt(rsa::Oaep::<D>::new_with_label(label), msg)
-  })
-  .map_err(|_| PrivateEncryptDecryptError::OaepDecodingError)
+  let effective_hash = hash.unwrap_or("sha1");
+  let effective_mgf1 = mgf1_hash.unwrap_or(effective_hash);
+  let decrypted = if effective_mgf1 == effective_hash {
+    with_oaep_digest!(Some(effective_hash), fn <D, RawD>() {
+      key.decrypt(rsa::Oaep::<D>::new_with_label(label), msg)
+    })
+  } else {
+    with_oaep_digest!(Some(effective_hash), fn <D, RawD>() {
+      with_oaep_digest!(Some(effective_mgf1), fn <M, RawM>() {
+        key.decrypt(rsa::Oaep::<D, M>::new_with_mgf_hash_and_label(label), msg)
+      })
+    })
+  };
+  decrypted.map_err(|_| PrivateEncryptDecryptError::OaepDecodingError)
 }
 
 /// Decodes the private key of `op_node_private_encrypt` /
@@ -518,6 +545,7 @@ pub fn op_node_private_encrypt(
   #[smi] padding: u32,
   #[string] oaep_hash: Option<String>,
   #[serde] oaep_label: Option<JsBuffer>,
+  #[string] mgf1_hash: Option<String>,
 ) -> Result<Uint8Array, PrivateEncryptDecryptError> {
   let key = rsa_private_key_from_pem_or_der(&key)?;
 
@@ -532,6 +560,7 @@ pub fn op_node_private_encrypt(
       oaep_encrypt(
         key.as_ref(),
         oaep_hash.as_deref(),
+        mgf1_hash.as_deref(),
         oaep_label.as_deref(),
         &msg,
       )?
@@ -548,6 +577,7 @@ pub fn op_node_private_decrypt(
   #[smi] padding: u32,
   #[string] oaep_hash: Option<String>,
   #[serde] oaep_label: Option<JsBuffer>,
+  #[string] mgf1_hash: Option<String>,
 ) -> Result<Uint8Array, PrivateEncryptDecryptError> {
   if let Ok(pem) = std::str::from_utf8(&key)
     && (pem.contains("Proc-Type: 4,ENCRYPTED")
@@ -567,8 +597,14 @@ pub fn op_node_private_decrypt(
     // RSA_NO_PADDING: raw private-key exponentiation
     3 => Ok(rsa_raw_private(&key, &msg)?.into()),
     4 => Ok(
-      oaep_decrypt(&key, oaep_hash.as_deref(), oaep_label.as_deref(), &msg)?
-        .into(),
+      oaep_decrypt(
+        &key,
+        oaep_hash.as_deref(),
+        mgf1_hash.as_deref(),
+        oaep_label.as_deref(),
+        &msg,
+      )?
+      .into(),
     ),
     _ => Err(PrivateEncryptDecryptError::UnknownPadding),
   }
@@ -592,7 +628,7 @@ fn rsa_pub_key_from_cert_pem(pem: &str) -> Result<RsaPublicKey, pkcs8::Error> {
 pub fn op_node_validate_oaep_hash(
   #[string] hash: &str,
 ) -> Result<(), PrivateEncryptDecryptError> {
-  with_oaep_digest!(Some(hash), fn <D>() {
+  with_oaep_digest!(Some(hash), fn <D, RawD>() {
     let _ = std::marker::PhantomData::<D>;
   });
   Ok(())
@@ -605,6 +641,7 @@ pub fn op_node_public_encrypt(
   #[smi] padding: u32,
   #[string] oaep_hash: Option<String>,
   #[serde] oaep_label: Option<JsBuffer>,
+  #[string] mgf1_hash: Option<String>,
 ) -> Result<Uint8Array, PrivateEncryptDecryptError> {
   let key = rsa_public_key_from_pem_or_der(&key)?;
 
@@ -619,8 +656,14 @@ pub fn op_node_public_encrypt(
       Ok(rsa_raw_public(&key, &padded)?.into())
     }
     4 => Ok(
-      oaep_encrypt(&key, oaep_hash.as_deref(), oaep_label.as_deref(), &msg)?
-        .into(),
+      oaep_encrypt(
+        &key,
+        oaep_hash.as_deref(),
+        mgf1_hash.as_deref(),
+        oaep_label.as_deref(),
+        &msg,
+      )?
+      .into(),
     ),
     _ => Err(PrivateEncryptDecryptError::UnknownPadding),
   }
@@ -1935,20 +1978,124 @@ pub fn op_node_dh_check(
   #[buffer] prime: &[u8],
   #[buffer] generator: &[u8],
 ) -> i32 {
-  let p = BigInt::from_bytes_be(num_bigint::Sign::Plus, prime);
-  let g = BigInt::from_bytes_be(num_bigint::Sign::Plus, generator);
-
-  let mut code: i32 = 0;
-
-  if p < BigInt::from(2) {
-    code |= 0x10;
+  let p_trim = prime
+    .iter()
+    .position(|&b| b != 0)
+    .map(|i| &prime[i..])
+    .unwrap_or(&[]);
+  let g_trim = generator
+    .iter()
+    .position(|&b| b != 0)
+    .map(|i| &generator[i..])
+    .unwrap_or(&[]);
+  if g_trim.is_empty() || g_trim == [1] {
+    return -2;
   }
-
-  if g <= BigInt::from(1) || g >= p {
-    code |= 0x02;
+  if p_trim.is_empty() {
+    return -1;
   }
+  let p_is_odd = p_trim.last().is_some_and(|&b| b & 1 == 1);
+  if p_is_odd
+    && (g_trim.len() > p_trim.len()
+      || (g_trim.len() == p_trim.len() && g_trim >= p_trim))
+  {
+    return -2;
+  }
+  // SAFETY: `prime` and `generator` are valid byte slices; `BN_bin2bn`
+  // allocates new `BIGNUM`s whose ownership transfers to `dh` on a successful
+  // `DH_set0_pqg` call and is freed on all error paths and via `DH_free`.
+  unsafe {
+    let dh = aws_lc_sys::DH_new();
+    if dh.is_null() {
+      return -1;
+    }
+    let p =
+      aws_lc_sys::BN_bin2bn(prime.as_ptr(), prime.len(), std::ptr::null_mut());
+    let g = aws_lc_sys::BN_bin2bn(
+      generator.as_ptr(),
+      generator.len(),
+      std::ptr::null_mut(),
+    );
+    if p.is_null() || g.is_null() {
+      if !p.is_null() {
+        aws_lc_sys::BN_free(p);
+      }
+      if !g.is_null() {
+        aws_lc_sys::BN_free(g);
+      }
+      aws_lc_sys::DH_free(dh);
+      return -1;
+    }
+    if aws_lc_sys::DH_set0_pqg(dh, p, std::ptr::null_mut(), g) != 1 {
+      aws_lc_sys::BN_free(p);
+      aws_lc_sys::BN_free(g);
+      aws_lc_sys::DH_free(dh);
+      return -1;
+    }
+    let mut flags: std::os::raw::c_int = 0;
+    let ok = aws_lc_sys::DH_check(dh, &mut flags);
+    if ok != 1 {
+      aws_lc_sys::DH_free(dh);
+      return -1;
+    }
+    // BoringSSL also checks generator suitability for generators 2 and 5
+    // (DH_NOT_SUITABLE_GENERATOR = 0x08; DH_UNABLE_TO_CHECK_GENERATOR = 0x04).
+    let p_ref = aws_lc_sys::DH_get0_p(dh);
+    if g_trim == [2] {
+      if aws_lc_sys::BN_mod_word(p_ref, 24) != 11 {
+        flags |= 0x08;
+      }
+    } else if g_trim == [5] {
+      let rem = aws_lc_sys::BN_mod_word(p_ref, 10);
+      if rem != 3 && rem != 7 {
+        flags |= 0x08;
+      }
+    } else {
+      flags |= 0x04;
+    }
+    aws_lc_sys::DH_free(dh);
+    flags as i32
+  }
+}
 
-  code
+#[op2]
+pub fn op_node_dh_generate_prime(
+  #[smi] prime_bits: i32,
+  #[smi] generator: i32,
+) -> Result<Uint8Array, GeneratePrimeError> {
+  if prime_bits < 16 {
+    return Ok(
+      primes::Prime::generate(prime_bits as usize)?
+        .0
+        .to_bytes_be()
+        .into(),
+    );
+  }
+  // SAFETY: `DH_new` allocates a valid `DH` struct, `DH_generate_parameters_ex`
+  // populates `p` for valid `prime_bits` and `generator`, and `DH_free` frees
+  // it on every exit path.
+  unsafe {
+    let dh = aws_lc_sys::DH_new();
+    if dh.is_null() {
+      return Err(GeneratePrimeError::OutOfRange);
+    }
+    let ok = aws_lc_sys::DH_generate_parameters_ex(
+      dh,
+      prime_bits as std::os::raw::c_int,
+      generator as std::os::raw::c_int,
+      std::ptr::null_mut(),
+    );
+    if ok != 1 {
+      aws_lc_sys::DH_free(dh);
+      return Err(GeneratePrimeError::OutOfRange);
+    }
+    let p_ref = aws_lc_sys::DH_get0_p(dh);
+    let len = aws_lc_sys::BN_num_bytes(p_ref) as usize;
+    let mut out = vec![0u8; len];
+    aws_lc_sys::BN_bn2bin(p_ref, out.as_mut_ptr());
+    aws_lc_sys::DH_free(dh);
+    Ok(out.into())
+  }
 }
 
 #[inline]

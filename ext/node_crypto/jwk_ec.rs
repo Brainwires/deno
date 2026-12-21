@@ -166,12 +166,30 @@ where
 }
 
 /// Decode an unpadded base64url field element into a field-sized buffer.
+/// Accepts equivalent big-endian integer encodings (shorter or with leading
+/// zero bytes), while rejecting empty inputs or values exceeding the field
+/// element byte width.
 fn decode_base64url_fe<C: elliptic_curve::Curve>(
   s: &str,
 ) -> elliptic_curve::Result<FieldBytes<C>> {
+  let mut raw = base64::Engine::decode(
+    &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+    s,
+  )
+  .map_err(|_| elliptic_curve::Error)?;
+  if raw.is_empty() {
+    return Err(elliptic_curve::Error);
+  }
+  let first_nonzero = raw.iter().position(|&b| b != 0).unwrap_or(raw.len());
+  let trimmed = &raw[first_nonzero..];
   let mut result = FieldBytes::<C>::default();
-  Base64UrlUnpadded::decode(s, &mut result)
-    .map_err(|_| elliptic_curve::Error)?;
+  if trimmed.len() > result.len() {
+    raw.zeroize();
+    return Err(elliptic_curve::Error);
+  }
+  let offset = result.len() - trimmed.len();
+  result[offset..].copy_from_slice(trimmed);
+  raw.zeroize();
   Ok(result)
 }
 

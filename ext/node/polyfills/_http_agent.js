@@ -31,6 +31,9 @@ const { onStreamRead } = core.loadExtScript(
 const { kEmptyObject, once } = core.loadExtScript(
   "ext:deno_node/internal/util.mjs",
 );
+const { kTimeout } = core.loadExtScript(
+  "ext:deno_node/internal/timers.mjs",
+);
 const {
   validateNumber,
   validateOneOf,
@@ -45,7 +48,9 @@ const {
   ArrayPrototypeShift,
   ArrayPrototypeSome,
   ArrayPrototypeSplice,
+  DateNow,
   FunctionPrototypeCall,
+  MathTrunc,
   NumberIsFinite,
   NumberParseInt,
   ObjectCreate,
@@ -202,10 +207,9 @@ function hasPendingRead(socket) {
   // A socket that is still connecting has nothing to read yet, and a pending
   // connect error must be reported to the request rather than swallowed here.
   if (socket.connecting) return false;
-  if (socket.readableLength > 0) return true;
   const handle = socket._handle;
-  return typeof handle?.hasPendingRead === "function" &&
-    handle.hasPendingRead() === true;
+  if (typeof handle?.hasPendingRead !== "function") return false;
+  return socket.readableLength > 0 || handle.hasPendingRead() === true;
 }
 
 function removeFreeSocketDataGuard(socket) {
@@ -369,10 +373,17 @@ function maybeEnableKeylog(eventName) {
     this[kOnKeylog] = function onkeylog(keylog) {
       agent.emit("keylog", keylog, this);
     };
-    // Existing sockets will start listening on keylog now.
-    const sockets = ObjectValues(this.sockets);
-    for (let i = 0; i < sockets.length; i++) {
-      sockets[i].on("keylog", this[kOnKeylog]);
+    // Existing sockets will start listening on keylog now. Both maps hold
+    // arrays of sockets keyed by name, so each bucket has to be walked.
+    const sets = [this.freeSockets, this.sockets];
+    for (let s = 0; s < sets.length; s++) {
+      const buckets = ObjectValues(sets[s]);
+      for (let b = 0; b < buckets.length; b++) {
+        const sockets = buckets[b];
+        for (let n = 0; n < sockets.length; n++) {
+          sockets[n].on("keylog", this[kOnKeylog]);
+        }
+      }
     }
   }
 }
@@ -478,22 +489,22 @@ Agent.prototype.addRequest = function addRequest(
     while (freeSockets.length && freeSockets[0].destroyed) {
       ArrayPrototypeShift(freeSockets);
     }
-    socket = this.scheduling === "fifo"
-      ? ArrayPrototypeShift(freeSockets)
-      : ArrayPrototypePop(freeSockets);
-    // Reject sockets that are no longer writable (remote end already closed
-    // the connection while the socket was idle in the pool), and sockets
-    // with bytes waiting that the data guard has not seen yet: a response
-    // the server sent unasked would be parsed as the answer to this request.
-    while (
-      socket &&
-      (socket.destroyed || !socket.writable || hasPendingRead(socket))
-    ) {
-      debug("PENDING DATA on FREE socket - destroying poisoned socket");
-      socket.destroy();
+    const now = DateNow();
+    while (freeSockets.length) {
       socket = this.scheduling === "fifo"
         ? ArrayPrototypeShift(freeSockets)
         : ArrayPrototypePop(freeSockets);
+      if (socket.destroyed || isFreeSocketExpired(socket, now)) {
+        debug("free socket destroyed or expired");
+        socket.destroy();
+        socket.emit("agentRemove");
+      } else if (!socket.writable || hasPendingRead(socket)) {
+        debug("PENDING DATA on FREE socket - destroying poisoned socket");
+        socket.destroy();
+      } else {
+        break;
+      }
+      socket = undefined;
     }
     if (!freeSockets.length) {
       delete this.freeSockets[name];
@@ -502,6 +513,22 @@ Agent.prototype.addRequest = function addRequest(
 
   const freeLen = freeSockets ? freeSockets.length : 0;
   const sockLen = freeLen + this.sockets[name].length;
+
+  // Reusing a socket from the pool: if the caller specified a highWaterMark
+  // that differs from the pooled socket's writableHighWaterMark, sync it so
+  // backpressure semantics match what the caller requested.
+  if (
+    socket && options.highWaterMark != null &&
+    socket.writableHighWaterMark !== options.highWaterMark &&
+    socket._writableState
+  ) {
+    debug(
+      "sync reused socket HWM (socket=%d, request=%d)",
+      socket.writableHighWaterMark,
+      options.highWaterMark,
+    );
+    socket._writableState.highWaterMark = options.highWaterMark;
+  }
 
   if (socket) {
     asyncResetHandle(socket);
@@ -789,6 +816,12 @@ Agent.prototype.destroy = function destroy() {
   }
 };
 
+function isFreeSocketExpired(socket, now) {
+  const timer = socket[kTimeout];
+  return socket.timeout > 0 && timer != null && timer._idleTimeout > 0 &&
+    now - timer._idleStart >= MathTrunc(timer._idleTimeout);
+}
+
 function setRequestSocket(agent, req, socket) {
   req.onSocket(socket);
   const agentTimeout = agent.options.timeout || 0;
@@ -838,8 +871,11 @@ export function setGlobalAgent(agent) {
 // it without `node:http`.
 internals.__nodeHttpAgentLoaded = true;
 
+export { hasPendingRead };
+
 export default {
   Agent,
+  hasPendingRead,
   get globalAgent() {
     return globalAgent;
   },

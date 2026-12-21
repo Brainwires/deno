@@ -44,6 +44,12 @@ const kHeadersCount = Symbol("kHeadersCount");
 const kTrailers = Symbol("kTrailers");
 const kTrailersDistinct = Symbol("kTrailersDistinct");
 const kTrailersCount = Symbol("kTrailersCount");
+const kAbortController = Symbol("kAbortController");
+const kAbortSignalSocket = Symbol("kAbortSignalSocket");
+const kAbortSignalListener = Symbol("kAbortSignalListener");
+const kAbortSignalDetached = Symbol("kAbortSignalDetached");
+const kAttachAbortSignal = Symbol("kAttachAbortSignal");
+const kDetachAbortSignal = Symbol("kDetachAbortSignal");
 
 function readStart(socket) {
   if (socket && !socket._paused && socket.readable) {
@@ -99,6 +105,10 @@ function IncomingMessage(socket, options) {
 
   this._consuming = false;
   this._dumped = false;
+  this[kAbortController] = null;
+  this[kAbortSignalSocket] = null;
+  this[kAbortSignalListener] = null;
+  this[kAbortSignalDetached] = false;
 }
 ObjectSetPrototypeOf(IncomingMessage.prototype, Readable.prototype);
 ObjectSetPrototypeOf(IncomingMessage, Readable);
@@ -193,6 +203,67 @@ ObjectDefineProperty(IncomingMessage.prototype, "trailersDistinct", {
   },
 });
 
+ObjectDefineProperty(IncomingMessage.prototype, "signal", {
+  __proto__: null,
+  configurable: true,
+  get: function () {
+    if (this[kAbortController] === null) {
+      const ac = new AbortController();
+      this[kAbortController] = ac;
+      if (this.destroyed && (!this.readableEnded || !this.complete)) {
+        ac.abort();
+      } else {
+        this[kAttachAbortSignal]();
+      }
+    }
+    return this[kAbortController].signal;
+  },
+});
+
+IncomingMessage.prototype[kAttachAbortSignal] = function () {
+  if (
+    this[kAbortController].signal.aborted ||
+    this[kAbortSignalDetached] ||
+    this[kAbortSignalListener] !== null
+  ) {
+    return;
+  }
+
+  const socket = this.socket;
+  if (!socket) {
+    return;
+  }
+
+  if (socket.destroyed) {
+    abortSignal(this);
+    return;
+  }
+
+  this[kAbortSignalSocket] = socket;
+  this[kAbortSignalListener] = () => {
+    abortSignal(this);
+  };
+  socket.once("close", this[kAbortSignalListener]);
+};
+
+IncomingMessage.prototype[kDetachAbortSignal] = function () {
+  const socket = this[kAbortSignalSocket];
+  const listener = this[kAbortSignalListener];
+  this[kAbortSignalDetached] = true;
+  this[kAbortSignalSocket] = null;
+  this[kAbortSignalListener] = null;
+  if (socket !== null && listener !== null) {
+    socket.removeListener("close", listener);
+  }
+};
+
+function abortSignal(self) {
+  self[kDetachAbortSignal]();
+  if (self[kAbortController] !== null) {
+    self[kAbortController].abort();
+  }
+}
+
 IncomingMessage.prototype.setTimeout = function setTimeout(msecs, callback) {
   if (callback) {
     this.on("timeout", callback);
@@ -218,6 +289,7 @@ IncomingMessage.prototype._destroy = function _destroy(err, cb) {
   if (!this.readableEnded || !this.complete) {
     this.aborted = true;
     this.emit("aborted");
+    abortSignal(this);
   }
 
   if (this.socket && !this.socket.destroyed && this.aborted) {
@@ -229,6 +301,8 @@ IncomingMessage.prototype._destroy = function _destroy(err, cb) {
       cleanup();
       nextTick(onError, this, e || err, cb);
     });
+  } else if (err == null && !this.aborted) {
+    cb();
   } else {
     nextTick(onError, this, err, cb);
   }
@@ -444,7 +518,11 @@ IncomingMessage.prototype._dump = function _dump() {
   if (!this._dumped) {
     this._dumped = true;
     this.removeAllListeners("data");
-    this.resume();
+    if (this.complete && !this.destroyed && this.readableLength === 0) {
+      this.read(0);
+    } else {
+      this.resume();
+    }
   }
 };
 
@@ -456,10 +534,11 @@ function onError(self, error, cb) {
   }
 }
 
-export { IncomingMessage, readStart, readStop };
+export { IncomingMessage, kDetachAbortSignal, readStart, readStop };
 
 export default {
   IncomingMessage,
+  kDetachAbortSignal,
   readStart,
   readStop,
 };

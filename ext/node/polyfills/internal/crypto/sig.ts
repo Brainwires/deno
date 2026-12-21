@@ -64,11 +64,13 @@ const lazyWritable = core.createLazyLoader("node:_stream_writable");
 const {
   kConsumePrivate,
   kConsumePublic,
-  KeyObject,
   prepareAsymmetricKey,
   PrivateKeyObject,
   PublicKeyObject,
 } = core.loadExtScript("ext:deno_node/internal/crypto/keys.ts");
+const { isKeyObject } = core.loadExtScript(
+  "ext:deno_node/internal/crypto/_keys.ts",
+);
 const { createHash } = core.loadExtScript(
   "ext:deno_node/internal/crypto/hash.ts",
 );
@@ -76,6 +78,7 @@ const {
   ERR_CRYPTO_SIGN_KEY_REQUIRED,
   ERR_INVALID_ARG_TYPE,
   ERR_INVALID_ARG_VALUE,
+  NodeError,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
 
 const FastBuffer = Buffer[SymbolSpecies];
@@ -294,6 +297,32 @@ class VerifyImpl {
     signature: any,
     encoding?: any,
   ): boolean {
+    try {
+      return this.#verify(publicKey, signature, encoding);
+    } catch (err) {
+      if (
+        err && typeof err === "object" &&
+        (err as { code?: unknown }).code === "ERR_OSSL_EVP_INVALID_DIGEST_TYPE"
+      ) {
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  _verifyOneShot(
+    publicKey: any,
+    signature: any,
+    encoding?: any,
+  ): boolean {
+    return this.#verify(publicKey, signature, encoding);
+  }
+
+  #verify(
+    publicKey: any,
+    signature: any,
+    encoding?: any,
+  ): boolean {
     if (
       typeof signature !== "string" &&
       !ArrayBufferIsView(signature) &&
@@ -357,8 +386,7 @@ function Verify(algorithm: string, options?: any) {
 Verify.prototype = VerifyImpl.prototype;
 
 function validateUnsupportedContext(key: any) {
-  const keyOpts = typeof key === "object" && key !== null &&
-      !(ObjectPrototypeIsPrototypeOf(KeyObject.prototype, key))
+  const keyOpts = typeof key === "object" && key !== null && !isKeyObject(key)
     ? key as Record<string, unknown>
     : null;
 
@@ -367,7 +395,10 @@ function validateUnsupportedContext(key: any) {
     ObjectPrototypeIsPrototypeOf(Uint8ArrayPrototype, context) &&
     context.length > 0
   ) {
-    throw new TypeError("Context parameter is unsupported");
+    throw new NodeError(
+      "ERR_CRYPTO_OPERATION_FAILED",
+      "Context parameter is unsupported",
+    );
   }
 }
 
@@ -418,10 +449,7 @@ function signOneShot(
   }
 
   // Validate dsaEncoding early so it takes precedence over key errors
-  if (
-    typeof key === "object" && key !== null &&
-    !(ObjectPrototypeIsPrototypeOf(KeyObject.prototype, key))
-  ) {
+  if (typeof key === "object" && key !== null && !isKeyObject(key)) {
     getDSASignatureEncoding(key);
   }
 
@@ -454,33 +482,14 @@ function signOneShot(
     validateUnsupportedContext(key);
     if (keyType === "ed25519") {
       if (algorithm != null && algorithm !== "sha512") {
-        throw new TypeError("Only 'sha512' is supported for Ed25519 keys");
-      }
-      const keyOpts = typeof key === "object" && key !== null &&
-          !(ObjectPrototypeIsPrototypeOf(KeyObject.prototype, key))
-        ? key as Record<string, unknown>
-        : null;
-      const ctx = keyOpts?.context;
-      if (
-        ObjectPrototypeIsPrototypeOf(Uint8ArrayPrototype, ctx) &&
-        ctx.length > 0
-      ) {
-        throw new TypeError("Context parameter is unsupported");
+        throw new NodeError(
+          "ERR_OSSL_EVP_INVALID_DIGEST",
+          "Only 'sha512' is supported for Ed25519 keys",
+        );
       }
       result = new FastBuffer(64);
       op_node_sign_ed25519(handle, dataBytes, result);
     } else if (keyType === "ed448") {
-      const keyOpts = typeof key === "object" && key !== null &&
-          !(ObjectPrototypeIsPrototypeOf(KeyObject.prototype, key))
-        ? key as Record<string, unknown>
-        : null;
-      const ctx = keyOpts?.context;
-      if (
-        ObjectPrototypeIsPrototypeOf(Uint8ArrayPrototype, ctx) &&
-        ctx.length > 0
-      ) {
-        throw new TypeError("Context parameter is unsupported");
-      }
       result = new FastBuffer(114);
       op_node_sign_ed448(handle, dataBytes, result);
     } else if (isPqcKeyType(keyType)) {
@@ -488,6 +497,13 @@ function signOneShot(
         throw pqcDigestError();
       }
       result = Buffer.from(op_node_sign_pqc(handle, toBytes(dataBytes)));
+    } else if (
+      keyType === "x25519" || keyType === "x448" || keyType === "dh"
+    ) {
+      throw new NodeError(
+        "ERR_OSSL_EVP_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE",
+        "operation not supported for this keytype",
+      );
     } else {
       let digest = algorithm;
       if (digest == null) {
@@ -505,8 +521,7 @@ function signOneShot(
       }
       // Preserve padding/saltLength options from the original key
       const privateKeyObject = new PrivateKeyObject(handle);
-      const signKey = typeof key === "object" &&
-          !(ObjectPrototypeIsPrototypeOf(KeyObject.prototype, key))
+      const signKey = typeof key === "object" && !isKeyObject(key)
         ? { ...key, key: privateKeyObject }
         : privateKeyObject;
       result = Sign(digest).update(dataBytes)
@@ -617,32 +632,13 @@ function verifyOneShot(
     validateUnsupportedContext(key);
     if (keyType === "ed25519") {
       if (algorithm != null && algorithm !== "sha512") {
-        throw new TypeError("Only 'sha512' is supported for Ed25519 keys");
-      }
-      const keyOpts = typeof key === "object" && key !== null &&
-          !(ObjectPrototypeIsPrototypeOf(KeyObject.prototype, key))
-        ? key as Record<string, unknown>
-        : null;
-      const ctx = keyOpts?.context;
-      if (
-        ObjectPrototypeIsPrototypeOf(Uint8ArrayPrototype, ctx) &&
-        ctx.length > 0
-      ) {
-        throw new TypeError("Context parameter is unsupported");
+        throw new NodeError(
+          "ERR_OSSL_EVP_INVALID_DIGEST",
+          "Only 'sha512' is supported for Ed25519 keys",
+        );
       }
       result = op_node_verify_ed25519(handle, dataBytes, signatureBytes);
     } else if (keyType === "ed448") {
-      const keyOpts = typeof key === "object" && key !== null &&
-          !(ObjectPrototypeIsPrototypeOf(KeyObject.prototype, key))
-        ? key as Record<string, unknown>
-        : null;
-      const ctx = keyOpts?.context;
-      if (
-        ObjectPrototypeIsPrototypeOf(Uint8ArrayPrototype, ctx) &&
-        ctx.length > 0
-      ) {
-        throw new TypeError("Context parameter is unsupported");
-      }
       result = op_node_verify_ed448(handle, dataBytes, signatureBytes);
     } else if (isPqcKeyType(keyType)) {
       if (algorithm != null) {
@@ -656,7 +652,8 @@ function verifyOneShot(
     } else if (
       keyType === "x25519" || keyType === "x448" || keyType === "dh"
     ) {
-      throw new TypeError(
+      throw new NodeError(
+        "ERR_OSSL_EVP_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE",
         "operation not supported for this keytype",
       );
     } else {
@@ -674,12 +671,11 @@ function verifyOneShot(
       }
       // Preserve padding/saltLength options from the original key
       const publicKeyObject = new PublicKeyObject(handle);
-      const verifyKey = typeof key === "object" &&
-          !(ObjectPrototypeIsPrototypeOf(KeyObject.prototype, key))
+      const verifyKey = typeof key === "object" && !isKeyObject(key)
         ? { ...key, key: publicKeyObject }
         : publicKeyObject;
       result = Verify(digest).update(dataBytes)
-        .verify(verifyKey, signatureBytes);
+        ._verifyOneShot(verifyKey, signatureBytes);
     }
 
     if (callback) {

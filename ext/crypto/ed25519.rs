@@ -59,6 +59,31 @@ pub(crate) fn ed25519_verify(
   data: &[u8],
   signature: &[u8],
 ) -> bool {
+  if pubkey.len() != 32 || signature.len() != 64 {
+    return false;
+  }
+  let Ok(pk_compressed) =
+    curve25519_dalek::edwards::CompressedEdwardsY::from_slice(pubkey)
+  else {
+    return false;
+  };
+  let Some(pk_point) = pk_compressed.decompress() else {
+    return false;
+  };
+  if pk_point.is_small_order() {
+    return false;
+  }
+  let Ok(r_compressed) =
+    curve25519_dalek::edwards::CompressedEdwardsY::from_slice(&signature[..32])
+  else {
+    return false;
+  };
+  let Some(r_point) = r_compressed.decompress() else {
+    return false;
+  };
+  if r_point.is_small_order() {
+    return false;
+  }
   aws_lc_rs::signature::UnparsedPublicKey::new(
     &aws_lc_rs::signature::ED25519,
     pubkey,

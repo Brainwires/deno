@@ -71,6 +71,7 @@ fn crypto_error_to_js(err: CryptoError) -> JsErrorBox {
 pub fn key_length_for(
   derived: &ImportAlgorithm,
 ) -> Result<Option<u32>, CryptoError> {
+  derived.validate()?;
   compute_key_length(
     &derived.name,
     derived.length,

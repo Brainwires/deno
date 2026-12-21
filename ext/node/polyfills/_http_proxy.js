@@ -33,20 +33,22 @@ const {
   SafeRegExp,
   String,
   StringPrototypeEndsWith,
+  StringPrototypeIncludes,
   StringPrototypeIndexOf,
   StringPrototypeLastIndexOf,
+  StringPrototypeReplace,
   StringPrototypeSlice,
   StringPrototypeSplit,
   StringPrototypeStartsWith,
   StringPrototypeToLowerCase,
   StringPrototypeTrim,
   SymbolFor,
-  TypeError,
   decodeURIComponent,
 } = primordials;
 const { Buffer } = core.loadExtScript("ext:deno_node/internal/buffer.mjs");
 const {
   ERR_INVALID_ARG_TYPE,
+  ERR_INVALID_URL,
   ERR_PROXY_INVALID_CONFIG,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
 
@@ -104,11 +106,42 @@ function readEnvKey(env, keys) {
 
 const CRLF_RE = new SafeRegExp(/[\r\n]/);
 
+// Everything from the start of a proxy URL, or from the end of its http(s)
+// scheme separator, up to the last '@'. It deliberately crosses '/', '\',
+// '?', '#' and line breaks, as an unencoded one of them in the credentials
+// is what keeps them out of the parsed userinfo in the first place.
+const kProxyUrlUserinfo = new SafeRegExp(/^((?:https?:)?[/\\\s]*)[\s\S]*@/i);
+
+// Redacts userinfo (username/password) from a proxy URL so credentials never
+// surface in error messages, even when the URL fails to parse or parses
+// without userinfo because of unencoded delimiters.
+function redactProxyUrl(proxyUrl) {
+  let redacted = `${proxyUrl}`;
+  try {
+    const parsedURL = new URL(redacted);
+    if (parsedURL.username || parsedURL.password) {
+      parsedURL.username = "";
+      parsedURL.password = "";
+      redacted = parsedURL.href;
+    }
+  } catch {
+    // Unparseable: only the textual redaction below applies.
+  }
+  if (StringPrototypeIncludes(redacted, "@")) {
+    redacted = StringPrototypeReplace(
+      redacted,
+      kProxyUrlUserinfo,
+      "$1[redacted]@",
+    );
+  }
+  return redacted;
+}
+
 function parseProxyUrl(raw, kind, mode) {
   if (raw === undefined || raw === null || raw === "") return null;
   if (typeof raw !== "string") {
     if (mode === "env") {
-      throw new TypeError(`Invalid URL: ${raw}`);
+      throw new ERR_INVALID_URL(redactProxyUrl(raw));
     }
     throw new ERR_PROXY_INVALID_CONFIG(
       `Invalid proxy URL for ${kind}: must be a string`,
@@ -118,24 +151,42 @@ function parseProxyUrl(raw, kind, mode) {
   // Matches Node's CRLF rejection in the proxy URL validator. We surface this
   // even for env-derived URLs so the auth tests get the expected error class.
   if (RegExpPrototypeExec(CRLF_RE, raw) !== null) {
-    throw new ERR_PROXY_INVALID_CONFIG(`Invalid proxy URL: ${raw}`);
+    throw new ERR_PROXY_INVALID_CONFIG(
+      `Invalid proxy URL: ${redactProxyUrl(raw)}`,
+    );
+  }
+  // For per-agent proxyEnv, match Node's parseProxyConfigFromEnv: only http://
+  // and https:// proxies are supported; other prefixes are ignored rather than
+  // throwing so userland proxies can handle them.
+  if (
+    mode === "agent" &&
+    !StringPrototypeStartsWith(raw, "http://") &&
+    !StringPrototypeStartsWith(raw, "https://")
+  ) {
+    return null;
   }
   let url;
   try {
     url = new URL(raw);
   } catch {
+    const redacted = redactProxyUrl(raw);
     if (mode === "env") {
-      throw new TypeError(`Invalid URL: ${raw}`);
+      throw new ERR_INVALID_URL(redacted);
     }
-    throw new ERR_PROXY_INVALID_CONFIG(`Invalid proxy URL: ${raw}`);
+    if (mode === "global") {
+      throw new ERR_PROXY_INVALID_CONFIG(redacted);
+    }
+    throw new ERR_PROXY_INVALID_CONFIG(`Invalid proxy URL: ${redacted}`);
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
+    const redacted = redactProxyUrl(raw);
     if (mode === "env") {
-      throw new TypeError(`Invalid URL: ${raw}`);
+      throw new ERR_INVALID_URL(redacted);
     }
-    throw new ERR_PROXY_INVALID_CONFIG(
-      `Invalid proxy URL: ${raw} (unsupported scheme ${url.protocol})`,
-    );
+    if (mode === "global") {
+      throw new ERR_PROXY_INVALID_CONFIG(redacted);
+    }
+    throw new ERR_PROXY_INVALID_CONFIG(`Invalid proxy URL: ${redacted}`);
   }
   const username = url.username ? decodeURIComponent(url.username) : "";
   const password = url.password ? decodeURIComponent(url.password) : "";
@@ -147,15 +198,7 @@ function parseProxyUrl(raw, kind, mode) {
   ) {
     hostname = StringPrototypeSlice(hostname, 1, -1);
   }
-  // The proxy URL as error messages show it: Node keeps the caller's string
-  // unless it carries credentials, which are cleared.
-  let href = raw;
-  if (url.username || url.password) {
-    const redacted = new URL(raw);
-    redacted.username = "";
-    redacted.password = "";
-    href = redacted.href;
-  }
+  const href = redactProxyUrl(raw);
   return {
     raw,
     href,
@@ -420,7 +463,7 @@ function setGlobalProxyFromEnv(input) {
     // is replacing it anyway - swallow so we can install the new config.
   }
   initializedFromEnv = true;
-  const newConfig = buildProxyConfig(env, "strict");
+  const newConfig = buildProxyConfig(env, "global");
   const prev = globalProxyConfig;
   globalProxyConfig = newConfig;
   let restored = false;
@@ -450,7 +493,7 @@ function initAgentProxy(agent, options) {
         options.proxyEnv,
       );
     }
-    agent.__proxyConfig = buildProxyConfig(options.proxyEnv, "strict");
+    agent.__proxyConfig = buildProxyConfig(options.proxyEnv, "agent");
   }
 }
 
@@ -570,6 +613,7 @@ export {
   initFromStartupEnv,
   parseNoProxy,
   parseProxyUrl,
+  redactProxyUrl,
   resolveAgentProxyConfig,
   selectProxy,
   setGlobalProxyFromEnv,
@@ -584,6 +628,7 @@ export default {
   initFromStartupEnv,
   parseNoProxy,
   parseProxyUrl,
+  redactProxyUrl,
   resolveAgentProxyConfig,
   selectProxy,
   setGlobalProxyFromEnv,

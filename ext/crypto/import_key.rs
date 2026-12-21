@@ -284,6 +284,17 @@ macro_rules! jwt_b64_int_or_err {
   };
 }
 
+fn modulus_bit_length(bytes: &[u8]) -> usize {
+  let trimmed = bytes
+    .iter()
+    .position(|&b| b != 0)
+    .map_or(&[][..], |i| &bytes[i..]);
+  match trimmed.first() {
+    None => 0,
+    Some(&first) => trimmed.len() * 8 - first.leading_zeros() as usize,
+  }
+}
+
 fn import_key_rsa_jwk(
   key_data: KeyData,
 ) -> Result<ImportKeyResult, ImportKeyError> {
@@ -304,7 +315,7 @@ fn import_key_rsa_jwk(
 
       let public_exponent =
         public_key.public_exponent.as_bytes().to_vec().into();
-      let modulus_length = public_key.modulus.as_bytes().len() * 8;
+      let modulus_length = modulus_bit_length(public_key.modulus.as_bytes());
 
       Ok(ImportKeyResult::Rsa {
         raw_data: RustRawKeyData::Public(data.into()),
@@ -350,7 +361,7 @@ fn import_key_rsa_jwk(
 
       let public_exponent =
         private_key.public_exponent.as_bytes().to_vec().into();
-      let modulus_length = private_key.modulus.as_bytes().len() * 8;
+      let modulus_length = modulus_bit_length(private_key.modulus.as_bytes());
 
       Ok(ImportKeyResult::Rsa {
         raw_data: RustRawKeyData::Private(data.into()),
@@ -399,7 +410,7 @@ fn import_key_rsassa(
       let data = pk_info.subject_public_key.raw_bytes().to_vec().into();
       let public_exponent =
         public_key.public_exponent.as_bytes().to_vec().into();
-      let modulus_length = public_key.modulus.as_bytes().len() * 8;
+      let modulus_length = modulus_bit_length(public_key.modulus.as_bytes());
 
       Ok(ImportKeyResult::Rsa {
         raw_data: RustRawKeyData::Public(data),
@@ -437,7 +448,7 @@ fn import_key_rsassa(
       let data = pk_info.private_key.to_vec().into();
       let public_exponent =
         private_key.public_exponent.as_bytes().to_vec().into();
-      let modulus_length = private_key.modulus.as_bytes().len() * 8;
+      let modulus_length = modulus_bit_length(private_key.modulus.as_bytes());
 
       Ok(ImportKeyResult::Rsa {
         raw_data: RustRawKeyData::Private(data),
@@ -489,7 +500,7 @@ fn import_key_rsapss(
       let data = pk_info.subject_public_key.raw_bytes().to_vec().into();
       let public_exponent =
         public_key.public_exponent.as_bytes().to_vec().into();
-      let modulus_length = public_key.modulus.as_bytes().len() * 8;
+      let modulus_length = modulus_bit_length(public_key.modulus.as_bytes());
 
       Ok(ImportKeyResult::Rsa {
         raw_data: RustRawKeyData::Public(data),
@@ -527,7 +538,7 @@ fn import_key_rsapss(
       let data = pk_info.private_key.to_vec().into();
       let public_exponent =
         private_key.public_exponent.as_bytes().to_vec().into();
-      let modulus_length = private_key.modulus.as_bytes().len() * 8;
+      let modulus_length = modulus_bit_length(private_key.modulus.as_bytes());
 
       Ok(ImportKeyResult::Rsa {
         raw_data: RustRawKeyData::Private(data),
@@ -579,7 +590,7 @@ fn import_key_rsaoaep(
       let data = pk_info.subject_public_key.raw_bytes().to_vec().into();
       let public_exponent =
         public_key.public_exponent.as_bytes().to_vec().into();
-      let modulus_length = public_key.modulus.as_bytes().len() * 8;
+      let modulus_length = modulus_bit_length(public_key.modulus.as_bytes());
 
       Ok(ImportKeyResult::Rsa {
         raw_data: RustRawKeyData::Public(data),
@@ -617,7 +628,7 @@ fn import_key_rsaoaep(
       let data = pk_info.private_key.to_vec().into();
       let public_exponent =
         private_key.public_exponent.as_bytes().to_vec().into();
-      let modulus_length = private_key.modulus.as_bytes().len() * 8;
+      let modulus_length = modulus_bit_length(private_key.modulus.as_bytes());
 
       Ok(ImportKeyResult::Rsa {
         raw_data: RustRawKeyData::Private(data),

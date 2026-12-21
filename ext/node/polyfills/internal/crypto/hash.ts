@@ -36,9 +36,13 @@ const {
 } = core.loadExtScript("ext:deno_node/internal/crypto/keys.ts");
 const {
   ERR_CRYPTO_HASH_FINALIZED,
+  ERR_CRYPTO_HASH_UPDATE_FAILED,
   ERR_INVALID_ARG_TYPE,
   NodeError,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
+const { kHandle } = core.loadExtScript(
+  "ext:deno_node/internal/crypto/constants.ts",
+);
 
 const lazyLazyTransform = core.createLazyLoader(
   "ext:deno_node/internal/streams/lazy_transform.js",
@@ -73,7 +77,6 @@ function unwrapErr(ok: boolean) {
   if (!ok) throw new ERR_CRYPTO_HASH_FINALIZED();
 }
 
-const kHandle = Symbol("kHandle");
 const kFinalized = Symbol("kFinalized");
 
 let warnedShakeOutputLength = false;
@@ -164,14 +167,35 @@ Hash.prototype.copy = function copy(options?: { outputLength: number }) {
 Hash.prototype._transform = function _transform(
   chunk: string | Buffer,
   encoding: any,
-  callback: () => void,
+  callback: (err?: Error) => void,
 ) {
-  this.update(chunk, encoding);
+  const handle = this[kHandle];
+  if (
+    !ObjectPrototypeIsPrototypeOf(Hasher.prototype, handle) &&
+    handle != null && typeof handle.update === "function"
+  ) {
+    if (!handle.update(chunk, encoding)) {
+      callback(new ERR_CRYPTO_HASH_UPDATE_FAILED());
+      return;
+    }
+    callback();
+    return;
+  }
+  try {
+    this.update(chunk, encoding);
+  } catch (err) {
+    callback(err as Error);
+    return;
+  }
   callback();
 };
 
 Hash.prototype._flush = function _flush(callback: () => void) {
-  const digest = op_node_hash_digest(this[kHandle]);
+  const handle = this[kHandle];
+  const digest = !ObjectPrototypeIsPrototypeOf(Hasher.prototype, handle) &&
+      handle != null && typeof handle.digest === "function"
+    ? handle.digest()
+    : op_node_hash_digest(handle);
   // deno-lint-ignore deno-internal/prefer-primordials -- `this` is a Node stream (Transform)
   this.push(digest === null ? Buffer.alloc(0) : Buffer.from(digest));
   callback();

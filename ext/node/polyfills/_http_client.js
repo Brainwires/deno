@@ -37,8 +37,8 @@ const {
   FunctionPrototypeCall,
   NumberIsFinite,
   NumberParseInt,
-  ObjectAssign,
   ObjectDefineProperty,
+  ObjectHasOwn,
   ObjectKeys,
   ObjectPrototypeIsPrototypeOf,
   ObjectSetPrototypeOf,
@@ -67,26 +67,30 @@ const { kEmptyObject, once } = core.loadExtScript(
 import {
   _checkInvalidHeaderChar as checkInvalidHeaderChar,
   _checkIsHttpToken as checkIsHttpToken,
+  calculateLenientFlags,
   freeParser,
   HTTPParser,
-  isLenient,
   kSkipPendingData,
   parsers,
   prepareError,
 } from "node:_http_common";
 import {
   kBodyWritten,
+  kHighWaterMark,
   kUniqueHeaders,
   OutgoingMessage,
   parseUniqueHeadersOption,
 } from "node:_http_outgoing";
+import { kDetachAbortSignal } from "node:_http_incoming";
 import httpAgent from "node:_http_agent";
 import httpProxy from "node:_http_proxy";
 const { Buffer } = core.loadExtScript("ext:deno_node/internal/buffer.mjs");
-const { urlToHttpOptions } = core.loadExtScript(
+const { isURL, urlToHttpOptions } = core.loadExtScript(
   "ext:deno_node/internal/url.ts",
 );
-const { kOutHeaders } = core.loadExtScript("ext:deno_node/internal/http.ts");
+const { kNeedDrain, kOutHeaders, setHttpParserOptions } = core.loadExtScript(
+  "ext:deno_node/internal/http.ts",
+);
 const {
   connResetException,
   ERR_HTTP_HEADERS_SENT,
@@ -111,7 +115,6 @@ const { nextTick } = core.loadExtScript("ext:deno_node/_next_tick.ts");
 const { defaultTriggerAsyncIdScope } = core.loadExtScript(
   "ext:deno_node/internal/async_hooks.ts",
 );
-const { kNeedDrain } = core.loadExtScript("ext:deno_node/internal/http.ts");
 const { channel } = core.loadExtScript("ext:deno_node/diagnostics_channel.js");
 const { enqueueNodePerformanceEntry } = core.loadExtScript(
   "ext:deno_node/perf_hooks.js",
@@ -414,9 +417,6 @@ function inspectorEmitLoadingFailed(req, error) {
   });
 }
 
-const kLenientAll = HTTPParser.kLenientAll | 0;
-const kLenientNone = HTTPParser.kLenientNone | 0;
-
 class HTTPClientAsyncResource {
   constructor(type, req) {
     this.type = type;
@@ -447,10 +447,6 @@ function emitErrorEvent(request, error) {
   // even if the listener throws.
   inspectorEmitLoadingFailed(request, error);
   request.emit("error", error);
-}
-
-function isURL(input) {
-  return ObjectPrototypeIsPrototypeOf(URL.prototype, input);
 }
 
 // Returns the Host value of an array-form `headers` option, or undefined if
@@ -691,6 +687,7 @@ function rewriteForProxiedHttp(
 function ClientRequest(input, options, cb) {
   FunctionPrototypeCall(OutgoingMessage, this);
 
+  let pathIsFromURL = false;
   if (typeof input === "string") {
     const urlStr = input;
     // Match Node: `new URL(...)` in ClientRequest surfaces as
@@ -704,8 +701,10 @@ function ClientRequest(input, options, cb) {
       throw new ERR_INVALID_URL(urlStr);
     }
     input = urlToHttpOptions(parsed);
+    pathIsFromURL = true;
   } else if (isURL(input)) {
     input = urlToHttpOptions(input);
+    pathIsFromURL = true;
   } else {
     cb = options;
     options = input;
@@ -716,7 +715,20 @@ function ClientRequest(input, options, cb) {
     cb = options;
     options = input || kEmptyObject;
   } else {
-    options = ObjectAssign(input || {}, options);
+    const hasPathOverride = pathIsFromURL &&
+      options != null &&
+      ObjectHasOwn(options, "path");
+    if (hasPathOverride) {
+      pathIsFromURL = false;
+    }
+
+    // Use null-prototype object so lookups never walk Object.prototype.
+    options = { __proto__: kEmptyObject, ...input, ...options };
+  }
+
+  // Propagate caller's highWaterMark to OutgoingMessage for pre-connect writes.
+  if (options.highWaterMark != null) {
+    this[kHighWaterMark] = options.highWaterMark;
   }
 
   let agent = options.agent;
@@ -896,11 +908,7 @@ function ClientRequest(input, options, cb) {
   }
   this.maxHeaderSize = maxHeaderSize;
 
-  const insecureHTTPParser = options.insecureHTTPParser;
-  if (insecureHTTPParser !== undefined) {
-    validateBoolean(insecureHTTPParser, "options.insecureHTTPParser");
-  }
-  this.insecureHTTPParser = insecureHTTPParser;
+  setHttpParserOptions(this, options);
 
   if (options.joinDuplicateHeaders !== undefined) {
     validateBoolean(
@@ -910,7 +918,12 @@ function ClientRequest(input, options, cb) {
   }
   this.joinDuplicateHeaders = options.joinDuplicateHeaders;
 
-  this[kPath] = options.path || "/";
+  let path = options.path || "/";
+  // Strip the leading slash added when the CONNECT target comes from a URL.
+  if (method === "CONNECT" && pathIsFromURL && path[0] === "/") {
+    path = StringPrototypeSlice(path, 1) || "/";
+  }
+  this[kPath] = path;
   this[kProxyRewrittenToAbsolute] = false;
 
   if (cb) {
@@ -1000,7 +1013,7 @@ function ClientRequest(input, options, cb) {
       // The request target of a CONNECT is the authority being tunnelled to,
       // so Host has to name that authority rather than the proxy we dialed.
       if (method === "CONNECT" && options.path) {
-        hostHeader = String(options.path);
+        hostHeader = String(this.path);
       }
 
       this.setHeader("Host", hostHeader);
@@ -1190,6 +1203,14 @@ ClientRequest.prototype.destroy = function destroy(err) {
     this.res._dump();
   }
 
+  // Nothing left to cancel: the request was fully sent and the response was
+  // fully received. Destroying the socket here would emit an error on a
+  // socket that is already being released to the agent, at which point
+  // socketErrorListener has been removed and nothing would handle it.
+  if (this.writableFinished && this.res?.complete) {
+    return this;
+  }
+
   this[kError] = err;
   this.socket?.destroy(err);
 
@@ -1361,7 +1382,17 @@ function socketCloseListener() {
   req.destroyed = true;
   if (res) {
     if (!res.complete) {
-      res.destroy(connResetException("aborted"));
+      const abortErr = connResetException("aborted");
+      if (req[kError]) {
+        ObjectDefineProperty(abortErr, "cause", {
+          __proto__: null,
+          value: req[kError],
+          writable: true,
+          configurable: true,
+          enumerable: false,
+        });
+      }
+      res.destroy(abortErr);
     }
     req._closed = true;
     req.emit("close");
@@ -1415,6 +1446,9 @@ function socketErrorListener(err) {
       }
       socket._hadError = true;
       emitErrorEvent(req, err);
+      // Preserve the socket error for an incomplete response, including TLS
+      // errors that are emitted without setting socket.errored.
+      req[kError] ||= err;
     }
   }
 
@@ -1669,6 +1703,8 @@ function responseOnEnd() {
   const req = this.req;
   const socket = req.socket;
 
+  this[kDetachAbortSignal]();
+
   if (socket) {
     if (req.timeoutCb) socket.removeListener("timeout", emitRequestTimeout);
     socket.removeListener("timeout", responseOnTimeout);
@@ -1724,14 +1760,15 @@ function emitFreeNT(req) {
 function tickOnSocket(req, socket) {
   const parser = parsers.alloc();
   req.socket = socket;
-  const lenient = req.insecureHTTPParser === undefined
-    ? isLenient()
-    : req.insecureHTTPParser;
+  const lenientFlags = calculateLenientFlags(
+    req.httpValidation,
+    req.insecureHTTPParser,
+  );
   parser.initialize(
     HTTPParser.RESPONSE,
     new HTTPClientAsyncResource("HTTPINCOMINGMESSAGE", req),
     req.maxHeaderSize || 0,
-    lenient ? kLenientAll : kLenientNone,
+    lenientFlags,
   );
   parser.socket = socket;
   parser.outgoing = req;
@@ -1811,6 +1848,7 @@ function onSocketNT(req, socket, err) {
     if (socket) {
       if (!err && req.agent && !socket.destroyed) {
         socket.emit("free");
+        socket.removeListener("error", socketErrorListener);
       } else {
         finished(socket.destroy(err || req[kError]), (er) => {
           if (er?.code === "ERR_STREAM_PREMATURE_CLOSE") {
@@ -1823,6 +1861,8 @@ function onSocketNT(req, socket, err) {
     }
 
     _destroy(req, err || req[kError]);
+  } else if (httpAgent.hasPendingRead(socket)) {
+    onSocketNT(req, socket, connResetException("socket hang up"));
   } else {
     tickOnSocket(req, socket);
     // Save output data before flushing so it can be replayed on retry

@@ -110,6 +110,10 @@
     "async-hooks/test-timers.setInterval.js": {},
     "async-hooks/test-udpsendwrap.js": {},
     "async-hooks/test-udpwrap.js": {},
+    "client-proxy/test-http-proxy-redact-credentials.mjs": {},
+    "client-proxy/test-http-proxy-redact-unparsable-url.mjs": {},
+    "client-proxy/test-https-proxy-request-header-overflow.mjs": {},
+    "client-proxy/test-https-proxy-request-redact-tunnel-error.mjs": {},
     "client-proxy/test-use-env-proxy-cli-http.mjs": {},
     "client-proxy/test-use-env-proxy-cli-https.mjs": {
       "ignore": true,
@@ -1041,6 +1045,7 @@
     },
     "parallel/test-crypto-classes.js": {},
     "parallel/test-crypto-certificate.js": {},
+    "parallel/test-crypto-cipherbase-options-fast-path.js": {},
     "parallel/test-crypto-cipheriv-decipheriv.js": {},
     "parallel/test-crypto-default-shake-lengths.js": {},
     "parallel/test-crypto-default-shake-lengths-oneshot.js": {},
@@ -1069,15 +1074,13 @@
       "ignore": true,
       "reason": "Node 26 BoringSSL branch expects ERR_INVALID_ARG_VALUE naming options.privateKey.format/type; Deno's stateless diffieHellman reports a different objName/error"
     },
-    "parallel/test-crypto-dh.js": {
-      "ignore": true,
-      "reason": "Node 26 BoringSSL branch expects createDiffieHellman with generator 0 to throw ERR_CRYPTO_OPERATION_FAILED; Deno's DH backend accepts it"
-    },
+    "parallel/test-crypto-dh.js": {},
     "parallel/test-crypto-dep0203.js": {},
     "parallel/test-crypto-dep0204.js": {},
     "parallel/test-crypto-encap-decap.js": {},
     "parallel/test-crypto-domain.js": {},
     "parallel/test-crypto-domains.js": {},
+    "parallel/test-crypto-ec-jwk-coordinates.js": {},
     "parallel/test-crypto-ecdh-convert-key.js": {},
     "parallel/test-crypto-ecdh-setpublickey-deprecation.js": {},
     "parallel/test-crypto-ecb.js": {},
@@ -1089,10 +1092,7 @@
     "parallel/test-crypto-from-binary.js": {},
     "parallel/test-crypto-gcm-implicit-short-tag.js": {},
     "parallel/test-crypto-getcipherinfo.js": {},
-    "parallel/test-crypto-hash-stream-error.js": {
-      "ignore": true,
-      "reason": "Uses --expose-internals to swap the Hash handle for a fake (internal/crypto/util kHandle); the runtime's Hash keeps its native handle elsewhere"
-    },
+    "parallel/test-crypto-hash-stream-error.js": {},
     "parallel/test-crypto-hash-stream-pipe.js": {},
     "parallel/test-crypto-hash.js": {
       "flaky": true,
@@ -1100,27 +1100,14 @@
     },
     "parallel/test-crypto-hkdf.js": {},
     "parallel/test-crypto-hmac.js": {},
-    "parallel/test-crypto-job-error-parity.js": {
-      "ignore": true,
-      "reason": "Larger gap: compares OpenSSL error decoration (code, library, reason) between sync and async jobs for every operation; most node:crypto errors here carry no OpenSSL library / reason"
-    },
+    "parallel/test-crypto-job-error-parity.js": {},
+    "parallel/test-crypto-jwk-raw-validation.js": {},
+    "parallel/test-crypto-key-export-sec1-passphrase.js": {},
     "parallel/test-crypto-keygen.js": {},
-    "parallel/test-crypto-keyobject-no-own-symbols.js": {
-      "ignore": true,
-      "reason": "Larger gap: KeyObject has own symbol properties (kKeyType, kHandle); Node keeps that state in private fields"
-    },
-    "parallel/test-crypto-keyobject-hidden-slots.js": {
-      "ignore": true,
-      "reason": "Larger gap: KeyObject state lives in symbol-keyed own properties that user code can overwrite (Node uses private fields)"
-    },
-    "parallel/test-crypto-keyobject-clone-transfer.js": {
-      "ignore": true,
-      "reason": "Larger gap: KeyObject keeps its handle and type in symbol-keyed own properties (kKeyType, kHandle), which Node keeps in private fields"
-    },
-    "parallel/test-crypto-keyobject-brand-check.js": {
-      "ignore": true,
-      "reason": "Larger gap: KeyObject getters are not brand-checked (Node uses private fields; this KeyObject keeps its handle and type under symbol-keyed own properties)"
-    },
+    "parallel/test-crypto-keyobject-no-own-symbols.js": {},
+    "parallel/test-crypto-keyobject-hidden-slots.js": {},
+    "parallel/test-crypto-keyobject-clone-transfer.js": {},
+    "parallel/test-crypto-keyobject-brand-check.js": {},
     "parallel/test-crypto-keygen-async-dsa.js": {
       "flaky": true,
       "reason": "Pure-Rust DSA 2048/256 keygen is CPU-heavy and can exceed the per-test timeout when scheduled alongside test-crypto-keygen-async-dsa-key-object.js (which also generates a DSA 2048/256 key)"
@@ -1138,6 +1125,7 @@
     "parallel/test-crypto-keygen-async-rsa.js": {},
     "parallel/test-crypto-keygen-bit-length.js": {},
     "parallel/test-crypto-keygen-dh-classic.js": {},
+    "parallel/test-crypto-keygen-ec-group-names.js": {},
     "parallel/test-crypto-keygen-eddsa.js": {
       "ignore": true,
       "reason": "Node 26.15 asserts BoringSSL throws on ed448/x448 when process.features.openssl_is_boringssl is true, whereas Deno implements them"
@@ -1185,6 +1173,7 @@
       "reason": "Requires Node internals (kSupportedAlgorithms from internal/crypto/util with --expose-internals); the ML-DSA keys it builds are KeyObjects now"
     },
     "parallel/test-crypto-lazy-transform-writable.js": {},
+    "parallel/test-crypto-mac-unsupported.js": {},
     "parallel/test-crypto-negative-zero.js": {},
     "parallel/test-crypto-oneshot-hash.js": {},
     "parallel/test-crypto-oneshot-hash-xof.js": {},
@@ -1194,14 +1183,13 @@
       "ignore": true,
       "reason": "Test gates on hasOpenSSL3 (skips if not OpenSSL 3.x), calls crypto.setFips(1) (FIPS mode is unsupported in Deno), asserts on OpenSSL-specific error strings ('digital envelope routines::unsupported', 'random number generator::unable to fetch drbg') and the err.opensslErrorStack field, and spawns a child with --openssl-config=...; none of these are available outside Node's OpenSSL-backed crypto"
     },
+    "parallel/test-crypto-openssl-error-queue.js": {},
     "parallel/test-crypto-padding.js": {},
     "parallel/test-crypto-padding-aes256.js": {},
+    "parallel/test-crypto-pkcs12.js": {},
     "parallel/test-crypto-private-decrypt-gh32240.js": {},
     "parallel/test-crypto-psychic-signatures.js": {},
-    "parallel/test-crypto-publicDecrypt-fails-first-time.js": {
-      "ignore": true,
-      "reason": "Larger gap: exports a PKCS#8 key encrypted with aes-128-ecb, which the pkcs5 crate's PBES2 does not offer (CBC modes only)"
-    },
+    "parallel/test-crypto-publicDecrypt-fails-first-time.js": {},
     // TODO(bartlomieju): requires encrypted PEM export (cipher+passphrase in privateKeyEncoding)
     // "parallel/test-crypto-publicDecrypt-fails-first-time.js": {},
     "parallel/test-crypto-random.js": {},
@@ -1212,6 +1200,8 @@
       "reason": "Passes on Linux and macOS (debug build); not verified on Windows"
     },
     "parallel/test-crypto-prime.js": {},
+    "parallel/test-crypto-randomfill-properties.js": {},
+    "parallel/test-crypto-raw-key-type-validation.js": {},
     "parallel/test-crypto-rsa-dsa.js": {
       // The PKCS#1 v1.5 branch of this Node test depends on
       // `process.config.variables.node_shared_openssl`. Setting it here
@@ -1220,6 +1210,7 @@
       // OpenSSL expectations, without affecting other tests' branches.
       "env": { "DENO_INTERNAL_NODE_TEST_FORCE_SHARED_OPENSSL": "1" }
     },
+    "parallel/test-crypto-rsa-oaep-mgf1.js": {},
     "parallel/test-crypto-rsa-pss-default-salt-length.js": {},
     "parallel/test-crypto-sec-level.js": {},
     "parallel/test-crypto-secret-keygen.js": {},
@@ -1227,6 +1218,7 @@
       "ignore": true,
       "reason": "Deliberately unsupported: the secure heap is OpenSSL's. Under the BoringSSL identity the runtime reports, the test only skips itself, which the runner would count as a pass"
     },
+    "parallel/test-crypto-sha3.js": {},
     "parallel/test-crypto-stream.js": {},
     "parallel/test-crypto-subtle-cross-realm.js": {},
     "parallel/test-crypto-subtle-zero-length.js": {},
@@ -1234,6 +1226,9 @@
     "parallel/test-crypto-verify-failure.js": {},
     "parallel/test-crypto-webcrypto-aes-decrypt-tag-too-small.js": {},
     "parallel/test-crypto-worker-thread.js": {},
+    "parallel/test-crypto-x509-brand-check.js": {},
+    "parallel/test-crypto-x509-clone-transfer.js": {},
+    "parallel/test-crypto-x509-hidden-slots.js": {},
     "parallel/test-crypto-x509.js": {},
     "parallel/test-cwd-enoent-repl.js": {},
     "parallel/test-datetime-change-notify.js": {},
@@ -1414,7 +1409,9 @@
     "parallel/test-diagnostics-channel-http2-client-stream-body-single-buffer.js": {},
     "parallel/test-diagnostics-channel-http2-client-stream-body-single-string.js": {},
     "parallel/test-diagnostics-channel-http2-client-stream-close-error.js": {},
+    "parallel/test-diagnostics-channel-http2-client-stream-created.js": {},
     "parallel/test-diagnostics-channel-http2-client-stream-error.js": {},
+    "parallel/test-diagnostics-channel-http2-client-stream-start.js": {},
     "parallel/test-diagnostics-channel-http2-server-stream-close-error.js": {},
     "parallel/test-diagnostics-channel-http2-server-stream-error.js": {},
     "parallel/test-diagnostics-channel-module-require-error.js": {},
@@ -2179,10 +2176,14 @@
     "parallel/test-http-agent-error-on-idle.js": {},
     "parallel/test-http-agent-false.js": {},
     "parallel/test-http-agent-free-socket-data-guard.js": {},
+    "parallel/test-http-agent-free-socket-reuse-data-guard.js": {},
     "parallel/test-http-agent-getname.js": {},
+    "parallel/test-http-agent-highwatermark-reuse.js": {},
     "parallel/test-http-agent-keep-alive-timeout-buffer.js": {},
     "parallel/test-http-agent-keepalive-delay.js": {},
+    "parallel/test-http-agent-keepalive-expired-free-socket.js": {},
     "parallel/test-http-agent-keepalive.js": {},
+    "parallel/test-http-agent-keylog-existing-sockets.js": {},
     "parallel/test-http-agent-maxsockets-respected.js": {},
     "parallel/test-http-agent-maxsockets.js": {},
     "parallel/test-http-agent-maxtotalsockets.js": {},
@@ -2210,6 +2211,7 @@
     "parallel/test-http-chunked-304.js": {},
     "parallel/test-http-chunked-smuggling.js": {},
     "parallel/test-http-chunked.js": {},
+    "parallel/test-http-client-abort-completed-keepalive.js": {},
     "parallel/test-http-client-abort-event.js": {},
     "parallel/test-http-client-abort-keep-alive-destroy-res.js": {},
     "parallel/test-http-client-abort-keep-alive-queued-tcp-socket.js": {},
@@ -2234,6 +2236,7 @@
     "parallel/test-http-client-get-url.js": {},
     "parallel/test-http-client-headers-array.js": {},
     "parallel/test-http-client-headers-host-array.js": {},
+    "parallel/test-http-client-highwatermark.js": {},
     "parallel/test-http-client-immediate-error.js": {},
     "parallel/test-http-client-incomingmessage-destroy.js": {},
     "parallel/test-http-client-input-function.js": {},
@@ -2241,6 +2244,7 @@
     "parallel/test-http-client-invalid-path.js": {},
     "parallel/test-http-client-keep-alive-hint.js": {},
     "parallel/test-http-client-leaky-with-double-response.js": {},
+    "parallel/test-http-client-null-prototype-options.js": {},
     "parallel/test-http-client-override-global-agent.js": {},
     "parallel/test-http-client-path-toctou.js": {},
     "parallel/test-http-client-pipe-end.js": {},
@@ -2251,6 +2255,8 @@
     "parallel/test-http-client-reject-chunked-with-content-length.js": {},
     "parallel/test-http-client-reject-unexpected-agent.js": {},
     "parallel/test-http-client-req-error-dont-double-fire.js": {},
+    "parallel/test-http-client-request-listeners-leak.js": {},
+    "parallel/test-http-client-request-options-injection.js": {},
     "parallel/test-http-client-request-options.js": {},
     "parallel/test-http-client-res-destroyed.js": {},
     "parallel/test-http-client-response-domain.js": {},
@@ -2291,9 +2297,12 @@
     "parallel/test-http-dont-set-default-headers.js": {},
     "parallel/test-http-double-content-length.js": {},
     "parallel/test-http-dummy-characters-smuggling.js": {},
+    "parallel/test-http-dump-req-when-res-ends.js": {},
+    "parallel/test-http-early-hints-invalid-argument.js": {},
     "parallel/test-http-early-hints.js": {},
     "parallel/test-http-end-throw-socket-handling.js": {},
     "parallel/test-http-eof-on-connect.js": {},
+    "parallel/test-http-exceptions.js": {},
     "parallel/test-http-expect-continue-reuse-race.js": {},
     "parallel/test-http-expect-continue.js": {},
     "parallel/test-http-expect-handling.js": {},
@@ -2301,6 +2310,7 @@
     "parallel/test-http-flush-headers.js": {},
     "parallel/test-http-flush-response-headers.js": {},
     "parallel/test-http-full-response.js": {},
+    "parallel/test-http-generic-streams.js": {},
     "parallel/test-http-get-pipeline-problem.js": {},
     "parallel/test-http-head-request.js": {},
     "parallel/test-http-head-response-has-no-body-end-implicit-headers.js": {},
@@ -2313,12 +2323,14 @@
     "parallel/test-http-header-owstext.js": {},
     "parallel/test-http-header-read.js": {},
     "parallel/test-http-header-validators.js": {},
+    "parallel/test-http-header-value-relaxed.js": {},
     "parallel/test-http-headers-distinct-proto.js": {},
     "parallel/test-http-hex-write.js": {},
     "parallel/test-http-highwatermark.js": {},
     "parallel/test-http-host-header-ipv6-fail.js": {},
     "parallel/test-http-host-headers.js": {},
     "parallel/test-http-hostname-typechecking.js": {},
+    "parallel/test-http-import-websocket.js": {},
     "parallel/test-http-incoming-matchKnownFields.js": {},
     "parallel/test-http-incoming-message-connection-setter.js": {},
     "parallel/test-http-incoming-message-destroy.js": {},
@@ -2333,6 +2345,7 @@
     "parallel/test-http-invalid-urls.js": {},
     "parallel/test-http-invalidheaderfield.js": {},
     "parallel/test-http-invalidheaderfield2.js": {},
+    "parallel/test-http-is-valid-header.js": {},
     "parallel/test-http-keep-alive-close-on-header.js": {},
     "parallel/test-http-keep-alive-drop-requests.js": {},
     "parallel/test-http-keep-alive-max-requests.js": {},
@@ -2360,6 +2373,7 @@
     "parallel/test-http-missing-header-separator-cr.js": {},
     "parallel/test-http-missing-header-separator-lf.js": {},
     "parallel/test-http-multi-line-headers.js": {},
+    "parallel/test-http-multiple-headers.js": {},
     "parallel/test-http-mutable-headers.js": {},
     "parallel/test-http-nodelay.js": {},
     "parallel/test-http-no-content-length.js": {},
@@ -2368,8 +2382,10 @@
       "reason": "Passes on Linux and macOS (3 isolated runs each, debug build); not verified on Windows"
     },
     "parallel/test-http-outgoing-buffer.js": {},
+    "parallel/test-http-outgoing-chunked-drain-multibyte.js": {},
     "parallel/test-http-outgoing-destroy.js": {},
     "parallel/test-http-outgoing-drain-writable-length.js": {},
+    "parallel/test-http-outgoing-encoded-chunk-length.js": {},
     "parallel/test-http-outgoing-end-cork.js": {},
     "parallel/test-http-outgoing-end-types.js": {},
     "parallel/test-http-outgoing-finish-writable.js": {},
@@ -2410,6 +2426,7 @@
     "parallel/test-http-req-res-close.js": {},
     "parallel/test-http-request-agent.js": {},
     "parallel/test-http-request-arguments.js": {},
+    "parallel/test-http-request-connect-path.js": {},
     "parallel/test-http-request-dont-override-options.js": {},
     "parallel/test-http-request-end-twice.js": {},
     "parallel/test-http-request-end.js": {},
@@ -2419,6 +2436,7 @@
     "parallel/test-http-request-large-payload.js": {},
     "parallel/test-http-request-method-delete-payload.js": {},
     "parallel/test-http-request-methods.js": {},
+    "parallel/test-http-request-signal.js": {},
     "parallel/test-http-request-smuggling-content-length.js": {},
     "parallel/test-http-res-write-after-end.js": {},
     "parallel/test-http-res-write-end-dont-take-array.js": {},
@@ -2431,10 +2449,12 @@
     "parallel/test-http-response-readable.js": {},
     "parallel/test-http-response-remove-header-after-sent.js": {},
     "parallel/test-http-response-setheaders.js": {},
+    "parallel/test-http-response-socket-error.js": {},
     "parallel/test-http-response-splitting.js": {},
     "parallel/test-http-response-status-message.js": {},
     "parallel/test-http-response-writehead-returns-this.js": {},
     "parallel/test-http-same-map.js": {},
+    "parallel/test-http-server-capture-rejections.js": {},
     "parallel/test-http-server-clear-timer.js": {},
     "parallel/test-http-server-close-all.js": {},
     "parallel/test-http-server-close-idle-connections-pre-request.js": {},
@@ -2444,7 +2464,9 @@
     "parallel/test-http-server-consumed-timeout.js": {},
     "parallel/test-http-server-de-chunked-trailer.js": {},
     "parallel/test-http-server-delete-parser.js": {},
+    "parallel/test-http-server-destroy-socket-in-body.js": {},
     "parallel/test-http-server-destroy-socket-on-client-error.js": {},
+    "parallel/test-http-server-drop-connections-in-cluster.js": {},
     "parallel/test-http-server-incomingmessage-destroy.js": {},
     "parallel/test-http-server-keep-alive-defaults.js": {},
     "parallel/test-http-server-keep-alive-max-requests-null.js": {},
@@ -2457,10 +2479,12 @@
     "parallel/test-http-server-method.query.js": {},
     "parallel/test-http-server-multiheaders.js": {},
     "parallel/test-http-server-multiheaders2.js": {},
+    "parallel/test-http-server-non-utf8-header.js": {},
     "parallel/test-http-server-optimize-empty-requests.js": {},
     "parallel/test-http-server-options-highwatermark.js": {},
     "parallel/test-http-server-options-incoming-message.js": {},
     "parallel/test-http-server-options-server-response.js": {},
+    "parallel/test-http-server-parser-reuse-after-destroy.js": {},
     "parallel/test-http-server-reject-chunked-with-content-length.js": {},
     "parallel/test-http-server-reject-cr-no-lf.js": {},
     "parallel/test-http-server-request-timeout-interrupted-headers.js": {},
@@ -2474,6 +2498,7 @@
     "parallel/test-http-server-stale-close.js": {},
     "parallel/test-http-server-timeouts-validation.js": {},
     "parallel/test-http-server-unconsume-consume.js": {},
+    "parallel/test-http-server-unconsume.js": {},
     "parallel/test-http-server-write-after-end.js": {},
     "parallel/test-http-server-write-end-after-end.js": {},
     "parallel/test-http-server.js": {},
@@ -2484,6 +2509,7 @@
     "parallel/test-http-set-trailers.js": {},
     "parallel/test-http-should-keep-alive.js": {},
     "parallel/test-http-socket-encoding-error.js": {},
+    "parallel/test-http-socket-error-listeners.js": {},
     "parallel/test-http-status-code.js": {},
     "parallel/test-http-status-message.js": {},
     "parallel/test-http-status-reason-invalid-chars.js": {},
@@ -2501,8 +2527,13 @@
     "parallel/test-http-upgrade-client2.js": {},
     "parallel/test-http-upgrade-reconsume-stream.js": {},
     "parallel/test-http-upgrade-server-callback.js": {},
+    "parallel/test-http-upgrade-server-with-body-and-extras.mjs": {},
+    "parallel/test-http-upgrade-server-with-body-error.mjs": {},
     "parallel/test-http-upgrade-server-with-body.mjs": {},
+    "parallel/test-http-upgrade-server-with-large-body-unread.mjs": {},
+    "parallel/test-http-upgrade-server-with-large-body.mjs": {},
     "parallel/test-http-upgrade-server.js": {},
+    "parallel/test-http-upgrade-server2.js": {},
     "parallel/test-http-url.parse-auth-with-header-in-request.js": {},
     "parallel/test-http-url.parse-auth.js": {},
     "parallel/test-http-url.parse-basic.js": {},
@@ -2520,6 +2551,7 @@
     "parallel/test-http-write-head-2.js": {},
     "parallel/test-http-write-head-after-set-header.js": {},
     "parallel/test-http-write-head.js": {},
+    "parallel/test-http-write-information.js": {},
     "parallel/test-http-zero-length-write.js": {},
     "parallel/test-http-zerolengthbuffer.js": {},
     "parallel/test-http.js": {},
@@ -2530,6 +2562,7 @@
     "parallel/test-http2-autoselect-protocol.js": {},
     "parallel/test-http2-backpressure.js": {},
     "parallel/test-http2-binding.js": {},
+    "parallel/test-http2-buffered-response-after-close.js": {},
     "parallel/test-http2-buffersize.js": {},
     "parallel/test-http2-byteswritten-server.js": {},
     "parallel/test-http2-cancel-while-client-reading.js": {},
@@ -2562,6 +2595,7 @@
     "parallel/test-http2-client-upload.js": {},
     "parallel/test-http2-client-write-before-connect.js": {},
     "parallel/test-http2-client-write-empty-string.js": {},
+    "parallel/test-http2-close-destroy-queued-body.js": {},
     "parallel/test-http2-close-while-writing.js": {},
     "parallel/test-http2-compat-aborted.js": {},
     "parallel/test-http2-compat-errors.js": {},
@@ -2581,6 +2615,7 @@
     "parallel/test-http2-compat-serverresponse-destroy.js": {},
     "parallel/test-http2-compat-serverresponse-drain.js": {},
     "parallel/test-http2-compat-serverresponse-end-after-statuses-without-body.js": {},
+    "parallel/test-http2-compat-serverresponse-end-stream-flow-control.js": {},
     "parallel/test-http2-compat-serverresponse-end.js": {},
     "parallel/test-http2-compat-serverresponse-finished.js": {},
     "parallel/test-http2-compat-serverresponse-flushheaders.js": {},
@@ -2602,13 +2637,16 @@
     "parallel/test-http2-compat-socket-set.js": {},
     "parallel/test-http2-compat-write-early-hints-invalid-argument-type.js": {},
     "parallel/test-http2-compat-write-early-hints-invalid-argument-value.js": {},
+    "parallel/test-http2-compat-write-early-hints-invalid-header.js": {},
     "parallel/test-http2-compat-write-early-hints.js": {},
     "parallel/test-http2-compat-write-head-after-close.js": {},
     "parallel/test-http2-compat-write-head-destroyed.js": {},
+    "parallel/test-http2-compat-write-information.js": {},
     "parallel/test-http2-connect-method-extended-cant-turn-off.js": {},
     "parallel/test-http2-connect-method-extended.js": {},
     "parallel/test-http2-connect-method.js": {},
     "parallel/test-http2-connect.js": {},
+    "parallel/test-http2-connection-window-size-option.js": {},
     "parallel/test-http2-cookies.js": {},
     "parallel/test-http2-create-client-secure-session.js": {},
     "parallel/test-http2-create-client-session.js": {},
@@ -2616,10 +2654,7 @@
     "parallel/test-http2-createserver-options.js": {},
     "parallel/test-http2-createwritereq.js": {},
     "parallel/test-http2-date-header.js": {},
-    "parallel/test-http2-debug.js": {
-      "ignore": true,
-      "reason": "Asserts on NODE_DEBUG_NATIVE=http2 native debug log output that mirrors Node's C++ http2 binding diagnostic strings; Deno's http2 polyfill does not emit these native debug logs."
-    },
+    "parallel/test-http2-debug.js": {},
     "parallel/test-http2-destroy-after-write.js": {},
     "parallel/test-http2-dont-override.js": {},
     "parallel/test-http2-empty-frame-without-eof.js": {},
@@ -2649,17 +2684,18 @@
     "parallel/test-http2-malformed-altsvc.js": {},
     "parallel/test-http2-many-writes-and-destroy.js": {},
     "parallel/test-http2-max-invalid-frames.js": {},
+    "parallel/test-http2-max-session-memory-cancel.js": {},
     "parallel/test-http2-max-session-memory-leak.js": {},
+    "parallel/test-http2-max-session-memory-pull-mode.js": {},
+    "parallel/test-http2-max-session-memory-read-restart.js": {},
+    "parallel/test-http2-max-session-memory-response-limits.js": {},
+    "parallel/test-http2-max-session-memory-response-push.js": {},
+    "parallel/test-http2-max-session-memory-retained-responses.js": {},
+    "parallel/test-http2-max-session-memory-stalled-headers.js": {},
     "parallel/test-http2-max-settings.js": {},
     "parallel/test-http2-methods.js": {},
-    "parallel/test-http2-misbehaving-flow-control.js": {
-      "ignore": true,
-      "reason": "Node 26 changed expected stream error from ERR_HTTP2_STREAM_ERROR to session-level ERR_HTTP2_ERROR on flow-control GOAWAY teardown"
-    },
-    "parallel/test-http2-misbehaving-flow-control-paused.js": {
-      "ignore": true,
-      "reason": "Node 26 changed expected stream error from ERR_HTTP2_STREAM_ERROR to session-level ERR_HTTP2_ERROR on flow-control GOAWAY teardown"
-    },
+    "parallel/test-http2-misbehaving-flow-control.js": {},
+    "parallel/test-http2-misbehaving-flow-control-paused.js": {},
     "parallel/test-http2-misbehaving-multiplex.js": {},
     "parallel/test-http2-misc-util.js": {},
     "parallel/test-http2-misused-pseudoheaders.js": {},
@@ -2672,12 +2708,10 @@
     "parallel/test-http2-no-wanttrailers-listener.js": {},
     "parallel/test-http2-onping.js": {},
     "parallel/test-http2-options-max-headers-block-length.js": {},
-    "parallel/test-http2-options-max-headers-exceeds-nghttp2.js": {
-      "ignore": true,
-      "reason": "Deno does not surface a client-side ERR_HTTP2_ERROR when the peer sends an oversized header block via additionalHeaders"
-    },
+    "parallel/test-http2-options-max-headers-exceeds-nghttp2.js": {},
     "parallel/test-http2-options-server-request.js": {},
     "parallel/test-http2-options-server-response.js": {},
+    "parallel/test-http2-origin-set-max-size.mjs": {},
     "parallel/test-http2-origin.js": {},
     "parallel/test-http2-pack-end-stream-flag.js": {},
     "parallel/test-http2-padding-aligned.js": {},
@@ -2697,6 +2731,7 @@
     "parallel/test-http2-request-response-proto.js": {},
     "parallel/test-http2-res-corked.js": {},
     "parallel/test-http2-res-writable-properties.js": {},
+    "parallel/test-http2-reset-pending-write.js": {},
     "parallel/test-http2-respond-errors.js": {},
     "parallel/test-http2-respond-file-204.js": {},
     "parallel/test-http2-respond-file-304.js": {},
@@ -2723,9 +2758,13 @@
     "parallel/test-http2-sent-headers.js": {},
     "parallel/test-http2-server-async-dispose.js": {},
     "parallel/test-http2-server-close-callback.js": {},
+    "parallel/test-http2-server-close-destroy-queued-body.js": {},
     "parallel/test-http2-server-close-idle-connection.js": {},
+    "parallel/test-http2-server-destroy-pipelined-stream.js": {},
+    "parallel/test-http2-server-destroy-secure-connection.js": {},
     "parallel/test-http2-server-errors.js": {},
     "parallel/test-http2-server-http1-client.js": {},
+    "parallel/test-http2-server-peer-goaway-unread-body-end.js": {},
     "parallel/test-http2-server-push-stream-errors.js": {},
     "parallel/test-http2-server-rfc-9113-server.js": {},
     "parallel/test-http2-server-rst-before-respond.js": {},
@@ -2749,6 +2788,8 @@
     "parallel/test-http2-session-reuse-different-authority.js": {},
     "parallel/test-http2-session-settings.js": {},
     "parallel/test-http2-session-stream-state.js": {},
+    "parallel/test-http2-session-timeout-cleared-on-close-raw-socket.js": {},
+    "parallel/test-http2-session-timeout-cleared-on-close.js": {},
     "parallel/test-http2-session-timeout.js": {},
     "parallel/test-http2-session-unref.js": {},
     "parallel/test-http2-settings-unsolicited-ack.js": {},
@@ -2766,6 +2807,7 @@
     "parallel/test-http2-tls-disconnect.js": {
       "expectedSkip": "needs the h2load tool"
     },
+    "parallel/test-http2-tls-fatal-alert.js": {},
     "parallel/test-http2-too-large-headers.js": {},
     "parallel/test-http2-too-many-headers.js": {},
     "parallel/test-http2-too-many-settings.js": {},
@@ -2798,12 +2840,14 @@
     "parallel/test-https-agent-pfx-object-array-reuse.js": {},
     "parallel/test-https-agent-servername.js": {},
     "parallel/test-https-agent-sockets-leak.js": {},
+    "parallel/test-https-agent-tls-policy-reuse.js": {},
     "parallel/test-https-agent-unref-socket.js": {},
     "parallel/test-https-agent.js": {},
     "parallel/test-https-byteswritten.js": {},
     "parallel/test-https-client-checkServerIdentity.js": {},
     "parallel/test-https-client-get-url.js": {},
     "parallel/test-https-client-override-global-agent.js": {},
+    "parallel/test-https-client-renegotiation-limit.js": {},
     "parallel/test-https-close.js": {},
     "parallel/test-https-connect-address-family.js": {},
     "parallel/test-https-connecting-to-http.js": {},
@@ -2825,21 +2869,21 @@
     "parallel/test-https-options-boolean-check.js": {},
     "parallel/test-https-pfx.js": {},
     "parallel/test-https-request-arguments.js": {},
+    "parallel/test-https-response-tls-error.js": {},
     "parallel/test-https-selfsigned-no-keycertsign-no-crash.js": {},
     "parallel/test-https-server-close-all.js": {},
     "parallel/test-https-server-close-idle.js": {},
+    "parallel/test-https-server-destroy-pipelined-request.js": {},
     "parallel/test-https-server-headers-timeout.js": {},
     "parallel/test-https-server-options-incoming-message.js": {},
     "parallel/test-https-server-options-server-response.js": {},
     "parallel/test-https-server-request-timeout.js": {},
     "parallel/test-https-session-reuse-different-servername.js": {},
-    "parallel/test-https-agent-session-reuse.js": {
-      "ignore": true,
-      "reason": "Not really run: process.features.openssl_is_boringssl is true, so the test returns early through common/boringssl.js's TLS 1.3 session-ticket substitute (one resumed connection) and never runs its own agent session-reuse assertions"
-    },
+    "parallel/test-https-agent-session-reuse.js": {},
     "parallel/test-https-agent-disable-session-reuse.js": {},
     "parallel/test-https-set-timeout-server.js": {},
     "parallel/test-https-simple.js": {},
+    "parallel/test-https-snicallback-override.js": {},
     "parallel/test-https-socket-options.js": {},
     "parallel/test-https-strict.js": {
       "ignore": true,
@@ -4445,11 +4489,15 @@
     "parallel/test-timers-user-call.js": {},
     "parallel/test-timers-zero-timeout.js": {},
     "parallel/test-timers.js": {},
+    "parallel/test-tls-0-dns-altname.js": {},
     "parallel/test-tls-add-context.js": {},
     "parallel/test-tls-addca.js": {},
     "parallel/test-tls-alert.js": {
       "expectedSkip": "needs Node's openssl-cli test tool (common.opensslCli)"
     },
+    "parallel/test-tls-alpn-callback-sync-end.js": {},
+    "parallel/test-tls-alpn-callback-sync-write.js": {},
+    "parallel/test-tls-alpn-protocols-validation.js": {},
     "parallel/test-tls-basic-validations.js": {},
     "parallel/test-tls-buffersize.js": {},
     "parallel/test-tls-ca-concat.js": {},
@@ -4460,6 +4508,7 @@
     "parallel/test-tls-cert-chains-concat.js": {},
     "parallel/test-tls-cert-ext-encoding.js": {},
     "parallel/test-tls-cert-regression.js": {},
+    "parallel/test-tls-certcb-sync-write.js": {},
     "parallel/test-tls-check-server-identity.js": {},
     "parallel/test-tls-cli-min-max-conflict.js": {
       "windows": false,
@@ -4467,12 +4516,16 @@
     },
     "parallel/test-tls-client-abort.js": {},
     "parallel/test-tls-client-abort2.js": {},
-    "parallel/test-tls-client-auth.js": {
-      "ignore": true,
-      "reason": "rustls reports the TLS 1.3 cert-required alert as ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED whereas Node's BoringSSL build reports the TLSV1 variant"
-    },
+    "parallel/test-tls-client-allow-partial-trust-chain.js": {},
+    "parallel/test-tls-client-auth.js": {},
+    "parallel/test-tls-client-cert-resumption.js": {},
+    "parallel/test-tls-client-default-ciphers.js": {},
+    "parallel/test-tls-client-error-close.js": {},
+    "parallel/test-tls-client-getephemeralkeyinfo.js": {},
+    "parallel/test-tls-client-mindhsize.js": {},
     "parallel/test-tls-client-reject.js": {},
     "parallel/test-tls-client-reject-12.js": {},
+    "parallel/test-tls-client-renegotiation-13.js": {},
     "parallel/test-tls-client-renegotiation-limit.js": {
       "expectedSkip": "needs Node's openssl-cli test tool (common.opensslCli)"
     },
@@ -4491,16 +4544,16 @@
     "parallel/test-tls-connect-pipe.js": {},
     "parallel/test-tls-connect-secure-context.js": {},
     "parallel/test-tls-connect-simple.js": {},
+    "parallel/test-tls-connect-single-use-context.js": {},
     "parallel/test-tls-connect-timeout-option.js": {},
     "parallel/test-tls-delayed-attach-error.js": {},
     "parallel/test-tls-delayed-attach.js": {},
     "parallel/test-tls-destroy-stream-12.js": {},
     "parallel/test-tls-destroy-stream.js": {},
     "parallel/test-tls-destroy-whilst-write.js": {},
-    "parallel/test-tls-dhe.js": {
-      "ignore": true,
-      "reason": "Deno's rustls stack has no finite-field DHE ciphers and does not reject DHE-only cipher lists at secure-context creation like BoringSSL"
-    },
+    "parallel/test-tls-dhe.js": {},
+    "parallel/test-tls-dhparam-auto-boringssl.js": {},
+    "parallel/test-tls-disable-renegotiation.js": {},
     "parallel/test-tls-ecdh-auto.js": {
       "expectedSkip": "needs Node's openssl-cli test tool (common.opensslCli)"
     },
@@ -4511,16 +4564,15 @@
       "expectedSkip": "needs Node's openssl-cli test tool (common.opensslCli)"
     },
     "parallel/test-tls-econnreset.js": {},
-    "parallel/test-tls-empty-sni-context.js": {
-      "ignore": true,
-      "reason": "BoringSSL surfaces the empty-SNI handshake failure as ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE, where OpenSSL/Node expects ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR"
-    },
+    "parallel/test-tls-empty-sni-context.js": {},
     "parallel/test-tls-enable-trace-cli.js": {},
     "parallel/test-tls-enable-trace.js": {},
     "parallel/test-tls-error-stack.js": {},
     "parallel/test-tls-env-extra-ca-no-crypto.js": {},
+    "parallel/test-tls-exportkeyingmaterial.js": {},
     "parallel/test-tls-external-accessor.js": {},
     "parallel/test-tls-fast-writing.js": {},
+    "parallel/test-tls-fatal-error-close.js": {},
     "parallel/test-tls-finished.js": {},
     "parallel/test-tls-friendly-error-message.js": {},
     "parallel/test-tls-get-ca-certificates-bundled.js": {},
@@ -4542,15 +4594,24 @@
     },
     "parallel/test-tls-handshake-error.js": {},
     "parallel/test-tls-honorcipherorder.js": {},
+    "parallel/test-tls-inception.js": {},
     "parallel/test-tls-interleave.js": {},
+    "parallel/test-tls-invalid-pfx.js": {},
     "parallel/test-tls-invoke-queued.js": {},
     "parallel/test-tls-ip-servername-forbidden.js": {},
     "parallel/test-tls-js-stream.js": {},
     "parallel/test-tls-junk-closes-server.js": {},
     "parallel/test-tls-junk-server.js": {},
+    "parallel/test-tls-key-mismatch.js": {},
     "parallel/test-tls-keyengine-invalid-arg-type.js": {},
     "parallel/test-tls-keyengine-unsupported.js": {},
+    "parallel/test-tls-keylog-sync-write.js": {},
+    "parallel/test-tls-keylog-tlsv13.js": {},
+    "parallel/test-tls-legacy-pfx.js": {},
+    "parallel/test-tls-multi-key.js": {},
+    "parallel/test-tls-multi-pfx.js": {},
     "parallel/test-tls-multiple-cas-as-string.js": {},
+    "parallel/test-tls-name-constraints-cn.js": {},
     "parallel/test-tls-net-connect-prefer-path.js": { "windows": false },
     "parallel/test-tls-net-socket-keepalive-12.js": {},
     "parallel/test-tls-net-socket-keepalive.js": {},
@@ -4560,6 +4621,7 @@
     "parallel/test-tls-no-sslv3.js": {
       "expectedSkip": "needs Node's openssl-cli test tool (common.opensslCli)"
     },
+    "parallel/test-tls-ocsp-request-sni-without-certificate.js": {},
     "parallel/test-tls-off-thread-cert-loading-disabled.js": {},
     "parallel/test-tls-off-thread-cert-loading-system.js": {},
     "parallel/test-tls-off-thread-cert-loading.js": {},
@@ -4567,6 +4629,7 @@
     "parallel/test-tls-onread-static-buffer.js": {},
     "parallel/test-tls-options-boolean-check.js": {},
     "parallel/test-tls-over-http-tunnel.js": {},
+    "parallel/test-tls-passphrase.js": {},
     "parallel/test-tls-pause.js": {},
     "parallel/test-tls-peer-certificate-encoding.js": {},
     "parallel/test-tls-peer-certificate-multi-keys.js": {},
@@ -4576,16 +4639,15 @@
       "ignore": true,
       "reason": "PSK cipher suites are unsupported by Deno's rustls TLS backend"
     },
-    "parallel/test-tls-reduced-SECLEVEL-in-cipher.js": {
-      "ignore": true,
-      "reason": "Deno emulates OpenSSL security levels (key-too-small and @SECLEVEL handling) rather than BoringSSL's no-security-levels behavior"
-    },
+    "parallel/test-tls-reduced-SECLEVEL-in-cipher.js": {},
     "parallel/test-tls-reinitialize-listeners.js": {},
     "parallel/test-tls-request-timeout.js": {},
+    "parallel/test-tls-resume-servername.js": {},
     "parallel/test-tls-reuse-host-from-socket.js": {},
     "parallel/test-tls-root-certificates.js": {},
     "parallel/test-tls-server-capture-rejection.js": {},
     "parallel/test-tls-server-connection-server.js": {},
+    "parallel/test-tls-server-destroyed-before-deferred-callbacks.js": {},
     "parallel/test-tls-server-failed-handshake-emits-clienterror.js": {},
     "parallel/test-tls-server-parent-constructor-options.js": {},
     "parallel/test-tls-server-setkeycert.js": {},
@@ -4602,10 +4664,7 @@
       "reason": "Passes on macOS (3 isolated runs, debug build); not verified on Windows"
     },
     "parallel/test-tls-session-timeout-errors.js": {},
-    "parallel/test-tls-set-ciphers-error.js": {
-      "ignore": true,
-      "reason": "Deno's cipher-list validation is syntactic and does not reject individual unsupported legacy ciphers like DES-CBC-SHA as no_cipher_match"
-    },
+    "parallel/test-tls-set-ciphers-error.js": {},
     "parallel/test-tls-sni-case-insensitive.js": {},
     "parallel/test-tls-socket-failed-handshake-emits-error.js": {},
     "parallel/test-tls-set-default-ca-certificates-array-buffer.js": {},
@@ -4617,28 +4676,28 @@
     "parallel/test-tls-set-default-ca-certificates-reset-https-request.js": {},
     "parallel/test-tls-set-secure-context.js": {},
     "parallel/test-tls-set-encoding.js": {},
+    "parallel/test-tls-set-sigalgs.js": {},
+    "parallel/test-tls-sni-context-ca-only.js": {},
+    "parallel/test-tls-sni-context-renegotiate.js": {},
     "parallel/test-tls-snicallback-error.js": {},
     "parallel/test-tls-sni-option.js": {},
     "parallel/test-tls-sni-server-client.js": {},
+    "parallel/test-tls-sni-servername.js": {},
     "parallel/test-tls-socket-allow-half-open-option.js": {},
     "parallel/test-tls-socket-close.js": {},
     "parallel/test-tls-socket-constructor-alpn-options-parsing.js": {},
     "parallel/test-tls-socket-destroy.js": {},
+    "parallel/test-tls-spki-blocklist.js": {},
     "parallel/test-tls-streamwrap-buffersize.js": {},
     "parallel/test-tls-writewrap-leak.js": {},
     "parallel/test-tls-timeout-server.js": {},
     "parallel/test-tls-timeout-server-2.js": {},
     "parallel/test-tls-ticket-invalid-arg.js": {},
-    "parallel/test-tls-ticket.js": {
-      "ignore": true,
-      "reason": "Not really run: process.features.openssl_is_boringssl is true, so the test returns early through common/boringssl.js's TLS 1.3 session-ticket substitute (one resumed connection) and never runs its own ticket-key assertions"
-    },
+    "parallel/test-tls-ticket.js": {},
     "parallel/test-tls-ticket-12.js": {},
-    "parallel/test-tls-ticket-cluster.js": {
-      "ignore": true,
-      "reason": "Not really run: process.features.openssl_is_boringssl is true, so the test returns early through common/boringssl.js's TLS 1.3 session-ticket substitute (one resumed connection) and never runs its own cluster ticket-sharing assertions"
-    },
+    "parallel/test-tls-ticket-cluster.js": {},
     "parallel/test-tls-tlswrap-segfault-2.js": {},
+    "parallel/test-tls-translate-peer-certificate.js": {},
     "parallel/test-tls-transport-destroy-after-own-gc.js": {},
     "parallel/test-tls-use-after-free-regression.js": {},
     "parallel/test-tls-wrap-econnreset-localaddress.js": {},
@@ -4651,30 +4710,15 @@
     "parallel/test-whatwg-webstreams-adapters-to-readablewritablepair.js": {},
     "parallel/test-webcrypto-sign-verify.js": {},
     "parallel/test-webcrypto-aead-decrypt-detached-buffer.js": {},
-    "parallel/test-webcrypto-cryptokey-no-own-symbols.js": {
-      "ignore": true,
-      "reason": "Larger gap: CryptoKey has own symbol properties ([[webidl.brand]], kKeyObject, host object)"
-    },
-    "parallel/test-webcrypto-cryptokey-hidden-slots.js": {
-      "ignore": true,
-      "reason": "Larger gap: CryptoKey.algorithm is a frozen object here; Node returns a fresh mutable copy each time"
-    },
-    "parallel/test-webcrypto-cryptokey-clone-transfer.js": {
-      "ignore": true,
-      "reason": "Larger gap: CryptoKey has own symbol properties ([[webidl.brand]], kKeyObject, host object) that Node does not expose"
-    },
-    "parallel/test-webcrypto-cryptokey-brand-check.js": {
-      "ignore": true,
-      "reason": "Larger gap: CryptoKey inspection and brand checks differ (the runtime's CryptoKey is a cppgc object with symbol-keyed slots)"
-    },
+    "parallel/test-webcrypto-cryptokey-no-own-symbols.js": {},
+    "parallel/test-webcrypto-cryptokey-hidden-slots.js": {},
+    "parallel/test-webcrypto-cryptokey-clone-transfer.js": {},
+    "parallel/test-webcrypto-cryptokey-brand-check.js": {},
     "parallel/test-webcrypto-crypto-job-mode.js": {
       "ignore": true,
       "reason": "Requires Node internals (require('internal/crypto/aes')) with --expose-internals"
     },
-    "parallel/test-webcrypto-constructors.js": {
-      "ignore": true,
-      "reason": "Larger gap: SubtleCrypto.supports() and Node's ERR_INVALID_THIS brand checks on the WebCrypto constructors"
-    },
+    "parallel/test-webcrypto-constructors.js": {},
     "parallel/test-vm-property-definer-interception.js": {},
     "parallel/test-vm-module-dynamic-namespace.js": {},
     "parallel/test-vm-module-dynamic-import-promise.js": {},
@@ -4899,11 +4943,13 @@
     "parallel/test-webcrypto-digest-turboshake-rfc.js": {
       "timeoutMs": 30000
     },
+    "parallel/test-webcrypto-ec-pkcs8-public-key.js": {},
     "parallel/test-webcrypto-encap-decap-ml-kem.js": {},
     "parallel/test-webcrypto-encrypt-decrypt-aes.js": {},
     "parallel/test-webcrypto-encrypt-decrypt-chacha20-poly1305.js": {},
     "parallel/test-webcrypto-encrypt-decrypt-rsa.js": {},
     "parallel/test-webcrypto-encrypt-decrypt.js": {},
+    "parallel/test-webcrypto-enforce-range.js": {},
     "parallel/test-webcrypto-export-import-cfrg.js": {},
     "parallel/test-webcrypto-export-import-ec.js": {},
     "parallel/test-webcrypto-export-import-ml-dsa.js": {},
@@ -4917,43 +4963,36 @@
       "ignore": true,
       "reason": "Deno throws 'Key usage must be empty' where Node expects its /Unsupported key usage/ wording"
     },
+    "parallel/test-webcrypto-hash-normalization.js": {},
+    "parallel/test-webcrypto-import-union.js": {},
+    "parallel/test-webcrypto-keccak-byte-alignment.js": {},
+    "parallel/test-webcrypto-key-ops-duplicates.js": {},
+    "parallel/test-webcrypto-kmac-empty-output.js": {},
+    "parallel/test-webcrypto-pbkdf2-iteration-limits.js": {},
     "parallel/test-webcrypto-raw-format-aliases.js": {},
     "parallel/test-webcrypto-getRandomValues.js": {},
-    "parallel/test-webcrypto-internal-slots.mjs": {
-      "ignore": true,
-      "reason": "Larger gap: CryptoKey.algorithm is a frozen object here; Node returns a fresh mutable copy"
-    },
+    "parallel/test-webcrypto-internal-slots.mjs": {},
     "parallel/test-webcrypto-random.js": {},
-    "parallel/test-webcrypto-keygen-kmac.js": {
-      "ignore": true,
-      "reason": "Tests SubtleCrypto generateKey for KMAC128 / KMAC256, a Node-specific WebCrypto extension that requires OpenSSL >= 3 (test gates on hasOpenSSL(3)); Deno's ext/crypto/ does not register KMAC as a recognised SubtleCrypto algorithm. Could be revisited if KMAC is added — a SHA-3-based KMAC is implementable via the sha3 / cshake Rust crates"
-    },
+    "parallel/test-webcrypto-keygen-kmac.js": {},
     "parallel/test-webcrypto-promise-prototype-pollution.mjs": {
       "ignore": true,
       "reason": "Requires Node internals (kSupportedAlgorithms from internal/crypto/util)"
     },
-    "parallel/test-webcrypto-methods-not-async.js": {
-      "ignore": true,
-      "reason": "Larger gap: the SubtleCrypto methods are async functions here; Node's return promises from plain functions"
-    },
+    "parallel/test-webcrypto-methods-not-async.js": {},
     "parallel/test-webcrypto-keygen.js": {
       "ignore": true,
       "reason": "Medium gap: several generateKey failures are TypeErrors here where Node throws OperationError"
     },
+    "parallel/test-webcrypto-random-backing-buffer.js": {},
     "parallel/test-webcrypto-rsa-jwk-sha3-alg.js": {},
+    "parallel/test-webcrypto-rsa-modulus-length.js": {},
     "parallel/test-webcrypto-sign-verify-eddsa.js": {
       "ignore": true,
       "reason": "Larger gap: an Ed25519 verify that Node rejects (small-order / non-canonical points) verifies here; the usage messages are Node's now"
     },
-    "parallel/test-webcrypto-sign-verify-hmac.js": {
-      "ignore": true,
-      "reason": "Medium gap: missing HMAC members are TypeErrors without Node's ERR_MISSING_OPTION code"
-    },
+    "parallel/test-webcrypto-sign-verify-hmac.js": {},
     "parallel/test-webcrypto-sign-verify-ecdsa.js": {},
-    "parallel/test-webcrypto-sign-verify-kmac.js": {
-      "ignore": true,
-      "reason": "Deno emits the spec-aligned 'The requested operation is not valid for the provided key'; Node expects its /Unable to use this key to verify/ wording"
-    },
+    "parallel/test-webcrypto-sign-verify-kmac.js": {},
     "parallel/test-webcrypto-sign-verify-rsa.js": {
       "ignore": true,
       "reason": "Medium gap: an RSA-PSS saltLength above the maximum is an Error here; Node throws an OperationError whose cause is ERR_OUT_OF_RANGE with the range in the message. The usage messages are Node's now"
@@ -4971,6 +5010,7 @@
       "ignore": true,
       "reason": "Requires the WebCrypto Level 2 SubtleCrypto.supports() static method, which Deno does not implement; the test also exercises algorithms Deno does not support (SHA-3, KMAC, Argon2, X448 KEM, encapsulateKey/decapsulateBits). Could be revisited if SubtleCrypto.supports lands in ext/crypto/ along with the algorithms it advertises"
     },
+    "parallel/test-webcrypto-usages-species.js": {},
     "parallel/test-webcrypto-webidl.js": {
       "ignore": true,
       "reason": "Tests Node's internal/crypto/webidl JS module (WebIDL converters such as converters.boolean, converters.DOMString, requiredArguments) via require('internal/crypto/webidl') with --expose-internals; Deno's WebCrypto is implemented in Rust (ext/crypto/) and does not expose this internal module"
@@ -6059,10 +6099,7 @@
     "parallel/test-http-client-reject-cr-no-lf.js": {},
     "parallel/test-http-client-timeout-on-connect.js": {},
     "parallel/test-http-client-with-create-connection.js": {},
-    "parallel/test-http-keep-alive-empty-line.mjs": {
-      "ignore": true,
-      "reason": "keepAliveTimeout via socket.setTimeout doesn't fire on a consumed HTTP socket; test previously passed by accident because ConnectionsList headersTimeout incorrectly fired (fixed in #34356)"
-    },
+    "parallel/test-http-keep-alive-empty-line.mjs": {},
     "parallel/test-http-localaddress.js": {
       "expectedSkip": {
         "darwin": "binds 127.0.0.2, which only Linux routes without setup",
@@ -6904,10 +6941,7 @@
     "pummel/test-buffer-large-size-slowbuffer.js": {},
     "pummel/test-child-process-spawn-loop.js": {},
     "pummel/test-crypto-pqc-sign-verify-slh-dsa.mjs": {},
-    "pummel/test-webcrypto-derivebits-pbkdf2.js": {
-      "ignore": true,
-      "reason": "deriveBits length 0 now conforms to w3c/webcrypto#380 (covered by WPT); remaining failure is a message-only mismatch: Deno throws \"'baseKey' usages does not contain 'deriveBits'\" where Node expects its /baseKey does not have deriveBits usage/ wording"
-    },
+    "pummel/test-webcrypto-derivebits-pbkdf2.js": {},
     "pummel/test-fs-largefile.js": {
       "windows": false,
       "reason": "times out"
@@ -6954,10 +6988,7 @@
     },
     "pummel/test-timers.js": {},
     "pummel/test-tls-server-large-request.js": {},
-    "pummel/test-tls-throttle.js": {
-      "ignore": true,
-      "reason": "times out on all platforms"
-    },
+    "pummel/test-tls-throttle.js": {},
     "pummel/test-vm-memleak.js": {},
     "pummel/test-watch-file.js": {},
     "sea/test-build-sea-already-exists.js": {
@@ -7362,7 +7393,10 @@
       "windows": false,
       "reason": "sending socket handles over IPC is not supported on Windows"
     },
+    "sequential/test-http2-max-session-memory.js": {},
     "sequential/test-http2-retain-write-buffers-on-reset.js": {},
+    "sequential/test-http2-timeout-large-write-file.js": {},
+    "sequential/test-http2-timeout-large-write.js": {},
     "sequential/test-net-listen-ipv6only.js": {
       "windows": false,
       "reason": "Windows returns EINVAL instead of ECONNREFUSED on IPv6-only loopback connect"

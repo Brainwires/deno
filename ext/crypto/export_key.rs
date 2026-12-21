@@ -6,6 +6,7 @@ use const_oid::ObjectIdentifier;
 use deno_core::ToV8;
 use deno_core::convert::Uint8Array;
 use der::Encode;
+use elliptic_curve::pkcs8::EncodePrivateKey;
 use elliptic_curve::sec1::ToSec1Point;
 use p256::pkcs8::DecodePrivateKey;
 use rsa::pkcs1::UintRef;
@@ -326,10 +327,25 @@ pub(crate) fn export_key_ec(
       Ok(ExportKeyResult::Spki(spki_der.into()))
     }
     ExportKeyFormat::Pkcs8 => {
-      // private_key is a PKCS#8 DER-encoded private key
+      // private_key is a PKCS#8 DER-encoded private key. Re-encode through
+      // the curve's SecretKey so the exported DER canonically includes the
+      // public key bit string even if the imported PKCS#8 omitted it.
       let private_key = key_data.as_ec_private_key()?;
-
-      Ok(ExportKeyResult::Pkcs8(private_key.to_vec().into()))
+      let der = match named_curve {
+        EcNamedCurve::P256 => p256::SecretKey::from_pkcs8_der(private_key)
+          .map_err(|_| SharedError::FailedDecodePrivateKey)?
+          .to_pkcs8_der()
+          .map_err(|_| SharedError::FailedDecodePrivateKey)?,
+        EcNamedCurve::P384 => p384::SecretKey::from_pkcs8_der(private_key)
+          .map_err(|_| SharedError::FailedDecodePrivateKey)?
+          .to_pkcs8_der()
+          .map_err(|_| SharedError::FailedDecodePrivateKey)?,
+        EcNamedCurve::P521 => p521::SecretKey::from_pkcs8_der(private_key)
+          .map_err(|_| SharedError::FailedDecodePrivateKey)?
+          .to_pkcs8_der()
+          .map_err(|_| SharedError::FailedDecodePrivateKey)?,
+      };
+      Ok(ExportKeyResult::Pkcs8(der.as_bytes().to_vec().into()))
     }
     ExportKeyFormat::JwkPublic => match named_curve {
       EcNamedCurve::P256 => {

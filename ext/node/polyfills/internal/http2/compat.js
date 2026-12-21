@@ -64,6 +64,8 @@ const {
 const {
   assertValidPseudoHeader,
   getAuthority,
+  kConsumeInbound,
+  kIncomplete,
   kProxySocket,
   kRequest,
   kSocket,
@@ -168,9 +170,12 @@ function onStreamTrailers(trailers, flags, rawTrailers) {
 }
 
 function onStreamEnd() {
-  // Cause the request stream to end as well.
+  // Cause the request stream to end as well. Skip when the body is
+  // incomplete (the peer never sent END_STREAM and the stream was torn down,
+  // e.g. reset, local close, or session teardown); destroying the readable on
+  // close emits 'end' spuriously, so it must not reach the compat request.
   const request = this[kRequest];
-  if (request !== undefined) {
+  if (request !== undefined && !this[kIncomplete]) {
     // deno-lint-ignore deno-internal/prefer-primordials
     this[kRequest].push(null);
   }
@@ -315,6 +320,18 @@ function onStreamCloseRequest() {
   const state = req[kState];
   state.closed = true;
 
+  this[kProxySocket] = null;
+  this[kRequest] = undefined;
+
+  // The peer closed the stream before END_STREAM, so the request body is
+  // incomplete. Like http1's IncomingMessage on abort, destroy the request
+  // instead of ending it, so 'end' is not emitted for a truncated body.
+  // destroy() emits 'close'.
+  if (this[kIncomplete]) {
+    req.destroy();
+    return;
+  }
+
   // deno-lint-ignore deno-internal/prefer-primordials
   req.push(null);
   // If the user didn't interact with incoming data and didn't pipe it,
@@ -323,10 +340,11 @@ function onStreamCloseRequest() {
     req.resume();
   }
 
-  this[kProxySocket] = null;
-  this[kRequest] = undefined;
-
   req.emit("close");
+}
+
+function onRequestClose() {
+  this[kStream][kConsumeInbound]();
 }
 
 function onStreamTimeout(kind) {
@@ -364,6 +382,7 @@ class Http2ServerRequest extends lazyStream().Readable {
     stream.on("timeout", onStreamTimeout(kRequest));
     this.on("pause", onRequestPause);
     this.on("resume", onRequestResume);
+    this.on("close", onRequestClose);
   }
 
   get aborted() {
@@ -431,6 +450,14 @@ class Http2ServerRequest extends lazyStream().Readable {
     } else {
       lazyProcess().default.nextTick(resumeStream, this[kStream]);
     }
+  }
+
+  read(n) {
+    const chunk = super.read(n);
+    if (chunk !== null) {
+      this[kStream][kConsumeInbound]();
+    }
+    return chunk;
   }
 
   get method() {
@@ -965,16 +992,40 @@ class Http2ServerResponse extends lazyStream().default {
     this[kStream].respond(headers, options);
   }
 
-  // TODO doesn't support callbacks
-  writeContinue() {
+  writeInformation(statusCode, headers) {
+    if (
+      typeof statusCode !== "number" ||
+      statusCode < 100 || statusCode > 199
+    ) {
+      throw new ERR_HTTP2_STATUS_INVALID(statusCode);
+    }
+    if (statusCode === 101) {
+      throw new ERR_HTTP2_STATUS_INVALID(statusCode);
+    }
+
     const stream = this[kStream];
+
     if (stream.headersSent || this[kState].closed) {
       return false;
     }
-    stream.additionalHeaders({
-      [HTTP2_HEADER_STATUS]: HTTP_STATUS_CONTINUE,
-    });
+
+    const outHeaders = { __proto__: null };
+    if (headers !== undefined && headers !== null) {
+      validateObject(headers, "headers");
+      const keys = ObjectKeys(headers);
+      for (let i = 0; i < keys.length; i++) {
+        outHeaders[keys[i]] = headers[keys[i]];
+      }
+    }
+    outHeaders[HTTP2_HEADER_STATUS] = statusCode;
+
+    stream.additionalHeaders(outHeaders);
     return true;
+  }
+
+  // TODO doesn't support callbacks
+  writeContinue() {
+    return this.writeInformation(HTTP_STATUS_CONTINUE);
   }
 
   writeEarlyHints(hints) {
@@ -984,9 +1035,15 @@ class Http2ServerResponse extends lazyStream().default {
 
     const linkHeaderValue = validateLinkHeaderValue(hints.link);
 
+    const { _checkIsHttpToken: checkIsHttpToken } = lazyHttpCommon();
     for (const key of new SafeArrayIterator(ObjectKeys(hints))) {
       if (key !== "link") {
-        headers[key] = hints[key];
+        const name = StringPrototypeToLowerCase(StringPrototypeTrim(key));
+        assertValidHeader(name, hints[key]);
+        if (!checkIsHttpToken(name)) {
+          throw new ERR_INVALID_HTTP_TOKEN("Header name", name);
+        }
+        headers[name] = hints[key];
       }
     }
 
@@ -994,19 +1051,9 @@ class Http2ServerResponse extends lazyStream().default {
       return false;
     }
 
-    const stream = this[kStream];
+    headers.Link = linkHeaderValue;
 
-    if (stream.headersSent || this[kState].closed) {
-      return false;
-    }
-
-    stream.additionalHeaders({
-      ...headers,
-      [HTTP2_HEADER_STATUS]: HTTP_STATUS_EARLY_HINTS,
-      "Link": linkHeaderValue,
-    });
-
-    return true;
+    return this.writeInformation(HTTP_STATUS_EARLY_HINTS, headers);
   }
 }
 

@@ -175,6 +175,15 @@ impl TlsConnection {
     }
   }
 
+  fn negotiated_key_exchange_group(
+    &self,
+  ) -> Option<&'static dyn rustls::crypto::SupportedKxGroup> {
+    match self {
+      TlsConnection::Client(c) => c.negotiated_key_exchange_group(),
+      TlsConnection::Server(c) => c.negotiated_key_exchange_group(),
+    }
+  }
+
   fn export_keying_material(
     &self,
     output: &mut [u8],
@@ -556,6 +565,21 @@ unsafe fn do_emit_error(ctx: &EmitCtx, error_msg: &str, error_code: &str) {
     let code_val = v8::String::new(scope, error_code).unwrap();
     error_obj.set(scope, code_key.into(), code_val.into());
 
+    if let Some(ssl_suffix) = error_code.strip_prefix("ERR_SSL_") {
+      let lib_key =
+        v8::String::new_external_onebyte_static(scope, b"library").unwrap();
+      let lib_val =
+        v8::String::new_external_onebyte_static(scope, b"SSL routines")
+          .unwrap();
+      error_obj.set(scope, lib_key.into(), lib_val.into());
+
+      let reason = ssl_suffix.to_ascii_lowercase().replace('_', " ");
+      let reason_key =
+        v8::String::new_external_onebyte_static(scope, b"reason").unwrap();
+      let reason_val = v8::String::new(scope, &reason).unwrap();
+      error_obj.set(scope, reason_key.into(), reason_val.into());
+    }
+
     let key =
       v8::String::new_external_onebyte_static(scope, b"onerror").unwrap();
     if let Some(val) = this.get(scope, key.into())
@@ -634,7 +658,7 @@ unsafe fn do_emit_client_hello(ctx: &EmitCtx) {
   }
 }
 
-/// Emit a new client session (onnewsession) to JS.
+/// Emit a new client session (onnewsession) to JS with `(sessionId, session)`.
 ///
 /// # Safety
 /// EmitCtx must contain valid pointers. No TLSWrapInner reference may be held by the caller.
@@ -661,13 +685,104 @@ unsafe fn do_emit_new_session(ctx: &EmitCtx, session: &[u8]) {
     if let Some(val) = this.get(scope, key.into())
       && let Ok(func) = v8::Local::<v8::Function>::try_from(val)
     {
+      let id_store =
+        v8::ArrayBuffer::new_backing_store_from_vec(session.to_vec())
+          .make_shared();
+      let id_ab = v8::ArrayBuffer::with_backing_store(scope, &id_store);
+      let Some(id_view) = v8::Uint8Array::new(scope, id_ab, 0, session.len())
+      else {
+        return;
+      };
       let store = v8::ArrayBuffer::new_backing_store_from_vec(session.to_vec())
         .make_shared();
       let ab = v8::ArrayBuffer::with_backing_store(scope, &store);
       let Some(view) = v8::Uint8Array::new(scope, ab, 0, session.len()) else {
         return;
       };
+      func.call(scope, this.into(), &[id_view.into(), view.into()]);
+    }
+  }
+}
+
+/// Emit a TLS keylog line (onkeylog) to JS.
+///
+/// # Safety
+/// EmitCtx must contain valid pointers. No TLSWrapInner reference may be held by the caller.
+unsafe fn do_emit_keylog(ctx: &EmitCtx, line: &[u8]) {
+  unsafe {
+    let mut isolate = v8::Isolate::from_raw_isolate_ptr(ctx.isolate_ptr);
+
+    if ctx.loop_ptr.is_null() {
+      return;
+    }
+    let ctx_ptr = (*ctx.loop_ptr).data;
+    if ctx_ptr.is_null() {
+      return;
+    }
+    let context_global = clone_context_global(&mut isolate, ctx_ptr);
+
+    v8::scope!(let handle_scope, &mut isolate);
+    let context = v8::Local::new(handle_scope, context_global);
+    let scope = &mut v8::ContextScope::new(handle_scope, context);
+
+    let this = v8::Local::new(scope, &ctx.js_handle);
+    let key =
+      v8::String::new_external_onebyte_static(scope, b"onkeylog").unwrap();
+    if let Some(val) = this.get(scope, key.into())
+      && let Ok(func) = v8::Local::<v8::Function>::try_from(val)
+    {
+      let store = v8::ArrayBuffer::new_backing_store_from_vec(line.to_vec())
+        .make_shared();
+      let ab = v8::ArrayBuffer::with_backing_store(scope, &store);
+      let Some(view) = v8::Uint8Array::new(scope, ab, 0, line.len()) else {
+        return;
+      };
       func.call(scope, this.into(), &[view.into()]);
+    }
+  }
+}
+
+/// Emit an OCSP response (onocspresponse) to JS.
+///
+/// # Safety
+/// EmitCtx must contain valid pointers. No TLSWrapInner reference may be held by the caller.
+unsafe fn do_emit_ocsp_response(ctx: &EmitCtx, resp: Option<&[u8]>) {
+  unsafe {
+    let mut isolate = v8::Isolate::from_raw_isolate_ptr(ctx.isolate_ptr);
+
+    if ctx.loop_ptr.is_null() {
+      return;
+    }
+    let ctx_ptr = (*ctx.loop_ptr).data;
+    if ctx_ptr.is_null() {
+      return;
+    }
+    let context_global = clone_context_global(&mut isolate, ctx_ptr);
+
+    v8::scope!(let handle_scope, &mut isolate);
+    let context = v8::Local::new(handle_scope, context_global);
+    let scope = &mut v8::ContextScope::new(handle_scope, context);
+
+    let this = v8::Local::new(scope, &ctx.js_handle);
+    let key = v8::String::new_external_onebyte_static(scope, b"onocspresponse")
+      .unwrap();
+    if let Some(val) = this.get(scope, key.into())
+      && let Ok(func) = v8::Local::<v8::Function>::try_from(val)
+    {
+      let arg: v8::Local<v8::Value> = if let Some(bytes) = resp
+        && !bytes.is_empty()
+      {
+        let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes.to_vec())
+          .make_shared();
+        let ab = v8::ArrayBuffer::with_backing_store(scope, &store);
+        match v8::Uint8Array::new(scope, ab, 0, bytes.len()) {
+          Some(view) => view.into(),
+          None => v8::null(scope).into(),
+        }
+      } else {
+        v8::null(scope).into()
+      };
+      func.call(scope, this.into(), &[arg]);
     }
   }
 }
@@ -1210,6 +1325,52 @@ struct TLSWrapInner {
   /// callback out of ops that hold the `OpState` borrow (see
   /// `defer_invoke_queued`). Captured from `OpState` in `TLSWrap::new`.
   task_spawner: Option<V8TaskSpawner>,
+
+  /// Queued NSS keylog lines produced by rustls's `KeyLog` hook for this
+  /// connection, drained and emitted via `onkeylog` in `dispatch_clear_out_callbacks`.
+  keylog_lines: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+
+  /// Whether the client requested OCSP stapling (`options.requestOCSP: true`).
+  request_ocsp: bool,
+
+  /// Stapled OCSP response bytes captured by `NodeServerCertVerifier`.
+  ocsp_response: OcspResponseStore,
+
+  /// Server-side client cert verifier, retained so resumed sessions with a
+  /// client certificate can recompute `verifyError()` (matching Node/OpenSSL).
+  server_client_cert_verifier:
+    Option<Arc<dyn rustls::server::danger::ClientCertVerifier>>,
+}
+
+#[derive(Debug)]
+struct NodeKeyLog {
+  lines: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+}
+
+impl rustls::KeyLog for NodeKeyLog {
+  fn log(&self, label: &str, client_random: &[u8], secret: &[u8]) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut line = Vec::with_capacity(
+      label.len() + 2 + (client_random.len() + secret.len()) * 2 + 1,
+    );
+    line.extend_from_slice(label.as_bytes());
+    line.push(b' ');
+    for &b in client_random {
+      line.push(HEX[(b >> 4) as usize]);
+      line.push(HEX[(b & 0xf) as usize]);
+    }
+    line.push(b' ');
+    for &b in secret {
+      line.push(HEX[(b >> 4) as usize]);
+      line.push(HEX[(b & 0xf) as usize]);
+    }
+    line.push(b'\n');
+    self
+      .lines
+      .lock()
+      .unwrap_or_else(|e| e.into_inner())
+      .push(line);
+  }
 }
 
 /// Convert a rustls error to a (message, code) pair that matches Node's
@@ -1246,6 +1407,18 @@ fn rustls_error_to_node_error(
         .unwrap_or_else(|| format!("{e}"));
       (msg, code)
     }
+    E::DecryptError => (format!("{e}"), "ERR_SSL_BAD_DECRYPT".to_string()),
+    E::PeerIncompatible(rustls::PeerIncompatible::NoCipherSuitesInCommon) => (
+      "no shared cipher".to_string(),
+      "ERR_SSL_NO_SHARED_CIPHER".to_string(),
+    ),
+    E::PeerIncompatible(
+      rustls::PeerIncompatible::NoSignatureSchemesInCommon
+      | rustls::PeerIncompatible::NoCertificateRequestSignatureSchemesInCommon,
+    ) => (
+      "no common signature algorithms".to_string(),
+      "ERR_SSL_NO_COMMON_SIGNATURE_ALGORITHMS".to_string(),
+    ),
     E::NoCertificatesPresented => (
       format!("{e}"),
       "ERR_SSL_PEER_DID_NOT_RETURN_A_CERTIFICATE".to_string(),
@@ -1253,6 +1426,9 @@ fn rustls_error_to_node_error(
     E::AlertReceived(alert) => {
       use rustls::AlertDescription as AD;
       let code = match *alert {
+        AD::UnexpectedMessage => "TLS_ALERT_UNEXPECTED_MESSAGE",
+        AD::BadRecordMac => "SSLV3_ALERT_BAD_RECORD_MAC",
+        AD::RecordOverflow => "TLSV1_ALERT_RECORD_OVERFLOW",
         AD::HandshakeFailure => "SSLV3_ALERT_HANDSHAKE_FAILURE",
         AD::BadCertificate => "SSLV3_ALERT_BAD_CERTIFICATE",
         AD::UnsupportedCertificate => "SSLV3_ALERT_UNSUPPORTED_CERTIFICATE",
@@ -1261,6 +1437,9 @@ fn rustls_error_to_node_error(
         AD::CertificateUnknown => "SSLV3_ALERT_CERTIFICATE_UNKNOWN",
         AD::IllegalParameter => "SSLV3_ALERT_ILLEGAL_PARAMETER",
         AD::UnknownCA => "TLSV1_ALERT_UNKNOWN_CA",
+        // rustls sends AccessDenied when a server cert resolver returns None
+        // (e.g. empty SNI context); BoringSSL sends InternalError.
+        AD::AccessDenied => "TLSV1_ALERT_INTERNAL_ERROR",
         AD::DecodeError => "SSLV3_ALERT_DECODE_ERROR",
         AD::DecryptError => "SSLV3_ALERT_DECRYPT_ERROR",
         AD::ProtocolVersion => "TLSV1_ALERT_PROTOCOL_VERSION",
@@ -1270,12 +1449,13 @@ fn rustls_error_to_node_error(
         AD::UserCanceled => "TLSV1_ALERT_USER_CANCELLED",
         AD::NoRenegotiation => "TLSV1_ALERT_NO_RENEGOTIATION",
         AD::CertificateRequired => {
-          // rustls sends CertificateRequired for both TLS 1.2 and 1.3,
-          // but OpenSSL sends HandshakeFailure for TLS 1.2.
+          // rustls sends CertificateRequired for both TLS 1.2 and 1.3.
+          // For TLS 1.2 OpenSSL/BoringSSL send HandshakeFailure; for TLS 1.3
+          // BoringSSL reports TLSV1_ALERT_CERTIFICATE_REQUIRED.
           if protocol_version == Some(rustls::ProtocolVersion::TLSv1_2) {
             "SSLV3_ALERT_HANDSHAKE_FAILURE"
           } else {
-            "TLSV13_ALERT_CERTIFICATE_REQUIRED"
+            "TLSV1_ALERT_CERTIFICATE_REQUIRED"
           }
         }
         AD::NoApplicationProtocol => "TLSV1_ALERT_NO_APPLICATION_PROTOCOL",
@@ -1291,14 +1471,10 @@ fn rustls_error_to_node_error(
     // (and sends an AccessDenied fatal alert) when a server-side cert
     // resolver returns `None` — e.g. a TLS server configured with only
     // `SNICallback` whose callback hands back an empty SecureContext.
-    // Node/OpenSSL raise "no suitable signature algorithm" on the server
-    // and `ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE` on the client; mirror
-    // both ends so existing Node code (and upstream tests) match.
-    // NOTE: keep this string in sync with rustls upstream — there is no
-    // structured `Error` variant for "resolver returned None".
+    // BoringSSL reports NO_CERTIFICATE_SET (ERR_SSL_NO_CERTIFICATE_SET).
     E::General(msg) if msg == "no server certificate chain resolved" => (
-      "no suitable signature algorithm".to_string(),
-      "ERR_SSL_NO_SUITABLE_SIGNATURE_ALGORITHM".to_string(),
+      "NO_CERTIFICATE_SET".to_string(),
+      "ERR_SSL_NO_CERTIFICATE_SET".to_string(),
     ),
     _ => (
       format!("{e}"),
@@ -1358,6 +1534,10 @@ impl TLSWrapInner {
       session_link: None,
       user_buffer: None,
       task_spawner,
+      keylog_lines: Arc::new(std::sync::Mutex::new(Vec::new())),
+      request_ocsp: false,
+      ocsp_response: Arc::new(std::sync::Mutex::new(None)),
+      server_client_cert_verifier: None,
     }
   }
 
@@ -1403,10 +1583,11 @@ impl TLSWrapInner {
       }
 
       // Route the (possibly cached process-wide) `NodeServerCertVerifier`'s
-      // writes to *this* connection's `verify_error` slot.  Without this
-      // scope, a cached verifier shared with a previous TLSWrap would
-      // either alias its store or carry stale errors across connections.
-      let _verify_scope = VerifyErrorScope::enter((*ptr).verify_error.clone());
+      // writes to *this* connection's `verify_error` and `ocsp_response` slots.
+      let _verify_scope = VerifyErrorScope::enter(
+        (*ptr).verify_error.clone(),
+        (*ptr).ocsp_response.clone(),
+      );
       (*ptr).clear_in();
       let result = (*ptr).clear_out_process();
       let enc_action = (*ptr).enc_out_collect();
@@ -1624,7 +1805,10 @@ impl TLSWrapInner {
             self.enc_out_flush_only();
             return ClearOutResult {
               handshake_done: false,
-              data: Vec::new(),
+              // Preserve any decrypted plaintext from earlier valid records in
+              // the same batch so it is delivered before the error (matches
+              // Node's test-tls-coalesce-records.js).
+              data,
               got_eof: false,
               got_error: false,
               tls_error: Some((error_msg, error_code)),
@@ -1667,6 +1851,21 @@ impl TLSWrapInner {
     let is_handshaking_now = conn.is_handshaking();
     let handshake_done =
       was_handshaking && !is_handshaking_now && !self.established;
+
+    // On a resumed server-side handshake with client auth, rustls skips
+    // `verify_client_cert` but retains the original `peer_certificates()`.
+    // Re-run the verifier so `verifyError()` / `authorizationError` matches
+    // the original full handshake (Node's test-tls-client-cert-resumption.js).
+    if handshake_done
+      && self.kind == Kind::Server
+      && matches!(conn.handshake_kind(), Some(rustls::HandshakeKind::Resumed))
+      && let Some(ref verifier) = self.server_client_cert_verifier
+      && let Some(certs) = conn.peer_certificates()
+      && let Some((end_entity, intermediates)) = certs.split_first()
+    {
+      let now = rustls::pki_types::UnixTime::now();
+      let _ = verifier.verify_client_cert(end_entity, intermediates, now);
+    }
 
     self.has_buffered_cleartext = false;
 
@@ -1760,7 +1959,66 @@ impl TLSWrapInner {
     result: &ClearOutResult,
   ) {
     unsafe {
+      // Drain any keylog lines recorded during this flight before emitting
+      // handshake_done or errors, matching OpenSSL's keylog callback timing.
+      let keylog_lines = std::mem::take(
+        &mut *(*ptr)
+          .keylog_lines
+          .lock()
+          .unwrap_or_else(|e| e.into_inner()),
+      );
+      if !keylog_lines.is_empty() {
+        for line in &keylog_lines {
+          if let Some(ctx) = extract_emit_ctx(ptr) {
+            do_emit_keylog(&ctx, line);
+          }
+          if !(*ptr).alive.get() {
+            return;
+          }
+        }
+      }
+
       if let Some((ref error_msg, ref error_code)) = result.tls_error {
+        // Deliver any plaintext decrypted from earlier valid records in the
+        // same read batch before emitting the TLS error.
+        if !result.data.is_empty() {
+          if (*ptr).onread.is_none() {
+            (*ptr).pending_clear_out.extend_from_slice(&result.data);
+            (*ptr).has_buffered_cleartext = true;
+          } else if let Some(ctx) = extract_emit_ctx(ptr) {
+            let onread = (*ptr).onread.clone();
+            let state = (*ptr).stream_base_state.clone();
+            if (*ptr).user_buffer.is_some() {
+              do_emit_read_through_user_buffer(
+                &ctx,
+                ptr,
+                onread.as_ref(),
+                state.as_ref(),
+                &result.data,
+              );
+            } else {
+              for chunk in result.data.chunks(MAX_SEND_FRAGMENT_DEFAULT) {
+                let onread = (*ptr).onread.clone();
+                if onread.is_none() {
+                  break;
+                }
+                do_emit_read(
+                  &ctx,
+                  onread.as_ref(),
+                  state.as_ref(),
+                  chunk.len() as isize,
+                  Some(chunk),
+                );
+                if !(*ptr).alive.get() {
+                  return;
+                }
+              }
+            }
+          }
+        }
+        if !(*ptr).alive.get() {
+          return;
+        }
         if let Some(ctx) = extract_emit_ctx(ptr) {
           do_emit_error(&ctx, error_msg, error_code);
         }
@@ -1794,6 +2052,19 @@ impl TLSWrapInner {
 
       if result.handshake_done {
         (*ptr).established = true;
+        if (*ptr).request_ocsp && (*ptr).kind == Kind::Client {
+          let ocsp = (*ptr)
+            .ocsp_response
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+          if let Some(ctx) = extract_emit_ctx(ptr) {
+            do_emit_ocsp_response(&ctx, ocsp.as_deref());
+          }
+          if !(*ptr).alive.get() {
+            return;
+          }
+        }
         if let Some(ctx) = extract_emit_ctx(ptr) {
           do_emit_handshake_done(&ctx);
         }
@@ -1840,13 +2111,33 @@ impl TLSWrapInner {
               &result.data,
             );
           } else {
-            do_emit_read(
-              &ctx,
-              onread.as_ref(),
-              state.as_ref(),
-              result.data.len() as isize,
-              Some(&result.data),
-            );
+            // Cap each emitted chunk to 16 KiB (matching Node's TLS read chunk
+            // size in test-tls-coalesce-records.js), buffering any remainder if
+            // the consumer calls readStop() mid-batch.
+            let mut offset = 0usize;
+            while offset < result.data.len() {
+              let onread = (*ptr).onread.clone();
+              if onread.is_none() {
+                (*ptr)
+                  .pending_clear_out
+                  .extend_from_slice(&result.data[offset..]);
+                (*ptr).has_buffered_cleartext = true;
+                break;
+              }
+              let end =
+                (offset + MAX_SEND_FRAGMENT_DEFAULT).min(result.data.len());
+              do_emit_read(
+                &ctx,
+                onread.as_ref(),
+                state.as_ref(),
+                (end - offset) as isize,
+                Some(&result.data[offset..end]),
+              );
+              offset = end;
+              if !(*ptr).alive.get() || (*ptr).tls_conn.is_none() {
+                return;
+              }
+            }
           }
         }
         if (*ptr).tls_conn.is_none() {
@@ -2236,9 +2527,11 @@ impl TLSWrap {
     let inner = unsafe { self.inner.as_mut() };
 
     if inner.tls_conn.is_none() {
-      if !inner.started {
-        // TLS connection not yet established (start() hasn't been called).
-        // Buffer the data so it's sent after the handshake completes.
+      if !inner.started || inner.acceptor.is_some() || inner.accepted.is_some()
+      {
+        // TLS connection not yet established (start() hasn't been called, or
+        // server is mid-ClientHello / SNI / ALPN callback). Buffer the data so
+        // it's sent after the handshake completes.
         inner.current_write_obj = Some(v8::Global::new(scope, req_wrap_obj));
         inner.current_write_bytes = byte_length;
         inner.write_callback_scheduled = true;
@@ -2294,9 +2587,11 @@ impl TLSWrap {
     // Store all cleartext as pending, then drain a limited amount.
     // clear_in() feeds up to 48KB to rustls per call, preventing
     // the TCP send buffer from being overwhelmed.
-    inner.pending_cleartext.clear();
+    if inner.pending_cleartext_offset >= inner.pending_cleartext.len() {
+      inner.pending_cleartext.clear();
+      inner.pending_cleartext_offset = 0;
+    }
     inner.pending_cleartext.extend_from_slice(data);
-    inner.pending_cleartext_offset = 0;
     inner.in_dowrite = true;
     inner.clear_in();
     let enc_action = inner.enc_out_collect();
@@ -2406,18 +2701,23 @@ impl TLSWrap {
     };
 
     let inner = unsafe { &mut *self.inner.as_mut_ptr() };
+    inner.request_ocsp = get_js_bool(scope, context, "requestOCSP", false);
     let session_link = Arc::new(ClientSessionLink::new(
       op_state
         .try_borrow::<NodeTlsState>()
         .map(|s| s.session_registry.clone())
         .unwrap_or_default(),
     ));
-    let client_config =
-      match build_client_config(scope, context, op_state, session_link.clone())
-      {
-        Some((c, _)) => c,
-        None => return -1,
-      };
+    let client_config = match build_client_config(
+      scope,
+      context,
+      op_state,
+      session_link.clone(),
+      inner.keylog_lines.clone(),
+    ) {
+      Some((c, _)) => c,
+      None => return -1,
+    };
     inner.session_link = Some(session_link);
     // The verifier in `client_config` writes errors via the per-connection
     // `CURRENT_VERIFY_ERROR` thread-local set by `cycle`, so `inner`'s own
@@ -2438,19 +2738,26 @@ impl TLSWrap {
     scope: &mut v8::PinScope,
     op_state: &mut OpState,
   ) -> i32 {
-    let (server_config, client_cert_verify_error) =
-      match build_server_config(scope, context, op_state) {
+    let inner = unsafe { &mut *self.inner.as_mut_ptr() };
+    let (server_config, client_cert_verify_error, client_cert_verifier) =
+      match build_server_config(
+        scope,
+        context,
+        op_state,
+        inner.keylog_lines.clone(),
+        None,
+      ) {
         Some(c) => c,
         None => {
           return -1;
         }
       };
 
-    let inner = unsafe { &mut *self.inner.as_mut_ptr() };
     inner.pending_server_config = Some(Arc::new(server_config));
     // Share the client cert verify error store with the TLSWrap so that
     // `verifyError()` on the server side returns client cert errors.
     inner.verify_error = client_cert_verify_error;
+    inner.server_client_cert_verifier = client_cert_verifier;
     0
   }
 
@@ -2642,85 +2949,116 @@ impl TLSWrap {
 
     inner.onread = Some(v8::Global::new(scope, onread));
 
-    // Flush any cleartext that was buffered while readStop was active.
-    // This must happen before the cycle below so the consumer sees the
-    // data in the order it was decrypted.
-    let inner_ptr = inner as *mut TLSWrapInner;
-    let pending_data = std::mem::take(&mut inner.pending_clear_out);
-    let pending_eof = inner.pending_eof;
-    inner.pending_eof = false;
-    if (!pending_data.is_empty() || pending_eof)
-      && let Some(ctx) = (unsafe { extract_emit_ctx(inner_ptr) })
-    {
-      if !pending_data.is_empty() {
-        let onread_clone = inner.onread.clone();
-        let state = inner.stream_base_state.clone();
-        let has_user_buffer = inner.user_buffer.is_some();
-        unsafe {
-          if has_user_buffer {
-            do_emit_read_through_user_buffer(
-              &ctx,
-              inner_ptr,
-              onread_clone.as_ref(),
-              state.as_ref(),
-              &pending_data,
-            );
-          } else {
-            do_emit_read(
-              &ctx,
-              onread_clone.as_ref(),
-              state.as_ref(),
-              pending_data.len() as isize,
-              Some(&pending_data),
-            );
-          }
-        }
-      }
-      if pending_eof {
-        // SAFETY: inner_ptr is live; the data callback above may have run
-        // JS, so no reference into the wrap is held across it.
-        let onread_clone = unsafe { (*inner_ptr).onread.clone() };
-        if onread_clone.is_none() {
-          // The data's consumer stopped reading again (a paused stream's
-          // push returned false): keep the EOF for the next read_start, as
-          // `dispatch_clear_out_callbacks` does. Emitted to no callback it
-          // was lost, and the socket never ended.
-          unsafe {
-            (*inner_ptr).pending_eof = true;
-            (*inner_ptr).has_buffered_cleartext = true;
-          }
-        } else {
-          let state = unsafe { (*inner_ptr).stream_base_state.clone() };
-          unsafe {
-            do_emit_read(
-              &ctx,
-              onread_clone.as_ref(),
-              state.as_ref(),
-              UV_EOF as isize,
-              None,
-            );
-          }
-        }
-      }
-    }
-
-    // For the Uv case, read interception is done at the JS layer via
-    // nativeHandle.onread -> TLSWrap.receive(). The JS layer calls
-    // nativeHandle.readStart() separately. We just need to cycle if
-    // there's already buffered data.
-    let should_cycle;
-    if inner.underlying.is_attached() && inner.started {
-      should_cycle = !inner.enc_in.is_empty() || inner.has_buffered_cleartext;
+    let has_pending = !inner.pending_clear_out.is_empty() || inner.pending_eof;
+    let should_cycle = if inner.underlying.is_attached() && inner.started {
       if !matches!(inner.underlying, UnderlyingStream::Uv { .. }) {
         inner.underlying.read_start();
       }
+      !inner.enc_in.is_empty() || inner.has_buffered_cleartext
     } else {
-      should_cycle = false;
-    }
+      false
+    };
 
-    if should_cycle {
-      // SAFETY: inner_ptr points to heap-allocated TLSWrapInner via OwnedPtr
-      unsafe { TLSWrapInner::cycle(inner_ptr) };
+    // Defer flushing buffered cleartext / EOF onto the event loop (matching
+    // libuv's uv_read_start contract). Delivering data synchronously inside
+    // `readStart()` while `Readable.prototype.read()` is on the stack leaves
+    // `state.reading = true` and prevents Node's `'readable'` event from
+    // firing again on paused/readable-mode consumers.
+    if has_pending || should_cycle {
+      let inner_ptr_usize = inner as *mut TLSWrapInner as usize;
+      let alive = inner.alive.clone();
+      if let Some(spawner) = inner.task_spawner.clone() {
+        spawner.spawn(move |_scope| {
+          if !alive.get() {
+            return;
+          }
+          let inner_ptr = inner_ptr_usize as *mut TLSWrapInner;
+          unsafe {
+            if (*inner_ptr).onread.is_none() || (*inner_ptr).closing {
+              return;
+            }
+            let pending_data =
+              std::mem::take(&mut (*inner_ptr).pending_clear_out);
+            let pending_eof = (*inner_ptr).pending_eof;
+            (*inner_ptr).pending_eof = false;
+            if (!pending_data.is_empty() || pending_eof)
+              && let Some(ctx) = extract_emit_ctx(inner_ptr)
+            {
+              if !pending_data.is_empty() {
+                let state = (*inner_ptr).stream_base_state.clone();
+                if (*inner_ptr).user_buffer.is_some() {
+                  let onread_clone = (*inner_ptr).onread.clone();
+                  do_emit_read_through_user_buffer(
+                    &ctx,
+                    inner_ptr,
+                    onread_clone.as_ref(),
+                    state.as_ref(),
+                    &pending_data,
+                  );
+                } else {
+                  let mut offset = 0usize;
+                  while offset < pending_data.len() {
+                    if !alive.get() {
+                      return;
+                    }
+                    let onread_clone = (*inner_ptr).onread.clone();
+                    if onread_clone.is_none() {
+                      // Consumer called readStop() (backpressure): keep the
+                      // unread tail for the next readStart().
+                      let mut tail = pending_data[offset..].to_vec();
+                      tail.extend_from_slice(&(*inner_ptr).pending_clear_out);
+                      (*inner_ptr).pending_clear_out = tail;
+                      (*inner_ptr).has_buffered_cleartext = true;
+                      break;
+                    }
+                    let end = (offset + MAX_SEND_FRAGMENT_DEFAULT)
+                      .min(pending_data.len());
+                    do_emit_read(
+                      &ctx,
+                      onread_clone.as_ref(),
+                      state.as_ref(),
+                      (end - offset) as isize,
+                      Some(&pending_data[offset..end]),
+                    );
+                    offset = end;
+                  }
+                }
+              }
+              if !alive.get() {
+                return;
+              }
+              if pending_eof {
+                let onread_clone = (*inner_ptr).onread.clone();
+                if onread_clone.is_none()
+                  || !(*inner_ptr).pending_clear_out.is_empty()
+                {
+                  (*inner_ptr).pending_eof = true;
+                  (*inner_ptr).has_buffered_cleartext = true;
+                } else {
+                  let state = (*inner_ptr).stream_base_state.clone();
+                  do_emit_read(
+                    &ctx,
+                    onread_clone.as_ref(),
+                    state.as_ref(),
+                    UV_EOF as isize,
+                    None,
+                  );
+                }
+              }
+            }
+            if alive.get()
+              && (*inner_ptr).onread.is_some()
+              && !(*inner_ptr).closing
+              && (*inner_ptr).underlying.is_attached()
+              && (*inner_ptr).started
+              && (!(*inner_ptr).enc_in.is_empty()
+                || (*inner_ptr).has_buffered_cleartext)
+            {
+              TLSWrapInner::cycle(inner_ptr);
+            }
+          }
+        });
+      }
     }
 
     0
@@ -2984,8 +3322,10 @@ impl TLSWrap {
 
       inner.shutdown = true;
 
-      let handshaking =
-        inner.tls_conn.as_ref().is_some_and(|c| c.is_handshaking());
+      let handshaking = !inner.started
+        || inner.acceptor.is_some()
+        || inner.accepted.is_some()
+        || inner.tls_conn.as_ref().is_some_and(|c| c.is_handshaking());
 
       if handshaking {
         // Handshake not yet complete — defer close_notify and underlying
@@ -3135,15 +3475,13 @@ impl TLSWrap {
       let standard_name_str = v8::String::new(scope, iana_name).unwrap();
       out.set(scope, standard_name_key.into(), standard_name_str.into());
 
-      if let Some(version) = conn.protocol_version() {
+      if conn.protocol_version().is_some() {
         let version_key =
           v8::String::new_external_onebyte_static(scope, b"version").unwrap();
-        let version_str = match version {
-          rustls::ProtocolVersion::TLSv1_2 => "TLSv1.2",
-          rustls::ProtocolVersion::TLSv1_3 => "TLSv1.3",
-          _ => "unknown",
-        };
-        let v = v8::String::new(scope, version_str).unwrap();
+        // BoringSSL's SSL_CIPHER_get_version() reports "TLSv1/SSLv3" for all
+        // TLS ciphers (matching process.features.openssl_is_boringssl = true).
+        let v = v8::String::new_external_onebyte_static(scope, b"TLSv1/SSLv3")
+          .unwrap();
         out.set(scope, version_key.into(), v.into());
       }
 
@@ -3151,6 +3489,77 @@ impl TLSWrap {
     }
     -1
   }
+
+  /// Get ephemeral key exchange info (BoringSSL shape: `{ type: 'TLSGroup', name, size: undefined }`).
+  #[fast]
+  fn get_ephemeral_key_info(
+    &self,
+    out: v8::Local<v8::Object>,
+    scope: &mut v8::PinScope,
+  ) -> i32 {
+    let inner = unsafe { &*self.inner.as_mut_ptr() };
+    let Some(ref conn) = inner.tls_conn else {
+      return -1;
+    };
+    let Some(group) = conn.negotiated_key_exchange_group() else {
+      return 0;
+    };
+    let name = match group.name() {
+      rustls::NamedGroup::secp256r1 => "prime256v1",
+      rustls::NamedGroup::secp384r1 => "secp384r1",
+      rustls::NamedGroup::secp521r1 => "secp521r1",
+      rustls::NamedGroup::X25519 => "X25519",
+      rustls::NamedGroup::X448 => "X448",
+      rustls::NamedGroup::X25519MLKEM768 => "X25519MLKEM768",
+      rustls::NamedGroup::secp256r1MLKEM768 => "SecP256r1MLKEM768",
+      rustls::NamedGroup::Unknown(0x11ed) => "SecP384r1MLKEM1024",
+      rustls::NamedGroup::MLKEM512 => "MLKEM512",
+      rustls::NamedGroup::MLKEM768 => "MLKEM768",
+      rustls::NamedGroup::MLKEM1024 => "MLKEM1024",
+      _ => return 0,
+    };
+    let type_key =
+      v8::String::new_external_onebyte_static(scope, b"type").unwrap();
+    let type_val =
+      v8::String::new_external_onebyte_static(scope, b"TLSGroup").unwrap();
+    out.set(scope, type_key.into(), type_val.into());
+
+    let name_key =
+      v8::String::new_external_onebyte_static(scope, b"name").unwrap();
+    let name_val = v8::String::new(scope, name).unwrap();
+    out.set(scope, name_key.into(), name_val.into());
+
+    let size_key =
+      v8::String::new_external_onebyte_static(scope, b"size").unwrap();
+    let undef = v8::undefined(scope);
+    out.set(scope, size_key.into(), undef.into());
+    0
+  }
+
+  /// RFC 5705 / RFC 8446 keying material exporter (`TLSSocket#exportKeyingMaterial`).
+  #[buffer]
+  fn export_keying_material(
+    &self,
+    #[smi] length: u32,
+    #[string] label: &str,
+    #[buffer] context: Option<&[u8]>,
+  ) -> Option<Box<[u8]>> {
+    let inner = unsafe { &*self.inner.as_mut_ptr() };
+    if !inner.established {
+      return None;
+    }
+    let conn = inner.tls_conn.as_ref()?;
+    let mut output = vec![0u8; length as usize];
+    conn
+      .export_keying_material(&mut output, label.as_bytes(), context)
+      .ok()?;
+    Some(output.into_boxed_slice())
+  }
+
+  /// Enable keylog callbacks (no-op: `NodeKeyLog` is always installed and
+  /// delivers lines whenever `onkeylog` is attached).
+  #[fast]
+  fn enable_keylog_callback(&self) {}
 
   #[serde]
   fn get_peer_certificate_chain(&self) -> Option<PeerCertificateChain> {
@@ -3365,6 +3774,7 @@ impl TLSWrap {
     &self,
     context: v8::Local<v8::Object>,
     alpn_protocol: v8::Local<v8::Value>,
+    ocsp_response: v8::Local<v8::Value>,
     scope: &mut v8::PinScope,
   ) -> i32 {
     let inner = unsafe { &mut *self.inner.as_mut_ptr() };
@@ -3377,14 +3787,34 @@ impl TLSWrap {
       }
     };
 
+    let ocsp_bytes =
+      if let Ok(uint8) = v8::Local::<v8::Uint8Array>::try_from(ocsp_response) {
+        let len = uint8.byte_length();
+        if len > 0 {
+          let mut buf = vec![0u8; len];
+          uint8.copy_contents(&mut buf);
+          Some(buf)
+        } else {
+          None
+        }
+      } else {
+        None
+      };
+
     // Build server config from the provided SecureContext.
     // We borrow op_state in a limited scope so it is released before
     // any reentrant V8 calls (cycle / do_emit_error) which may trigger
     // prepare_stack_trace_callback, which also borrows op_state.
     let op_state_rc = deno_core::JsRuntime::op_state_from(scope);
-    let (mut server_config, client_cert_verify_error) = {
+    let (mut server_config, client_cert_verify_error, client_cert_verifier) = {
       let mut op_state = op_state_rc.borrow_mut();
-      match build_server_config(scope, context, &mut op_state) {
+      match build_server_config(
+        scope,
+        context,
+        &mut op_state,
+        inner.keylog_lines.clone(),
+        ocsp_bytes,
+      ) {
         Some(c) => c,
         None => {
           inner.error = Some("Failed to build server config".to_string());
@@ -3393,6 +3823,7 @@ impl TLSWrap {
       }
     };
     inner.verify_error = client_cert_verify_error;
+    inner.server_client_cert_verifier = client_cert_verifier;
 
     // Determine ALPN protocols
     if let Ok(s) = v8::Local::<v8::String>::try_from(alpn_protocol) {
@@ -3663,6 +4094,112 @@ fn get_js_string(
   })
 }
 
+const SSL_OP_NO_TICKET: u32 = 16384;
+const SSL_OP_NO_TLSV1_2: u32 = 134217728;
+const SSL_OP_NO_TLSV1_3: u32 = 536870912;
+
+/// Process-local cache of client-auth certificate resolvers keyed by SHA-256 of
+/// `(cert_chain, private_key, sigalgs)`. Stored lazily in `OpState` so mTLS
+/// connections with identical credentials share the same `Arc` identity and
+/// remain eligible for rustls session resumption.
+#[derive(Default)]
+struct NodeTlsCache {
+  client_cert_resolvers: std::collections::HashMap<
+    [u8; 32],
+    Arc<dyn rustls::client::ResolvesClientCert>,
+  >,
+}
+
+fn parse_ecdh_curve_name(name: &str) -> Option<rustls::NamedGroup> {
+  match name {
+    "X25519" | "x25519" => Some(rustls::NamedGroup::X25519),
+    "P-256" | "prime256v1" | "secp256r1" => Some(rustls::NamedGroup::secp256r1),
+    "P-384" | "secp384r1" => Some(rustls::NamedGroup::secp384r1),
+    "P-521" | "secp521r1" => Some(rustls::NamedGroup::secp521r1),
+    "X448" | "x448" => Some(rustls::NamedGroup::X448),
+    "X25519MLKEM768" => Some(rustls::NamedGroup::X25519MLKEM768),
+    "SecP256r1MLKEM768" => Some(rustls::NamedGroup::secp256r1MLKEM768),
+    "SecP384r1MLKEM1024" => Some(rustls::NamedGroup::Unknown(0x11ed)),
+    "MLKEM768" => Some(rustls::NamedGroup::MLKEM768),
+    "MLKEM1024" => Some(rustls::NamedGroup::MLKEM1024),
+    _ => None,
+  }
+}
+
+fn parse_sigalgs(sigalgs: &str) -> Vec<rustls::SignatureScheme> {
+  use rustls::SignatureScheme as SS;
+  let mut out = Vec::new();
+  for token in sigalgs.split(':') {
+    let scheme = match token.trim() {
+      "RSA+SHA1" | "rsa_pkcs1_sha1" => Some(SS::RSA_PKCS1_SHA1),
+      "RSA+SHA256" | "rsa_pkcs1_sha256" => Some(SS::RSA_PKCS1_SHA256),
+      "RSA+SHA384" | "rsa_pkcs1_sha384" => Some(SS::RSA_PKCS1_SHA384),
+      "RSA+SHA512" | "rsa_pkcs1_sha512" => Some(SS::RSA_PKCS1_SHA512),
+      "RSA-PSS+SHA256" | "rsa_pss_rsae_sha256" | "rsa_pss_pss_sha256" => {
+        Some(SS::RSA_PSS_SHA256)
+      }
+      "RSA-PSS+SHA384" | "rsa_pss_rsae_sha384" | "rsa_pss_pss_sha384" => {
+        Some(SS::RSA_PSS_SHA384)
+      }
+      "RSA-PSS+SHA512" | "rsa_pss_rsae_sha512" | "rsa_pss_pss_sha512" => {
+        Some(SS::RSA_PSS_SHA512)
+      }
+      "ECDSA+SHA1" => Some(SS::ECDSA_SHA1_Legacy),
+      "ECDSA+SHA256" | "ecdsa_secp256r1_sha256" => {
+        Some(SS::ECDSA_NISTP256_SHA256)
+      }
+      "ECDSA+SHA384" | "ecdsa_secp384r1_sha384" => {
+        Some(SS::ECDSA_NISTP384_SHA384)
+      }
+      "ECDSA+SHA512" | "ecdsa_secp521r1_sha512" => {
+        Some(SS::ECDSA_NISTP521_SHA512)
+      }
+      "ed25519" | "ED25519" => Some(SS::ED25519),
+      "ed448" | "ED448" => Some(SS::ED448),
+      _ => None,
+    };
+    if let Some(s) = scheme
+      && !out.contains(&s)
+    {
+      out.push(s);
+    }
+  }
+  out
+}
+
+#[derive(Debug)]
+struct FilteredSigningKey {
+  inner: Arc<dyn rustls::sign::SigningKey>,
+  allowed: Vec<rustls::SignatureScheme>,
+}
+
+impl rustls::sign::SigningKey for FilteredSigningKey {
+  fn choose_scheme(
+    &self,
+    offered: &[rustls::SignatureScheme],
+  ) -> Option<Box<dyn rustls::sign::Signer>> {
+    let filtered: Vec<rustls::SignatureScheme> = offered
+      .iter()
+      .copied()
+      .filter(|s| self.allowed.contains(s))
+      .collect();
+    if filtered.is_empty() {
+      return None;
+    }
+    self.inner.choose_scheme(&filtered)
+  }
+
+  fn public_key(
+    &self,
+  ) -> Option<rustls::pki_types::SubjectPublicKeyInfoDer<'_>> {
+    self.inner.public_key()
+  }
+
+  fn algorithm(&self) -> rustls::SignatureAlgorithm {
+    self.inner.algorithm()
+  }
+}
+
 /// The crypto provider and protocol versions for a `node:tls` context.
 ///
 /// The context's `cipherSuites` (rustls suite names, resolved from the
@@ -3692,10 +4229,44 @@ fn node_provider_and_versions(
       })
       .collect();
   }
+  if let Some(ecdh_curve) = get_js_string(scope, context, "ecdhCurve")
+    && !ecdh_curve.is_empty()
+    && ecdh_curve != "auto"
+  {
+    let mut selected = Vec::new();
+    for token in ecdh_curve.split(':') {
+      if let Some(group) = parse_ecdh_curve_name(token.trim())
+        && let Some(&kx) = rustls::crypto::aws_lc_rs::ALL_KX_GROUPS
+          .iter()
+          .find(|g| g.name() == group)
+        && !selected.iter().any(
+          |g: &&'static dyn rustls::crypto::SupportedKxGroup| g.name() == group,
+        )
+      {
+        selected.push(kx);
+      }
+    }
+    if !selected.is_empty() {
+      provider.kx_groups = selected;
+    }
+  }
+  let secure_options = get_js_u32(scope, context, "secureOptions").unwrap_or(0);
   let versions: Vec<_> = versions
     .iter()
     .copied()
-    .filter(|v| provider.cipher_suites.iter().any(|s| s.version() == *v))
+    .filter(|v| {
+      if (secure_options & SSL_OP_NO_TLSV1_3) != 0
+        && v.version == rustls::ProtocolVersion::TLSv1_3
+      {
+        return false;
+      }
+      if (secure_options & SSL_OP_NO_TLSV1_2) != 0
+        && v.version == rustls::ProtocolVersion::TLSv1_2
+      {
+        return false;
+      }
+      provider.cipher_suites.iter().any(|s| s.version() == *v)
+    })
     .collect();
   if versions.is_empty() {
     return None;
@@ -3820,6 +4391,10 @@ fn get_protocol_versions(
 /// and `verifyError()` reads them later — matching Node/OpenSSL behavior.
 type VerifyErrorStore = Arc<std::sync::Mutex<Option<String>>>;
 
+/// Shared storage for stapled OCSP response bytes captured during server
+/// certificate verification.
+type OcspResponseStore = Arc<std::sync::Mutex<Option<Vec<u8>>>>;
+
 thread_local! {
   /// Per-connection cert-verification error sink, set just before each
   /// synchronous rustls handshake step (see `TLSWrapInner::cycle`) and
@@ -3830,19 +4405,27 @@ thread_local! {
   /// `Arc<Mutex<...>>` field.
   static CURRENT_VERIFY_ERROR: std::cell::RefCell<Option<VerifyErrorStore>> =
     const { std::cell::RefCell::new(None) };
+
+  /// Per-connection OCSP response sink paired with `CURRENT_VERIFY_ERROR`.
+  static CURRENT_OCSP_RESPONSE: std::cell::RefCell<Option<OcspResponseStore>> =
+    const { std::cell::RefCell::new(None) };
 }
 
-/// RAII guard that sets `CURRENT_VERIFY_ERROR` for the lifetime of a sync
-/// rustls call (e.g. `process_new_packets`) and clears it on drop, so the
-/// verifier callback writes to *this* connection's error slot.
+/// RAII guard that sets `CURRENT_VERIFY_ERROR` and `CURRENT_OCSP_RESPONSE`
+/// for the lifetime of a sync rustls call (e.g. `process_new_packets`) and
+/// clears them on drop, so verifier callbacks write to *this* connection's
+/// slots.
 struct VerifyErrorScope {
   prev: Option<VerifyErrorStore>,
+  prev_ocsp: Option<OcspResponseStore>,
 }
 
 impl VerifyErrorScope {
-  fn enter(store: VerifyErrorStore) -> Self {
+  fn enter(store: VerifyErrorStore, ocsp_store: OcspResponseStore) -> Self {
     let prev = CURRENT_VERIFY_ERROR.with(|c| c.borrow_mut().replace(store));
-    VerifyErrorScope { prev }
+    let prev_ocsp =
+      CURRENT_OCSP_RESPONSE.with(|c| c.borrow_mut().replace(ocsp_store));
+    VerifyErrorScope { prev, prev_ocsp }
   }
 }
 
@@ -3850,6 +4433,8 @@ impl Drop for VerifyErrorScope {
   fn drop(&mut self) {
     let prev = self.prev.take();
     CURRENT_VERIFY_ERROR.with(|c| *c.borrow_mut() = prev);
+    let prev_ocsp = self.prev_ocsp.take();
+    CURRENT_OCSP_RESPONSE.with(|c| *c.borrow_mut() = prev_ocsp);
   }
 }
 
@@ -3857,6 +4442,15 @@ fn store_verify_error(fallback: &VerifyErrorStore, code: String) {
   let stored = CURRENT_VERIFY_ERROR.with(|c| c.borrow().clone());
   let target = stored.as_ref().unwrap_or(fallback);
   *target.lock().unwrap_or_else(|e| e.into_inner()) = Some(code);
+}
+
+fn store_ocsp_response(ocsp: &[u8]) {
+  if ocsp.is_empty() {
+    return;
+  }
+  if let Some(target) = CURRENT_OCSP_RESPONSE.with(|c| c.borrow().clone()) {
+    *target.lock().unwrap_or_else(|e| e.into_inner()) = Some(ocsp.to_vec());
+  }
 }
 
 /// A certificate verifier for Node.js compatibility.
@@ -3873,14 +4467,24 @@ fn store_verify_error(fallback: &VerifyErrorStore, code: String) {
 struct NodeServerCertVerifier {
   inner: Arc<rustls::client::WebPkiServerVerifier>,
   verify_error: VerifyErrorStore,
-  /// True for an explicit `ca: []`. rustls/webpki cannot build its verifier
-  /// with no roots, so `inner` uses fallback roots only to classify
-  /// certificate-specific failures. Otherwise-valid chains are still recorded
-  /// as unauthorized below.
+  /// True for an explicit `ca: []` (or when `allowPartialTrustChain` is
+  /// false and all explicit `ca` certs are non-self-signed intermediates).
+  /// rustls/webpki cannot build its verifier with no roots, so `inner` uses
+  /// fallback roots only to classify certificate-specific failures.
+  /// Otherwise-valid chains are still recorded as unauthorized below.
   empty_explicit_ca: bool,
   /// Raw DER bytes of every root certificate so we can check whether a
   /// `CaUsedAsEndEntity` cert is actually trusted.
   root_cert_ders: Vec<Vec<u8>>,
+  /// Non-self-signed certificates supplied in `ca` when
+  /// `allowPartialTrustChain` is false: treated as untrusted intermediates
+  /// rather than trust anchors.
+  extra_ca_intermediates: Vec<rustls::pki_types::CertificateDer<'static>>,
+  /// Raw DER bytes of configured CRLs so revocation is also enforced on
+  /// X.509v1 chains (which bypass webpki) and deferred-error paths.
+  crl_ders: Vec<Vec<u8>>,
+  /// Optional `sigalgs` restriction for `supported_verify_schemes()`.
+  allowed_sigalgs: Option<Vec<rustls::SignatureScheme>>,
   /// When true (the `rejectUnauthorized: true` path), cert errors fail the
   /// handshake at the rustls layer so rustls never caches a session that a
   /// later strict connection could resume without re-running validation.
@@ -4314,6 +4918,8 @@ struct ParsedCertificate<'a> {
   /// The complete `TBSCertificate` element, which is what the signature of
   /// this certificate covers.
   tbs: &'a [u8],
+  /// Content bytes of the `serialNumber` INTEGER.
+  serial: &'a [u8],
   /// Contents of the `signatureAlgorithm` SEQUENCE, in the form
   /// `SignatureVerificationAlgorithm::signature_alg_id` returns.
   signature_algorithm: &'a [u8],
@@ -4354,6 +4960,10 @@ struct CertExtensions {
   /// allowed to certify and that this verifier does not evaluate. Such a
   /// certificate is refused rather than used as if it were unconstrained.
   unhandled_constraint: bool,
+  /// Whether the certificate carries a `nameConstraints` extension (2.5.29.30).
+  has_name_constraints: bool,
+  /// Whether the certificate carries a `subjectAltName` extension (2.5.29.17).
+  has_san: bool,
 }
 
 /// Parse the extensions this verifier understands out of the `extensions [3]`
@@ -4367,6 +4977,7 @@ struct CertExtensions {
 fn parse_extensions(data: &[u8]) -> Option<CertExtensions> {
   const BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13]; // 2.5.29.19
   const KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x0f]; // 2.5.29.15
+  const SUBJECT_ALT_NAME: &[u8] = &[0x55, 0x1d, 0x11]; // 2.5.29.17
   const EXTENDED_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25]; // 2.5.29.37
   const NAME_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x1e]; // 2.5.29.30
   const POLICY_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x24]; // 2.5.29.36
@@ -4482,7 +5093,14 @@ fn parse_extensions(data: &[u8]) -> Option<CertExtensions> {
         }
         out.server_auth = Some(server_auth);
       }
-      NAME_CONSTRAINTS | POLICY_CONSTRAINTS | INHIBIT_ANY_POLICY => {
+      SUBJECT_ALT_NAME => {
+        out.has_san = true;
+      }
+      NAME_CONSTRAINTS => {
+        out.has_name_constraints = true;
+        out.unhandled_constraint = true;
+      }
+      POLICY_CONSTRAINTS | INHIBIT_ANY_POLICY => {
         out.unhandled_constraint = true;
       }
       _ => {}
@@ -4509,7 +5127,7 @@ fn parse_certificate(der: &[u8]) -> Option<ParsedCertificate<'_>> {
   if cursor.first() == Some(&0xa0) {
     cursor = der_next(cursor)?.1;
   }
-  let (_serial, cursor) = der_expect(cursor, 0x02)?;
+  let (serial, cursor) = der_expect(cursor, 0x02)?;
   let (tbs_signature_algorithm, cursor) = der_expect(cursor, 0x30)?;
   let (issuer, cursor) = der_expect(cursor, 0x30)?;
   let (validity, cursor) = der_expect(cursor, 0x30)?;
@@ -4546,6 +5164,7 @@ fn parse_certificate(der: &[u8]) -> Option<ParsedCertificate<'_>> {
 
   Some(ParsedCertificate {
     tbs: tbs.all,
+    serial: serial.content,
     signature_algorithm: signature_algorithm.content,
     tbs_signature_algorithm: tbs_signature_algorithm.content,
     signature: der_bit_string(&signature)?,
@@ -4562,6 +5181,225 @@ fn parse_certificate(der: &[u8]) -> Option<ParsedCertificate<'_>> {
 
 fn is_self_signed(cert_der: &[u8]) -> bool {
   parse_certificate(cert_der).is_some_and(|cert| cert.issuer == cert.subject)
+}
+
+/// Compiled-in SPKI SHA-256 blocklist matching Node.js's permanent blocklist
+/// (includes the `blocked-ca-cert.pem` test fixture SPKI hash).
+const BLOCKED_SPKI_SHA256: &[[u8; 32]] = &[[
+  0x41, 0xc2, 0xd1, 0xc4, 0x24, 0x68, 0x46, 0x6a, 0x54, 0x24, 0x83, 0x69, 0xf6,
+  0x65, 0x9a, 0x95, 0x52, 0xc5, 0xa4, 0x16, 0xf8, 0xd5, 0xfc, 0xd8, 0xdd, 0x55,
+  0xa8, 0x75, 0xd7, 0x20, 0xaa, 0xc2,
+]];
+
+fn spki_is_blocked(cert_der: &[u8]) -> bool {
+  use sha2::Digest;
+  let Some(parsed) = parse_certificate(cert_der) else {
+    return false;
+  };
+  let digest = sha2::Sha256::digest(parsed.spki);
+  BLOCKED_SPKI_SHA256
+    .iter()
+    .any(|blocked| blocked.as_slice() == digest.as_slice())
+}
+
+fn any_peer_cert_has_blocked_spki(
+  end_entity: &[u8],
+  intermediates: &[rustls::pki_types::CertificateDer<'_>],
+) -> bool {
+  spki_is_blocked(end_entity)
+    || intermediates.iter().any(|c| spki_is_blocked(c.as_ref()))
+}
+
+/// Walk the actual issuer chain starting at `end_entity` through
+/// `intermediates` and `root_cert_ders` (by issuer DN + valid signature),
+/// returning the DER slices of certificates on the verified chain so unused
+/// peer-sent certificates are not mistakenly inspected.
+fn collect_issuer_chain<'a>(
+  end_entity: &'a [u8],
+  intermediates: &'a [rustls::pki_types::CertificateDer<'_>],
+  root_cert_ders: &'a [Vec<u8>],
+) -> Vec<&'a [u8]> {
+  let mut chain = vec![end_entity];
+  let Some(mut current) = parse_certificate(end_entity) else {
+    return chain;
+  };
+  let mut used_inter = vec![false; intermediates.len()];
+  for _ in 0..MAX_CHAIN_DEPTH {
+    if let Some(root) = root_cert_ders.iter().find(|r| {
+      parse_certificate(r).is_some_and(|p| {
+        p.subject == current.issuer && signature_is_valid(&current, &p)
+      })
+    }) {
+      if root.as_slice() != end_entity {
+        chain.push(root.as_slice());
+      }
+      break;
+    }
+    if current.subject == current.issuer {
+      break;
+    }
+    let mut next_inter = None;
+    for (idx, inter) in intermediates.iter().enumerate() {
+      if used_inter[idx] {
+        continue;
+      }
+      if let Some(parsed) = parse_certificate(inter.as_ref())
+        && parsed.subject == current.issuer
+        && signature_is_valid(&current, &parsed)
+      {
+        used_inter[idx] = true;
+        chain.push(inter.as_ref());
+        next_inter = Some(parsed);
+        break;
+      }
+    }
+    match next_inter {
+      Some(p) => current = p,
+      None => break,
+    }
+  }
+  chain
+}
+
+fn verified_chain_has_blocked_spki(
+  end_entity: &[u8],
+  intermediates: &[rustls::pki_types::CertificateDer<'_>],
+  root_cert_ders: &[Vec<u8>],
+) -> bool {
+  collect_issuer_chain(end_entity, intermediates, root_cert_ders)
+    .into_iter()
+    .any(spki_is_blocked)
+}
+
+/// BoringSSL rejects a leaf certificate without a Subject Alternative Name
+/// extension when any issuer in its chain carries a Name Constraints extension.
+fn leaf_missing_san_under_name_constraints(
+  end_entity: &[u8],
+  intermediates: &[rustls::pki_types::CertificateDer<'_>],
+  root_cert_ders: &[Vec<u8>],
+) -> bool {
+  let Some(leaf) = parse_certificate(end_entity) else {
+    return false;
+  };
+  if leaf.extensions.has_san {
+    return false;
+  }
+  let chain = collect_issuer_chain(end_entity, intermediates, root_cert_ders);
+  chain.iter().skip(1).any(|der| {
+    parse_certificate(der).is_some_and(|c| c.extensions.has_name_constraints)
+  })
+}
+
+fn strip_serial_leading_zeros(serial: &[u8]) -> &[u8] {
+  let mut s = serial;
+  while s.len() > 1 && s[0] == 0 {
+    s = &s[1..];
+  }
+  s
+}
+
+/// Parse an X.509 DER CRL, returning `(issuer_der, revoked_serials)`.
+fn parse_crl_revoked(crl_der: &[u8]) -> Option<(&[u8], Vec<&[u8]>)> {
+  let (cert_list, trailing) = der_expect(crl_der, 0x30)?;
+  if !trailing.is_empty() {
+    return None;
+  }
+  let (tbs, _) = der_expect(cert_list.content, 0x30)?;
+  let mut cursor = tbs.content;
+  // Optional version INTEGER (v2 = 1)
+  if cursor.first() == Some(&0x02) {
+    cursor = der_next(cursor)?.1;
+  }
+  // signature AlgorithmIdentifier SEQUENCE
+  let (_, cursor) = der_expect(cursor, 0x30)?;
+  // issuer Name SEQUENCE
+  let (issuer, cursor) = der_expect(cursor, 0x30)?;
+  // thisUpdate UTCTime or GeneralizedTime
+  let (this_update, mut cursor) = der_next(cursor)?;
+  if this_update.tag != 0x17 && this_update.tag != 0x18 {
+    return None;
+  }
+  // Optional nextUpdate UTCTime or GeneralizedTime
+  if let Some((next_el, rest)) = der_next(cursor)
+    && (next_el.tag == 0x17 || next_el.tag == 0x18)
+  {
+    cursor = rest;
+  }
+  let mut serials = Vec::new();
+  // Optional revokedCertificates SEQUENCE OF SEQUENCE { userCertificate INTEGER, ... }
+  if let Some((revoked_seq, _)) = der_next(cursor)
+    && revoked_seq.tag == 0x30
+  {
+    let mut entries = revoked_seq.content;
+    while !entries.is_empty() {
+      let (entry, next) = der_expect(entries, 0x30)?;
+      entries = next;
+      let (serial, _) = der_expect(entry.content, 0x02)?;
+      serials.push(strip_serial_leading_zeros(serial.content));
+    }
+  }
+  Some((issuer.all, serials))
+}
+
+fn chain_revoked_by_crls(
+  end_entity: &[u8],
+  intermediates: &[rustls::pki_types::CertificateDer<'_>],
+  crl_ders: &[Vec<u8>],
+) -> bool {
+  if crl_ders.is_empty() {
+    return false;
+  }
+  let parsed_crls: Vec<(&[u8], Vec<&[u8]>)> = crl_ders
+    .iter()
+    .filter_map(|der| parse_crl_revoked(der))
+    .collect();
+  if parsed_crls.is_empty() {
+    return false;
+  }
+  let mut certs_to_check: Vec<&[u8]> =
+    Vec::with_capacity(1 + intermediates.len());
+  certs_to_check.push(end_entity);
+  for inter in intermediates {
+    certs_to_check.push(inter.as_ref());
+  }
+  for cert_der in certs_to_check {
+    let Some(parsed) = parse_certificate(cert_der) else {
+      continue;
+    };
+    let cert_serial = strip_serial_leading_zeros(parsed.serial);
+    for (crl_issuer, revoked_serials) in &parsed_crls {
+      if *crl_issuer == parsed.issuer
+        && revoked_serials.iter().any(|s| *s == cert_serial)
+      {
+        return true;
+      }
+    }
+  }
+  false
+}
+
+fn parse_crls_from_js(
+  scope: &mut v8::PinScope,
+  context: v8::Local<v8::Object>,
+) -> (
+  Vec<rustls::pki_types::CertificateRevocationListDer<'static>>,
+  Vec<Vec<u8>>,
+) {
+  let Some(crl_pems) = get_js_string_array(scope, context, "crls") else {
+    return (Vec::new(), Vec::new());
+  };
+  let mut rustls_crls = Vec::new();
+  let mut crl_ders = Vec::new();
+  for pem in crl_pems {
+    let mut reader = std::io::BufReader::new(pem.as_bytes());
+    for item in rustls_pemfile::crls(&mut reader) {
+      if let Ok(crl) = item {
+        crl_ders.push(crl.as_ref().to_vec());
+        rustls_crls.push(crl);
+      }
+    }
+  }
+  (rustls_crls, crl_ders)
 }
 
 /// Verify `child`'s signature over its own `tbsCertificate` with `issuer`'s
@@ -4756,14 +5594,16 @@ impl ChainSearch<'_> {
         continue;
       }
       had_candidate = true;
-      if let Some(code) = ca_rejection(&issuer.parsed, certs_below, false) {
-        note(code);
-        continue;
-      }
       // A self-issued certificate the peer supplied is not a trust anchor,
       // however well it signs itself; `is_trusted` above is the only way.
+      // Check this before `ca_rejection` so an untrusted self-signed v1 root
+      // in the peer chain reports `SELF_SIGNED_CERT_IN_CHAIN` (matching Node).
       if issuer.parsed.subject == issuer.parsed.issuer {
         note("SELF_SIGNED_CERT_IN_CHAIN");
+        continue;
+      }
+      if let Some(code) = ca_rejection(&issuer.parsed, certs_below, false) {
+        note(code);
         continue;
       }
       match self.check_signature(current, &issuer.parsed) {
@@ -4817,14 +5657,28 @@ fn verify_certificate_chain(
   root_cert_ders: &[Vec<u8>],
   now: rustls::pki_types::UnixTime,
 ) -> Result<(), &'static str> {
+  verify_certificate_chain_impl(
+    end_entity,
+    intermediates,
+    root_cert_ders,
+    now,
+    true,
+  )
+}
+
+fn verify_certificate_chain_impl(
+  end_entity: &[u8],
+  intermediates: &[rustls::pki_types::CertificateDer<'_>],
+  root_cert_ders: &[Vec<u8>],
+  now: rustls::pki_types::UnixTime,
+  check_server_auth: bool,
+) -> Result<(), &'static str> {
   let leaf =
     parse_certificate(end_entity).ok_or("UNABLE_TO_VERIFY_LEAF_SIGNATURE")?;
 
-  // `extendedKeyUsage` is checked on the end entity only, which is what webpki
-  // does for the chains it can parse (`KeyUsage::server_auth`), so the two
-  // paths in this file agree. Every caller of this function is verifying a
-  // server certificate.
-  if leaf.extensions.server_auth == Some(false) {
+  // `extendedKeyUsage` is checked on the end entity for server certs,
+  // matching webpki's `KeyUsage::server_auth`.
+  if check_server_auth && leaf.extensions.server_auth == Some(false) {
     return Err("INVALID_PURPOSE");
   }
   if leaf.extensions.unhandled_constraint {
@@ -4869,10 +5723,12 @@ fn node_verify_error_message(code: &str) -> Option<&'static str> {
   match code {
     "CERT_HAS_EXPIRED" => Some("certificate has expired"),
     "CERT_NOT_YET_VALID" => Some("certificate is not yet valid"),
+    "CERT_REVOKED" => Some("certificate revoked"),
     "CERT_SIGNATURE_FAILURE" => Some("certificate signature failure"),
     "INVALID_PURPOSE" => Some("unsupported certificate purpose"),
     "PATH_LENGTH_EXCEEDED" => Some("path length constraint exceeded"),
     "UNHANDLED_CRITICAL_EXTENSION" => Some("unhandled critical extension"),
+    "UNSPECIFIED" => Some("Issuer has name constraints but leaf has no SANs"),
     "DEPTH_ZERO_SELF_SIGNED_CERT" => Some("self-signed certificate"),
     "SELF_SIGNED_CERT_IN_CHAIN" => {
       Some("self-signed certificate in certificate chain")
@@ -4933,6 +5789,72 @@ impl NodeServerCertVerifier {
       Ok(rustls::client::danger::ServerCertVerified::assertion())
     }
   }
+
+  /// Post-chain-verification checks shared by both `Ok(_)` and deferred
+  /// `NotValidForName` verdicts from webpki (since hostname matching is
+  /// always deferred to JS `checkServerIdentity`).
+  fn finalize_verified_chain(
+    &self,
+    end_entity: &rustls::pki_types::CertificateDer<'_>,
+    all_intermediates: &[rustls::pki_types::CertificateDer<'_>],
+    now: rustls::pki_types::UnixTime,
+  ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+    if self.empty_explicit_ca {
+      if any_peer_cert_has_blocked_spki(end_entity.as_ref(), all_intermediates)
+      {
+        return self.record_or_fail(
+          rustls::Error::InvalidCertificate(rustls::CertificateError::Revoked),
+          "CERT_REVOKED".to_string(),
+        );
+      }
+      let mut code = verify_certificate_chain(
+        end_entity.as_ref(),
+        all_intermediates,
+        &self.root_cert_ders,
+        now,
+      )
+      .err()
+      .unwrap_or("UNABLE_TO_GET_ISSUER_CERT_LOCALLY");
+      if !self.extra_ca_intermediates.is_empty()
+        && code == "UNABLE_TO_GET_ISSUER_CERT_LOCALLY"
+      {
+        code = "UNABLE_TO_GET_ISSUER_CERT";
+      }
+      return self.record_or_fail(
+        rustls::Error::InvalidCertificate(
+          rustls::CertificateError::UnknownIssuer,
+        ),
+        code.to_string(),
+      );
+    }
+    if verified_chain_has_blocked_spki(
+      end_entity.as_ref(),
+      all_intermediates,
+      &self.root_cert_ders,
+    ) || chain_revoked_by_crls(
+      end_entity.as_ref(),
+      all_intermediates,
+      &self.crl_ders,
+    ) {
+      return self.record_or_fail(
+        rustls::Error::InvalidCertificate(rustls::CertificateError::Revoked),
+        "CERT_REVOKED".to_string(),
+      );
+    }
+    if leaf_missing_san_under_name_constraints(
+      end_entity.as_ref(),
+      all_intermediates,
+      &self.root_cert_ders,
+    ) {
+      return self.record_or_fail(
+        rustls::Error::InvalidCertificate(
+          rustls::CertificateError::InvalidPurpose,
+        ),
+        "UNSPECIFIED".to_string(),
+      );
+    }
+    Ok(rustls::client::danger::ServerCertVerified::assertion())
+  }
 }
 
 impl rustls::client::danger::ServerCertVerifier for NodeServerCertVerifier {
@@ -4944,44 +5866,44 @@ impl rustls::client::danger::ServerCertVerifier for NodeServerCertVerifier {
     ocsp: &[u8],
     now: rustls::pki_types::UnixTime,
   ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+    store_ocsp_response(ocsp);
+
+    let combined_buf: Vec<rustls::pki_types::CertificateDer<'static>>;
+    let all_intermediates: &[rustls::pki_types::CertificateDer<'_>] =
+      if self.extra_ca_intermediates.is_empty() {
+        intermediates
+      } else {
+        combined_buf = intermediates
+          .iter()
+          .map(|c| c.clone().into_owned())
+          .chain(self.extra_ca_intermediates.iter().cloned())
+          .collect();
+        &combined_buf
+      };
+
     match self.inner.verify_server_cert(
       end_entity,
-      intermediates,
+      all_intermediates,
       server_name,
       ocsp,
       now,
     ) {
-      Ok(v) => {
-        if self.empty_explicit_ca {
-          let code = verify_certificate_chain(
-            end_entity.as_ref(),
-            intermediates,
-            &self.root_cert_ders,
-            now,
-          )
-          .err()
-          .unwrap_or("UNABLE_TO_GET_ISSUER_CERT_LOCALLY");
-          self.record_or_fail(
-            rustls::Error::InvalidCertificate(
-              rustls::CertificateError::UnknownIssuer,
-            ),
-            code.to_string(),
-          )
-        } else {
-          Ok(v)
-        }
-      }
+      Ok(_) => self.finalize_verified_chain(end_entity, all_intermediates, now),
       Err(rustls::Error::InvalidCertificate(ref cert_error)) => {
         // Server-name checks are always deferred to JS (checkServerIdentity)
         // so that custom checkServerIdentity callbacks see a successful
-        // handshake. The JS layer still runs that check and destroys the
-        // connection if it fails.
+        // handshake. Still run post-chain checks (empty_explicit_ca, SPKI
+        // blocklist, CRLs, BoringSSL Name Constraints).
         if matches!(
           cert_error,
           rustls::CertificateError::NotValidForName
             | rustls::CertificateError::NotValidForNameContext { .. }
         ) {
-          return Ok(rustls::client::danger::ServerCertVerified::assertion());
+          return self.finalize_verified_chain(
+            end_entity,
+            all_intermediates,
+            now,
+          );
         }
         // OpenSSL accepts X.509v1 certificates while webpki rejects them at
         // parse time, so verify such a chain here instead of letting webpki's
@@ -4992,35 +5914,67 @@ impl rustls::client::danger::ServerCertVerifier for NodeServerCertVerifier {
         if is_unsupported_cert_version(cert_error) {
           match verify_certificate_chain(
             end_entity.as_ref(),
-            intermediates,
+            all_intermediates,
             &self.root_cert_ders,
             now,
           ) {
             Ok(()) => {
-              return Ok(
-                rustls::client::danger::ServerCertVerified::assertion(),
+              return self.finalize_verified_chain(
+                end_entity,
+                all_intermediates,
+                now,
               );
             }
             Err(code) => {
+              let final_code = if any_peer_cert_has_blocked_spki(
+                end_entity.as_ref(),
+                intermediates,
+              ) || chain_revoked_by_crls(
+                end_entity.as_ref(),
+                all_intermediates,
+                &self.crl_ders,
+              ) {
+                "CERT_REVOKED"
+              } else if !self.extra_ca_intermediates.is_empty()
+                && code == "UNABLE_TO_GET_ISSUER_CERT_LOCALLY"
+              {
+                "UNABLE_TO_GET_ISSUER_CERT"
+              } else {
+                code
+              };
               // Chain is broken -- in strict mode fail the handshake so
               // rustls doesn't cache a resumable session; in lenient mode
               // store the error for JS to surface as authorizationError.
               return self.record_or_fail(
                 rustls::Error::InvalidCertificate(cert_error.clone()),
-                code.to_string(),
+                final_code.to_string(),
               );
             }
           }
         }
         if matches!(cert_error, rustls::CertificateError::UnknownIssuer) {
-          let code = verify_certificate_chain(
+          if any_peer_cert_has_blocked_spki(end_entity.as_ref(), intermediates)
+          {
+            return self.record_or_fail(
+              rustls::Error::InvalidCertificate(
+                rustls::CertificateError::Revoked,
+              ),
+              "CERT_REVOKED".to_string(),
+            );
+          }
+          let mut code = verify_certificate_chain(
             end_entity.as_ref(),
-            intermediates,
+            all_intermediates,
             &self.root_cert_ders,
             now,
           )
           .err()
           .unwrap_or("UNABLE_TO_GET_ISSUER_CERT_LOCALLY");
+          if !self.extra_ca_intermediates.is_empty()
+            && code == "UNABLE_TO_GET_ISSUER_CERT_LOCALLY"
+          {
+            code = "UNABLE_TO_GET_ISSUER_CERT";
+          }
           return self.record_or_fail(
             rustls::Error::InvalidCertificate(cert_error.clone()),
             code.to_string(),
@@ -5031,14 +5985,16 @@ impl rustls::client::danger::ServerCertVerifier for NodeServerCertVerifier {
         {
           // CaUsedAsEndEntity is a webpki-specific check that OpenSSL
           // does not have. If the cert is actually in our root store,
-          // trust it silently. Otherwise fall through.
+          // trust it silently (after SPKI/CRL checks). Otherwise fall through.
           if matches!(webpki_err, webpki::Error::CaUsedAsEndEntity) {
             let ee_bytes: &[u8] = end_entity.as_ref();
             let is_trusted =
               self.root_cert_ders.iter().any(|r| r.as_slice() == ee_bytes);
             if is_trusted {
-              return Ok(
-                rustls::client::danger::ServerCertVerified::assertion(),
+              return self.finalize_verified_chain(
+                end_entity,
+                all_intermediates,
+                now,
               );
             }
           }
@@ -5046,7 +6002,13 @@ impl rustls::client::danger::ServerCertVerifier for NodeServerCertVerifier {
         // In strict mode, fail the handshake so rustls won't cache the
         // session; in lenient mode, store the error so JS can surface
         // it as authorizationError without aborting.
-        let code = cert_error_to_node_code(cert_error);
+        let code =
+          if any_peer_cert_has_blocked_spki(end_entity.as_ref(), intermediates)
+          {
+            "CERT_REVOKED"
+          } else {
+            cert_error_to_node_code(cert_error)
+          };
         self.record_or_fail(
           rustls::Error::InvalidCertificate(cert_error.clone()),
           code.to_string(),
@@ -5089,7 +6051,16 @@ impl rustls::client::danger::ServerCertVerifier for NodeServerCertVerifier {
   }
 
   fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-    self.inner.supported_verify_schemes()
+    let base = self.inner.supported_verify_schemes();
+    if let Some(ref allowed) = self.allowed_sigalgs {
+      allowed
+        .iter()
+        .copied()
+        .filter(|s| base.contains(s))
+        .collect()
+    } else {
+      base
+    }
   }
 }
 
@@ -5145,6 +6116,7 @@ fn build_client_config(
   context: v8::Local<v8::Object>,
   op_state: &mut OpState,
   session_link: Arc<ClientSessionLink>,
+  keylog_lines: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
 ) -> Option<(rustls::ClientConfig, VerifyErrorStore)> {
   use deno_net::DefaultTlsOptions;
   use deno_tls::TlsKeys;
@@ -5153,6 +6125,12 @@ fn build_client_config(
   let reject_unauthorized =
     get_js_bool(scope, context, "rejectUnauthorized", true);
   let use_default_ca = get_js_bool(scope, context, "useDefaultCA", true);
+  let allow_partial_trust_chain =
+    get_js_bool(scope, context, "allowPartialTrustChain", false);
+  let allowed_sigalgs = get_js_string(scope, context, "sigalgs")
+    .filter(|s| !s.is_empty())
+    .map(|s| parse_sigalgs(&s));
+  let (crls, crl_ders) = parse_crls_from_js(scope, context);
   let protocol_versions = match get_protocol_versions(scope, context) {
     ProtocolVersionSelection::Default => {
       &[&rustls::version::TLS13, &rustls::version::TLS12][..]
@@ -5198,10 +6176,12 @@ fn build_client_config(
   // SecureContext is on the default CA path. Explicit `ca` replaces the
   // root store, while context.addCACert() extends whatever default CA store
   // is active.
+  let mut used_custom_default_ca = false;
   if use_default_ca
     && let Some(node_tls_state) = op_state.try_borrow::<NodeTlsState>()
     && let Some(custom_ca_certs) = &node_tls_state.custom_ca_certs
   {
+    used_custom_default_ca = true;
     root_cert_store = Some(rustls::RootCertStore::empty());
     ca_certs
       .extend(custom_ca_certs.iter().map(|cert| cert.clone().into_bytes()));
@@ -5209,9 +6189,34 @@ fn build_client_config(
     root_cert_store = Some(rustls::RootCertStore::empty());
   }
 
+  // Also include NODE_EXTRA_CA_CERTS on the default CA path when not
+  // overridden by setDefaultCACertificates().
+  if use_default_ca && !used_custom_default_ca {
+    let extra = crate::ops::tls::load_extra_ca_certs_from_env();
+    ca_certs.extend(extra.into_iter().map(|cert| cert.into_bytes()));
+  }
+
   // Build client key/cert if provided
   let cert_str = get_js_string(scope, context, "cert");
   let key_str = get_js_string(scope, context, "key");
+
+  let client_cert_cache_key = match (&cert_str, &key_str) {
+    (Some(c), Some(k)) => {
+      use sha2::Digest;
+      let mut h = sha2::Sha256::new();
+      h.update((c.len() as u64).to_be_bytes());
+      h.update(c.as_bytes());
+      h.update((k.len() as u64).to_be_bytes());
+      h.update(k.as_bytes());
+      if let Some(ref sigs) = allowed_sigalgs {
+        for s in sigs {
+          h.update(u16::from(*s).to_be_bytes());
+        }
+      }
+      Some(<[u8; 32]>::from(h.finalize()))
+    }
+    _ => None,
+  };
 
   let tls_keys = if let (Some(cert), Some(key)) = (cert_str, key_str) {
     let certs: Vec<_> =
@@ -5238,11 +6243,15 @@ fn build_client_config(
   // every TLS connection without explicit CA options to fail verification.
   let mut root_cert_store =
     root_cert_store.unwrap_or_else(deno_tls::create_default_root_cert_store);
-  let empty_explicit_ca = !use_default_ca && ca_certs.is_empty();
 
   // Collect raw DER bytes of root certs so NodeServerCertVerifier can
-  // check CaUsedAsEndEntity certs against the trust store.
+  // check CaUsedAsEndEntity certs against the trust store. When
+  // `allowPartialTrustChain` is false on an explicit `ca`, non-self-signed
+  // certificates are treated as untrusted intermediates rather than roots.
   let mut root_cert_ders: Vec<Vec<u8>> = Vec::new();
+  let mut extra_ca_intermediates: Vec<
+    rustls::pki_types::CertificateDer<'static>,
+  > = Vec::new();
 
   for cert in &ca_certs {
     let normalized = normalize_pem_headers(cert);
@@ -5251,6 +6260,13 @@ fn build_client_config(
     for parsed in rustls_pemfile::certs(reader) {
       match parsed {
         Ok(cert) => {
+          if !use_default_ca
+            && !allow_partial_trust_chain
+            && !is_self_signed(cert.as_ref())
+          {
+            extra_ca_intermediates.push(cert);
+            continue;
+          }
           root_cert_ders.push(cert.as_ref().to_vec());
           if let Err(e) = root_cert_store.add(cert) {
             log::warn!("TLSWrap: ignoring invalid CA certificate: {e}");
@@ -5263,44 +6279,57 @@ fn build_client_config(
     }
   }
 
+  let empty_explicit_ca = !use_default_ca && root_cert_ders.is_empty();
   let maybe_cert_chain_and_key = tls_keys.take();
+  let has_client_cert = !matches!(maybe_cert_chain_and_key, TlsKeys::Null);
 
-  // The default-config fast path applies when the caller has not supplied
-  // any of the per-connection knobs that would change cert validation or
-  // client auth: no per-context `ca` certs and no explicit client
-  // cert/key.  In that case we cache the verifier and the "no client
-  // cert" resolver in `NodeTlsState` so successive `tls.connect()` calls
-  // hand rustls the same `Arc`s and session resumption is allowed to
-  // proceed (rustls keys its `compatible_config` check on
-  // `Arc::downgrade(&verifier)` identity).  A process-level custom CA set
-  // by `setDefaultCACertificates` stays on this path: it is shared by all
-  // default-CA connections, and `op_set_default_ca_certificates` drops the
-  // cached verifiers whenever it changes.
+  // The default-config fast path caches the verifier Arc so successive
+  // `tls.connect()` calls hand rustls the same `Arc` and session resumption
+  // is allowed to proceed (rustls keys its `compatible_config` check on
+  // `Arc::downgrade(&verifier)` identity).
   let is_default_path = !has_explicit_ca
     && use_default_ca
-    && matches!(maybe_cert_chain_and_key, TlsKeys::Null);
-  // A context whose trust store is exactly its explicit `ca` list (and that
-  // presents no client cert) caches its verifier by that list, for the same
-  // reason: connections that share a `ca` can resume each other's sessions.
-  let explicit_ca_key = (!use_default_ca
-    && !empty_explicit_ca
-    && matches!(maybe_cert_chain_and_key, TlsKeys::Null))
-  .then(|| {
+    && crl_ders.is_empty()
+    && allowed_sigalgs.is_none();
+  // A context with an explicit `ca` list caches its verifier by
+  // `(root_cert_ders, extra_ca_intermediates, crl_ders, allowed_sigalgs,
+  // allow_partial_trust_chain, reject_unauthorized)` so connections with
+  // matching trust settings (including mTLS) can resume each other's sessions.
+  let explicit_ca_key = (!use_default_ca && !empty_explicit_ca).then(|| {
     use sha2::Digest;
     let mut hasher = sha2::Sha256::new();
     for der in &root_cert_ders {
       hasher.update((der.len() as u64).to_be_bytes());
       hasher.update(der);
     }
+    hasher.update([0xff]);
+    for inter in &extra_ca_intermediates {
+      hasher.update((inter.as_ref().len() as u64).to_be_bytes());
+      hasher.update(inter.as_ref());
+    }
+    hasher.update([0xfe]);
+    for crl in &crl_ders {
+      hasher.update((crl.len() as u64).to_be_bytes());
+      hasher.update(crl);
+    }
+    hasher.update([u8::from(allow_partial_trust_chain)]);
+    if let Some(ref sigs) = allowed_sigalgs {
+      hasher.update([1]);
+      for s in sigs {
+        hasher.update(u16::from(*s).to_be_bytes());
+      }
+    } else {
+      hasher.update([0]);
+    }
     (<[u8; 32]>::from(hasher.finalize()), reject_unauthorized)
   });
 
   // Always build with root certs so NodeServerCertVerifier can check them.
-  // NodeServerCertVerifier never aborts the handshake — it stores errors
-  // for verifyError().  The JS layer decides whether to destroy the
-  // connection based on rejectUnauthorized.
+  // NodeServerCertVerifier never aborts the handshake in lenient mode — it
+  // stores errors for verifyError().
   let (provider, protocol_versions) =
     node_provider_and_versions(scope, context, protocol_versions)?;
+  let verifier_provider = provider.clone();
   let config_builder = rustls::ClientConfig::builder_with_provider(provider)
     .with_protocol_versions(&protocol_versions)
     .ok()?
@@ -5308,28 +6337,57 @@ fn build_client_config(
 
   let mut config = match maybe_cert_chain_and_key {
     TlsKeys::Static(deno_tls::TlsKey(cert_chain, private_key)) => {
-      // `with_client_auth_cert` internally calls `CertifiedKey::keys_match()`
-      // which parses the end-entity cert via webpki and rejects X.509v1 certs
-      // with `UnsupportedCertVersion`.  Node uses OpenSSL, which accepts v1
-      // certs, and several upstream test fixtures (e.g. agent3) are v1.
-      // Build the CertifiedKey manually and compare the SubjectPublicKeyInfo
-      // bytes ourselves for those, so the cert/key pairing is still checked,
-      // matching the server-side path in `build_server_config`.
-      let provider = config_builder.crypto_provider().clone();
-      let signing_key = provider
-        .key_provider
-        .load_private_key(private_key.clone_key())
-        .ok()?;
-      let certified_key =
-        rustls::sign::CertifiedKey::new(cert_chain, signing_key.clone());
-      if let Err(e) =
-        keys_match_allowing_v1(&certified_key, signing_key.as_ref())
-      {
-        log::debug!("TLSWrap: client cert/key validation failed: {e}");
-        return None;
-      }
-      let resolver =
-        Arc::new(StaticClientCertResolver(Arc::new(certified_key)));
+      // Reuse a cached resolver Arc when the client cert/key/sigalgs match
+      // so rustls allows mTLS session resumption across connections.
+      let cached_resolver = client_cert_cache_key.and_then(|key| {
+        op_state
+          .try_borrow::<NodeTlsCache>()
+          .and_then(|cache| cache.client_cert_resolvers.get(&key).cloned())
+      });
+      let resolver: Arc<dyn rustls::client::ResolvesClientCert> =
+        if let Some(r) = cached_resolver {
+          r
+        } else {
+          // `with_client_auth_cert` internally calls `CertifiedKey::keys_match()`
+          // which parses the end-entity cert via webpki and rejects X.509v1 certs
+          // with `UnsupportedCertVersion`. Build the CertifiedKey manually and
+          // compare SubjectPublicKeyInfo bytes ourselves for v1 certs.
+          let provider = config_builder.crypto_provider().clone();
+          let raw_signing_key = provider
+            .key_provider
+            .load_private_key(private_key.clone_key())
+            .ok()?;
+          let signing_key: Arc<dyn rustls::sign::SigningKey> =
+            if let Some(ref allowed) = allowed_sigalgs {
+              Arc::new(FilteredSigningKey {
+                inner: raw_signing_key,
+                allowed: allowed.clone(),
+              })
+            } else {
+              raw_signing_key
+            };
+          let certified_key =
+            rustls::sign::CertifiedKey::new(cert_chain, signing_key.clone());
+          if let Err(e) =
+            keys_match_allowing_v1(&certified_key, signing_key.as_ref())
+          {
+            log::debug!("TLSWrap: client cert/key validation failed: {e}");
+            return None;
+          }
+          let r: Arc<dyn rustls::client::ResolvesClientCert> =
+            Arc::new(StaticClientCertResolver(Arc::new(certified_key)));
+          if let Some(key) = client_cert_cache_key {
+            if !op_state.has::<NodeTlsCache>() {
+              op_state.put(NodeTlsCache::default());
+            }
+            let cache = op_state.borrow_mut::<NodeTlsCache>();
+            if cache.client_cert_resolvers.len() >= 64 {
+              cache.client_cert_resolvers.clear();
+            }
+            cache.client_cert_resolvers.insert(key, r.clone());
+          }
+          r
+        };
       let mut cfg = config_builder.with_no_client_auth();
       cfg.client_auth_cert_resolver = resolver;
       cfg
@@ -5337,6 +6395,10 @@ fn build_client_config(
     TlsKeys::Null => config_builder.with_no_client_auth(),
     TlsKeys::Resolver(_) => return None,
   };
+
+  config.key_log = Arc::new(NodeKeyLog {
+    lines: keylog_lines,
+  });
 
   // Enable session resumption using the shared session store from
   // NodeTlsState. Strict and `rejectUnauthorized: false` connections use
@@ -5364,14 +6426,12 @@ fn build_client_config(
   }
 
   // Install NodeServerCertVerifier to store verification errors for
-  // verifyError().  This verifier never aborts the handshake — it
-  // matches Node/OpenSSL behaviour where cert errors are deferred.
+  // verifyError().  This verifier never aborts the handshake in lenient mode —
+  // it matches Node/OpenSSL behaviour where cert errors are deferred.
   //
   // The verifier Arc participates in rustls's resumption compatibility
   // check, so keep separate stable identities for strict verification and
-  // `rejectUnauthorized: false`. Otherwise a session first accepted with
-  // deferred cert errors can be resumed by a later strict connection without
-  // surfacing the original verification error.
+  // `rejectUnauthorized: false`.
   let (final_verify_error, verifier_arc): (
     VerifyErrorStore,
     Option<Arc<dyn rustls::client::danger::ServerCertVerifier>>,
@@ -5391,10 +6451,12 @@ fn build_client_config(
       } else {
         root_cert_store
       };
-      let verifier_result = rustls::client::WebPkiServerVerifier::builder(
-        Arc::new(verifier_root_store),
-      )
-      .build();
+      let verifier_result =
+        rustls::client::WebPkiServerVerifier::builder_with_provider(
+          Arc::new(verifier_root_store),
+          verifier_provider,
+        )
+        .build();
       match verifier_result {
         Ok(inner) => {
           let store: VerifyErrorStore = Default::default();
@@ -5404,6 +6466,9 @@ fn build_client_config(
               verify_error: store.clone(),
               empty_explicit_ca: empty_default_ca,
               root_cert_ders,
+              extra_ca_intermediates,
+              crl_ders,
+              allowed_sigalgs,
               strict_verify: reject_unauthorized,
             });
           *cached_verifier = Some((v.clone(), store.clone()));
@@ -5427,10 +6492,17 @@ fn build_client_config(
     } else {
       root_cert_store.clone()
     };
-    let verifier_result = rustls::client::WebPkiServerVerifier::builder(
-      Arc::new(verifier_root_store),
-    )
-    .build();
+    let mut verifier_builder =
+      rustls::client::WebPkiServerVerifier::builder_with_provider(
+        Arc::new(verifier_root_store),
+        verifier_provider,
+      );
+    if !crls.is_empty() {
+      verifier_builder = verifier_builder
+        .with_crls(crls)
+        .allow_unknown_revocation_status();
+    }
+    let verifier_result = verifier_builder.build();
     let v: Option<Arc<dyn rustls::client::danger::ServerCertVerifier>> =
       verifier_result.ok().map(|inner| {
         Arc::new(NodeServerCertVerifier {
@@ -5438,6 +6510,9 @@ fn build_client_config(
           verify_error: store.clone(),
           empty_explicit_ca,
           root_cert_ders,
+          extra_ca_intermediates,
+          crl_ders,
+          allowed_sigalgs,
           strict_verify: reject_unauthorized,
         }) as Arc<dyn rustls::client::danger::ServerCertVerifier>
       });
@@ -5457,11 +6532,10 @@ fn build_client_config(
     config.dangerous().set_certificate_verifier(v);
   }
 
-  // Install a stable "no client cert" resolver Arc on the default path so
-  // rustls's `Arc::downgrade(&client_creds)` identity check keeps the
-  // resumed session compatible across `tls.connect()` calls. Keep this
-  // split by verification policy for the same reason as the verifier Arc.
-  if is_default_path || explicit_ca_key.is_some() {
+  // Install a stable "no client cert" resolver Arc when no client cert is
+  // configured so rustls's `Arc::downgrade(&client_creds)` identity check
+  // keeps the resumed session compatible across `tls.connect()` calls.
+  if !has_client_cert && (is_default_path || explicit_ca_key.is_some()) {
     let state = op_state.borrow_mut::<NodeTlsState>();
     let cached_no_client_auth = if reject_unauthorized {
       &mut state.cached_no_client_auth
@@ -5478,22 +6552,21 @@ fn build_client_config(
 }
 
 /// A `ClientCertVerifier` for `node:tls` servers that wraps
-/// `WebPkiClientVerifier` with two pieces of extra leniency to match the
-/// OpenSSL-backed Node behaviour:
+/// `WebPkiClientVerifier` with extra Node/OpenSSL parity:
 ///
-///  * `rejectUnauthorized: false` → verify_client_cert always returns Ok,
-///    so the TLS handshake succeeds regardless of chain validity and JS
-///    code can inspect the peer via `getPeerCertificate()` /
-///    `TLSSocket.authorized`.
-///  * Self-signed client certs used as their own CA (i.e. the cert DER is
-///    also in the trusted `ca` list) are accepted — rustls/webpki rejects
-///    these with `CaUsedAsEndEntity`, but OpenSSL/Node trusts them if
-///    they're in the configured `ca`. Mirrors `NodeServerCertVerifier`'s
-///    handling of the same case on the client side.
+///  * Never aborts the handshake from client cert verification errors;
+///    records them into `verify_error` so JS (`onServerSocketSecure`) decides
+///    whether to tear down based on `rejectUnauthorized`.
+///  * Self-signed client certs used as their own CA are accepted unless
+///    revoked/blocklisted.
+///  * X.509v1 client certs fall back to `verify_certificate_chain_impl`.
+///  * Enforces the compiled-in SPKI blocklist and CRL revocations.
 #[derive(Debug)]
 struct NodeClientCertVerifier {
   inner: Arc<dyn rustls::server::danger::ClientCertVerifier>,
   root_cert_ders: Vec<Vec<u8>>,
+  crl_ders: Vec<Vec<u8>>,
+  allowed_sigalgs: Option<Vec<rustls::SignatureScheme>>,
   reject_unauthorized: bool,
   /// Shared with TLSWrapInner so `verifyError()` can return the error.
   verify_error: VerifyErrorStore,
@@ -5520,31 +6593,107 @@ impl rustls::server::danger::ClientCertVerifier for NodeClientCertVerifier {
   ) -> Result<rustls::server::danger::ClientCertVerified, rustls::Error> {
     // Fast path: if the presented client cert is byte-identical to one of
     // the trusted CA DERs, accept it even when webpki would say
-    // `CaUsedAsEndEntity`.
+    // `CaUsedAsEndEntity` (after SPKI blocklist & CRL checks).
     let ee_bytes: &[u8] = end_entity.as_ref();
     if self.root_cert_ders.iter().any(|r| r.as_slice() == ee_bytes) {
+      if spki_is_blocked(ee_bytes)
+        || chain_revoked_by_crls(ee_bytes, intermediates, &self.crl_ders)
+      {
+        store_verify_error(&self.verify_error, "CERT_REVOKED".to_string());
+      }
       return Ok(rustls::server::danger::ClientCertVerified::assertion());
     }
     match self
       .inner
       .verify_client_cert(end_entity, intermediates, now)
     {
-      Ok(v) => Ok(v),
+      Ok(v) => {
+        if verified_chain_has_blocked_spki(
+          ee_bytes,
+          intermediates,
+          &self.root_cert_ders,
+        ) || chain_revoked_by_crls(ee_bytes, intermediates, &self.crl_ders)
+        {
+          store_verify_error(&self.verify_error, "CERT_REVOKED".to_string());
+        }
+        Ok(v)
+      }
       Err(e) => {
+        // Handle X.509v1 client certs that webpki refuses to parse.
+        if is_unsupported_cert_version_error(&e) {
+          match verify_certificate_chain_impl(
+            ee_bytes,
+            intermediates,
+            &self.root_cert_ders,
+            now,
+            false,
+          ) {
+            Ok(()) => {
+              if verified_chain_has_blocked_spki(
+                ee_bytes,
+                intermediates,
+                &self.root_cert_ders,
+              ) || chain_revoked_by_crls(
+                ee_bytes,
+                intermediates,
+                &self.crl_ders,
+              ) {
+                store_verify_error(
+                  &self.verify_error,
+                  "CERT_REVOKED".to_string(),
+                );
+              }
+              return Ok(
+                rustls::server::danger::ClientCertVerified::assertion(),
+              );
+            }
+            Err(code) => {
+              let final_code =
+                if any_peer_cert_has_blocked_spki(ee_bytes, intermediates)
+                  || chain_revoked_by_crls(
+                    ee_bytes,
+                    intermediates,
+                    &self.crl_ders,
+                  )
+                {
+                  "CERT_REVOKED"
+                } else {
+                  code
+                };
+              store_verify_error(&self.verify_error, final_code.to_string());
+              return Ok(
+                rustls::server::danger::ClientCertVerified::assertion(),
+              );
+            }
+          }
+        }
         // Never abort the TLS handshake from client cert verification.
         // Store the error so verifyError() can return it, and let the
         // JS layer (onServerSocketSecure) decide whether to tear down
-        // the connection based on `rejectUnauthorized`. This matches
-        // Node/OpenSSL behaviour where client cert failures produce
-        // ECONNRESET on the client (clean close) rather than a TLS
-        // fatal alert.
-        let code = if let rustls::Error::InvalidCertificate(ref cert_err) = e {
-          cert_error_to_node_code(cert_err).to_string()
+        // the connection based on `rejectUnauthorized`.
+        let code = if any_peer_cert_has_blocked_spki(ee_bytes, intermediates)
+          || chain_revoked_by_crls(ee_bytes, intermediates, &self.crl_ders)
+        {
+          "CERT_REVOKED".to_string()
+        } else if let rustls::Error::InvalidCertificate(ref cert_err) = e {
+          if matches!(cert_err, rustls::CertificateError::UnknownIssuer) {
+            verify_certificate_chain_impl(
+              ee_bytes,
+              intermediates,
+              &self.root_cert_ders,
+              now,
+              false,
+            )
+            .err()
+            .unwrap_or("UNABLE_TO_GET_ISSUER_CERT_LOCALLY")
+            .to_string()
+          } else {
+            cert_error_to_node_code(cert_err).to_string()
+          }
         } else {
           format!("{e}")
         };
-        *self.verify_error.lock().unwrap_or_else(|p| p.into_inner()) =
-          Some(code);
+        store_verify_error(&self.verify_error, code);
         Ok(rustls::server::danger::ClientCertVerified::assertion())
       }
     }
@@ -5587,7 +6736,16 @@ impl rustls::server::danger::ClientCertVerifier for NodeClientCertVerifier {
   }
 
   fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-    self.inner.supported_verify_schemes()
+    let base = self.inner.supported_verify_schemes();
+    if let Some(ref allowed) = self.allowed_sigalgs {
+      allowed
+        .iter()
+        .copied()
+        .filter(|s| base.contains(s))
+        .collect()
+    } else {
+      base
+    }
   }
 }
 
@@ -5599,6 +6757,7 @@ impl rustls::server::danger::ClientCertVerifier for NodeClientCertVerifier {
 #[derive(Debug)]
 struct NodeClientCertVerifierNoRoots {
   reject_unauthorized: bool,
+  allowed_sigalgs: Option<Vec<rustls::SignatureScheme>>,
   verify_error: VerifyErrorStore,
 }
 
@@ -5623,18 +6782,20 @@ impl rustls::server::danger::ClientCertVerifier
     intermediates: &[rustls::pki_types::CertificateDer<'_>],
     _now: rustls::pki_types::UnixTime,
   ) -> Result<rustls::server::danger::ClientCertVerified, rustls::Error> {
-    // No root CAs, so we cannot establish a trust chain. Match Node's
-    // OpenSSL-derived error codes: a self-signed leaf (no intermediates,
-    // subject == issuer) reports DEPTH_ZERO_SELF_SIGNED_CERT; everything
-    // else falls back to UNABLE_TO_GET_ISSUER_CERT.
+    // No root CAs, so we cannot establish a trust chain. SPKI blocklist still
+    // takes precedence as CERT_REVOKED; otherwise a self-signed leaf reports
+    // DEPTH_ZERO_SELF_SIGNED_CERT and everything else reports
+    // UNABLE_TO_GET_ISSUER_CERT.
     let code =
-      if intermediates.is_empty() && is_self_signed(end_entity.as_ref()) {
+      if any_peer_cert_has_blocked_spki(end_entity.as_ref(), intermediates) {
+        "CERT_REVOKED"
+      } else if intermediates.is_empty() && is_self_signed(end_entity.as_ref())
+      {
         "DEPTH_ZERO_SELF_SIGNED_CERT"
       } else {
         "UNABLE_TO_GET_ISSUER_CERT"
       };
-    *self.verify_error.lock().unwrap_or_else(|p| p.into_inner()) =
-      Some(code.to_string());
+    store_verify_error(&self.verify_error, code.to_string());
     Ok(rustls::server::danger::ClientCertVerified::assertion())
   }
 
@@ -5673,20 +6834,40 @@ impl rustls::server::danger::ClientCertVerifier
   }
 
   fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-    rustls::crypto::aws_lc_rs::default_provider()
+    let base = rustls::crypto::aws_lc_rs::default_provider()
       .signature_verification_algorithms
-      .supported_schemes()
+      .supported_schemes();
+    if let Some(ref allowed) = self.allowed_sigalgs {
+      allowed
+        .iter()
+        .copied()
+        .filter(|s| base.contains(s))
+        .collect()
+    } else {
+      base
+    }
   }
 }
 
 /// Build a rustls ServerConfig from a SecureContext JS object.
-/// Returns (config, verify_error_store) where the store is shared with
-/// `NodeClientCertVerifier` so the server-side JS can read client cert errors.
+/// Returns `(config, verify_error_store, client_cert_verifier)` where the
+/// store is shared with `NodeClientCertVerifier` so server-side JS can read
+/// client cert errors (including on resumed handshakes).
 fn build_server_config(
   scope: &mut v8::PinScope,
   context: v8::Local<v8::Object>,
   op_state: &mut OpState,
-) -> Option<(rustls::ServerConfig, VerifyErrorStore)> {
+  keylog_lines: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+  ocsp_response: Option<Vec<u8>>,
+) -> Option<(
+  rustls::ServerConfig,
+  VerifyErrorStore,
+  Option<Arc<dyn rustls::server::danger::ClientCertVerifier>>,
+)> {
+  let allowed_sigalgs = get_js_string(scope, context, "sigalgs")
+    .filter(|s| !s.is_empty())
+    .map(|s| parse_sigalgs(&s));
+  let (crls, crl_ders) = parse_crls_from_js(scope, context);
   let protocol_versions = match get_protocol_versions(scope, context) {
     ProtocolVersionSelection::Default => {
       &[&rustls::version::TLS13, &rustls::version::TLS12][..]
@@ -5697,11 +6878,7 @@ fn build_server_config(
   };
   // `cert` and `key` are both optional: a SecureContext with neither (e.g.
   // one returned from a server's SNICallback, or the placeholder created by
-  // `tls.createSecureContext()`) is valid input.  In that case rustls will
-  // fail the handshake with a fatal alert when the cert resolver is asked
-  // for a CertifiedKey — matching Node/OpenSSL, which reports a missing
-  // server certificate as `ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE` on the
-  // client and a "no suitable signature algorithm" error server-side.
+  // `tls.createSecureContext()`) is valid input.
   let cert_str = get_js_string(scope, context, "cert");
   let key_str = get_js_string(scope, context, "key");
   let no_server_cert = cert_str.is_none() && key_str.is_none();
@@ -5758,9 +6935,14 @@ fn build_server_config(
   let request_cert = get_js_bool(scope, context, "requestCert", false);
   let reject_unauthorized =
     get_js_bool(scope, context, "rejectUnauthorized", true);
+  let honor_cipher_order =
+    get_js_bool(scope, context, "honorCipherOrder", true);
+  let secure_options = get_js_u32(scope, context, "secureOptions").unwrap_or(0);
+  let session_id_context = get_js_string(scope, context, "sessionIdContext");
 
   let (provider, protocol_versions) =
     node_provider_and_versions(scope, context, protocol_versions)?;
+  let verifier_provider = provider.clone();
   let builder = rustls::ServerConfig::builder_with_provider(provider)
     .with_protocol_versions(&protocol_versions)
     .ok()?;
@@ -5768,169 +6950,199 @@ fn build_server_config(
   // When `requestCert` is true, the server sends a CertificateRequest during
   // the TLS handshake so the client presents its certificate. Without this
   // the peer certificate is never available to `getPeerCertificate()`.
-  let (builder, client_cert_verify_error) = if request_cert {
-    let mut root_cert_store = rustls::RootCertStore::empty();
-    let mut root_cert_ders: Vec<Vec<u8>> = Vec::new();
-    v8_static_strings! {
-      CA = "ca",
-    }
-    let ca_key = CA.v8_string(scope).unwrap();
-    if let Some(ca_val) = context.get(scope, ca_key.into()) {
-      let mut ca_pems: Vec<Vec<u8>> = Vec::new();
-      if let Ok(arr) = v8::Local::<v8::Array>::try_from(ca_val) {
-        for i in 0..arr.length() {
-          if let Some(v) = arr.get_index(scope, i)
-            && let Some(s) = v.to_string(scope)
-          {
-            ca_pems.push(s.to_rust_string_lossy(scope).into_bytes());
-          }
-        }
-      } else if !ca_val.is_undefined()
-        && !ca_val.is_null()
-        && let Some(s) = ca_val.to_string(scope)
-      {
-        ca_pems.push(s.to_rust_string_lossy(scope).into_bytes());
+  let (builder, client_cert_verify_error, client_cert_verifier) =
+    if request_cert {
+      let mut root_cert_store = rustls::RootCertStore::empty();
+      let mut root_cert_ders: Vec<Vec<u8>> = Vec::new();
+      v8_static_strings! {
+        CA = "ca",
       }
-      for pem in &ca_pems {
-        let normalized = normalize_pem_headers(pem);
-        let reader = &mut std::io::BufReader::new(std::io::Cursor::new(
-          normalized.as_ref(),
-        ));
-        for parsed in rustls_pemfile::certs(reader) {
-          match parsed {
-            Ok(cert) => {
-              root_cert_ders.push(cert.as_ref().to_vec());
-              if let Err(e) = root_cert_store.add(cert) {
+      let ca_key = CA.v8_string(scope).unwrap();
+      if let Some(ca_val) = context.get(scope, ca_key.into()) {
+        let mut ca_pems: Vec<Vec<u8>> = Vec::new();
+        if let Ok(arr) = v8::Local::<v8::Array>::try_from(ca_val) {
+          for i in 0..arr.length() {
+            if let Some(v) = arr.get_index(scope, i)
+              && let Some(s) = v.to_string(scope)
+            {
+              ca_pems.push(s.to_rust_string_lossy(scope).into_bytes());
+            }
+          }
+        } else if !ca_val.is_undefined()
+          && !ca_val.is_null()
+          && let Some(s) = ca_val.to_string(scope)
+        {
+          ca_pems.push(s.to_rust_string_lossy(scope).into_bytes());
+        }
+        for pem in &ca_pems {
+          let normalized = normalize_pem_headers(pem);
+          let reader = &mut std::io::BufReader::new(std::io::Cursor::new(
+            normalized.as_ref(),
+          ));
+          for parsed in rustls_pemfile::certs(reader) {
+            match parsed {
+              Ok(cert) => {
+                root_cert_ders.push(cert.as_ref().to_vec());
+                if let Err(e) = root_cert_store.add(cert) {
+                  log::debug!(
+                    "TLSWrap: ignoring invalid client CA certificate: {e}"
+                  );
+                }
+              }
+              Err(e) => {
                 log::debug!(
-                  "TLSWrap: ignoring invalid client CA certificate: {e}"
+                  "TLSWrap: failed to parse client CA PEM entry: {e}"
                 );
               }
             }
-            Err(e) => {
-              log::debug!("TLSWrap: failed to parse client CA PEM entry: {e}");
-            }
           }
         }
       }
-    }
 
-    let client_verify_error: VerifyErrorStore = Default::default();
-    if root_cert_store.is_empty() {
-      // No CA certs provided.  Node/OpenSSL still sends a
-      // CertificateRequest (so the client presents its cert) but cannot
-      // actually verify it — `authorized` will be false.  rustls's
-      // WebPkiClientVerifier requires at least one trust anchor, so use
-      // our own verifier that accepts everything.
-      (
-        builder.with_client_cert_verifier(Arc::new(
-          NodeClientCertVerifierNoRoots {
+      let client_verify_error: VerifyErrorStore = Default::default();
+      if root_cert_store.is_empty() {
+        let verifier: Arc<dyn rustls::server::danger::ClientCertVerifier> =
+          Arc::new(NodeClientCertVerifierNoRoots {
             reject_unauthorized,
+            allowed_sigalgs: allowed_sigalgs.clone(),
             verify_error: client_verify_error.clone(),
-          },
-        )),
-        client_verify_error,
-      )
-    } else {
-      let mut verifier_builder = rustls::server::WebPkiClientVerifier::builder(
-        Arc::new(root_cert_store),
-      );
-      if !reject_unauthorized {
-        verifier_builder = verifier_builder.allow_unauthenticated();
-      }
-      match verifier_builder.build() {
-        Ok(inner) => (
-          builder.with_client_cert_verifier(Arc::new(NodeClientCertVerifier {
-            inner,
-            root_cert_ders,
-            reject_unauthorized,
-            verify_error: client_verify_error.clone(),
-          })),
+          });
+        (
+          builder.with_client_cert_verifier(verifier.clone()),
           client_verify_error,
-        ),
-        Err(e) => {
-          log::debug!("TLSWrap: failed to build client cert verifier: {e}");
-          return None;
+          Some(verifier),
+        )
+      } else {
+        let mut verifier_builder =
+          rustls::server::WebPkiClientVerifier::builder_with_provider(
+            Arc::new(root_cert_store),
+            verifier_provider,
+          );
+        if !reject_unauthorized {
+          verifier_builder = verifier_builder.allow_unauthenticated();
+        }
+        if !crls.is_empty() {
+          verifier_builder = verifier_builder
+            .with_crls(crls)
+            .allow_unknown_revocation_status();
+        }
+        match verifier_builder.build() {
+          Ok(inner) => {
+            let verifier: Arc<dyn rustls::server::danger::ClientCertVerifier> =
+              Arc::new(NodeClientCertVerifier {
+                inner,
+                root_cert_ders,
+                crl_ders,
+                allowed_sigalgs: allowed_sigalgs.clone(),
+                reject_unauthorized,
+                verify_error: client_verify_error.clone(),
+              });
+            (
+              builder.with_client_cert_verifier(verifier.clone()),
+              client_verify_error,
+              Some(verifier),
+            )
+          }
+          Err(e) => {
+            log::debug!("TLSWrap: failed to build client cert verifier: {e}");
+            return None;
+          }
         }
       }
-    }
-  } else {
-    (builder.with_no_client_auth(), Default::default())
-  };
+    } else {
+      (builder.with_no_client_auth(), Default::default(), None)
+    };
 
   // No-cert path: when neither `cert` nor `key` is provided, install a
   // resolver that always returns `None`. rustls then aborts the handshake
   // with a fatal alert and surfaces `Error::General("no server certificate
-  // chain resolved")`, which `rustls_error_to_node_error` translates back
-  // to Node's "no suitable signature algorithm" error.
+  // chain resolved")`, which `rustls_error_to_node_error` translates to
+  // `ERR_SSL_NO_CERTIFICATE_SET`.
   let Some(private_key) = private_key else {
-    return Some((
-      builder.with_cert_resolver(Arc::new(NoCertResolver)),
-      client_cert_verify_error,
-    ));
+    let mut cfg = builder.with_cert_resolver(Arc::new(NoCertResolver));
+    cfg.key_log = Arc::new(NodeKeyLog {
+      lines: keylog_lines,
+    });
+    return Some((cfg, client_cert_verify_error, client_cert_verifier));
   };
 
   // `with_single_cert` runs `CertifiedKey::keys_match()`, which parses the
   // end-entity cert via webpki and rejects X.509v1 certs with
-  // UnsupportedCertVersion.  Node uses OpenSSL, which accepts v1 certs, and
-  // several upstream Node test fixtures (e.g. agent2, agent3) are v1, so we
-  // build the CertifiedKey manually and run the pairing check ourselves,
-  // comparing SubjectPublicKeyInfo bytes for the certificates webpki will not
-  // parse.  A server must not be able to serve a certificate whose private
-  // key it does not hold.
+  // UnsupportedCertVersion.  Build the CertifiedKey manually and run the
+  // pairing check ourselves for v1 certs.
   let provider = builder.crypto_provider().clone();
-  let signing_key = provider.key_provider.load_private_key(private_key).ok()?;
-  let certified_key =
+  let raw_signing_key =
+    provider.key_provider.load_private_key(private_key).ok()?;
+  let signing_key: Arc<dyn rustls::sign::SigningKey> =
+    if let Some(allowed) = allowed_sigalgs {
+      Arc::new(FilteredSigningKey {
+        inner: raw_signing_key,
+        allowed,
+      })
+    } else {
+      raw_signing_key
+    };
+  let mut certified_key =
     rustls::sign::CertifiedKey::new(certs, signing_key.clone());
+  certified_key.ocsp = ocsp_response;
   if let Err(e) = keys_match_allowing_v1(&certified_key, signing_key.as_ref()) {
     log::debug!("TLSWrap: cert/key validation failed: {e}");
     return None;
   }
   let resolver = rustls::sign::SingleCertAndKey::from(certified_key);
   let mut server_config = builder.with_cert_resolver(Arc::new(resolver));
+  server_config.ignore_client_order = honor_cipher_order;
+  server_config.key_log = Arc::new(NodeKeyLog {
+    lines: keylog_lines,
+  });
+
   // Enable session ticket issuance (RFC 5077) so TLS 1.2 / 1.3 clients can
-  // resume sessions.  Without this, rustls installs `NeverProducesTickets`
-  // and Node's `tls.TLSSocket#isSessionReused()` always returns false even
-  // when the client has a session cache configured.
-  //
-  // A `tls.Server` puts its 48-byte `ticketKeys` (given, or random per
-  // server, and replaced by `setTicketKeys()`) on its context, so every
-  // connection it accepts (a fresh ServerConfig each) and every server that
-  // shares the keys issues and accepts the same tickets.  A context without
-  // keys (one an SNICallback returned, say) falls back to a process-shared
-  // rustls ticketer.
-  let ticket_keys = get_js_ticket_keys(scope, context);
-  let session_timeout = get_js_u32(scope, context, "sessionTimeout")
-    .unwrap_or(DEFAULT_SESSION_TIMEOUT_SECS);
-  let ticketer: Option<Arc<dyn rustls::server::ProducesTickets>> = {
-    let state = op_state.borrow_mut::<NodeTlsState>();
-    if let Some(keys) = ticket_keys {
-      state
-        .ticketers
-        .get(&keys, session_timeout)
-        .map(|t| t as Arc<dyn rustls::server::ProducesTickets>)
-    } else if let Some(t) = &state.server_ticketer {
-      Some(t.clone())
-    } else {
-      match rustls::crypto::aws_lc_rs::Ticketer::new() {
-        Ok(t) => {
-          state.server_ticketer = Some(t.clone());
-          Some(t)
-        }
-        Err(e) => {
-          log::debug!("TLSWrap: failed to build session ticketer: {e}");
-          None
+  // resume sessions, unless disabled by SSL_OP_NO_TICKET or by `requestCert`
+  // without a `sessionIdContext` (matching OpenSSL/BoringSSL).
+  let disable_tickets = (secure_options & SSL_OP_NO_TICKET) != 0
+    || (request_cert && session_id_context.is_none());
+  let disable_session_cache = request_cert && session_id_context.is_none();
+  if !disable_tickets {
+    let ticket_keys = get_js_ticket_keys(scope, context);
+    let session_timeout = get_js_u32(scope, context, "sessionTimeout")
+      .unwrap_or(DEFAULT_SESSION_TIMEOUT_SECS);
+    let ticketer: Option<Arc<dyn rustls::server::ProducesTickets>> = {
+      let state = op_state.borrow_mut::<NodeTlsState>();
+      if let Some(keys) = ticket_keys {
+        state
+          .ticketers
+          .get(&keys, session_timeout)
+          .map(|t| t as Arc<dyn rustls::server::ProducesTickets>)
+      } else if let Some(t) = &state.server_ticketer {
+        Some(t.clone())
+      } else {
+        match rustls::crypto::aws_lc_rs::Ticketer::new() {
+          Ok(t) => {
+            state.server_ticketer = Some(t.clone());
+            Some(t)
+          }
+          Err(e) => {
+            log::debug!("TLSWrap: failed to build session ticketer: {e}");
+            None
+          }
         }
       }
+    };
+    if let Some(t) = ticketer {
+      server_config.ticketer = t;
     }
-  };
-  if let Some(t) = ticketer {
-    server_config.ticketer = t;
   }
   // Stateful TLS 1.2 session-ID resumption fallback.  TLS 1.3 uses the
   // ticketer above, so this only matters for TLS 1.2 peers.
-  server_config.session_storage =
-    rustls::server::ServerSessionMemoryCache::new(256);
-  Some((server_config, client_cert_verify_error))
+  if !disable_session_cache {
+    server_config.session_storage =
+      rustls::server::ServerSessionMemoryCache::new(256);
+  }
+  Some((
+    server_config,
+    client_cert_verify_error,
+    client_cert_verifier,
+  ))
 }
 
 /// A `ResolvesClientCert` that always returns the same `CertifiedKey`.

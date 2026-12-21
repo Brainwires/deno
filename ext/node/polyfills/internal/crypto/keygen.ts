@@ -24,6 +24,7 @@ const {
   ERR_INVALID_ARG_VALUE,
   ERR_MISSING_OPTION,
   NodeRangeError,
+  NodeTypeError,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
 const { getCiphers } = core.loadExtScript(
   "ext:deno_node/internal/crypto/util.ts",
@@ -590,6 +591,21 @@ function createJob(mode, type, options) {
       validateObject(options, "options");
       const { namedCurve } = options;
       validateString(namedCurve, "options.namedCurve");
+      if (
+        namedCurve !== "P-224" && namedCurve !== "prime224v1" &&
+        namedCurve !== "secp224r1" && namedCurve !== "P-256" &&
+        namedCurve !== "prime256v1" && namedCurve !== "secp256r1" &&
+        namedCurve !== "P-384" && namedCurve !== "prime384v1" &&
+        namedCurve !== "secp384r1" && namedCurve !== "P-521" &&
+        namedCurve !== "secp521r1" && namedCurve !== "secp256k1" &&
+        namedCurve !== "brainpoolP256r1" && namedCurve !== "brainpoolP384r1" &&
+        namedCurve !== "brainpoolP512r1"
+      ) {
+        throw new NodeTypeError(
+          "ERR_CRYPTO_INVALID_CURVE",
+          "Invalid EC curve name",
+        );
+      }
       const { paramEncoding } = options;
       if (paramEncoding == null || paramEncoding === "named") {
         // pass.

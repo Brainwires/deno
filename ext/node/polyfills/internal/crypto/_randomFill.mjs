@@ -4,19 +4,90 @@
 const { core, primordials } = __bootstrap;
 const { op_node_fill_random, op_node_fill_random_async } = core.ops;
 const {
+  ArrayBufferPrototypeGetByteLength,
+  DataViewPrototypeGetBuffer,
+  DataViewPrototypeGetByteLength,
+  DataViewPrototypeGetByteOffset,
   MathMin,
   NumberIsNaN,
   PromisePrototypeThen,
+  SharedArrayBufferPrototypeGetByteLength,
   TypedArrayPrototypeGetBuffer,
+  TypedArrayPrototypeGetByteLength,
+  TypedArrayPrototypeGetByteOffset,
+  TypedArrayPrototypeGetLength,
+  TypedArrayPrototypeGetSymbolToStringTag,
+  TypedArrayPrototypeSet,
   Uint8Array,
 } = primordials;
 
 const { Buffer, kMaxLength } = core.loadExtScript(
   "ext:deno_node/internal/buffer.mjs",
 );
-const { isAnyArrayBuffer, isArrayBufferView } = core.loadExtScript(
+const {
+  isAnyArrayBuffer,
+  isArrayBuffer,
+  isArrayBufferView,
+  isDataView,
+  isTypedArray,
+} = core.loadExtScript(
   "ext:deno_node/internal/util/types.ts",
 );
+
+function getTypedArrayElementSize(view) {
+  switch (TypedArrayPrototypeGetSymbolToStringTag(view)) {
+    case "Int8Array":
+    case "Uint8Array":
+    case "Uint8ClampedArray":
+      return 1;
+    case "Int16Array":
+    case "Uint16Array":
+    case "Float16Array":
+      return 2;
+    case "Int32Array":
+    case "Uint32Array":
+    case "Float32Array":
+      return 4;
+    case "Float64Array":
+    case "BigInt64Array":
+    case "BigUint64Array":
+      return 8;
+    default:
+      return 1;
+  }
+}
+
+function getBufferMetadata(buf) {
+  if (isTypedArray(buf)) {
+    return {
+      buffer: TypedArrayPrototypeGetBuffer(buf),
+      byteOffset: TypedArrayPrototypeGetByteOffset(buf),
+      byteLength: TypedArrayPrototypeGetByteLength(buf),
+      elementLength: TypedArrayPrototypeGetLength(buf),
+      elementSize: getTypedArrayElementSize(buf),
+    };
+  }
+  if (isDataView(buf)) {
+    const byteLength = DataViewPrototypeGetByteLength(buf);
+    return {
+      buffer: DataViewPrototypeGetBuffer(buf),
+      byteOffset: DataViewPrototypeGetByteOffset(buf),
+      byteLength,
+      elementLength: byteLength,
+      elementSize: 1,
+    };
+  }
+  const byteLength = isArrayBuffer(buf)
+    ? ArrayBufferPrototypeGetByteLength(buf)
+    : SharedArrayBufferPrototypeGetByteLength(buf);
+  return {
+    buffer: buf,
+    byteOffset: 0,
+    byteLength,
+    elementLength: byteLength,
+    elementSize: 1,
+  };
+}
 const {
   ERR_INVALID_ARG_TYPE,
   ERR_OUT_OF_RANGE,
@@ -75,9 +146,13 @@ function randomFill(buf, offset, size, cb) {
     );
   }
 
-  const elementSize = buf.BYTES_PER_ELEMENT || 1;
-  // deno-lint-ignore deno-internal/prefer-primordials -- buf is ArrayBuffer | ArrayBufferView
-  const elementLength = buf.length ?? buf.byteLength;
+  const {
+    buffer,
+    byteOffset,
+    byteLength,
+    elementLength,
+    elementSize,
+  } = getBufferMetadata(buf);
 
   if (typeof offset === "function") {
     cb = offset;
@@ -91,15 +166,12 @@ function randomFill(buf, offset, size, cb) {
     validateFunction(cb, "callback");
   }
 
-  // deno-lint-ignore deno-internal/prefer-primordials -- buf is ArrayBuffer | ArrayBufferView (duck-typed); byteLength getter is polymorphic
-  offset = assertOffset(offset, elementSize, buf.byteLength);
+  offset = assertOffset(offset, elementSize, byteLength);
 
   if (size === undefined) {
-    // deno-lint-ignore deno-internal/prefer-primordials -- duck-typed buf byteLength getter
-    size = buf.byteLength - offset;
+    size = byteLength - offset;
   } else {
-    // deno-lint-ignore deno-internal/prefer-primordials -- duck-typed buf byteLength getter
-    size = assertSize(size, elementSize, offset, buf.byteLength);
+    size = assertSize(size, elementSize, offset, byteLength);
   }
 
   if (size === 0) {
@@ -109,16 +181,9 @@ function randomFill(buf, offset, size, cb) {
 
   PromisePrototypeThen(op_node_fill_random_async(size), (randomData) => {
     const randomBuf = Buffer.from(TypedArrayPrototypeGetBuffer(randomData));
-    const target = isAnyArrayBuffer(buf)
-      ? new Uint8Array(buf, offset, size)
-      : new Uint8Array(
-        // deno-lint-ignore deno-internal/prefer-primordials -- duck-typed ArrayBufferView buffer/byteOffset getters
-        buf.buffer,
-        // deno-lint-ignore deno-internal/prefer-primordials -- duck-typed ArrayBufferView buffer/byteOffset getters
-        buf.byteOffset + offset,
-        size,
-      );
-    target.set(
+    const target = new Uint8Array(buffer, byteOffset + offset, size);
+    TypedArrayPrototypeSet(
+      target,
       new Uint8Array(TypedArrayPrototypeGetBuffer(randomBuf), 0, size),
     );
     cb(null, buf);
@@ -134,27 +199,26 @@ function randomFillSync(buf, offset = 0, size) {
     );
   }
 
-  const elementSize = buf.BYTES_PER_ELEMENT || 1;
+  const {
+    buffer,
+    byteOffset,
+    byteLength,
+    elementSize,
+  } = getBufferMetadata(buf);
 
-  // deno-lint-ignore deno-internal/prefer-primordials -- buf is ArrayBuffer | ArrayBufferView (duck-typed); byteLength getter is polymorphic
-  offset = assertOffset(offset, elementSize, buf.byteLength);
+  offset = assertOffset(offset, elementSize, byteLength);
 
   if (size === undefined) {
-    // deno-lint-ignore deno-internal/prefer-primordials -- duck-typed buf byteLength getter
-    size = buf.byteLength - offset;
+    size = byteLength - offset;
   } else {
-    // deno-lint-ignore deno-internal/prefer-primordials -- duck-typed buf byteLength getter
-    size = assertSize(size, elementSize, offset, buf.byteLength);
+    size = assertSize(size, elementSize, offset, byteLength);
   }
 
   if (size === 0) {
     return buf;
   }
 
-  const bytes = isAnyArrayBuffer(buf)
-    ? new Uint8Array(buf, offset, size)
-    // deno-lint-ignore deno-internal/prefer-primordials -- duck-typed ArrayBufferView buffer/byteOffset getters
-    : new Uint8Array(buf.buffer, buf.byteOffset + offset, size);
+  const bytes = new Uint8Array(buffer, byteOffset + offset, size);
   op_node_fill_random(bytes);
 
   return buf;

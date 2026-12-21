@@ -11,6 +11,7 @@ const {
   DataViewPrototypeGetByteOffset,
   PromisePrototypeThen,
   SafeSet,
+  SetPrototypeAdd,
   SetPrototypeHas,
   StringPrototypeToLowerCase,
   TypedArrayPrototypeGetBuffer,
@@ -37,7 +38,6 @@ const {
   hideStackFrames,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
 const {
-  kHandle,
   toBuf,
   validateByteSource,
 } = core.loadExtScript("ext:deno_node/internal/crypto/util.ts");
@@ -52,7 +52,7 @@ const {
   isArrayBufferView,
   isDataView,
 } = core.loadExtScript("ext:deno_node/internal/util/types.ts");
-const { isKeyObject } = core.loadExtScript(
+const { getKeyObjectHandleRaw, isKeyObject } = core.loadExtScript(
   "ext:deno_node/internal/crypto/_keys.ts",
 );
 const { getHashes } = core.loadExtScript(
@@ -105,7 +105,8 @@ const validateParameters = hideStackFrames(
 
     validateAlgorithm(hash);
 
-    const size = op_node_get_hash_size(hash);
+    const lowerHash = StringPrototypeToLowerCase(hash);
+    const size = op_node_get_hash_size(lowerHash);
     if (typeof size === "number" && size * 255 < length) {
       throw new ERR_CRYPTO_INVALID_KEYLEN();
     }
@@ -172,7 +173,7 @@ function hkdf(
   // Two-argument `then`: a throw from `callback` surfaces as uncaught (as in
   // Node) instead of calling it a second time with that error.
   PromisePrototypeThen(
-    op_node_hkdf_async(hash, key[kHandle], salt, info, length),
+    op_node_hkdf_async(hash, getKeyObjectHandleRaw(key), salt, info, length),
     (okm) => callback(null, TypedArrayPrototypeGetBuffer(okm)),
     (err) => callback(new ERR_CRYPTO_INVALID_DIGEST(err), undefined),
   );
@@ -197,7 +198,7 @@ function hkdfSync(
 
   const okm = new Uint8Array(length);
   try {
-    op_node_hkdf(hash, key[kHandle], salt, info, okm);
+    op_node_hkdf(hash, getKeyObjectHandleRaw(key), salt, info, okm);
   } catch (e) {
     throw new ERR_CRYPTO_INVALID_DIGEST(e);
   }
@@ -208,10 +209,14 @@ function hkdfSync(
 let hashes: Set<string> | null = null;
 function validateAlgorithm(algorithm: string) {
   if (hashes === null) {
-    hashes = new SafeSet(getHashes());
+    const rawHashes = getHashes();
+    hashes = new SafeSet();
+    for (let i = 0; i < rawHashes.length; i++) {
+      SetPrototypeAdd(hashes, StringPrototypeToLowerCase(rawHashes[i]));
+    }
   }
 
-  if (!SetPrototypeHas(hashes, algorithm)) {
+  if (!SetPrototypeHas(hashes, StringPrototypeToLowerCase(algorithm))) {
     throw new ERR_CRYPTO_INVALID_DIGEST(algorithm);
   }
 }

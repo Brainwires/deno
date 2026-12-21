@@ -13,6 +13,9 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::rc::Rc;
+use std::sync::OnceLock;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use deno_core::OpState;
 use deno_core::ToV8;
@@ -28,7 +31,25 @@ type CSsizeT = ffi::nghttp2_ssize;
 use super::stream::Http2Headers;
 use super::stream::Http2Priority;
 use super::stream::Http2Stream;
+use super::stream::INBOUND_CHUNK_OVERHEAD;
+use super::stream::STREAM_BASE_MEMORY;
 use super::types::*;
+
+static DEBUG_NATIVE_HTTP2: OnceLock<bool> = OnceLock::new();
+static NEXT_SESSION_DEBUG_ID: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn debug_native_http2_enabled() -> bool {
+  *DEBUG_NATIVE_HTTP2.get_or_init(|| {
+    std::env::var("NODE_DEBUG_NATIVE")
+      .map(|val| {
+        val.split(',').any(|tok| {
+          let t = tok.trim();
+          t.eq_ignore_ascii_case("http2") || t == "*"
+        })
+      })
+      .unwrap_or(false)
+  })
+}
 
 // Thread-local state buffers
 
@@ -403,6 +424,7 @@ unsafe extern "C" fn h2_read_cb(
 // Http2Options
 
 const DEFAULT_MAX_HEADER_LIST_PAIRS: u32 = 128;
+const DEFAULT_MAX_SESSION_MEMORY: u64 = 10_000_000;
 
 fn option_present(flags: u32, index: OptionsIndex) -> bool {
   flags & (1 << index as u32) != 0
@@ -412,6 +434,8 @@ struct Http2Options {
   options: *mut ffi::nghttp2_option,
   padding_strategy: PaddingStrategy,
   max_header_pairs: u32,
+  max_session_memory: u64,
+  connection_window_size: Option<i32>,
 }
 
 impl Http2Options {
@@ -424,11 +448,27 @@ impl Http2Options {
     unsafe { ffi::nghttp2_option_new(&mut options) };
 
     let mut max_header_pairs: u32 = DEFAULT_MAX_HEADER_LIST_PAIRS;
+    let mut max_session_memory: u64 = DEFAULT_MAX_SESSION_MEMORY;
+    let mut connection_window_size: Option<i32> = None;
     let padding_strategy = with_options(|buffer| {
       let flags = buffer[OptionsIndex::Flags as usize];
 
       if option_present(flags, OptionsIndex::MaxHeaderListPairs) {
         max_header_pairs = buffer[OptionsIndex::MaxHeaderListPairs as usize];
+      }
+
+      if option_present(flags, OptionsIndex::MaxSessionMemory) {
+        let mb =
+          std::cmp::max(1, buffer[OptionsIndex::MaxSessionMemory as usize])
+            as u64;
+        max_session_memory = mb.saturating_mul(1_000_000);
+      }
+
+      if option_present(flags, OptionsIndex::ConnectionWindowSize) {
+        let w = buffer[OptionsIndex::ConnectionWindowSize as usize];
+        if w > 0 && w <= i32::MAX as u32 {
+          connection_window_size = Some(w as i32);
+        }
       }
 
       // SAFETY: options was successfully initialized by nghttp2_option_new
@@ -566,6 +606,8 @@ impl Http2Options {
       options,
       padding_strategy,
       max_header_pairs,
+      max_session_memory,
+      connection_window_size,
     }
   }
 
@@ -579,6 +621,14 @@ impl Http2Options {
 
   fn max_header_pairs(&self) -> u32 {
     self.max_header_pairs
+  }
+
+  fn max_session_memory(&self) -> u64 {
+    self.max_session_memory
+  }
+
+  fn connection_window_size(&self) -> Option<i32> {
+    self.connection_window_size
   }
 }
 
@@ -747,6 +797,9 @@ unsafe extern "C" fn on_begin_headers_callbacks(
 ) -> i32 {
   // SAFETY: data is the user_data pointer set during session creation
   let session = unsafe { Session::from_user_data(data) };
+  if session.recv_aborted || session.pending_destroy {
+    return ffi::NGHTTP2_ERR_CALLBACK_FAILURE as i32;
+  }
   let id = frame_id(frame);
   let cat = frame_headers_category(frame);
 
@@ -760,6 +813,21 @@ unsafe extern "C" fn on_begin_headers_callbacks(
             ffi::NGHTTP2_FLAG_NONE as u8,
             id,
             ffi::NGHTTP2_REFUSED_STREAM as u32,
+          );
+        }
+        return ffi::NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE as i32;
+      }
+      if (session.total_memory() as u64)
+        .saturating_add(STREAM_BASE_MEMORY as u64)
+        > session.max_session_memory
+      {
+        // SAFETY: ng_session is valid per nghttp2 callback contract
+        unsafe {
+          ffi::nghttp2_submit_rst_stream(
+            ng_session,
+            ffi::NGHTTP2_FLAG_NONE as u8,
+            id,
+            ffi::NGHTTP2_ENHANCE_YOUR_CALM as u32,
           );
         }
         return ffi::NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE as i32;
@@ -786,13 +854,23 @@ unsafe extern "C" fn on_header_callback(
 ) -> i32 {
   // SAFETY: data is the user_data pointer set during session creation
   let session = unsafe { Session::from_user_data(data) };
+  if session.recv_aborted || session.pending_destroy {
+    return ffi::NGHTTP2_ERR_CALLBACK_FAILURE as i32;
+  }
   let id = frame_id(frame);
+  let is_headers_frame =
+    frame_type(frame) as u32 == ffi::NGHTTP2_HEADERS as u32;
+  // On a client session, response/informational/trailer HEADERS on a
+  // locally-initiated stream (odd stream ID) exclude queued outbound upload
+  // DATA from the maxSessionMemory budget check (Node 26). Pushed streams
+  // (even IDs) and PUSH_PROMISE frames always use the full memory check.
+  let exclude_outbound = session.is_client && is_headers_frame && (id % 2 == 1);
 
   if let Some(stream) = session.find_stream(id) {
     let name_slice = rcbuf_to_slice(name);
     let value_slice = rcbuf_to_slice(value);
 
-    if !stream.add_header(name_slice, value_slice, flags) {
+    if !stream.add_header(name_slice, value_slice, flags, exclude_outbound) {
       // SAFETY: session.session is a valid nghttp2 session pointer
       unsafe {
         ffi::nghttp2_submit_rst_stream(
@@ -816,6 +894,9 @@ unsafe extern "C" fn on_frame_recv_callback(
 ) -> i32 {
   // SAFETY: data is the user_data pointer set during session creation
   let session = unsafe { Session::from_user_data(data) };
+  if session.recv_aborted || session.pending_destroy {
+    return ffi::NGHTTP2_ERR_CALLBACK_FAILURE as i32;
+  }
 
   // Count every received frame so the JS layer can surface it via the
   // `Http2Session` PerformanceObserver entry's `framesReceived` field.
@@ -826,6 +907,14 @@ unsafe extern "C" fn on_frame_recv_callback(
   let ff = frame_flags(frame);
   #[allow(clippy::unnecessary_cast, reason = "cast needed for type alignment")]
   if ft == ffi::NGHTTP2_DATA as u32 {
+    if debug_native_http2_enabled() {
+      eprintln!(
+        "Http2Session {} ({}) handling data frame for stream {}",
+        session.role_str(),
+        session.debug_id,
+        frame_id(frame),
+      );
+    }
     let has_end_stream = ff & ffi::NGHTTP2_FLAG_END_STREAM as u8 != 0;
     if has_end_stream {
       handle_data_end_stream(session, frame);
@@ -841,6 +930,10 @@ unsafe extern "C" fn on_frame_recv_callback(
           Some("ERR_HTTP2_TOO_MANY_INVALID_FRAMES");
         return 1;
       }
+    }
+  } else if ft == ffi::NGHTTP2_RST_STREAM as u32 {
+    if let Some(stream) = session.find_stream(frame_id(frame)) {
+      stream.received_rst_stream.set(true);
     }
   } else if ft == ffi::NGHTTP2_PUSH_PROMISE as u32
     || ft == ffi::NGHTTP2_HEADERS as u32
@@ -867,9 +960,6 @@ unsafe extern "C" fn on_frame_recv_callback(
           session.update_remote_custom_settings_from_iv(iv);
         }
       }
-      // Mark handshake-time as over so on_frame_send_callback's protocol
-      // error hook only fires on early (pre-SETTINGS) GOAWAYs.
-      session.remote_settings_received = true;
       handle_settings_frame(session);
     } else {
       // ACK for one of our outgoing SETTINGS frames. Pop the FIFO of pending
@@ -901,6 +991,10 @@ unsafe extern "C" fn on_frame_recv_callback(
     handle_alt_svc_frame(session, frame);
   } else if ft == ffi::NGHTTP2_ORIGIN as u32 {
     handle_origin_frame(session, frame);
+  }
+
+  if session.recv_aborted || session.pending_destroy {
+    return ffi::NGHTTP2_ERR_CALLBACK_FAILURE as i32;
   }
 
   0
@@ -1333,8 +1427,23 @@ unsafe extern "C" fn on_stream_close_callback(
   // This prevents shutdown() from calling resume_data(), which would
   // re-activate the data provider for a stream that close_stream is
   // about to destroy (double-free with no_closed_streams=1).
-  if let Some(stream) = session.find_stream(stream_id) {
-    *stream.closed_by_nghttp2.borrow_mut() = true;
+  let (peer_reset, stream_debug_id) =
+    if let Some(stream) = session.find_stream(stream_id) {
+      *stream.closed_by_nghttp2.borrow_mut() = true;
+      (stream.received_rst_stream.get(), stream.debug_id)
+    } else {
+      (false, 0)
+    };
+
+  if debug_native_http2_enabled() {
+    eprintln!(
+      "HttpStream {} ({}) [Http2Session {} ({})] closed with code {}",
+      stream_id,
+      stream_debug_id,
+      session.role_str(),
+      session.debug_id,
+      error_code,
+    );
   }
 
   // SAFETY: isolate pointer is valid for the session's lifetime
@@ -1351,10 +1460,15 @@ unsafe extern "C" fn on_stream_close_callback(
 
   let recv = v8::Local::new(scope, stream_obj);
   let code = v8::Integer::new_from_unsigned(scope, error_code);
+  let peer_reset_v = v8::Boolean::new(scope, peer_reset);
 
-  let result = callback.call(scope, recv.into(), &[code.into()]);
+  let result =
+    callback.call(scope, recv.into(), &[code.into(), peer_reset_v.into()]);
 
   if result.is_none() || result.map(|v| v.is_false()).unwrap_or(false) {
+    if let Some(stream) = session.find_stream(stream_id) {
+      stream.release_session_memory();
+    }
     session.streams.remove(&stream_id);
   }
 
@@ -1374,6 +1488,9 @@ unsafe extern "C" fn on_data_chunk_recv_callback(
   }
   // SAFETY: user_data is the user_data pointer set during session creation
   let session = unsafe { Session::from_user_data(user_data) };
+  if session.recv_aborted || session.pending_destroy {
+    return ffi::NGHTTP2_ERR_CALLBACK_FAILURE as i32;
+  }
 
   // Always replenish the connection-level flow-control window. Stream-level
   // consumption is gated on whether the JS Readable side is actively
@@ -1385,6 +1502,14 @@ unsafe extern "C" fn on_data_chunk_recv_callback(
     ffi::nghttp2_session_consume_connection(ng_session, len);
   };
   if let Some(stream) = session.find_stream(stream_id) {
+    let charge = len.saturating_add(INBOUND_CHUNK_OVERHEAD);
+    stream
+      .inbound_data_bytes
+      .set(stream.inbound_data_bytes.get().saturating_add(len));
+    stream
+      .inbound_data_memory
+      .set(stream.inbound_data_memory.get().saturating_add(charge));
+    session.add_inbound_data_memory(charge);
     if *stream.reading.borrow() {
       // SAFETY: ng_session is valid per nghttp2 callback contract
       unsafe {
@@ -1436,6 +1561,13 @@ unsafe extern "C" fn on_data_chunk_recv_callback(
   let nread = v8::Number::new(scope, len as f64);
   // onStreamRead(arrayBuffer, nread) with `this` = handle
   onread_fn.call(scope, handle.into(), &[uint8_array.into(), nread.into()]);
+
+  if session.is_over_memory_budget() {
+    session.memory_paused.set(true);
+  }
+  if session.recv_aborted || session.pending_destroy {
+    return ffi::NGHTTP2_ERR_CALLBACK_FAILURE as i32;
+  }
 
   0
 }
@@ -1784,7 +1916,6 @@ unsafe extern "C" fn on_invalid_frame_recv_callback(
   if is_fatal
     || lib_error_code == ffi::NGHTTP2_ERR_PROTO as i32
     || lib_error_code == ffi::NGHTTP2_ERR_STREAM_CLOSED as i32
-    || lib_error_code == ffi::NGHTTP2_ERR_FLOW_CONTROL as i32
   {
     // Do not enter JS while nghttp2_session_mem_recv is still active. The JS
     // callback destroys the session and submits a GOAWAY, both of which may
@@ -1803,6 +1934,9 @@ unsafe extern "C" fn on_frame_send_callback(
   // SAFETY: data is the user_data pointer set during session creation
   let session = unsafe { Session::from_user_data(data) };
   session.frames_sent = session.frames_sent.saturating_add(1);
+  session
+    .chunks_sent
+    .set(session.chunks_sent.get().wrapping_add(1));
   // SAFETY: frame is valid per nghttp2 callback contract
   let f = unsafe { &*frame };
   // SAFETY: union access of `hd` is always valid (every nghttp2 frame has a
@@ -1813,134 +1947,22 @@ unsafe extern "C" fn on_frame_send_callback(
     let goaway = unsafe { &f.goaway };
     session.sent_goaway_code = Some(goaway.error_code);
     // When nghttp2 detects a connection-level violation while parsing inbound
-    // bytes (e.g. an unknown extension frame whose declared length exceeds
-    // SETTINGS_MAX_FRAME_SIZE, or any other terminate_session_with_reason
-    // path), it queues a GOAWAY whose error_code carries the protocol-level
-    // reason. mem_recv itself returns success in this case, so without
-    // observing the outgoing GOAWAY we'd lose the error and the JS layer
-    // would just see a graceful close. Mirror Node's
-    // `Http2Session::OnFrameSent` GOAWAY branch: if the GOAWAY we're sending
-    // isn't NGHTTP2_NO_ERROR, surface it to JS through
-    // `onSessionInternalError(NGHTTP2_ERR_PROTO)` so the session is destroyed
-    // with the same `NghttpError("Protocol error")` Node produces.
-    if session.pending_user_goaway > 0 {
-      // User-initiated GOAWAY (from the `goaway()` op): consume one pending
-      // marker and stay quiet. nghttp2 only ever sends one GOAWAY per
-      // submit, so the user counter mirrors what we put on the wire.
-      //
-      // Known race: the marker is associated with a *count*, not with a
-      // specific outgoing frame. If a user `goaway()` and an internal
-      // `terminate_session_with_reason` GOAWAY are queued simultaneously and
-      // ship in the opposite order from how they were submitted, we'll
-      // attribute the internal GOAWAY to the user (no protocol error fired)
-      // and the user GOAWAY to nghttp2 (may fire if the user passed a
-      // non-NO_ERROR code and SETTINGS hasn't arrived yet). This is
-      // acceptable since racing `destroy()` against parser-induced internal
-      // GOAWAYs is not a real-world program shape, and the worst-case
-      // outcome is just a misclassified error -- not a crash or hang.
-      session.pending_user_goaway =
-        session.pending_user_goaway.saturating_sub(1);
-    } else if goaway.error_code != ffi::NGHTTP2_NO_ERROR as u32
-      && !session.protocol_error_emitted
-      && ((session.is_client && !session.remote_settings_received)
-        || (!session.is_client
-          && goaway.error_code == ffi::NGHTTP2_FRAME_SIZE_ERROR as u32))
-    {
-      // Surface client handshake failures and server-side frame-size
-      // violations as `NghttpError("Protocol error")`, matching Node's
-      // `test-http2-client-http1-server` and
-      // `test-http2-session-cleanup-on-nghttp2-goaway` behavior.
-      //
-      // Other late server-side GOAWAYs stay on the normal close path; treating
-      // all of them as protocol errors regresses legitimate shutdowns. The
-      // deferred emission below also ensures the GOAWAY bytes are handed to
-      // the socket before JS destroys the session.
-      session.protocol_error_emitted = true;
-      // Do not call into JS from inside nghttp2_session_mem_send. The JS
-      // callback destroys the session, which would otherwise release the
-      // nghttp2 allocation while mem_send still has it on the stack. The
-      // native send path emits this after queueing the frame; the JS socket
-      // path emits it after getOutgoingChunk has returned the frame to JS.
-      session.pending_internal_error = Some(ffi::NGHTTP2_ERR_PROTO);
+    // bytes (e.g. an oversized frame, compression error on oversized headers,
+    // flow-control violation, or protocol violation), it queues an internal
+    // GOAWAY with a non-NO_ERROR code. Mirror Node 26's
+    // `Http2Session::OnFrameSent` GOAWAY branch: surface any non-user-initiated
+    // non-NO_ERROR GOAWAY through `onSessionInternalError(NGHTTP2_ERR_PROTO)`
+    // so the session (and its active streams) tear down with
+    // `ERR_HTTP2_ERROR("Protocol error")`.
+    if goaway.error_code != ffi::NGHTTP2_NO_ERROR as u32 {
+      if session.pending_user_goaway > 0 {
+        session.pending_user_goaway =
+          session.pending_user_goaway.saturating_sub(1);
+      } else if !session.protocol_error_emitted {
+        session.protocol_error_emitted = true;
+        session.pending_internal_error = Some(ffi::NGHTTP2_ERR_PROTO);
+      }
     }
-  }
-  0
-}
-
-/// Detect stream-level flow-control violations on inbound DATA frames before
-/// nghttp2 processes the payload. Upstream nghttp2 (>= 1.65) reacts to a
-/// stream-level overflow by tearing down the *whole session* with GOAWAY
-/// (NGHTTP2_FLOW_CONTROL_ERROR), which closes every active stream with code
-/// `NGHTTP2_REFUSED_STREAM`. Node ships an older vendored nghttp2 whose
-/// `nghttp2_session_update_recv_stream_window_size` calls
-/// `nghttp2_session_add_rst_stream(stream_id, NGHTTP2_FLOW_CONTROL_ERROR)`
-/// instead, so the offending stream alone closes with
-/// `NGHTTP2_FLOW_CONTROL_ERROR`. Tests like
-/// `parallel/test-http2-misbehaving-flow-control-paused` assert the
-/// stream-level form, so we replicate it here:
-///
-///   1. peek the DATA frame header
-///   2. if `effective_recv_data_length + length > effective_local_window_size`,
-///      bump the stream's local window to NGHTTP2_MAX_WINDOW_SIZE so nghttp2's
-///      own check won't fire (and won't tear down the whole session), and
-///   3. submit `RST_STREAM(NGHTTP2_FLOW_CONTROL_ERROR)` for the offending
-///      stream, so when nghttp2 closes it the registered close callback emits
-///      `ERR_HTTP2_STREAM_ERROR("Stream closed with error code NGHTTP2_FLOW_CONTROL_ERROR")`.
-unsafe extern "C" fn on_begin_frame_callback(
-  ng_session: *mut ffi::nghttp2_session,
-  hd: *const ffi::nghttp2_frame_hd,
-  _user_data: *mut c_void,
-) -> i32 {
-  // SAFETY: hd is valid per nghttp2 callback contract
-  let hd = unsafe { &*hd };
-  if hd.type_ != ffi::NGHTTP2_DATA as u8 || hd.stream_id == 0 {
-    return 0;
-  }
-
-  // SAFETY: ng_session is valid per nghttp2 callback contract
-  let eff_local_window = unsafe {
-    ffi::nghttp2_session_get_stream_effective_local_window_size(
-      ng_session,
-      hd.stream_id,
-    )
-  };
-  if eff_local_window < 0 {
-    return 0;
-  }
-  // SAFETY: ng_session is valid per nghttp2 callback contract
-  let eff_recv = unsafe {
-    ffi::nghttp2_session_get_stream_effective_recv_data_length(
-      ng_session,
-      hd.stream_id,
-    )
-  };
-  if eff_recv < 0 {
-    return 0;
-  }
-  let projected = (eff_recv as i64) + (hd.length as i64);
-  if projected <= eff_local_window as i64 {
-    return 0;
-  }
-
-  // Disable nghttp2's own flow-control check for this stream by raising
-  // its local window to the protocol maximum. We've already decided to
-  // RST_STREAM the offender; we don't want nghttp2 to also terminate the
-  // entire session before our RST_STREAM frame ships out.
-  // SAFETY: ng_session is valid per nghttp2 callback contract
-  unsafe {
-    // NGHTTP2_MAX_WINDOW_SIZE = (1 << 31) - 1 (RFC 7540).
-    ffi::nghttp2_session_set_local_window_size(
-      ng_session,
-      ffi::NGHTTP2_FLAG_NONE as u8,
-      hd.stream_id,
-      i32::MAX,
-    );
-    ffi::nghttp2_submit_rst_stream(
-      ng_session,
-      ffi::NGHTTP2_FLAG_NONE as u8,
-      hd.stream_id,
-      ffi::NGHTTP2_FLOW_CONTROL_ERROR as u32,
-    );
   }
   0
 }
@@ -1999,10 +2021,6 @@ fn create_callbacks() -> *mut ffi::nghttp2_session_callbacks {
     ffi::nghttp2_session_callbacks_set_select_padding_callback2(
       callbacks,
       Some(on_select_padding),
-    );
-    ffi::nghttp2_session_callbacks_set_on_begin_frame_callback(
-      callbacks,
-      Some(on_begin_frame_callback),
     );
   }
 
@@ -2107,6 +2125,10 @@ pub struct Session {
   /// double-free a stream (with no_closed_streams=1). Instead, we
   /// defer and flush them after send_pending_data completes.
   pub pending_rst_streams: Vec<(i32, u32)>,
+  /// Stream IDs whose teardown was deferred because `destroy()` ran while
+  /// `is_sending` was true and the stream still had queued outbound DATA
+  /// frames to flush before RST_STREAM.
+  pub pending_destroy_streams: Vec<i32>,
   /// Maximum number of header pairs allowed per stream. Mirrors Node.js's
   /// per-session limit derived from the `maxHeaderListPairs` option.
   /// Streams that receive more headers are reset with NGHTTP2_ENHANCE_YOUR_CALM.
@@ -2179,28 +2201,93 @@ pub struct Session {
   /// after nghttp2_session_mem_send has returned so JS teardown cannot free
   /// the active nghttp2 session reentrantly.
   pub pending_internal_error: Option<i32>,
-  /// Number of GOAWAYs the user has submitted via the `goaway()` op that
-  /// have not yet drained through `on_frame_send_callback`. Used to skip
-  /// the protocol-error hook for user-initiated GOAWAYs (e.g. a normal
-  /// `session.destroy(code)`); only nghttp2-internal GOAWAYs (queued from
-  /// `terminate_session_with_reason` after a protocol/frame-size violation)
-  /// should surface as `NghttpError("Protocol error")` to JS.
+  /// Number of non-NO_ERROR GOAWAYs the user has submitted via the `goaway()` op
+  /// that have not yet drained through `on_frame_send_callback`.
   pub pending_user_goaway: u32,
-  /// Set true once we receive any SETTINGS frame from the peer. We use this
-  /// to gate the `on_frame_send_callback` protocol-error hook so it only
-  /// fires for handshake-time failures (where nghttp2 internally tears the
-  /// session down before SETTINGS exchange completes). Late connection-level
-  /// GOAWAYs originating from server-side state (e.g. timeout-driven
-  /// tear-downs that don't go through the user `goaway()` op) flow through
-  /// the normal close path instead.
-  pub remote_settings_received: bool,
-  /// True if this is a client session, false for server. Used to distinguish
-  /// pre-SETTINGS client handshake failures from the narrow server-side
-  /// frame-size error path in `on_frame_send_callback`.
+  /// True if this is a client session, false for server.
   pub is_client: bool,
+  /// Monotonic per-session ID for `NODE_DEBUG_NATIVE=http2` logging.
+  pub debug_id: u64,
+  /// Maximum session memory budget in bytes (`maxSessionMemory * 1_000_000`).
+  pub max_session_memory: u64,
+  /// Memory currently attributed to live streams and retained headers.
+  pub non_outbound_memory: Cell<usize>,
+  /// Memory currently attributed to queued outbound DATA payloads.
+  pub outbound_data_memory: Cell<usize>,
+  /// Memory currently attributed to unread inbound DATA buffered in JS.
+  pub inbound_data_memory: Cell<usize>,
+  /// Set when inbound DATA reading has been paused due to `maxSessionMemory`.
+  pub memory_paused: Cell<bool>,
+  /// Monotonic count of frames/chunks sent, used by `update_chunks_sent()` so
+  /// long-running writes refresh stream/session idle timers.
+  pub chunks_sent: Cell<u32>,
+  /// Set when JS destroys the socket or session mid-`mem_recv` so nghttp2
+  /// stops parsing remaining frames in the buffer cleanly without emitting a
+  /// synthetic `NGHTTP2_ERR_CALLBACK_FAILURE` error.
+  pub recv_aborted: bool,
 }
 
 impl Session {
+  pub(crate) fn role_str(&self) -> &'static str {
+    if self.is_client { "client" } else { "server" }
+  }
+
+  pub(crate) fn add_non_outbound_memory(&self, n: usize) {
+    self
+      .non_outbound_memory
+      .set(self.non_outbound_memory.get().saturating_add(n));
+  }
+
+  pub(crate) fn sub_non_outbound_memory(&self, n: usize) {
+    self
+      .non_outbound_memory
+      .set(self.non_outbound_memory.get().saturating_sub(n));
+  }
+
+  pub(crate) fn add_outbound_data_memory(&self, n: usize) {
+    self
+      .outbound_data_memory
+      .set(self.outbound_data_memory.get().saturating_add(n));
+  }
+
+  pub(crate) fn sub_outbound_data_memory(&self, n: usize) {
+    self
+      .outbound_data_memory
+      .set(self.outbound_data_memory.get().saturating_sub(n));
+  }
+
+  pub(crate) fn add_inbound_data_memory(&self, n: usize) {
+    self
+      .inbound_data_memory
+      .set(self.inbound_data_memory.get().saturating_add(n));
+  }
+
+  pub(crate) fn sub_inbound_data_memory(&self, n: usize) {
+    self
+      .inbound_data_memory
+      .set(self.inbound_data_memory.get().saturating_sub(n));
+  }
+
+  pub(crate) fn total_memory(&self) -> usize {
+    self
+      .non_outbound_memory
+      .get()
+      .saturating_add(self.outbound_data_memory.get())
+      .saturating_add(self.inbound_data_memory.get())
+  }
+
+  pub(crate) fn is_over_memory_budget(&self) -> bool {
+    (self.total_memory() as u64) >= self.max_session_memory
+  }
+
+  pub(crate) fn try_resume_from_memory_pause(&self) -> bool {
+    if self.memory_paused.get() && !self.is_over_memory_budget() {
+      self.memory_paused.set(false);
+      true
+    } else {
+      false
+    }
+  }
   /// Read the list of remote custom settings IDs the user wants to track.
   /// JS writes them into the shared settings buffer via
   /// `remoteCustomSettingsToBuffer` immediately before constructing the
@@ -2424,15 +2511,15 @@ impl Session {
     self.send_pending_data();
   }
 
-  /// Flush deferred RST_STREAM submissions. Called after
-  /// send_pending_data completes.
-  fn flush_pending_rst_streams(&mut self) {
+  /// Submit any deferred RST_STREAM frames into nghttp2. Returns true if at
+  /// least one pending entry was processed.
+  fn submit_pending_rst_streams(&mut self) -> bool {
     if self.pending_rst_streams.is_empty() {
-      return;
+      return false;
     }
     if self.session.is_null() {
       self.pending_rst_streams.clear();
-      return;
+      return false;
     }
     let pending: Vec<_> = std::mem::take(&mut self.pending_rst_streams);
     for (stream_id, code) in pending {
@@ -2455,7 +2542,15 @@ impl Session {
         );
       }
     }
-    self.send_pending_data();
+    true
+  }
+
+  /// Flush deferred RST_STREAM submissions. Called after
+  /// send_pending_data completes on the native stream path.
+  fn flush_pending_rst_streams(&mut self) {
+    if self.submit_pending_rst_streams() && self.stream.is_some() {
+      self.send_pending_data();
+    }
   }
 
   pub fn is_graceful_closing(&self) -> bool {
@@ -2470,9 +2565,25 @@ impl Session {
     self.streams.len()
   }
 
+  /// Tear down any streams whose destroy() was deferred while `is_sending`
+  /// was true so their queued outbound DATA frames could flush first.
+  fn finish_pending_destroy_streams(&mut self) {
+    if self.pending_destroy_streams.is_empty() {
+      return;
+    }
+    let ids = std::mem::take(&mut self.pending_destroy_streams);
+    for id in ids {
+      if let Some((_global, stream_ref)) = self.streams.remove(&id) {
+        stream_ref.finish_destroy_detached(self);
+      }
+    }
+    self.flush_write_completions();
+  }
+
   fn detach_js_refs(&mut self) {
     self.this.take();
     self.streams.clear();
+    self.pending_destroy_streams.clear();
     self.pending_settings_acks.clear();
   }
 
@@ -2518,6 +2629,7 @@ impl Session {
 
   fn finish_pending_destroy(&mut self) {
     self.pending_destroy = false;
+    self.finish_pending_destroy_streams();
     self.close_stream_gracefully();
     self.close_native_resources();
   }
@@ -2616,9 +2728,6 @@ impl Session {
         self.flush_write_completions();
         self.emit_pending_internal_error();
         self.maybe_notify_graceful_close_complete();
-        if self.pending_destroy {
-          self.finish_pending_destroy();
-        }
         return;
       }
     };
@@ -2743,6 +2852,7 @@ impl Session {
     // mem_recv/mem_send (is_sending was true). Matches Node.js's
     // pending_rst_streams_ flush at the end of SendPendingData.
     self.flush_pending_rst_streams();
+    self.finish_pending_destroy_streams();
 
     // destroy() may be called reentrantly by an nghttp2 callback above. The
     // session and its callback table must remain alive until mem_send has
@@ -2803,6 +2913,10 @@ impl Session {
       self.is_sending = false;
 
       if (ret as i64) < 0 {
+        if self.recv_aborted || self.pending_destroy {
+          self.pending_recv.clear();
+          break;
+        }
         fatal = Some(ret as i32);
         break;
       }
@@ -2823,6 +2937,8 @@ impl Session {
       // via onSessionInternalError so it can destroy the session.
       self.emit_session_internal_error(errno);
       self.send_pending_data();
+    } else if self.pending_destroy && self.stream.is_some() {
+      self.finish_pending_destroy();
     }
   }
 
@@ -3007,6 +3123,7 @@ impl Http2Session {
       pending_destroy: false,
       draining_outgoing: false,
       pending_rst_streams: Vec::new(),
+      pending_destroy_streams: Vec::new(),
       max_header_pairs: options.max_header_pairs(),
       outgoing_chunks: VecDeque::new(),
       max_invalid_frames: 1000,
@@ -3022,8 +3139,15 @@ impl Http2Session {
       protocol_error_emitted: false,
       pending_internal_error: None,
       pending_user_goaway: 0,
-      remote_settings_received: false,
       is_client: matches!(session_type, SessionType::Client),
+      debug_id: NEXT_SESSION_DEBUG_ID.fetch_add(1, Ordering::Relaxed),
+      max_session_memory: options.max_session_memory(),
+      non_outbound_memory: Cell::new(0),
+      outbound_data_memory: Cell::new(0),
+      inbound_data_memory: Cell::new(0),
+      memory_paused: Cell::new(false),
+      chunks_sent: Cell::new(0),
+      recv_aborted: false,
     }));
 
     let callbacks;
@@ -3046,6 +3170,14 @@ impl Http2Session {
           std::ptr::null_mut(),
         ),
       };
+      if let Some(window_size) = options.connection_window_size() {
+        ffi::nghttp2_session_set_local_window_size(
+          session,
+          ffi::NGHTTP2_FLAG_NONE as u8,
+          0,
+          window_size,
+        );
+      }
       (*inner).session = session;
       native.session.set(session);
       native.callbacks.set(callbacks);
@@ -3249,9 +3381,15 @@ impl Http2Session {
     // unwound and the JS send loop calls send_pending().
     session.draining_outgoing = true;
     session.is_sending = true;
-    let chunk = session.drain_outgoing_chunk();
+    let mut chunk = session.drain_outgoing_chunk();
+    if chunk.is_empty() && session.submit_pending_rst_streams() {
+      chunk = session.drain_outgoing_chunk();
+    }
     session.is_sending = false;
     session.draining_outgoing = false;
+    if chunk.is_empty() {
+      session.finish_pending_destroy_streams();
+    }
     chunk
   }
 
@@ -3278,10 +3416,16 @@ impl Http2Session {
 
     let destroy_deferred = session.is_sending;
     if destroy_deferred {
-      // We're inside receive_data's mem_recv. Defer the TCP handle
-      // and native-resource close so nghttp2 and the Session remain valid
-      // until the active mem_recv/mem_send call has fully unwound.
+      // We're inside receive_data's mem_recv or get_outgoing_chunk's mem_send.
+      // Defer the TCP handle and native-resource close so nghttp2 and the
+      // Session remain valid until the active mem_recv/mem_send call has fully
+      // unwound. On the JS-socket path (stream is None), also defer ondone so
+      // JS can drain queued GOAWAY/RST_STREAM frames to the socket before
+      // finishSessionClose() tears down the session and ends the socket.
       session.pending_destroy = true;
+      if session.stream.is_none() {
+        return;
+      }
     } else {
       // Close the stream handle we took ownership of via consume_stream.
       // Use uv_shutdown first to send TCP FIN (graceful close) so the
@@ -3369,9 +3513,15 @@ impl Http2Session {
     }
     // SAFETY: self.inner was allocated by Box::into_raw and is valid
     let session = unsafe { &mut *self.inner.get() };
-    // Mark this GOAWAY as user-initiated so on_frame_send_callback skips the
-    // internal-protocol-error hook when nghttp2 ships it.
-    session.pending_user_goaway = session.pending_user_goaway.saturating_add(1);
+    // Mark non-NO_ERROR GOAWAYs as user-initiated so on_frame_send_callback
+    // skips the internal-protocol-error hook when nghttp2 ships them.
+    // NO_ERROR GOAWAYs (e.g. session.close()) never trigger that hook anyway,
+    // and not incrementing for NO_ERROR ensures a graceful close cannot mask a
+    // subsequent internal nghttp2 error GOAWAY.
+    if code != ffi::NGHTTP2_NO_ERROR as u32 {
+      session.pending_user_goaway =
+        session.pending_user_goaway.saturating_add(1);
+    }
     session.send_pending_data();
   }
 
@@ -3645,9 +3795,83 @@ impl Http2Session {
 
   #[fast]
   fn update_chunks_sent(&self) -> u32 {
+    if self.inner.get().is_null() {
+      return 0;
+    }
     // SAFETY: self.inner was allocated by Box::into_raw and is valid
     let session = unsafe { &*self.inner.get() };
-    session.outgoing_buffers.len() as u32
+    session.chunks_sent.get()
+  }
+
+  #[fast]
+  fn has_pending_destroy(&self) -> bool {
+    if self.inner.get().is_null() {
+      return false;
+    }
+    // SAFETY: self.inner was allocated by Box::into_raw and is valid
+    let session = unsafe { &*self.inner.get() };
+    session.pending_destroy && !session.is_sending && !session.is_receiving
+  }
+
+  #[fast]
+  #[reentrant]
+  fn finish_pending_destroy(
+    &self,
+    #[this] this: v8::Global<v8::Object>,
+    scope: &mut v8::PinScope<'_, '_>,
+  ) {
+    if self.inner.get().is_null() {
+      return;
+    }
+    // SAFETY: self.inner was allocated by Box::into_raw and is valid
+    let session = unsafe { &mut *self.inner.get() };
+    if !session.pending_destroy || session.is_sending || session.is_receiving {
+      return;
+    }
+    session.pending_destroy = false;
+    session.finish_pending_destroy_streams();
+    session.flush_write_completions();
+    session.close_stream_gracefully();
+
+    let this_local = v8::Local::new(scope, &this);
+    let ondone_key = v8::String::new(scope, "ondone").unwrap();
+    if let Some(Ok(ondone_fn)) = this_local
+      .get(scope, ondone_key.into())
+      .map(v8::Local::<v8::Function>::try_from)
+    {
+      ondone_fn.call(scope, this_local.into(), &[]);
+    }
+    session.close_native_resources();
+  }
+
+  #[fast]
+  fn abort_recv(&self) {
+    if self.inner.get().is_null() {
+      return;
+    }
+    // SAFETY: self.inner was allocated by Box::into_raw and is valid
+    let session = unsafe { &mut *self.inner.get() };
+    session.recv_aborted = true;
+  }
+
+  #[fast]
+  fn is_memory_paused(&self) -> bool {
+    if self.inner.get().is_null() {
+      return false;
+    }
+    // SAFETY: self.inner was allocated by Box::into_raw and is valid
+    let session = unsafe { &*self.inner.get() };
+    session.memory_paused.get()
+  }
+
+  #[fast]
+  fn check_memory_resume(&self) -> bool {
+    if self.inner.get().is_null() {
+      return false;
+    }
+    // SAFETY: self.inner was allocated by Box::into_raw and is valid
+    let session = unsafe { &*self.inner.get() };
+    session.try_resume_from_memory_pause()
   }
 
   #[fast]

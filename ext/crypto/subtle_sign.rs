@@ -548,8 +548,11 @@ pub(crate) fn run_kmac(
   if key.key_type != CryptoKeyType::Secret {
     return Err(invalid_access("Key type not supported".to_string()));
   }
-  if output_length_bits == 0 || !output_length_bits.is_multiple_of(8) {
-    return Err(op_error("Invalid KMAC outputLength".to_string()));
+  if !output_length_bits.is_multiple_of(8) {
+    return Err(not_supported("Invalid KmacParams outputLength".to_string()));
+  }
+  if output_length_bits == 0 {
+    return Ok(Vec::new());
   }
   let customization = customization.unwrap_or_default();
   let mut mac = match key.algorithm_name.as_str() {

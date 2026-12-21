@@ -17,6 +17,8 @@ const {
 } = primordials;
 
 const {
+  isValidHeaderName,
+  isValidHeaderValue,
   OutgoingMessage,
   validateHeaderName,
   validateHeaderValue,
@@ -216,6 +218,10 @@ function websocketUnmask(buffer: ArrayBufferView, key: ArrayBufferView) {
   xorMaskBytes(buffer, buffer, 0, viewByteLength(buffer), keyBytes);
 }
 
+// Initialize global proxy from environment when NODE_USE_ENV_PROXY / --use-env-proxy
+// is active so malformed proxy URLs fail at module load time as in Node.js.
+httpProxy.getGlobalProxyConfig();
+
 // Says that this module is loaded, for a check that must not load it to
 // look. (`closeIdleConnections` in node:module goes by the agent's module,
 // `internals.__nodeHttpAgentLoaded`, which is loaded without this one too.)
@@ -225,6 +231,9 @@ return {
   _connectionListener,
   Agent,
   ClientRequest,
+  get CloseEvent() {
+    return globalThis.CloseEvent;
+  },
   createServer,
   get,
   get globalAgent() {
@@ -234,9 +243,14 @@ return {
     httpAgent.setGlobalAgent(value);
   },
   IncomingMessage,
+  isValidHeaderName,
+  isValidHeaderValue,
   // `--max-http-header-size`, 16 KiB by default, as in Node.
   get maxHeaderSize() {
     return getMaxHTTPHeaderSize();
+  },
+  get MessageEvent() {
+    return globalThis.MessageEvent;
   },
   METHODS,
   OutgoingMessage,
@@ -249,6 +263,9 @@ return {
   STATUS_CODES,
   validateHeaderName,
   validateHeaderValue,
+  get WebSocket() {
+    return globalThis.WebSocket;
+  },
   websocketMask,
   websocketUnmask,
 };

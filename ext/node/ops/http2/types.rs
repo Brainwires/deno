@@ -72,7 +72,8 @@ pub enum OptionsIndex {
   StreamResetRate = 10,
   StreamResetBurst = 11,
   StrictHttpFieldWhitespaceValidation = 12,
-  Flags = 13,
+  ConnectionWindowSize = 13,
+  Flags = 14,
 }
 
 #[derive(Debug, Clone, Copy)]

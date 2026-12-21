@@ -113,6 +113,13 @@ const kProtocol = Symbol("protocol");
 const kProxySocket = Symbol("proxySocket");
 const kRequest = Symbol("request");
 const kStrictSingleValueFields = Symbol("strictSingleValueFields");
+const kConsumeInbound = Symbol("consumeInbound");
+const kIncomplete = Symbol("incomplete");
+
+function getQueuedDataSize(stream) {
+  const size = stream.readableLength;
+  return stream.readableEncoding === null ? size : size * 3 + 3;
+}
 
 // This set is defined strictly by the HTTP/2 specification. Only
 // :-prefixed headers defined by that specification may be added to
@@ -203,6 +210,11 @@ function ensureHttpStateBuffers() {
     op_http2_http_state());
 }
 
+function getOptionsBuffer() {
+  ensureHttpStateBuffers();
+  return optionsBuffer;
+}
+
 const IDX_SETTINGS_HEADER_TABLE_SIZE = 0;
 const IDX_SETTINGS_ENABLE_PUSH = 1;
 const IDX_SETTINGS_INITIAL_WINDOW_SIZE = 2;
@@ -244,7 +256,8 @@ const IDX_OPTIONS_MAX_SETTINGS = 9;
 const IDX_OPTIONS_STREAM_RESET_RATE = 10;
 const IDX_OPTIONS_STREAM_RESET_BURST = 11;
 const IDX_OPTIONS_STRICT_HTTP_FIELD_WHITESPACE_VALIDATION = 12;
-const IDX_OPTIONS_FLAGS = 13;
+const IDX_OPTIONS_CONNECTION_WINDOW_SIZE = 13;
+const IDX_OPTIONS_FLAGS = 14;
 
 function updateOptionsBuffer(options) {
   ensureHttpStateBuffers();
@@ -320,6 +333,11 @@ function updateOptionsBuffer(options) {
     flags |= 1 << IDX_OPTIONS_STRICT_HTTP_FIELD_WHITESPACE_VALIDATION;
     optionsBuffer[IDX_OPTIONS_STRICT_HTTP_FIELD_WHITESPACE_VALIDATION] =
       options.strictFieldWhitespaceValidation === true ? 0 : 1;
+  }
+  if (typeof options.connectionWindowSize === "number") {
+    flags |= 1 << IDX_OPTIONS_CONNECTION_WINDOW_SIZE;
+    optionsBuffer[IDX_OPTIONS_CONNECTION_WINDOW_SIZE] =
+      options.connectionWindowSize;
   }
 
   optionsBuffer[IDX_OPTIONS_FLAGS] = flags;
@@ -1060,11 +1078,15 @@ return {
   buildNgHeaderString,
   getAuthority,
   getDefaultSettings,
+  getOptionsBuffer,
+  getQueuedDataSize,
   getSessionState,
   getSettings,
   getStreamState,
   isPayloadMeaningless,
   kAuthority,
+  kConsumeInbound,
+  kIncomplete,
   kProtocol,
   kProxySocket,
   kRequest,
@@ -1090,11 +1112,15 @@ return {
     buildNgHeaderString,
     getAuthority,
     getDefaultSettings,
+    getOptionsBuffer,
+    getQueuedDataSize,
     getSessionState,
     getSettings,
     getStreamState,
     isPayloadMeaningless,
     kAuthority,
+    kConsumeInbound,
+    kIncomplete,
     kSensitiveHeaders,
     kSocket,
     kStrictSingleValueFields,

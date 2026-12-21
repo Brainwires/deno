@@ -59,6 +59,9 @@ const kOnBody = HTTPParser.kOnBody | 0;
 const kOnMessageComplete = HTTPParser.kOnMessageComplete | 0;
 const kOnExecute = HTTPParser.kOnExecute | 0;
 const kOnTimeout = HTTPParser.kOnTimeout | 0;
+// llhttp HPE_PAUSED = 21. Returning this from kOnHeadersComplete pauses the
+// parser immediately so pipelined data is not parsed after socket.destroy().
+const HPE_PAUSED = HTTPParser.HPE_PAUSED ?? 21;
 
 const MAX_HEADER_PAIRS = 2000;
 
@@ -124,6 +127,10 @@ function parserOnHeadersComplete(
   const parser = this;
   const { socket } = parser;
 
+  if (socket?.destroyed) {
+    return HPE_PAUSED;
+  }
+
   if (headers === undefined) {
     headers = parser._headers;
     parser._headers = [];
@@ -175,8 +182,8 @@ function parserOnHeadersComplete(
 function parserOnBody(b) {
   const stream = this.incoming;
 
-  // If the stream has already been removed, then drop it.
-  if (stream === null || stream[kSkipPendingData]) {
+  // If the stream has already been removed or socket destroyed, drop it.
+  if (stream === null || stream[kSkipPendingData] || this.socket?.destroyed) {
     return;
   }
 
@@ -184,6 +191,11 @@ function parserOnBody(b) {
   if (!stream._dumped) {
     // deno-lint-ignore deno-internal/prefer-primordials
     const ret = stream.push(b);
+    if (this.socket?.destroyed) {
+      stream[kSkipPendingData] = true;
+      this.pause();
+      return;
+    }
     if (!ret) {
       readStop(this.socket);
     }
@@ -194,6 +206,10 @@ function parserOnMessageComplete() {
   // deno-lint-ignore no-this-alias
   const parser = this;
   const stream = parser.incoming;
+
+  if (parser.socket?.destroyed) {
+    return;
+  }
 
   if (stream !== null && !stream[kSkipPendingData]) {
     stream.complete = true;
@@ -397,6 +413,20 @@ function isLenient() {
   return insecureHTTPParser;
 }
 
+function calculateLenientFlags(httpValidation, insecureHTTPParserOption) {
+  if (httpValidation === "strict") {
+    return HTTPParser.kLenientNone | 0;
+  } else if (httpValidation === "relaxed") {
+    return HTTPParser.kLenientHeaderValueRelaxed | 0;
+  } else if (httpValidation === "insecure") {
+    return HTTPParser.kLenientAll | 0;
+  }
+  const lenient = insecureHTTPParserOption === undefined
+    ? isLenient()
+    : insecureHTTPParserOption;
+  return lenient ? HTTPParser.kLenientAll | 0 : HTTPParser.kLenientNone | 0;
+}
+
 export const CRLF = "\r\n";
 export const chunkExpression = new SafeRegExp("(?:^|\\W)chunked(?:$|\\W)", "i");
 export const continueExpression = new SafeRegExp(
@@ -405,6 +435,7 @@ export const continueExpression = new SafeRegExp(
 );
 
 export {
+  calculateLenientFlags,
   checkInvalidHeaderChar as _checkInvalidHeaderChar,
   checkIsHttpToken as _checkIsHttpToken,
   freeParser,
@@ -425,6 +456,7 @@ export {
 export default {
   _checkInvalidHeaderChar: checkInvalidHeaderChar,
   _checkIsHttpToken: checkIsHttpToken,
+  calculateLenientFlags,
   chunkExpression,
   CRLF,
   continueExpression,

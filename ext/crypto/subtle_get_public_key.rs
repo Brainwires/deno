@@ -46,16 +46,12 @@ pub fn run<'s>(
     | "Ed25519" | "X25519" | "X448" | "ML-DSA-44" | "ML-DSA-65"
     | "ML-DSA-87" | "ML-KEM-512" | "ML-KEM-768" | "ML-KEM-1024" => {}
     _ if crate::slhdsa::variant_from_name(algorithm_name).is_some() => {}
-    other => {
-      return Err(not_supported(format!(
-        "getPublicKey() is not supported for {other}"
-      )));
+    _ => {
+      return Err(not_supported("key must be a private key".into()));
     }
   }
   if key.key_type != CryptoKeyType::Private {
-    return Err(invalid_access(
-      "Public keys can only be derived from private keys".into(),
-    ));
+    return Err(invalid_access("key must be a private key".into()));
   }
 
   match algorithm_name {
@@ -145,6 +141,7 @@ pub fn run<'s>(
         named_curve: None,
         modulus_length: None,
         public_exponent: None,
+        param_error: None,
       };
       run_import_key(
         scope,
@@ -176,6 +173,7 @@ pub fn run<'s>(
         named_curve: key.algorithm_named_curve.clone(),
         modulus_length: None,
         public_exponent: None,
+        param_error: None,
       };
       run_import_key(
         scope,
@@ -205,6 +203,7 @@ pub fn run<'s>(
         named_curve: None,
         modulus_length: None,
         public_exponent: None,
+        param_error: None,
       };
       run_import_key(
         scope,

@@ -31,12 +31,13 @@ const {
   StringPrototypeCharCodeAt,
   StringPrototypeIndexOf,
   StringPrototypeSplit,
+  Symbol,
   SymbolAsyncDispose,
 } = primordials;
 const { op_get_env_no_permission_check } = core.ops;
 const lazyTls = core.createLazyLoader("node:tls");
 const lazyNet = core.createLazyLoader("node:net");
-const { urlToHttpOptions } = core.loadExtScript(
+const { isURL, urlToHttpOptions } = core.loadExtScript(
   "ext:deno_node/internal/url.ts",
 );
 const lazyHttp = core.createLazyLoader("node:http");
@@ -47,6 +48,7 @@ const { nextTick } = core.loadExtScript("ext:deno_node/_next_tick.ts");
 const { ERR_INVALID_URL, ERR_PROXY_TUNNEL } = core.loadExtScript(
   "ext:deno_node/internal/errors.ts",
 );
+const { getMaxHTTPHeaderSize } = core.createLazyLoader("node:_http_common")();
 const {
   httpServerPreClose,
   setupConnectionsTracking,
@@ -239,8 +241,58 @@ function Agent(this: any, options: any) {
 ObjectSetPrototypeOf(Agent.prototype, HttpAgent.prototype);
 ObjectSetPrototypeOf(Agent, HttpAgent);
 
+const kPerRequestCheckServerIdentity = Symbol(
+  "per-request checkServerIdentity",
+);
+let perRequestCheckServerIdentityIndex = 0;
+
 const tlsPolicyObjectIds = new SafeWeakMap();
 let tlsPolicyObjectId = 0;
+
+Agent.prototype.addRequest = function addRequest(
+  this: any,
+  req: any,
+  options: any,
+  port?: any,
+  localAddress?: any,
+) {
+  // Tag custom per-request checks before selecting a cached session or socket.
+  if (
+    options?.[kPerRequestCheckServerIdentity] === undefined &&
+    options?.checkServerIdentity !== undefined &&
+    options.checkServerIdentity !== tls.checkServerIdentity &&
+    this.options.checkServerIdentity === undefined
+  ) {
+    options = {
+      ...options,
+      [kPerRequestCheckServerIdentity]: ++perRequestCheckServerIdentityIndex,
+    };
+  }
+
+  return FunctionPrototypeCall(
+    HttpAgent.prototype.addRequest,
+    this,
+    req,
+    options,
+    port,
+    localAddress,
+  );
+};
+
+Agent.prototype.keepSocketAlive = function keepSocketAlive(
+  this: any,
+  socket: any,
+) {
+  if (socket[kPerRequestCheckServerIdentity]) {
+    return false;
+  }
+
+  return FunctionPrototypeCall(
+    HttpAgent.prototype.keepSocketAlive,
+    this,
+    socket,
+  );
+};
 
 function getTlsOptionKey(value: any): string {
   if (value === undefined) return "";
@@ -430,6 +482,10 @@ Agent.prototype.getName = function getName(
   name += ":";
   if (options.session) name += getTlsOptionKey(options.session);
 
+  if (options[kPerRequestCheckServerIdentity]) {
+    name += `:${options[kPerRequestCheckServerIdentity]}`;
+  }
+
   return name;
 };
 
@@ -502,8 +558,11 @@ Agent.prototype.createConnection = function createConnection(
     }
   }
 
-  // Look up cached TLS session for reuse
-  if (options._agentKey) {
+  // Look up cached TLS session for reuse (disabled for per-request custom
+  // checkServerIdentity so a verified session cannot bypass a different check).
+  const reuseSession = options._agentKey &&
+    !options[kPerRequestCheckServerIdentity];
+  if (reuseSession) {
     const session = this._getSession(options._agentKey);
     if (session) {
       options = { session, ...options };
@@ -517,8 +576,12 @@ Agent.prototype.createConnection = function createConnection(
 
   const socket = tls.connect(options as any);
 
+  if (options[kPerRequestCheckServerIdentity]) {
+    (socket as any)[kPerRequestCheckServerIdentity] = true;
+  }
+
   // Cache session on new session event
-  if (options._agentKey) {
+  if (reuseSession) {
     socket.on("session", (session: any) => {
       this._cacheSession(options._agentKey, session);
     });
@@ -649,18 +712,27 @@ function openCONNECTTunnel(agent: any, options: any, cb: any) {
     tunnelSocket.once("close", failUnexpectedEnd);
 
     // Buffer raw bytes until we've parsed the response status line + headers.
+    const maxHeaderSize = options.maxHeaderSize || getMaxHTTPHeaderSize();
     let buf = Buffer.alloc(0);
     function onData(chunk: any) {
       // deno-lint-ignore deno-internal/prefer-primordials -- Buffer.concat is a Buffer static
       buf = Buffer.concat([buf, chunk]);
       // deno-lint-ignore deno-internal/prefer-primordials -- Buffer.prototype.indexOf
       const idx = buf.indexOf("\r\n\r\n");
+      const headerLength = idx === -1 ? buf.length : idx + 4;
+      if (headerLength > maxHeaderSize) {
+        tunnelSocket.removeListener("data", onData);
+        waitingForTunnelResponse = false;
+        tunnelSocket.removeListener("end", failUnexpectedEnd);
+        tunnelSocket.removeListener("close", failUnexpectedEnd);
+        fail(
+          new ERR_PROXY_TUNNEL(
+            `Proxy response headers exceeded ${maxHeaderSize} bytes`,
+          ),
+        );
+        return;
+      }
       if (idx === -1) {
-        // Need more data; if too much is buffered without headers, bail.
-        if (buf.length > 64 * 1024) {
-          tunnelSocket.removeListener("data", onData);
-          fail(new Error("Tunneling socket got too large headers"));
-        }
         return;
       }
       tunnelSocket.removeListener("data", onData);
@@ -725,6 +797,9 @@ function openCONNECTTunnel(agent: any, options: any, cb: any) {
         fail(err);
         return;
       }
+      if (options[kPerRequestCheckServerIdentity]) {
+        tlsSocket[kPerRequestCheckServerIdentity] = true;
+      }
       function onTlsError(err: any) {
         tlsSocket.removeListener("secureConnect", onSecure);
         fail(err);
@@ -772,9 +847,25 @@ let globalAgent = new (Agent as any)({
   timeout: 5000,
 });
 
+function hasAgentCheckServerIdentity(options: any) {
+  let { agent } = options;
+  if (agent === false) {
+    return false;
+  }
+
+  if (agent === null || agent === undefined) {
+    if (typeof options.createConnection === "function") {
+      return false;
+    }
+    agent = globalAgent;
+  }
+
+  return agent?.options?.checkServerIdentity !== undefined;
+}
+
 /** Makes a request to an https server. */
 function request(...args: any[]) {
-  let options: any = {};
+  let options: any = { __proto__: null };
 
   if (typeof args[0] === "string") {
     const urlStr = ArrayPrototypeShift(args);
@@ -786,12 +877,21 @@ function request(...args: any[]) {
       throw new ERR_INVALID_URL(urlStr);
     }
     options = urlToHttpOptions(parsed);
-  } else if (ObjectPrototypeIsPrototypeOf(URL.prototype, args[0])) {
+  } else if (isURL(args[0])) {
     options = urlToHttpOptions(ArrayPrototypeShift(args));
   }
 
   if (args[0] && typeof args[0] !== "function") {
     ObjectAssign(options, ArrayPrototypeShift(args));
+  }
+
+  if (
+    options.checkServerIdentity !== undefined &&
+    options.checkServerIdentity !== tls.checkServerIdentity &&
+    !hasAgentCheckServerIdentity(options)
+  ) {
+    options[kPerRequestCheckServerIdentity] =
+      ++perRequestCheckServerIdentityIndex;
   }
 
   options._defaultAgent = globalAgent;

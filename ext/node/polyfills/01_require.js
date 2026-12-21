@@ -521,6 +521,12 @@ const lazyNodeModules = {
   "https": () => core.loadExtScript("ext:deno_node/https.ts"),
   "internal/http": () =>
     core.loadExtScript("ext:deno_node/internal/http.ts").default,
+  "internal/http/agent": () => _httpAgent().default,
+  "internal/http/client": () => _httpClient().default,
+  "internal/http/common": () => _httpCommon().default,
+  "internal/http/incoming": () => _httpIncoming().default,
+  "internal/http/outgoing": () => _httpOutgoing().default,
+  "internal/http/server": () => _httpServer().default,
   "internal/http2/core": () =>
     core.loadExtScript("ext:deno_node/internal/http2/core.ts").default,
   "internal/http2/util": () =>
@@ -535,6 +541,8 @@ const lazyNodeModules = {
   "internal/crypto/cipher": () =>
     core.loadExtScript("ext:deno_node/internal/crypto/cipher.ts").default,
   "_tls_common": () =>
+    core.loadExtScript("ext:deno_node/_tls_common.ts").default,
+  "internal/tls/common": () =>
     core.loadExtScript("ext:deno_node/_tls_common.ts").default,
   "_tls_wrap": () => core.loadExtScript("ext:deno_node/_tls_wrap.js").default,
   "repl": () => repl().default,

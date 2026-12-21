@@ -3,6 +3,8 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use deno_core::cppgc;
 use deno_core::op2;
@@ -14,10 +16,21 @@ use serde::Serialize;
 use super::session::Session;
 use super::session::SessionCallbacks;
 use super::session::WriteCompletion;
+use super::session::debug_native_http2_enabled;
 use super::session::on_stream_read_callback;
 use super::types::STREAM_OPTION_EMPTY_PAYLOAD;
 use super::types::STREAM_OPTION_GET_TRAILERS;
 use crate::ops::handle_wrap::AsyncWrap;
+
+static NEXT_STREAM_DEBUG_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Base memory overhead charged to a session for each live Http2Stream.
+pub(crate) const STREAM_BASE_MEMORY: usize = std::mem::size_of::<Http2Stream>();
+
+/// Per-chunk overhead charged for unread inbound DATA chunks buffered in JS,
+/// mirroring Node's per-entry BufferList / ArrayBuffer accounting so floods of
+/// tiny (1-byte) DATA frames hit `maxSessionMemory`.
+pub(crate) const INBOUND_CHUNK_OVERHEAD: usize = 256;
 
 /// (name bytes, value bytes, NGHTTP2 NV flags).
 pub type HeaderEntry = (Vec<u8>, Vec<u8>, u8);
@@ -244,6 +257,24 @@ pub struct Http2Stream {
   /// `nghttp2_session_consume_stream` when reading resumes. Mirrors
   /// Node's `Http2Stream::inbound_consumed_data_while_paused_`.
   pub(crate) inbound_consumed_data_while_paused: RefCell<usize>,
+  /// Monotonic per-stream ID for `NODE_DEBUG_NATIVE=http2` logging.
+  pub(crate) debug_id: u64,
+  /// Set when the peer sends an explicit `RST_STREAM` frame for this stream.
+  /// Passed as `peerReset` to JS `onStreamClose(code, peerReset)`.
+  pub(crate) received_rst_stream: Cell<bool>,
+  /// Outbound payload bytes currently charged to `session.outbound_data_memory`.
+  pub(crate) queued_outbound_memory: Cell<usize>,
+  /// Cumulative inbound header bytes charged to `session.non_outbound_memory`
+  /// for the lifetime of this stream (retained after delivery to JS until
+  /// stream teardown, matching Node's `maxSessionMemory` accounting).
+  pub(crate) retained_header_memory: Cell<usize>,
+  /// Whether `STREAM_BASE_MEMORY` is currently charged to `session.non_outbound_memory`.
+  pub(crate) stream_overhead_charged: Cell<bool>,
+  /// Unread inbound DATA payload bytes reported to JS (`inboundDataUnreported`).
+  pub(crate) inbound_data_bytes: Cell<usize>,
+  /// Inbound DATA memory (payload + per-chunk overhead) currently charged to
+  /// `session.inbound_data_memory`.
+  pub(crate) inbound_data_memory: Cell<usize>,
 }
 
 // SAFETY: Http2Stream is GC-traced by cppgc
@@ -288,6 +319,8 @@ impl Http2Stream {
       ) as u64
     };
 
+    session.add_non_outbound_memory(STREAM_BASE_MEMORY);
+
     cppgc::wrap_object(
       scope,
       obj,
@@ -310,6 +343,13 @@ impl Http2Stream {
         eof_sent: RefCell::new(false),
         reading: RefCell::new(false),
         inbound_consumed_data_while_paused: RefCell::new(0),
+        debug_id: NEXT_STREAM_DEBUG_ID.fetch_add(1, Ordering::Relaxed),
+        received_rst_stream: Cell::new(false),
+        queued_outbound_memory: Cell::new(0),
+        retained_header_memory: Cell::new(0),
+        stream_overhead_charged: Cell::new(true),
+        inbound_data_bytes: Cell::new(0),
+        inbound_data_memory: Cell::new(0),
       },
     );
 
@@ -322,7 +362,13 @@ impl Http2Stream {
     (v8::Global::new(scope, obj), stream)
   }
 
-  pub fn add_header(&self, name: &[u8], value: &[u8], flags: u8) -> bool {
+  pub fn add_header(
+    &self,
+    name: &[u8],
+    value: &[u8],
+    flags: u8,
+    exclude_outbound: bool,
+  ) -> bool {
     // Empty header names are ignored (matches Node's Http2Stream::AddHeader).
     if name.is_empty() {
       return true;
@@ -339,16 +385,28 @@ impl Http2Stream {
     let current_length = *self.current_headers_length.borrow() as u64;
 
     // Reject the header (and the whole stream) if adding it would exceed
-    // either the configured max header pair count or the local
-    // SETTINGS_MAX_HEADER_LIST_SIZE limit. Returning false here causes
-    // nghttp2 to RST_STREAM with NGHTTP2_ENHANCE_YOUR_CALM.
+    // the configured max header pair count, the local
+    // SETTINGS_MAX_HEADER_LIST_SIZE limit, or the session's `maxSessionMemory`
+    // budget. Returning false here causes nghttp2 to RST_STREAM with
+    // NGHTTP2_ENHANCE_YOUR_CALM.
     //
-    // Node's `Http2Stream::AddHeader` additionally rejects when the session
-    // would exceed its `maxSessionMemory` budget (see `src/node_http2.cc`).
-    // Deno does not yet track per-session memory, so that arm is omitted; if
-    // session memory accounting is added later, gate it here as well.
+    // For final/informational responses on locally-initiated client streams
+    // (`exclude_outbound == true`), queued outbound upload DATA does not count
+    // against the response header budget (matching Node 26), while retained
+    // headers and inbound DATA still share the session-wide budget.
+    let used_memory = if exclude_outbound {
+      session
+        .non_outbound_memory
+        .get()
+        .saturating_add(session.inbound_data_memory.get())
+    } else {
+      session.total_memory()
+    };
+
     if current_pairs >= max_header_pairs
       || current_length.saturating_add(header_length as u64) > max_header_length
+      || (used_memory as u64).saturating_add(header_length as u64)
+        > session.max_session_memory
     {
       return false;
     }
@@ -359,7 +417,40 @@ impl Http2Stream {
       flags,
     ));
     *self.current_headers_length.borrow_mut() += header_length;
+    self.retained_header_memory.set(
+      self
+        .retained_header_memory
+        .get()
+        .saturating_add(header_length),
+    );
+    session.add_non_outbound_memory(header_length);
     true
+  }
+
+  /// Release all session memory currently attributed to this stream.
+  /// Idempotent so it can be called safely from both `on_stream_close_callback`
+  /// and `destroy()`.
+  pub(crate) fn release_session_memory(&self) {
+    // SAFETY: session pointer is valid for the stream's lifetime
+    let session = unsafe { &*self.session };
+    if self.stream_overhead_charged.replace(false) {
+      session.sub_non_outbound_memory(STREAM_BASE_MEMORY);
+    }
+    let hdr_mem = self.retained_header_memory.replace(0);
+    if hdr_mem > 0 {
+      session.sub_non_outbound_memory(hdr_mem);
+    }
+    let out_mem = self.queued_outbound_memory.replace(0);
+    if out_mem > 0 {
+      session.sub_outbound_data_memory(out_mem);
+    }
+    let in_mem = self.inbound_data_memory.replace(0);
+    if in_mem > 0 {
+      session.sub_inbound_data_memory(in_mem);
+    }
+    self.inbound_data_bytes.set(0);
+    self.pending_data.borrow_mut().clear();
+    *self.available_outbound_length.borrow_mut() = 0;
   }
 
   pub fn clear_headers(&self) {
@@ -437,6 +528,27 @@ impl Http2Stream {
     unsafe { (*self.session).session }
   }
 
+  /// Complete teardown for a stream that has already been removed from
+  /// `session.streams` (used by deferred stream teardown after mem_send).
+  pub(crate) fn finish_destroy_detached(&self, session: &mut Session) {
+    if debug_native_http2_enabled() {
+      eprintln!(
+        "HttpStream {} ({}) [Http2Session {} ({})] tearing down stream",
+        self.id,
+        self.debug_id,
+        session.role_str(),
+        session.debug_id,
+      );
+    }
+
+    let mut completed = Vec::new();
+    self.cancel_pending_writes(&mut completed);
+    session.write_completions.append(&mut completed);
+
+    self.release_session_memory();
+    log::debug!("destroyed stream {}", self.id);
+  }
+
   /// Queue `data` for the data provider and take ownership of `req` until
   /// nghttp2 has framed those bytes.
   ///
@@ -455,6 +567,10 @@ impl Http2Stream {
 
     // SAFETY: session pointer is valid during stream lifetime
     let session = unsafe { &mut *self.session };
+    self
+      .queued_outbound_memory
+      .set(self.queued_outbound_memory.get().saturating_add(data.len()));
+    session.add_outbound_data_memory(data.len());
     // SAFETY: isolate pointer is valid during session lifetime
     let mut isolate =
       unsafe { v8::Isolate::from_raw_isolate_ptr(session.isolate) };
@@ -485,7 +601,15 @@ impl Http2Stream {
     amount: usize,
     completed: &mut Vec<WriteCompletion>,
   ) {
-    *self.available_outbound_length.borrow_mut() -= amount;
+    let mut avail = self.available_outbound_length.borrow_mut();
+    *avail = avail.saturating_sub(amount);
+    drop(avail);
+    let prev_mem = self.queued_outbound_memory.get();
+    let dec = amount.min(prev_mem);
+    self.queued_outbound_memory.set(prev_mem - dec);
+    // SAFETY: session pointer is valid during stream lifetime
+    let session = unsafe { &*self.session };
+    session.sub_outbound_data_memory(dec);
     self
       .outbound_sent
       .set(self.outbound_sent.get() + amount as u64);
@@ -765,16 +889,19 @@ impl Http2Stream {
     // SAFETY: session pointer is valid
     let session = unsafe { &mut *self.session };
 
-    // Nothing will drain this stream's pending_data now, so hand every queued
-    // write back to JS as cancelled before the stream goes away. Park them on
-    // the session queue first: destroy() can be reached from JS running inside
-    // an nghttp2 callback, and the completions run arbitrary producer JS.
-    let mut completed = Vec::new();
-    self.cancel_pending_writes(&mut completed);
-    session.write_completions.append(&mut completed);
+    if session.is_sending && !self.pending_data.borrow().is_empty() {
+      // Called inside mem_recv/mem_send (e.g. a 'stream'/'request' handler
+      // that wrote outbound data and immediately destroyed the stream). Keep
+      // the stream entry alive until the outer send pass drains already-queued
+      // outbound DATA frames before submitting RST_STREAM.
+      if !session.pending_destroy_streams.contains(&self.id) {
+        session.pending_destroy_streams.push(self.id);
+      }
+      return;
+    }
 
+    self.finish_destroy_detached(session);
     session.streams.remove(&self.id);
-    log::debug!("destroyed stream {}", self.id);
 
     // Run the cancellations so a producer waiting on a write callback isn't
     // left hanging. `flush_write_completions` defers itself when this destroy
@@ -883,6 +1010,17 @@ impl Http2Stream {
   #[fast]
   fn read_start(&self) -> i32 {
     let session_ptr = self.nghttp2_session();
+    if debug_native_http2_enabled() {
+      // SAFETY: session pointer is valid during stream lifetime
+      let session = unsafe { &*self.session };
+      eprintln!(
+        "HttpStream {} ({}) [Http2Session {} ({})] reading starting",
+        self.id,
+        self.debug_id,
+        session.role_str(),
+        session.debug_id,
+      );
+    }
     *self.reading.borrow_mut() = true;
     // Flush any flow-control consumption that was deferred while paused.
     // Mirrors Node's `Http2Stream::ReadStart` (`src/node_http2.cc`).
@@ -900,6 +1038,32 @@ impl Http2Stream {
   fn read_stop(&self) -> i32 {
     *self.reading.borrow_mut() = false;
     0
+  }
+
+  /// Report the number of inbound DATA bytes still buffered in JS for this
+  /// stream (and its compat request, if any). Releases memory for the consumed
+  /// portion and returns true if the session was paused due to `maxSessionMemory`
+  /// and is now back under budget so JS can resume reading from the socket.
+  #[fast]
+  fn consume_inbound(&self, remaining: u32) -> bool {
+    let remaining = remaining as usize;
+    let prev_bytes = self.inbound_data_bytes.get();
+    if remaining >= prev_bytes {
+      return false;
+    }
+    let prev_mem = self.inbound_data_memory.get();
+    let new_mem = if remaining == 0 || prev_bytes == 0 {
+      0
+    } else {
+      ((prev_mem as u128 * remaining as u128) / (prev_bytes as u128)) as usize
+    };
+    let dec = prev_mem.saturating_sub(new_mem);
+    self.inbound_data_bytes.set(remaining);
+    self.inbound_data_memory.set(new_mem);
+    // SAFETY: session pointer is valid during stream lifetime
+    let session = unsafe { &*self.session };
+    session.sub_inbound_data_memory(dec);
+    session.try_resume_from_memory_pause()
   }
 
   #[serde]

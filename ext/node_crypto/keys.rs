@@ -630,9 +630,11 @@ pub enum RsaJwkError {
 #[derive(Debug, thiserror::Error, deno_error::JsError)]
 pub enum EcJwkError {
   #[class(generic)]
+  #[property("code" = "ERR_CRYPTO_INVALID_JWK")]
   #[error(transparent)]
   Ec(#[from] elliptic_curve::Error),
   #[class(type)]
+  #[property("code" = "ERR_CRYPTO_INVALID_JWK")]
   #[error("unsupported curve: {0}")]
   UnsupportedCurve(String),
 }
@@ -676,7 +678,7 @@ pub enum AsymmetricPrivateKeyError {
   #[error("error:1E08010C:DECODER routines::unsupported")]
   InvalidPemPrivateKey,
   #[class(generic)]
-  #[property("code" = "ERR_OSSL_EVP_BAD_DECRYPT")]
+  #[property("code" = "ERR_OSSL_BAD_DECRYPT")]
   #[error("error:1C800064:Provider routines::bad decrypt")]
   BadDecrypt,
   #[class(generic)]
@@ -912,6 +914,12 @@ fn read_lenient_positive_integer(
   Some(rsa_util::uint(&payload[first_non_zero..]))
 }
 
+fn extract_first_der_sequence(der: &[u8]) -> Option<&[u8]> {
+  let mut pos = 0;
+  let end = read_der_tag_and_len(der, &mut pos, 0x30)?;
+  (end <= der.len()).then(|| &der[..end])
+}
+
 fn read_der_tag_and_len(der: &[u8], pos: &mut usize, tag: u8) -> Option<usize> {
   if der.get(*pos) != Some(&tag) {
     return None;
@@ -1091,9 +1099,18 @@ impl KeyObjectHandle {
           match SecretDocument::from_pkcs8_encrypted_pem(pem, passphrase) {
             Ok(doc) => doc,
             Err(pkcs8::Error::EncryptedPrivateKey(_)) => {
-              return Err(
-                AsymmetricPrivateKeyError::EncryptedPrivateKeyBadDecrypt,
-              );
+              let normalized = normalize_pem_line_width(pem);
+              if let Ok((EncryptedPrivateKeyInfo::PEM_LABEL, raw_doc)) =
+                SecretDocument::from_pem(&normalized)
+                && let Some(res) =
+                  decrypt_pbes2_aes_ecb_der(raw_doc.as_bytes(), passphrase)
+              {
+                res?
+              } else {
+                return Err(
+                  AsymmetricPrivateKeyError::EncryptedPrivateKeyBadDecrypt,
+                );
+              }
             }
             Err(_) => {
               let normalized = normalize_pem_line_width(pem);
@@ -1101,11 +1118,18 @@ impl KeyObjectHandle {
                 .map_err(|_| AsymmetricPrivateKeyError::InvalidPemPrivateKey)?;
               match label {
                 // Decrypting failed past the padding check (wrong
-                // passphrase, plaintext that is no PKCS#8 key).
+                // passphrase, plaintext that is no PKCS#8 key), or an
+                // encryption scheme pkcs8::pkcs5 doesn't decode (e.g. AES-ECB).
                 EncryptedPrivateKeyInfo::PEM_LABEL => {
-                  return Err(
-                    AsymmetricPrivateKeyError::EncryptedPrivateKeyBadDecrypt,
-                  );
+                  if let Some(res) =
+                    decrypt_pbes2_aes_ecb_der(doc.as_bytes(), passphrase)
+                  {
+                    res?
+                  } else {
+                    return Err(
+                      AsymmetricPrivateKeyError::EncryptedPrivateKeyBadDecrypt,
+                    );
+                  }
                 }
                 PrivateKeyInfo::PEM_LABEL => doc,
                 RSA_PRIVATE_KEY_PEM_LABEL => {
@@ -1175,7 +1199,9 @@ impl KeyObjectHandle {
       "der" => match typ {
         "pkcs8" => {
           if let Some(passphrase) = passphrase {
-            if EncryptedPrivateKeyInfo::try_from(key).is_ok() {
+            if let Some(res) = decrypt_pbes2_aes_ecb_der(key, passphrase) {
+              res?
+            } else if EncryptedPrivateKeyInfo::try_from(key).is_ok() {
               SecretDocument::from_pkcs8_encrypted_der(key, passphrase)
                 // The structure is an EncryptedPrivateKeyInfo, so a failure
                 // here is a wrong passphrase: a failed padding check, or
@@ -1832,8 +1858,16 @@ impl KeyObjectHandle {
         }
       }
       "der" => match typ {
-        "pkcs1" => rsa_util::pkcs1_public_key_document(key)
-          .map_err(|_| AsymmetricPublicKeyError::InvalidPkcs1PublicKey)?,
+        "pkcs1" => {
+          let slice = extract_first_der_sequence(key).unwrap_or(key);
+          if let Ok(priv_key) = rsa_util::private_key_from_pkcs1_der(slice) {
+            return Ok(KeyObjectHandle::AsymmetricPublic(
+              AsymmetricPublicKey::Rsa(priv_key.to_public_key()),
+            ));
+          }
+          rsa_util::pkcs1_public_key_document(slice)
+            .map_err(|_| AsymmetricPublicKeyError::InvalidPkcs1PublicKey)?
+        }
         "spki" => Document::from_public_key_der(key)
           .map_err(|_| AsymmetricPublicKeyError::InvalidSpkiPublicKey)?,
         _ => {
@@ -4550,11 +4584,230 @@ fn evp_bytes_to_key(
 /// Encrypt PKCS#8 PrivateKeyInfo DER and format as a PEM-encoded
 /// PKCS#8 `EncryptedPrivateKeyInfo` (RFC 5208 / RFC 5958), which is what
 /// Node.js produces when exporting `{ type: 'pkcs8', cipher, passphrase }`.
+const PBKDF2_OID_ARCS: [u64; 7] = [1, 2, 840, 113_549, 1, 5, 12];
+const HMAC_SHA1_OID_ARCS: [u64; 6] = [1, 2, 840, 113_549, 2, 7];
+const HMAC_SHA256_OID_ARCS: [u64; 6] = [1, 2, 840, 113_549, 2, 9];
+const HMAC_SHA384_OID_ARCS: [u64; 6] = [1, 2, 840, 113_549, 2, 10];
+const HMAC_SHA512_OID_ARCS: [u64; 6] = [1, 2, 840, 113_549, 2, 11];
+const AES128_ECB_OID_ARCS: [u64; 9] = [2, 16, 840, 1, 101, 3, 4, 1, 1];
+const AES192_ECB_OID_ARCS: [u64; 9] = [2, 16, 840, 1, 101, 3, 4, 1, 21];
+const AES256_ECB_OID_ARCS: [u64; 9] = [2, 16, 840, 1, 101, 3, 4, 1, 41];
+
+fn encrypt_pbes2_aes_ecb_der(
+  data: &[u8],
+  cipher_name: &str,
+  passphrase: &[u8],
+) -> Option<Vec<u8>> {
+  use aes::cipher::BlockEncryptMut;
+  use aes::cipher::KeyInit;
+  use aes::cipher::block_padding::Pkcs7;
+
+  let (key_len, enc_oid): (usize, &[u64]) = match cipher_name {
+    "aes-128-ecb" => (16, &AES128_ECB_OID_ARCS),
+    "aes-192-ecb" => (24, &AES192_ECB_OID_ARCS),
+    "aes-256-ecb" => (32, &AES256_ECB_OID_ARCS),
+    _ => return None,
+  };
+
+  let mut salt = [0u8; 16];
+  thread_rng().fill_bytes(&mut salt);
+  let iterations: u32 = 2048;
+
+  let mut key = vec![0u8; key_len];
+  pbkdf2::pbkdf2_hmac::<sha2::Sha256>(passphrase, &salt, iterations, &mut key);
+
+  let encrypted_data = match cipher_name {
+    "aes-128-ecb" => ecb::Encryptor::<aes::Aes128>::new_from_slice(&key)
+      .ok()?
+      .encrypt_padded_vec_mut::<Pkcs7>(data),
+    "aes-192-ecb" => ecb::Encryptor::<aes::Aes192>::new_from_slice(&key)
+      .ok()?
+      .encrypt_padded_vec_mut::<Pkcs7>(data),
+    "aes-256-ecb" => ecb::Encryptor::<aes::Aes256>::new_from_slice(&key)
+      .ok()?
+      .encrypt_padded_vec_mut::<Pkcs7>(data),
+    _ => return None,
+  };
+
+  let der = yasna::construct_der(|w| {
+    w.write_sequence(|w| {
+      w.next().write_sequence(|w| {
+        w.next()
+          .write_oid(&yasna::models::ObjectIdentifier::from_slice(
+            &PBES2_OID_ARCS,
+          ));
+        w.next().write_sequence(|w| {
+          w.next().write_sequence(|w| {
+            w.next()
+              .write_oid(&yasna::models::ObjectIdentifier::from_slice(
+                &PBKDF2_OID_ARCS,
+              ));
+            w.next().write_sequence(|w| {
+              w.next().write_bytes(&salt);
+              w.next().write_u32(iterations);
+              w.next().write_sequence(|w| {
+                w.next().write_oid(
+                  &yasna::models::ObjectIdentifier::from_slice(
+                    &HMAC_SHA256_OID_ARCS,
+                  ),
+                );
+                w.next().write_null();
+              });
+            });
+          });
+          w.next().write_sequence(|w| {
+            w.next()
+              .write_oid(&yasna::models::ObjectIdentifier::from_slice(enc_oid));
+          });
+        });
+      });
+      w.next().write_bytes(&encrypted_data);
+    });
+  });
+
+  Some(der)
+}
+
+fn decrypt_pbes2_aes_ecb_der(
+  der: &[u8],
+  passphrase: &[u8],
+) -> Option<Result<SecretDocument, AsymmetricPrivateKeyError>> {
+  use aes::cipher::BlockDecryptMut;
+  use aes::cipher::KeyInit;
+  use aes::cipher::block_padding::Pkcs7;
+
+  let parsed = yasna::parse_der(der, |r| {
+    r.read_sequence(|r| {
+      let (salt, iterations, prf_oid, enc_oid) =
+        r.next().read_sequence(|r| {
+          let alg_oid = r.next().read_oid()?;
+          if alg_oid.components().as_slice() != PBES2_OID_ARCS.as_slice() {
+            return Err(yasna::ASN1Error::new(yasna::ASN1ErrorKind::Invalid));
+          }
+          r.next().read_sequence(|r| {
+            let (salt, iterations, prf_oid) = r.next().read_sequence(|r| {
+              let kdf_oid = r.next().read_oid()?;
+              if kdf_oid.components().as_slice() != PBKDF2_OID_ARCS.as_slice() {
+                return Err(yasna::ASN1Error::new(
+                  yasna::ASN1ErrorKind::Invalid,
+                ));
+              }
+              r.next().read_sequence(|r| {
+                let salt = r.next().read_bytes()?;
+                let iterations = r.next().read_u32()?;
+                let _key_len = r.read_optional(|r| r.read_u32())?;
+                let prf_oid = r.read_optional(|r| {
+                  r.read_sequence(|r| {
+                    let oid = r.next().read_oid()?;
+                    let _ = r.read_optional(|r| r.read_null())?;
+                    Ok(oid)
+                  })
+                })?;
+                Ok((salt, iterations, prf_oid))
+              })
+            })?;
+            let enc_oid = r.next().read_sequence(|r| {
+              let oid = r.next().read_oid()?;
+              let _ = r.read_optional(|r| r.read_null())?;
+              Ok(oid)
+            })?;
+            Ok((salt, iterations, prf_oid, enc_oid))
+          })
+        })?;
+      let ciphertext = r.next().read_bytes()?;
+      Ok((salt, iterations, prf_oid, enc_oid, ciphertext))
+    })
+  })
+  .ok()?;
+
+  let (salt, iterations, prf_oid, enc_oid, ciphertext) = parsed;
+  let enc_arcs = enc_oid.components().as_slice();
+  let key_len = if enc_arcs == AES128_ECB_OID_ARCS.as_slice() {
+    16
+  } else if enc_arcs == AES192_ECB_OID_ARCS.as_slice() {
+    24
+  } else if enc_arcs == AES256_ECB_OID_ARCS.as_slice() {
+    32
+  } else {
+    return None;
+  };
+
+  let mut key = vec![0u8; key_len];
+  let prf_arcs = prf_oid.as_ref().map(|o| o.components().as_slice());
+  match prf_arcs {
+    None => {
+      pbkdf2::pbkdf2_hmac::<sha1::Sha1>(passphrase, &salt, iterations, &mut key)
+    }
+    Some(arcs) if arcs == HMAC_SHA1_OID_ARCS.as_slice() => {
+      pbkdf2::pbkdf2_hmac::<sha1::Sha1>(passphrase, &salt, iterations, &mut key)
+    }
+    Some(arcs) if arcs == HMAC_SHA256_OID_ARCS.as_slice() => {
+      pbkdf2::pbkdf2_hmac::<sha2::Sha256>(
+        passphrase, &salt, iterations, &mut key,
+      )
+    }
+    Some(arcs) if arcs == HMAC_SHA384_OID_ARCS.as_slice() => {
+      pbkdf2::pbkdf2_hmac::<sha2::Sha384>(
+        passphrase, &salt, iterations, &mut key,
+      )
+    }
+    Some(arcs) if arcs == HMAC_SHA512_OID_ARCS.as_slice() => {
+      pbkdf2::pbkdf2_hmac::<sha2::Sha512>(
+        passphrase, &salt, iterations, &mut key,
+      )
+    }
+    Some(_) => {
+      return Some(Err(
+        AsymmetricPrivateKeyError::EncryptedPrivateKeyBadDecrypt,
+      ));
+    }
+  }
+
+  let decrypted = match key_len {
+    16 => ecb::Decryptor::<aes::Aes128>::new_from_slice(&key)
+      .ok()
+      .and_then(|d| d.decrypt_padded_vec_mut::<Pkcs7>(&ciphertext).ok()),
+    24 => ecb::Decryptor::<aes::Aes192>::new_from_slice(&key)
+      .ok()
+      .and_then(|d| d.decrypt_padded_vec_mut::<Pkcs7>(&ciphertext).ok()),
+    32 => ecb::Decryptor::<aes::Aes256>::new_from_slice(&key)
+      .ok()
+      .and_then(|d| d.decrypt_padded_vec_mut::<Pkcs7>(&ciphertext).ok()),
+    _ => None,
+  };
+
+  let Some(plaintext) = decrypted else {
+    return Some(Err(
+      AsymmetricPrivateKeyError::EncryptedPrivateKeyBadDecrypt,
+    ));
+  };
+  Some(
+    SecretDocument::from_pkcs8_der(&plaintext)
+      .map_err(|_| AsymmetricPrivateKeyError::EncryptedPrivateKeyBadDecrypt),
+  )
+}
+
 fn encrypt_pkcs8_private_key_pem(
   data: &[u8],
   cipher_name: &str,
   passphrase: &[u8],
 ) -> Result<String, ExportPrivateKeyPemError> {
+  if let Some(der) = encrypt_pbes2_aes_ecb_der(data, cipher_name, passphrase) {
+    let secret_doc = SecretDocument::try_from(der).map_err(|_| {
+      ExportPrivateKeyPemError::UnsupportedCipher(format!(
+        "Failed to encrypt PKCS#8 with cipher {cipher_name}"
+      ))
+    })?;
+    return secret_doc
+      .to_pem(EncryptedPrivateKeyInfo::PEM_LABEL, LineEnding::LF)
+      .map(|s| s.to_string())
+      .map_err(|_| {
+        ExportPrivateKeyPemError::UnsupportedCipher(
+          "Failed to encode encrypted PKCS#8 PEM".to_string(),
+        )
+      });
+  }
+
   use pkcs8::pkcs5::pbes2;
 
   // PBKDF2 salt and cipher IV. Node.js uses a 16-byte salt and 8-byte IV for
@@ -4815,6 +5068,9 @@ fn encrypt_private_key_pkcs8_der(
   cipher_name: &str,
   passphrase: &[u8],
 ) -> Result<Vec<u8>, ExportPrivateKeyDerError> {
+  if let Some(der) = encrypt_pbes2_aes_ecb_der(data, cipher_name, passphrase) {
+    return Ok(der);
+  }
   use pkcs8::pkcs5::pbes2;
 
   // 16-byte PBKDF2 salt and 16-byte AES IV, both random.
@@ -5061,6 +5317,123 @@ const PFX_PBKDF_ITERATIONS_CAP: u64 = 600_000;
 // OWASP-recommended N=2^17, r=8 needs ~128 MiB), but pkcs5 will decrypt it,
 // so the bound is defensive.
 const PFX_SCRYPT_MEMORY_CAP: u128 = 1 << 30;
+
+#[derive(Debug, thiserror::Error, deno_error::JsError)]
+pub enum ParsePkcs12Error {
+  #[class(generic)]
+  #[property("code" = "ERR_CRYPTO_OPERATION_FAILED")]
+  #[error("Input is not a valid PKCS#12 structure")]
+  InvalidStructure,
+  #[class(generic)]
+  #[property("code" = "ERR_OSSL_INCORRECT_PASSWORD")]
+  #[error("mac verify failure")]
+  IncorrectPassword,
+  #[class(generic)]
+  #[property("code" = "ERR_CRYPTO_UNSUPPORTED_OPERATION")]
+  #[error("Unsupported PKCS#12 encryption algorithm")]
+  UnsupportedOperation,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsePkcs12Result {
+  pub cert: Option<String>,
+  pub key: Option<String>,
+  pub ca: Vec<String>,
+}
+
+#[op2]
+#[serde]
+pub fn op_node_parse_pkcs12(
+  #[buffer] pfx: &[u8],
+  #[string] passphrase: Option<String>,
+) -> Result<ParsePkcs12Result, ParsePkcs12Error> {
+  let parsed =
+    Pkcs12::parse(pfx).map_err(|_| ParsePkcs12Error::InvalidStructure)?;
+  let password = passphrase.as_deref().unwrap_or("");
+  let bmp_password = bmp_string(password);
+  let has_mac = parsed.mac_data.is_some();
+  if let Some(mac_data) = &parsed.mac_data {
+    let iterations = u64::from(mac_data.iterations);
+    if iterations > PFX_PBKDF_ITERATIONS_CAP {
+      return Err(ParsePkcs12Error::IncorrectPassword);
+    }
+    let data = parsed
+      .auth_safe
+      .data(&bmp_password)
+      .ok_or(ParsePkcs12Error::IncorrectPassword)?;
+    let ok = verify_pkcs12_mac(
+      &mac_data.mac.digest_algorithm,
+      &mac_data.mac.digest,
+      &mac_data.salt,
+      iterations,
+      &data,
+      &bmp_password,
+    )
+    .ok_or(ParsePkcs12Error::IncorrectPassword)?;
+    if !ok {
+      return Err(ParsePkcs12Error::IncorrectPassword);
+    }
+  }
+
+  let safe_bags =
+    pfx_safe_bags(&parsed, password, &bmp_password).map_err(|_| {
+      if has_mac {
+        ParsePkcs12Error::UnsupportedOperation
+      } else {
+        ParsePkcs12Error::IncorrectPassword
+      }
+    })?;
+
+  let mut cert_ders: Vec<Vec<u8>> = Vec::new();
+  let mut key_ders: Vec<Vec<u8>> = Vec::new();
+  for bag in &safe_bags {
+    match &bag.bag {
+      Pkcs12SafeBagKind::CertBag(Pkcs12CertBag::X509(der)) => {
+        cert_ders.push(der.clone());
+      }
+      Pkcs12SafeBagKind::Pkcs8ShroudedKeyBag(epki) => {
+        let der = decrypt_pfx_blob(
+          &epki.encryption_algorithm,
+          &epki.encrypted_data,
+          password,
+          &bmp_password,
+        )
+        .ok_or(if has_mac {
+          ParsePkcs12Error::UnsupportedOperation
+        } else {
+          ParsePkcs12Error::IncorrectPassword
+        })?;
+        key_ders.push(der);
+      }
+      _ => {}
+    }
+  }
+
+  if key_ders.is_empty() {
+    let ca: Vec<String> = cert_ders
+      .into_iter()
+      .map(|der| der_to_pem("CERTIFICATE", &der))
+      .collect();
+    return Ok(ParsePkcs12Result {
+      cert: None,
+      key: None,
+      ca,
+    });
+  }
+
+  let key_pem = der_to_pem("PRIVATE KEY", &key_ders[0]);
+  let mut iter = cert_ders.into_iter();
+  let cert = iter.next().map(|der| der_to_pem("CERTIFICATE", &der));
+  let ca: Vec<String> =
+    iter.map(|der| der_to_pem("CERTIFICATE", &der)).collect();
+
+  Ok(ParsePkcs12Result {
+    cert,
+    key: Some(key_pem),
+    ca,
+  })
+}
 
 #[op2]
 #[serde]

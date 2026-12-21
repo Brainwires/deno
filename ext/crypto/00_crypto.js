@@ -17,7 +17,11 @@
 (function () {
 const { core, primordials, internals } = __bootstrap;
 const {
+  op_crypto_is_crypto_key,
   op_crypto_is_seeded,
+  op_crypto_key_clone_data,
+  op_crypto_key_equals,
+  op_crypto_key_inspect_slots,
   op_crypto_random_uuid_batch,
   Crypto,
   CryptoKey,
@@ -30,6 +34,7 @@ const {
   ObjectAssign,
   ObjectDefineProperty,
   ObjectPrototypeIsPrototypeOf,
+  Promise,
   SafeArrayIterator,
   StringPrototypeSlice,
   SymbolFor,
@@ -40,9 +45,10 @@ const webidl = core.loadExtScript("ext:deno_webidl/00_webidl.js");
 const { markNotSerializable } = core.loadExtScript(
   "ext:deno_web/13_message_port.js",
 );
-const { createFilteredInspectProxy } = core.loadExtScript(
-  "ext:deno_web/01_console.js",
-);
+const {
+  createFilteredInspectProxy,
+  inspect: consoleInspect,
+} = core.loadExtScript("ext:deno_web/01_console.js");
 const { kKeyObject } = internals;
 markNotSerializable(Crypto.prototype);
 markNotSerializable(SubtleCrypto.prototype);
@@ -74,19 +80,38 @@ function applyWebIdlInterfaceShape(interface_) {
 
 // `CryptoKey` is the cppgc-wrapped Rust class imported above; the `type`,
 // `extractable`, `usages` and `algorithm` getters and the underlying state
-// all live in Rust (`ext/crypto/crypto_key.rs`). The JS shim only attaches
-// the `Deno.privateCustomInspect` symbol to the prototype.
+// all live in Rust (`ext/crypto/crypto_key.rs`). The JS shim attaches the
+// structured-clone hostObjectBrand and custom inspect hooks to the prototype
+// so `CryptoKey` instances carry zero own symbol properties and read their
+// immutable native internal slots directly.
 const CryptoKeyPrototype = CryptoKey.prototype;
+ObjectDefineProperty(CryptoKeyPrototype, core.hostObjectBrand, {
+  __proto__: null,
+  value: function () {
+    return op_crypto_key_clone_data(this);
+  },
+  enumerable: false,
+  configurable: true,
+  writable: true,
+});
 ObjectDefineProperty(
   CryptoKeyPrototype,
   SymbolFor("Deno.privateCustomInspect"),
   {
     __proto__: null,
     value: function (inspect, inspectOptions) {
+      const slots = op_crypto_key_inspect_slots(this);
+      ObjectDefineProperty(slots, "constructor", {
+        __proto__: null,
+        value: CryptoKey,
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      });
       return inspect(
         createFilteredInspectProxy({
-          object: this,
-          evaluate: ObjectPrototypeIsPrototypeOf(CryptoKeyPrototype, this),
+          object: slots,
+          evaluate: true,
           keys: [
             "type",
             "extractable",
@@ -96,6 +121,29 @@ ObjectDefineProperty(
         }),
         inspectOptions,
       );
+    },
+    enumerable: false,
+    configurable: true,
+    writable: true,
+  },
+);
+ObjectDefineProperty(
+  CryptoKeyPrototype,
+  SymbolFor("nodejs.util.inspect.custom"),
+  {
+    __proto__: null,
+    value: function (depth, options, inspectFn) {
+      const slots = op_crypto_key_inspect_slots(this);
+      if (depth < 0) {
+        return "[CryptoKey]";
+      }
+      const opts = options != null
+        ? ObjectAssign({ __proto__: null }, options, {
+          depth: options.depth == null ? null : options.depth - 1,
+        })
+        : { __proto__: null };
+      const fn = typeof inspectFn === "function" ? inspectFn : consoleInspect;
+      return `CryptoKey ${fn(slots, opts)}`;
     },
     enumerable: false,
     configurable: true,
@@ -116,6 +164,20 @@ core.registerCloneableResource(
   (data) => CryptoKey.fromCloneData(data),
 );
 
+function rejectWith(err) {
+  return new Promise((_, reject) => reject(err));
+}
+
+function resolveWith(val) {
+  return new Promise((resolve) => resolve(val));
+}
+
+function invalidThisError() {
+  const err = new TypeError("Illegal invocation");
+  err.code = "ERR_INVALID_THIS";
+  return err;
+}
+
 // `SubtleCrypto.prototype.deriveBits` is a cppgc method declared with three
 // formal params (`algorithm`, `baseKey`, `length`). The op2 macro has no
 // way to declare an *optional* param while keeping the macro-level
@@ -125,20 +187,31 @@ core.registerCloneableResource(
 // `setUpAsyncStub` in `libs/core/00_infra.js`). The spec (and WebIDL idl
 // harness) requires `Function.length === 2` for
 // `deriveBits(AlgorithmIdentifier, CryptoKey, optional unsigned long?)`,
-// so wrap the cppgc method in a small forwarder whose declared params
-// give it `length === 2` (the `length` default doesn't count) and
-// explicitly pass all three args through.
+// and methods must be plain functions (not `AsyncFunction`), so wrap the
+// cppgc method in a plain forwarder whose declared params give `length === 2`.
 const SubtleCryptoPrototype = SubtleCrypto.prototype;
 const cppgcDeriveBits = SubtleCryptoPrototype.deriveBits;
 const deriveBitsForwarder = {
-  async deriveBits(algorithm, baseKey, length = undefined) {
-    return await FunctionPrototypeCall(
-      cppgcDeriveBits,
-      this,
-      algorithm,
-      baseKey,
-      length,
-    );
+  deriveBits(algorithm, baseKey, length = undefined) {
+    if (this === undefined || this !== subtleSingleton) {
+      return rejectWith(invalidThisError());
+    }
+    try {
+      webidl.requiredArguments(
+        arguments.length,
+        2,
+        "Failed to execute 'deriveBits' on 'SubtleCrypto'",
+      );
+      return FunctionPrototypeCall(
+        cppgcDeriveBits,
+        this,
+        algorithm,
+        baseKey,
+        length,
+      );
+    } catch (err) {
+      return rejectWith(err);
+    }
   },
 }.deriveBits;
 ObjectDefineProperty(SubtleCryptoPrototype, "deriveBits", {
@@ -149,30 +222,30 @@ ObjectDefineProperty(SubtleCryptoPrototype, "deriveBits", {
   configurable: true,
 });
 
-// The WebCrypto spec declares `importKey`, `getPublicKey`, `unwrapKey`,
-// `encapsulateKey`, and `decapsulateKey` as returning Promises. The cppgc
-// impls (`subtle_crypto.rs`) run their bodies synchronously because the
-// per-algorithm work is bounded (no IO, no large key derivation off-CPU),
-// but a sync error path would propagate to JS as a synchronous `throw`.
-// That breaks `assertRejects` callers in the test suite and any
-// `.catch()`-only consumer. The async wrappers below coerce both the
-// success and error paths through a Promise, matching the legacy JS
-// async-fn shape.
-function makeAsyncForwarder(name, methodName, arity) {
+// Per WebIDL, SubtleCrypto methods return Promises and are plain functions
+// (NOT `AsyncFunction` instances). Brand-check `this` first so an invalid
+// receiver always rejects with `ERR_INVALID_THIS`, then forward to the cppgc
+// method inside a `try`/`catch` so converter-level throws become rejected
+// promises rather than synchronous exceptions.
+function makePromiseForwarder(name, methodName, arity, isAsync) {
   const cppgc = SubtleCryptoPrototype[methodName];
-  // The `name` parameter is captured in the wrapper's `Function.name`
-  // slot via a property assignment because async-arrow `function.name`
-  // would otherwise be `"makeAsyncForwarder"` from the surrounding fn.
+  const prefix = `Failed to execute '${name}' on 'SubtleCrypto'`;
   const wrapper = {
-    async [methodName](...args) {
-      // `await` keeps `dlint require-await` happy and is a no-op when the
-      // underlying cppgc method returns a non-thenable (the WebCrypto
-      // surface guarantees a CryptoKey/array/dict, not a Promise).
-      return await FunctionPrototypeCall(
-        cppgc,
-        this,
-        ...new SafeArrayIterator(args),
-      );
+    [methodName](...args) {
+      if (this === undefined || this !== subtleSingleton) {
+        return rejectWith(invalidThisError());
+      }
+      try {
+        webidl.requiredArguments(args.length, arity, prefix);
+        const res = FunctionPrototypeCall(
+          cppgc,
+          this,
+          ...new SafeArrayIterator(args),
+        );
+        return isAsync ? res : resolveWith(res);
+      } catch (err) {
+        return rejectWith(err);
+      }
     },
   }[methodName];
   // `Function.length` of `(...args) => ...` is 0, but the WebIDL idl-harness
@@ -191,33 +264,22 @@ function makeAsyncForwarder(name, methodName, arity) {
     configurable: true,
   });
 }
-// Per WebCrypto spec, every SubtleCrypto method returns a Promise. The
-// op2-generated dispatchers invoke `WebIdlConverter`s synchronously before
-// the async body runs, so a converter-level throw (`TypeError: Missing
-// 'modulusLength'`, `Unrecognized algorithm`, etc.) reaches the call site
-// as a synchronous exception. WPT's `promise_rejects_dom` wraps the call
-// in `fn.call(undefined)`, which then surfaces the throw as
-// `TypeError: Failed to execute 'call' on 'SubtleCrypto': ...` -- a wrong
-// shape compared to the spec's "rejected promise". Forward every method
-// through `async` so the throw becomes a Promise rejection.
-// The third argument is the required-arg count from the WebCrypto IDL,
-// applied to the wrapper's `Function.length` for idlharness compliance.
-makeAsyncForwarder("digest", "digest", 2);
-makeAsyncForwarder("encrypt", "encrypt", 3);
-makeAsyncForwarder("decrypt", "decrypt", 3);
-makeAsyncForwarder("sign", "sign", 3);
-makeAsyncForwarder("verify", "verify", 4);
-makeAsyncForwarder("deriveKey", "deriveKey", 5);
-makeAsyncForwarder("importKey", "importKey", 5);
-makeAsyncForwarder("exportKey", "exportKey", 2);
-makeAsyncForwarder("generateKey", "generateKey", 3);
-makeAsyncForwarder("getPublicKey", "getPublicKey", 2);
-makeAsyncForwarder("wrapKey", "wrapKey", 4);
-makeAsyncForwarder("unwrapKey", "unwrapKey", 7);
-makeAsyncForwarder("encapsulateBits", "encapsulateBits", 2);
-makeAsyncForwarder("encapsulateKey", "encapsulateKey", 5);
-makeAsyncForwarder("decapsulateBits", "decapsulateBits", 3);
-makeAsyncForwarder("decapsulateKey", "decapsulateKey", 6);
+makePromiseForwarder("digest", "digest", 2, true);
+makePromiseForwarder("encrypt", "encrypt", 3, true);
+makePromiseForwarder("decrypt", "decrypt", 3, true);
+makePromiseForwarder("sign", "sign", 3, true);
+makePromiseForwarder("verify", "verify", 4, true);
+makePromiseForwarder("deriveKey", "deriveKey", 5, true);
+makePromiseForwarder("importKey", "importKey", 5, false);
+makePromiseForwarder("exportKey", "exportKey", 2, true);
+makePromiseForwarder("generateKey", "generateKey", 3, true);
+makePromiseForwarder("getPublicKey", "getPublicKey", 2, false);
+makePromiseForwarder("wrapKey", "wrapKey", 4, true);
+makePromiseForwarder("unwrapKey", "unwrapKey", 7, false);
+makePromiseForwarder("encapsulateBits", "encapsulateBits", 2, true);
+makePromiseForwarder("encapsulateKey", "encapsulateKey", 5, false);
+makePromiseForwarder("decapsulateBits", "decapsulateBits", 3, true);
+makePromiseForwarder("decapsulateKey", "decapsulateKey", 6, false);
 
 // `SubtleCrypto`'s prototype keeps a single privateCustomInspect helper so
 // `Deno.inspect(crypto.subtle)` prints `SubtleCrypto {}` rather than the
@@ -231,11 +293,13 @@ ObjectAssign(SubtleCryptoPrototype, {
 const cppgcSupports = SubtleCrypto.supports;
 const supportsForwarder = {
   supports(operation, algorithm, lengthOrHash = undefined) {
-    webidl.requiredArguments(
-      arguments.length,
-      2,
-      "Failed to execute 'supports' on 'SubtleCrypto'",
-    );
+    if (arguments.length < 2) {
+      const err = new TypeError(
+        `Failed to execute 'supports' on 'SubtleCrypto': 2 arguments required, but only ${arguments.length} present.`,
+      );
+      err.code = "ERR_MISSING_ARGS";
+      throw err;
+    }
     if (lengthOrHash !== undefined && lengthOrHash !== null) {
       if (typeof lengthOrHash === "number") {
         const trunc = MathTrunc(lengthOrHash);
@@ -244,9 +308,11 @@ const supportsForwarder = {
           trunc < 0 ||
           trunc > 0xffffffff
         ) {
-          throw new TypeError(
+          const err = new TypeError(
             "Failed to execute 'supports' on 'SubtleCrypto': Value is outside the 'unsigned long' value range.",
           );
+          err.code = "ERR_OUT_OF_RANGE";
+          throw err;
         }
       } else if (typeof lengthOrHash === "symbol") {
         throw new TypeError(
@@ -372,8 +438,10 @@ return {
     return getCryptoSingleton();
   },
   CryptoKey,
+  cryptoKeyEquals: op_crypto_key_equals,
   cryptoKeyExportNodeKeyMaterial,
   importCryptoKeySync,
+  isCryptoKey: op_crypto_is_crypto_key,
   SubtleCrypto,
 };
 })();

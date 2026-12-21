@@ -5,6 +5,9 @@ const { op_http2_error_string } = core.ops;
 const constants = core.loadExtScript(
   "ext:deno_node/internal/http2/constants.ts",
 );
+const { getOptionsBuffer } = core.loadExtScript(
+  "ext:deno_node/internal/http2/util.ts",
+);
 
 class Http2Stream {
   respond(
@@ -31,6 +34,16 @@ class Http2Stream {
     // Tests replace this prototype method; otherwise `this` is the native
     // handle, so dispatch falls through to the handle's own `pushPromise` op.
     return this.pushPromise(headers, count, options);
+  }
+
+  info(
+    this: {
+      info(headers: string, count: number): number;
+    },
+    headers: string,
+    count: number,
+  ): number {
+    return this.info(headers, count);
   }
 }
 
@@ -68,6 +81,9 @@ const _defaultExport = {
   Http2Session,
   Http2Stream,
   nghttp2ErrorString,
+  get optionsBuffer() {
+    return getOptionsBuffer();
+  },
 };
 
 return {
@@ -75,6 +91,9 @@ return {
   Http2Session,
   Http2Stream,
   nghttp2ErrorString,
+  get optionsBuffer() {
+    return getOptionsBuffer();
+  },
   default: _defaultExport,
 };
 })();

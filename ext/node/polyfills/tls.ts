@@ -8,7 +8,10 @@ const { getExecArgvOptionValue, getOptionValue } = core.loadExtScript(
   "ext:deno_node/internal/options.ts",
 );
 const { convertALPNProtocols } = core.loadExtScript(
-  "ext:deno_node/internal/tls_common.js",
+  "ext:deno_node/_tls_common.ts",
+);
+const { crypto: cryptoConstants } = core.loadExtScript(
+  "ext:deno_node/internal_binding/constants.ts",
 );
 const { X509Certificate } = core.loadExtScript(
   "ext:deno_node/internal/crypto/x509.ts",
@@ -236,6 +239,20 @@ const CLIENT_RENEG_WINDOW = 600;
 class CryptoStream {}
 class SecurePair {}
 
+const EMPTY_COMPRESSION_ALGORITHMS = ObjectFreeze([] as string[]);
+
+function getCertificateCompressionAlgorithms(): readonly string[] {
+  return EMPTY_COMPRESSION_ALGORITHMS;
+}
+
+function getDefaultCiphers(): string {
+  const cliCiphers = getOptionValue("--tls-cipher-list");
+  if (typeof cliCiphers === "string" && cliCiphers.length > 0) {
+    return cliCiphers;
+  }
+  return cryptoConstants.defaultCoreCipherList;
+}
+
 function getDefaultMaxVersion(): string {
   if (getOptionValue("--tls-max-v1.3")) return "TLSv1.3";
   if (getOptionValue("--tls-max-v1.2")) return "TLSv1.2";
@@ -426,11 +443,15 @@ return {
   CryptoStream,
   SecurePair,
   convertALPNProtocols,
+  getCertificateCompressionAlgorithms,
   getCiphers,
   getCACertificates,
   setDefaultCACertificates,
   createSecurePair,
   rootCertificates,
+  get DEFAULT_CIPHERS() {
+    return getDefaultCiphers();
+  },
   DEFAULT_ECDH_CURVE,
   get DEFAULT_MAX_VERSION() {
     return getDefaultMaxVersion();

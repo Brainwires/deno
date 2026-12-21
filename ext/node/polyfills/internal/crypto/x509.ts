@@ -9,8 +9,11 @@ const {
   ArrayPrototypePush,
   Date,
   ObjectAssign,
-  ObjectPrototypeIsPrototypeOf,
+  SafeWeakMap,
   StringPrototypeIncludes,
+  WeakMapPrototypeGet,
+  WeakMapPrototypeHas,
+  WeakMapPrototypeSet,
 } = primordials;
 const {
   op_node_x509_ca,
@@ -41,16 +44,16 @@ const {
 } = core.ops;
 
 const {
-  KeyObject,
   PublicKeyObject,
 } = core.loadExtScript("ext:deno_node/internal/crypto/keys.ts");
-const { kHandle } = core.loadExtScript(
-  "ext:deno_node/internal/crypto/constants.ts",
-);
+const {
+  getKeyObjectSlot,
+} = core.loadExtScript("ext:deno_node/internal/crypto/_keys.ts");
 const { Buffer } = core.loadExtScript("ext:deno_node/internal/buffer.mjs");
 const {
   ERR_INVALID_ARG_TYPE,
   ERR_INVALID_ARG_VALUE,
+  ERR_INVALID_THIS,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
 const { isArrayBufferView } = core.loadExtScript(
   "ext:deno_node/internal/util/types.ts",
@@ -99,9 +102,36 @@ function getFlags(options = kEmptyObject): number {
   return flags;
 }
 
-class X509Certificate {
-  #handle: number;
+const x509Handles = new SafeWeakMap<X509Certificate, number>();
 
+function getX509Handle(self: unknown): number {
+  if (typeof self !== "object" || self === null) {
+    throw new ERR_INVALID_THIS("X509Certificate");
+  }
+  const handle = WeakMapPrototypeGet(x509Handles, self as X509Certificate);
+  if (handle === undefined) {
+    throw new ERR_INVALID_THIS("X509Certificate");
+  }
+  return handle;
+}
+
+function getKeyUsageFromHandle(handle: number): string[] | undefined {
+  const flags = op_node_x509_key_usage(handle);
+  if (flags === 0) return undefined;
+  const result: string[] = [];
+  if (flags & 0x01) ArrayPrototypePush(result, "DigitalSignature");
+  if (flags >> 1 & 0x01) ArrayPrototypePush(result, "NonRepudiation");
+  if (flags >> 2 & 0x01) ArrayPrototypePush(result, "KeyEncipherment");
+  if (flags >> 3 & 0x01) ArrayPrototypePush(result, "DataEncipherment");
+  if (flags >> 4 & 0x01) ArrayPrototypePush(result, "KeyAgreement");
+  if (flags >> 5 & 0x01) ArrayPrototypePush(result, "KeyCertSign");
+  if (flags >> 6 & 0x01) ArrayPrototypePush(result, "CRLSign");
+  if (flags >> 7 & 0x01) ArrayPrototypePush(result, "EncipherOnly");
+  if (flags >> 8 & 0x01) ArrayPrototypePush(result, "DecipherOnly");
+  return result;
+}
+
+class X509Certificate {
   constructor(buffer: any) {
     if (typeof buffer === "string") {
       buffer = Buffer.from(buffer);
@@ -115,16 +145,19 @@ class X509Certificate {
       );
     }
 
-    this.#handle = op_node_x509_parse(buffer);
-    // deno-lint-ignore no-this-alias
-    const self = this;
-    this[core.hostObjectBrand] = () => ({
+    WeakMapPrototypeSet(x509Handles, this, op_node_x509_parse(buffer));
+  }
+
+  [core.hostObjectBrand]() {
+    const handle = getX509Handle(this);
+    return {
       type: "X509Certificate",
-      data: op_node_x509_get_raw(self.#handle),
-    });
+      data: op_node_x509_get_raw(handle),
+    };
   }
 
   [kInspect](depth: number, options: any) {
+    const handle = getX509Handle(this);
     if (depth < 0) {
       return this;
     }
@@ -134,163 +167,159 @@ class X509Certificate {
       depth: options.depth == null ? null : options.depth - 1,
     };
 
+    const validFrom = op_node_x509_get_valid_from(handle);
+    const validTo = op_node_x509_get_valid_to(handle);
     return `X509Certificate ${
       inspect({
-        subject: this.subject,
-        subjectAltName: this.subjectAltName,
-        issuer: this.issuer,
-        infoAccess: this.infoAccess,
-        validFrom: this.validFrom,
-        validTo: this.validTo,
-        validFromDate: this.validFromDate,
-        validToDate: this.validToDate,
-        fingerprint: this.fingerprint,
-        fingerprint256: this.fingerprint256,
-        fingerprint512: this.fingerprint512,
-        keyUsage: this.keyUsage,
-        serialNumber: this.serialNumber,
+        subject: op_node_x509_get_subject(handle) || undefined,
+        subjectAltName: op_node_x509_get_subject_alt_name(handle) ?? undefined,
+        issuer: op_node_x509_get_issuer(handle),
+        infoAccess: op_node_x509_get_info_access(handle) ?? undefined,
+        validFrom,
+        validTo,
+        validFromDate: new Date(validFrom),
+        validToDate: new Date(validTo),
+        fingerprint: op_node_x509_fingerprint(handle),
+        fingerprint256: op_node_x509_fingerprint256(handle),
+        fingerprint512: op_node_x509_fingerprint512(handle),
+        keyUsage: getKeyUsageFromHandle(handle),
+        serialNumber: op_node_x509_get_serial_number(handle),
       }, opts)
     }`;
   }
 
   get ca(): boolean {
-    return op_node_x509_ca(this.#handle);
+    return op_node_x509_ca(getX509Handle(this));
   }
 
   checkEmail(
     email: string,
     options?: any,
   ): string | undefined {
+    const handle = getX509Handle(this);
     validateString(email, "email");
     if (StringPrototypeIncludes(email, "\0")) {
       throw new ERR_INVALID_ARG_VALUE("email", email);
     }
     const flags = getFlags(options);
-    if (op_node_x509_check_email(this.#handle, email, flags)) {
+    if (op_node_x509_check_email(handle, email, flags)) {
       return email;
     }
   }
 
   checkHost(name: string, options?: any): string | undefined {
+    const handle = getX509Handle(this);
     validateString(name, "name");
     if (StringPrototypeIncludes(name, "\0")) {
       throw new ERR_INVALID_ARG_VALUE("name", name);
     }
     const flags = getFlags(options);
-    return op_node_x509_check_host(this.#handle, name, flags) ?? undefined;
+    return op_node_x509_check_host(handle, name, flags) ?? undefined;
   }
 
   checkIP(ip: string, options?: unknown): string | undefined {
+    const handle = getX509Handle(this);
     validateString(ip, "ip");
     getFlags(options);
-    return op_node_x509_check_ip(this.#handle, ip) ?? undefined;
+    return op_node_x509_check_ip(handle, ip) ?? undefined;
   }
 
   checkIssued(otherCert: X509Certificate): boolean {
-    if (!ObjectPrototypeIsPrototypeOf(X509Certificate.prototype, otherCert)) {
+    const handle = getX509Handle(this);
+    if (!isX509Certificate(otherCert)) {
       throw new ERR_INVALID_ARG_TYPE(
         "otherCert",
         "X509Certificate",
         otherCert,
       );
     }
-    return op_node_x509_check_issued(this.#handle, otherCert.#handle);
+    return op_node_x509_check_issued(
+      handle,
+      WeakMapPrototypeGet(x509Handles, otherCert)!,
+    );
   }
 
   checkPrivateKey(privateKey: KeyObject): boolean {
-    if (!ObjectPrototypeIsPrototypeOf(KeyObject.prototype, privateKey)) {
+    const handle = getX509Handle(this);
+    const slot = getKeyObjectSlot(privateKey);
+    if (slot === undefined) {
       throw new ERR_INVALID_ARG_TYPE(
         "privateKey",
         "KeyObject",
         privateKey,
       );
     }
-    if (privateKey.type !== "private") {
+    if (slot.type !== "private") {
       throw new ERR_INVALID_ARG_VALUE("privateKey", privateKey);
     }
-    return op_node_x509_check_private_key(
-      this.#handle,
-      (privateKey as any)[kHandle],
-    );
+    return op_node_x509_check_private_key(handle, slot.handle);
   }
 
   get fingerprint(): string {
-    return op_node_x509_fingerprint(this.#handle);
+    return op_node_x509_fingerprint(getX509Handle(this));
   }
 
   get fingerprint256(): string {
-    return op_node_x509_fingerprint256(this.#handle);
+    return op_node_x509_fingerprint256(getX509Handle(this));
   }
 
   get fingerprint512(): string {
-    return op_node_x509_fingerprint512(this.#handle);
+    return op_node_x509_fingerprint512(getX509Handle(this));
   }
 
   get infoAccess(): string | undefined {
-    return op_node_x509_get_info_access(this.#handle) ?? undefined;
+    return op_node_x509_get_info_access(getX509Handle(this)) ?? undefined;
   }
 
   get issuer(): string {
-    return op_node_x509_get_issuer(this.#handle);
+    return op_node_x509_get_issuer(getX509Handle(this));
   }
 
   get issuerCertificate(): X509Certificate | undefined {
+    getX509Handle(this);
     return undefined;
   }
 
   get keyUsage(): string[] | undefined {
-    const flags = op_node_x509_key_usage(this.#handle);
-    if (flags === 0) return undefined;
-    const result: string[] = [];
-    if (flags & 0x01) ArrayPrototypePush(result, "DigitalSignature");
-    if (flags >> 1 & 0x01) ArrayPrototypePush(result, "NonRepudiation");
-    if (flags >> 2 & 0x01) ArrayPrototypePush(result, "KeyEncipherment");
-    if (flags >> 3 & 0x01) ArrayPrototypePush(result, "DataEncipherment");
-    if (flags >> 4 & 0x01) ArrayPrototypePush(result, "KeyAgreement");
-    if (flags >> 5 & 0x01) ArrayPrototypePush(result, "KeyCertSign");
-    if (flags >> 6 & 0x01) ArrayPrototypePush(result, "CRLSign");
-    if (flags >> 7 & 0x01) ArrayPrototypePush(result, "EncipherOnly");
-    if (flags >> 8 & 0x01) ArrayPrototypePush(result, "DecipherOnly");
-    return result;
+    return getKeyUsageFromHandle(getX509Handle(this));
   }
 
   get publicKey(): PublicKeyObject {
-    const handle = op_node_x509_public_key(this.#handle);
+    const handle = op_node_x509_public_key(getX509Handle(this));
     return new PublicKeyObject(handle);
   }
 
   get raw(): Buffer {
-    return Buffer.from(op_node_x509_get_raw(this.#handle));
+    return Buffer.from(op_node_x509_get_raw(getX509Handle(this)));
   }
 
   get serialNumber(): string {
-    return op_node_x509_get_serial_number(this.#handle);
+    return op_node_x509_get_serial_number(getX509Handle(this));
   }
 
   get signatureAlgorithm(): string | undefined {
-    return op_node_x509_get_signature_algorithm_name(this.#handle) ??
+    return op_node_x509_get_signature_algorithm_name(getX509Handle(this)) ??
       undefined;
   }
 
   get signatureAlgorithmOid(): string {
-    return op_node_x509_get_signature_algorithm_oid(this.#handle);
+    return op_node_x509_get_signature_algorithm_oid(getX509Handle(this));
   }
 
   get subject(): string {
-    return op_node_x509_get_subject(this.#handle) || undefined;
+    return op_node_x509_get_subject(getX509Handle(this)) || undefined;
   }
 
   get subjectAltName(): string | undefined {
-    return op_node_x509_get_subject_alt_name(this.#handle) ?? undefined;
+    return op_node_x509_get_subject_alt_name(getX509Handle(this)) ?? undefined;
   }
 
   toJSON(): string {
-    // deno-lint-ignore deno-internal/prefer-primordials
-    return this.toString();
+    return op_node_x509_to_string(getX509Handle(this));
   }
 
   toLegacyObject(): any {
-    const obj = op_node_x509_to_legacy_object(this.#handle);
+    const obj = op_node_x509_to_legacy_object(getX509Handle(this));
     if (obj.raw) {
       obj.raw = Buffer.from(obj.raw);
     }
@@ -307,45 +336,45 @@ class X509Certificate {
   }
 
   toString(): string {
-    return op_node_x509_to_string(this.#handle);
+    return op_node_x509_to_string(getX509Handle(this));
   }
 
   get validFrom(): string {
-    return op_node_x509_get_valid_from(this.#handle);
+    return op_node_x509_get_valid_from(getX509Handle(this));
   }
 
   get validFromDate(): Date {
-    return new Date(this.validFrom);
+    return new Date(op_node_x509_get_valid_from(getX509Handle(this)));
   }
 
   get validTo(): string {
-    return op_node_x509_get_valid_to(this.#handle);
+    return op_node_x509_get_valid_to(getX509Handle(this));
   }
 
   get validToDate(): Date {
-    return new Date(this.validTo);
+    return new Date(op_node_x509_get_valid_to(getX509Handle(this)));
   }
 
   verify(publicKey: KeyObject): boolean {
-    if (!ObjectPrototypeIsPrototypeOf(KeyObject.prototype, publicKey)) {
+    const handle = getX509Handle(this);
+    const slot = getKeyObjectSlot(publicKey);
+    if (slot === undefined) {
       throw new ERR_INVALID_ARG_TYPE(
         "publicKey",
         "KeyObject",
         publicKey,
       );
     }
-    if (publicKey.type !== "public") {
+    if (slot.type !== "public") {
       throw new ERR_INVALID_ARG_VALUE("publicKey", publicKey);
     }
-    return op_node_x509_verify(
-      this.#handle,
-      (publicKey as any)[kHandle],
-    );
+    return op_node_x509_verify(handle, slot.handle);
   }
 }
 
 function isX509Certificate(value: unknown): value is X509Certificate {
-  return ObjectPrototypeIsPrototypeOf(X509Certificate.prototype, value);
+  return typeof value === "object" && value !== null &&
+    WeakMapPrototypeHas(x509Handles, value as X509Certificate);
 }
 
 // Registered eagerly from `02_register_cloneable.js` so workers can resurrect a

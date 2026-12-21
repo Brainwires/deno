@@ -54,6 +54,7 @@ import {
   _checkInvalidHeaderChar as checkInvalidHeaderChar,
   _checkIsHttpToken as checkIsHttpToken,
   chunkExpression as RE_TE_CHUNKED,
+  isLenient,
 } from "node:_http_common";
 const {
   defaultTriggerAsyncIdScope,
@@ -84,7 +85,11 @@ const {
   kLastWriteWasAsync,
   streamBaseState,
 } = core.loadExtScript("ext:deno_node/internal_binding/stream_wrap.ts");
-const { validateString } = core.loadExtScript(
+const {
+  validateObject,
+  validateOneOf,
+  validateString,
+} = core.loadExtScript(
   "ext:deno_node/internal/validators.mjs",
 );
 const { isUint8Array } = core.loadExtScript(
@@ -111,6 +116,7 @@ const kWritableFinished = Symbol("kWritableFinished");
 const kEndCallbacks = Symbol("kEndCallbacks");
 const kFlushError = Symbol("kFlushError");
 const kErrored = Symbol("kErrored");
+const kLenientCache = Symbol("kLenientCache");
 export const kRejectNonStandardBodyWrites = Symbol(
   "kRejectNonStandardBodyWrites",
 );
@@ -125,6 +131,29 @@ const RE_CONN_CLOSE = new SafeRegExp(/(?:^|\W)close(?:$|\W)/i);
 
 function isCookieField(s: string) {
   return s.length === 6 && StringPrototypeToLowerCase(s) === "cookie";
+}
+
+function isContentDispositionField(s: string) {
+  return s.length === 19 &&
+    StringPrototypeToLowerCase(s) === "content-disposition";
+}
+
+function isLenientHeaderValidation(msg: any) {
+  if (msg.httpValidation !== undefined) {
+    return msg.httpValidation !== "strict";
+  }
+  const serverHttpValidation = msg.req?.socket?.server?.httpValidation;
+  if (serverHttpValidation !== undefined) {
+    return serverHttpValidation !== "strict";
+  }
+  if (typeof msg.insecureHTTPParser === "boolean") {
+    return msg.insecureHTTPParser;
+  }
+  const serverOption = msg.req?.socket?.server?.insecureHTTPParser;
+  if (typeof serverOption === "boolean") {
+    return serverOption;
+  }
+  return isLenient();
 }
 
 export function OutgoingMessage(options?: any) {
@@ -187,6 +216,7 @@ export function OutgoingMessage(options?: any) {
   this[kEndCallbacks] = null;
   this[kFlushError] = null;
   this[kErrored] = null;
+  this[kLenientCache] = null;
 
   this._bodyWriter = null;
 }
@@ -195,6 +225,24 @@ ObjectSetPrototypeOf(OutgoingMessage.prototype, Stream.prototype);
 ObjectSetPrototypeOf(OutgoingMessage, Stream);
 
 ObjectDefineProperties(OutgoingMessage.prototype, {
+  _isLenientHeaderValidation: {
+    __proto__: null,
+    value: function _isLenientHeaderValidation() {
+      this[kLenientCache] ??= isLenientHeaderValidation(this);
+      return this[kLenientCache];
+    },
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  },
+  errored: {
+    __proto__: null,
+    get: function errored() {
+      return this[kErrored];
+    },
+    enumerable: true,
+    configurable: true,
+  },
   writableFinished: {
     __proto__: null,
     get: function writableFinished() {
@@ -333,6 +381,16 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
           for (let i = 0; i < callbacks.length; i++) {
             callbacks[i](err);
           }
+          // write() returned false based on the byte length of the coalesced
+          // chunks, but net.Socket counts string chunks in UTF-16 code units
+          // and may stay below its own highWaterMark, so it never emits 'drain'.
+          if (
+            !err && this.writableNeedDrain && !this.destroyed &&
+            this.writableLength === 0
+          ) {
+            this[kNeedDrain] = false;
+            this.emit("drain");
+          }
         });
         buf.length = 0;
         this[kChunkedLength] = 0;
@@ -340,6 +398,10 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
         if (socket) {
           socket.uncork();
         }
+      }
+      if (this[kNeedDrain] && this.writableLength === 0) {
+        this[kNeedDrain] = false;
+        this.emit("drain");
       }
     },
     writable: true,
@@ -379,8 +441,10 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
         return this;
       }
       this.destroyed = true;
-      if (error) {
-        this[kErrored] = error;
+      this[kErrored] = error;
+      if (this[kChunkedBuffer].length !== 0) {
+        this[kCorked] = 1;
+        this.uncork();
       }
       if (this[kEndCallbacks] !== null) {
         this[kFlushError] ??= getEndCallbackError(this);
@@ -409,7 +473,7 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
         throw new ERR_HTTP_HEADERS_SENT("set");
       }
       validateHeaderName(name);
-      validateHeaderValue(name, value);
+      validateHeaderValue(name, value, this._isLenientHeaderValidation());
 
       let headers = this[kOutHeaders];
       if (headers === null) {
@@ -431,7 +495,7 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
         throw new ERR_HTTP_HEADERS_SENT("append");
       }
       validateHeaderName(name);
-      validateHeaderValue(name, value);
+      validateHeaderValue(name, value, this._isLenientHeaderValidation());
 
       name = StringPrototypeToString(name);
 
@@ -607,6 +671,7 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
       this._trailer = "";
       const keys = ObjectKeys(headers);
       const isArray = ArrayIsArray(headers);
+      const lenient = this._isLenientHeaderValidation();
       let field, value;
       for (let i = 0, l = keys.length; i < l; i++) {
         if (isArray) {
@@ -616,14 +681,30 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
           field = keys[i];
           value = headers[field];
         }
-        if (typeof field !== "string" || !field || !checkIsHttpToken(field)) {
-          throw new ERR_INVALID_HTTP_TOKEN("Trailer name", field);
+        validateHeaderName(field, "Trailer name");
+        const isArrayValue = ArrayIsArray(value);
+        if (
+          isArrayValue && value.length > 1 &&
+          (!this[kUniqueHeaders] ||
+            !this[kUniqueHeaders].has(StringPrototypeToLowerCase(field)))
+        ) {
+          for (let j = 0, vl = value.length; j < vl; j++) {
+            if (checkInvalidHeaderChar(value[j], lenient)) {
+              debug('Trailer "%s"[%d] contains invalid characters', field, j);
+              throw new ERR_INVALID_CHAR("trailer content", field);
+            }
+            this._trailer += field + ": " + value[j] + "\r\n";
+          }
+        } else {
+          if (isArrayValue) {
+            value = ArrayPrototypeJoin(value, "; ");
+          }
+          if (checkInvalidHeaderChar(value, lenient)) {
+            debug('Trailer "%s" contains invalid characters', field);
+            throw new ERR_INVALID_CHAR("trailer content", field);
+          }
+          this._trailer += field + ": " + value + "\r\n";
         }
-        if (checkInvalidHeaderChar(value)) {
-          debug('Trailer "%s" contains invalid characters', field);
-          throw new ERR_INVALID_CHAR("trailer content", field);
-        }
-        this._trailer += field + ": " + value + "\r\n";
       }
     },
     writable: true,
@@ -653,6 +734,8 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
           );
           return this;
         }
+
+        chunk = decodeLossyEncodedChunk(chunk, encoding);
 
         if (tryDirectEnd(this, chunk, encoding, callback)) {
           return this;
@@ -823,7 +906,7 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
         if (this.finished) {
           // This is a queue to the server or client to bring in the next this.
           this._finish();
-        } else if (ret && this[kNeedDrain]) {
+        } else if (this[kNeedDrain] && ret !== false) {
           this[kNeedDrain] = false;
           this.emit("drain");
         }
@@ -980,7 +1063,7 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
       ArrayPrototypePush(this.outputData, { data, encoding, callback });
       this.outputSize += data.length;
       this._onPendingData(data.length);
-      return this.outputSize < HIGH_WATER_MARK;
+      return this.outputSize < this[kHighWaterMark];
     },
     writable: true,
     enumerable: true,
@@ -1026,6 +1109,7 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
         trailer: false,
         header: firstLine,
       };
+      const lenient = this._isLenientHeaderValidation();
 
       if (headers) {
         if (headers === this[kOutHeaders]) {
@@ -1033,14 +1117,14 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
           // deno-lint-ignore guard-for-in
           for (const key in headers) {
             const entry = headers[key];
-            this._storeHeaderEntry(state, entry[0], entry[1], false);
+            this._storeHeaderEntry(state, entry[0], entry[1], false, lenient);
           }
         } else if (ArrayIsArray(headers)) {
           if (headers.length && ArrayIsArray(headers[0])) {
             // Array of arrays: [[name, value], ...]
             for (let i = 0; i < headers.length; i++) {
               const entry = headers[i];
-              this._storeHeaderEntry(state, entry[0], entry[1], true);
+              this._storeHeaderEntry(state, entry[0], entry[1], true, lenient);
             }
           } else {
             // Flat array: [name, value, name, value, ...]
@@ -1054,6 +1138,7 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
                 headers[n],
                 headers[n + 1],
                 true,
+                lenient,
               );
             }
           }
@@ -1062,7 +1147,7 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
           const keys = ObjectKeys(headers);
           for (let i = 0; i < keys.length; i++) {
             const k = keys[i];
-            this._storeHeaderEntry(state, k, headers[k], true);
+            this._storeHeaderEntry(state, k, headers[k], true, lenient);
           }
         }
       }
@@ -1171,33 +1256,45 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
       field: string,
       value: any,
       validate: boolean,
+      lenient = false,
     ) {
       if (validate) {
         validateHeaderName(field);
       }
 
-      if (ArrayIsArray(value)) {
-        // RFC 6265: join multiple Cookie values with '; '
-        if (isCookieField(field)) {
-          const joinedValue = ArrayPrototypeJoin(value, "; ");
-          if (validate) {
-            validateHeaderValue(field, joinedValue);
+      // If key is content-disposition and there is content-length
+      // encode the value in latin1 (RFC 6266 section 4.3 / Node PR #46528).
+      if (isContentDispositionField(field) && this._contentLength) {
+        if (ArrayIsArray(value)) {
+          for (let i = 0; i < value.length; i++) {
+            value[i] = Buffer.from(value[i], "latin1");
           }
-          state.header += field + ": " + joinedValue + "\r\n";
         } else {
+          value = Buffer.from(value, "latin1");
+        }
+      }
+
+      if (ArrayIsArray(value)) {
+        if (
+          (value.length < 2 || !isCookieField(field)) &&
+          (!this[kUniqueHeaders] ||
+            !this[kUniqueHeaders].has(StringPrototypeToLowerCase(field)))
+        ) {
           for (let j = 0; j < value.length; j++) {
             if (validate) {
-              validateHeaderValue(field, value[j]);
+              validateHeaderValue(field, value[j], lenient);
             }
             state.header += field + ": " + value[j] + "\r\n";
+            this._matchHeader(state, field, value[j]);
           }
+          return;
         }
-      } else {
-        if (validate) {
-          validateHeaderValue(field, value);
-        }
-        state.header += field + ": " + value + "\r\n";
+        value = ArrayPrototypeJoin(value, "; ");
       }
+      if (validate) {
+        validateHeaderValue(field, value, lenient);
+      }
+      state.header += field + ": " + value + "\r\n";
       this._matchHeader(state, field, value);
     },
     writable: true,
@@ -1405,20 +1502,50 @@ ObjectDefineProperty(OutgoingMessage.prototype, "_headerNames", {
   ),
 });
 
+export function isValidHeaderName(name: unknown): boolean {
+  return typeof name === "string" && checkIsHttpToken(name);
+}
+
+const kHttpValidationValues = ["strict", "relaxed"];
+
+export function isValidHeaderValue(
+  value: unknown,
+  options?: { httpValidation?: "strict" | "relaxed" },
+): boolean {
+  let lenient = false;
+  if (options !== undefined) {
+    validateObject(options, "options");
+    const { httpValidation } = options;
+    if (httpValidation === "relaxed") {
+      lenient = true;
+    } else if (httpValidation !== undefined && httpValidation !== "strict") {
+      validateOneOf(
+        httpValidation,
+        "options.httpValidation",
+        kHttpValidationValues,
+      );
+    }
+  }
+  if (value === undefined || typeof value === "symbol") {
+    return false;
+  }
+  return !checkInvalidHeaderChar(value, lenient);
+}
+
 export const validateHeaderName = hideStackFrames(
   (name: string, label?: string): void => {
-    if (typeof name !== "string" || !name || !checkIsHttpToken(name)) {
+    if (!isValidHeaderName(name)) {
       throw new ERR_INVALID_HTTP_TOKEN(label || "Header name", name);
     }
   },
 );
 
 export const validateHeaderValue = hideStackFrames(
-  (name: string, value: string): void => {
+  (name: string, value: string, lenient?: boolean): void => {
     if (value === undefined) {
       throw new ERR_HTTP_INVALID_HEADER_VALUE(value, name);
     }
-    if (checkInvalidHeaderChar(value)) {
+    if (checkInvalidHeaderChar(value, lenient)) {
       debug('Header "%s" contains invalid characters', name);
       throw new ERR_INVALID_CHAR("header content", name);
     }
@@ -1462,6 +1589,22 @@ function _checkStrictContentLength(msg: any) {
   );
 }
 
+// Encodings for which `Buffer.byteLength()` is only an upper bound of the
+// number of bytes `Buffer.from()` actually produces (e.g. base64 skips
+// whitespace and stops at invalid characters, hex stops at the first
+// invalid pair).
+function decodeLossyEncodedChunk(chunk: any, encoding: string | null) {
+  if (typeof chunk === "string" && typeof encoding === "string") {
+    switch (StringPrototypeToLowerCase(encoding)) {
+      case "base64":
+      case "base64url":
+      case "hex":
+        return Buffer.from(chunk, encoding);
+    }
+  }
+  return chunk;
+}
+
 function write_(
   msg: any,
   chunk: any,
@@ -1482,6 +1625,8 @@ function write_(
       chunk,
     );
   }
+
+  chunk = decodeLossyEncodedChunk(chunk, encoding);
 
   let err;
   if (msg.finished) {
@@ -1935,6 +2080,8 @@ export default {
   kHighWaterMark,
   kRejectNonStandardBodyWrites,
   kBodyWritten,
+  isValidHeaderName,
+  isValidHeaderValue,
   validateHeaderName,
   validateHeaderValue,
   parseUniqueHeadersOption,

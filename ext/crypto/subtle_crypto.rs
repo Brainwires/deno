@@ -52,16 +52,17 @@ use crate::subtle_encrypt::SubtleEncryptParams;
 use crate::subtle_encrypt::run as run_encrypt;
 use crate::subtle_encrypt::v8_str;
 use crate::subtle_export_key::ExportKeyOutput;
-use crate::subtle_export_key::KeyFormat;
+use crate::subtle_export_key::KeyFormatArg;
 use crate::subtle_export_key::run as run_export_key;
 use crate::subtle_generate_key::GenerateKeyAlgorithm;
 use crate::subtle_generate_key::GenerateKeyOutput;
 use crate::subtle_generate_key::run as run_generate_key;
 use crate::subtle_get_public_key::run as run_get_public_key;
 use crate::subtle_import_key::ImportAlgorithm;
-use crate::subtle_import_key::ImportKeyData;
+use crate::subtle_import_key::ImportKeyDataArg;
 use crate::subtle_import_key::run as run_import_key;
-use crate::subtle_key::SubtleKey;
+use crate::subtle_key::KeyUsages;
+use crate::subtle_key::SubtleKeyArg;
 use crate::subtle_sign::SubtleSignParams;
 use crate::subtle_sign::run as run_sign;
 use crate::subtle_verify::SubtleVerifyParams;
@@ -138,7 +139,8 @@ impl SubtleCrypto {
     #[webidl] algorithm: DigestAlgorithm,
     #[webidl] data: BufferSource,
   ) -> Result<Vec<u8>, CryptoError> {
-    spawn_blocking(move || run_digest(algorithm, data.0)).await?
+    let data = data.into_bytes()?;
+    spawn_blocking(move || run_digest(algorithm, data)).await?
   }
 
   /// `SubtleCrypto.encrypt(algorithm, key, data)` — apply the requested
@@ -155,10 +157,12 @@ impl SubtleCrypto {
   async fn encrypt(
     &self,
     #[webidl] algorithm: SubtleEncryptParams,
-    #[webidl] key: SubtleKey,
+    #[webidl] key: SubtleKeyArg,
     #[webidl] data: BufferSource,
   ) -> Result<Vec<u8>, CryptoError> {
-    spawn_blocking(move || run_encrypt(algorithm, key, data.0)).await?
+    let key = key.into_key()?;
+    let data = data.into_bytes()?;
+    spawn_blocking(move || run_encrypt(algorithm, key, data)).await?
   }
 
   /// `SubtleCrypto.decrypt(algorithm, key, data)` — inverse of
@@ -171,10 +175,12 @@ impl SubtleCrypto {
   async fn decrypt(
     &self,
     #[webidl] algorithm: SubtleDecryptParams,
-    #[webidl] key: SubtleKey,
+    #[webidl] key: SubtleKeyArg,
     #[webidl] data: BufferSource,
   ) -> Result<Vec<u8>, CryptoError> {
-    spawn_blocking(move || run_decrypt(algorithm, key, data.0)).await?
+    let key = key.into_key()?;
+    let data = data.into_bytes()?;
+    spawn_blocking(move || run_decrypt(algorithm, key, data)).await?
   }
 
   /// `SubtleCrypto.sign(algorithm, key, data)` — produce a signature
@@ -189,10 +195,12 @@ impl SubtleCrypto {
   async fn sign(
     &self,
     #[webidl] algorithm: SubtleSignParams,
-    #[webidl] key: SubtleKey,
+    #[webidl] key: SubtleKeyArg,
     #[webidl] data: BufferSource,
   ) -> Result<Vec<u8>, CryptoError> {
-    spawn_blocking(move || run_sign(algorithm, key, data.0)).await?
+    let key = key.into_key()?;
+    let data = data.into_bytes()?;
+    spawn_blocking(move || run_sign(algorithm, key, data)).await?
   }
 
   /// `SubtleCrypto.verify(algorithm, key, signature, data)` — mirror of
@@ -203,12 +211,14 @@ impl SubtleCrypto {
   async fn verify(
     &self,
     #[webidl] algorithm: SubtleVerifyParams,
-    #[webidl] key: SubtleKey,
+    #[webidl] key: SubtleKeyArg,
     #[webidl] signature: BufferSource,
     #[webidl] data: BufferSource,
   ) -> Result<bool, CryptoError> {
-    spawn_blocking(move || run_verify(algorithm, key, signature.0, data.0))
-      .await?
+    let key = key.into_key()?;
+    let signature = signature.into_bytes()?;
+    let data = data.into_bytes()?;
+    spawn_blocking(move || run_verify(algorithm, key, signature, data)).await?
   }
 
   /// `SubtleCrypto.deriveBits(algorithm, baseKey, length?)` —
@@ -224,11 +234,20 @@ impl SubtleCrypto {
   async fn derive_bits(
     &self,
     #[webidl] algorithm: SubtleDeriveBitsParams,
-    #[webidl] base_key: SubtleKey,
+    #[webidl] base_key: SubtleKeyArg,
     length: Option<f64>,
   ) -> Result<Vec<u8>, CryptoError> {
     if let SubtleDeriveBitsParams::ParamError(err) = algorithm {
       return Err(err.into());
+    }
+    let base_key = base_key.into_key()?;
+    if let Some(l) = length
+      && (!l.is_finite() || l.trunc() < 0.0 || l.trunc() > u32::MAX as f64)
+    {
+      return Err(CryptoError::OutOfRange(
+        "length is outside the accepted range for [EnforceRange] unsigned long"
+          .into(),
+      ));
     }
     if !base_key.has_usage("deriveBits") {
       return Err(CryptoError::Other(deno_error::JsErrorBox::new(
@@ -256,14 +275,17 @@ impl SubtleCrypto {
   async fn derive_key(
     &self,
     #[webidl] algorithm: SubtleDeriveBitsParams,
-    #[webidl] base_key: SubtleKey,
-    #[webidl] derived_key_type: crate::subtle_import_key::ImportAlgorithm,
+    #[webidl] base_key: SubtleKeyArg,
+    #[webidl] derived_key_type: ImportAlgorithm,
     extractable: bool,
-    #[webidl] usages: Vec<String>,
+    #[webidl] usages: KeyUsages,
   ) -> Result<DerivedKey, CryptoError> {
     if let SubtleDeriveBitsParams::ParamError(err) = algorithm {
       return Err(err.into());
     }
+    let base_key = base_key.into_key()?;
+    derived_key_type.validate()?;
+    let usages = usages.into_vec()?;
     check_base_key(&algorithm, &base_key)?;
     let derived_length = key_length_for(&derived_key_type)?;
     let bits = spawn_blocking(move || {
@@ -282,17 +304,29 @@ impl SubtleCrypto {
   /// PBKDF2, ChaCha20-Poly1305, Ed25519, X25519, X448, ML-KEM-*,
   /// ML-DSA-*) are implemented in Rust.
   #[rename("importKey")]
-  #[required(4)]
+  #[required(5)]
   fn import_key<'s>(
     &self,
     scope: &mut v8::PinScope<'s, '_>,
-    #[webidl] format: KeyFormat,
-    key_data: v8::Local<'s, v8::Value>,
+    #[webidl] format: KeyFormatArg,
+    #[webidl] key_data: ImportKeyDataArg,
     #[webidl] algorithm: ImportAlgorithm,
     extractable: bool,
-    #[webidl] usages: Vec<String>,
+    #[webidl] usages: KeyUsages,
   ) -> Result<v8::Local<'s, v8::Object>, CryptoError> {
-    let data = ImportKeyData::from_v8(scope, key_data, format)?;
+    let format = format.into_format()?;
+    key_data.check_early_error()?;
+    algorithm.validate()?;
+    let usages = usages.into_vec()?;
+    if crate::algorithm::canonical_name_for("importKey", &algorithm.name)
+      .is_none()
+    {
+      return Err(CryptoError::Other(deno_error::JsErrorBox::new(
+        "DOMExceptionNotSupportedError",
+        "Unrecognized algorithm name",
+      )));
+    }
+    let data = key_data.into_for_format(format)?;
     let key =
       run_import_key(scope, format, &algorithm, data, extractable, &usages)?;
     // Spec step: private/secret keys with empty usages -> SyntaxError.
@@ -340,9 +374,11 @@ impl SubtleCrypto {
   #[required(2)]
   async fn export_key(
     &self,
-    #[webidl] format: KeyFormat,
-    #[webidl] key: SubtleKey,
+    #[webidl] format: KeyFormatArg,
+    #[webidl] key: SubtleKeyArg,
   ) -> Result<ExportKeyOutput, CryptoError> {
+    let format = format.into_format()?;
+    let key = key.into_key()?;
     spawn_blocking(move || run_export_key(format, key)).await?
   }
 
@@ -355,8 +391,9 @@ impl SubtleCrypto {
   async fn encapsulate_bits(
     &self,
     #[webidl] algorithm: SubtleEncapsulateParams,
-    #[webidl] encapsulation_key: SubtleKey,
+    #[webidl] encapsulation_key: SubtleKeyArg,
   ) -> Result<EncapsulateBitsOutput, CryptoError> {
+    let encapsulation_key = encapsulation_key.into_key()?;
     spawn_blocking(move || run_encapsulate_bits(algorithm, encapsulation_key))
       .await?
   }
@@ -371,11 +408,13 @@ impl SubtleCrypto {
   async fn decapsulate_bits(
     &self,
     #[webidl] algorithm: SubtleEncapsulateParams,
-    #[webidl] decapsulation_key: SubtleKey,
+    #[webidl] decapsulation_key: SubtleKeyArg,
     #[webidl] ciphertext: BufferSource,
   ) -> Result<Vec<u8>, CryptoError> {
+    let decapsulation_key = decapsulation_key.into_key()?;
+    let ciphertext = ciphertext.into_bytes()?;
     spawn_blocking(move || {
-      run_decapsulate_bits(algorithm, decapsulation_key, ciphertext.0)
+      run_decapsulate_bits(algorithm, decapsulation_key, ciphertext)
     })
     .await?
   }
@@ -391,8 +430,12 @@ impl SubtleCrypto {
     &self,
     #[webidl] algorithm: GenerateKeyAlgorithm,
     extractable: bool,
-    #[webidl] usages: Vec<String>,
+    #[webidl] usages: KeyUsages,
   ) -> Result<GenerateKeyOutput, CryptoError> {
+    if let GenerateKeyAlgorithm::ParamError(err) = algorithm {
+      return Err(err.into());
+    }
+    let usages = usages.into_vec()?;
     run_generate_key(algorithm, extractable, usages).await
   }
 
@@ -407,9 +450,11 @@ impl SubtleCrypto {
   fn get_public_key<'s>(
     &self,
     scope: &mut v8::PinScope<'s, '_>,
-    #[webidl] key: SubtleKey,
-    #[webidl] key_usages: Vec<String>,
+    #[webidl] key: SubtleKeyArg,
+    #[webidl] key_usages: KeyUsages,
   ) -> Result<v8::Local<'s, v8::Object>, CryptoError> {
+    let key = key.into_key()?;
+    let key_usages = key_usages.into_vec()?;
     run_get_public_key(scope, key, key_usages)
   }
 
@@ -424,11 +469,14 @@ impl SubtleCrypto {
   #[required(4)]
   async fn wrap_key(
     &self,
-    #[webidl] format: KeyFormat,
-    #[webidl] key: SubtleKey,
-    #[webidl] wrapping_key: SubtleKey,
+    #[webidl] format: KeyFormatArg,
+    #[webidl] key: SubtleKeyArg,
+    #[webidl] wrapping_key: SubtleKeyArg,
     #[webidl] wrap_algorithm: WrapAlgorithm,
   ) -> Result<Vec<u8>, CryptoError> {
+    let format = format.into_format()?;
+    let key = key.into_key()?;
+    let wrapping_key = wrapping_key.into_key()?;
     let WrapAlgorithm { name, params } = wrap_algorithm;
     spawn_blocking(move || {
       run_wrap_key(format, key, &name, wrapping_key, params)
@@ -446,20 +494,24 @@ impl SubtleCrypto {
   fn unwrap_key<'s>(
     &self,
     scope: &mut v8::PinScope<'s, '_>,
-    #[webidl] format: KeyFormat,
+    #[webidl] format: KeyFormatArg,
     #[webidl] wrapped_key: BufferSource,
-    #[webidl] unwrapping_key: SubtleKey,
+    #[webidl] unwrapping_key: SubtleKeyArg,
     #[webidl] unwrap_algorithm: UnwrapAlgorithm,
-    #[webidl]
-    unwrapped_key_algorithm: crate::subtle_import_key::ImportAlgorithm,
+    #[webidl] unwrapped_key_algorithm: ImportAlgorithm,
     extractable: bool,
-    #[webidl] usages: Vec<String>,
+    #[webidl] usages: KeyUsages,
   ) -> Result<v8::Local<'s, v8::Object>, CryptoError> {
+    let format = format.into_format()?;
+    let wrapped_key = wrapped_key.into_bytes()?;
+    let unwrapping_key = unwrapping_key.into_key()?;
+    unwrapped_key_algorithm.validate()?;
+    let usages = usages.into_vec()?;
     let UnwrapAlgorithm { name, params } = unwrap_algorithm;
     run_unwrap_key(
       scope,
       format,
-      wrapped_key.0,
+      wrapped_key,
       &name,
       unwrapping_key,
       params,
@@ -479,11 +531,14 @@ impl SubtleCrypto {
     &self,
     scope: &mut v8::PinScope<'s, '_>,
     #[webidl] algorithm: SubtleEncapsulateParams,
-    #[webidl] encapsulation_key: SubtleKey,
-    #[webidl] shared_key_algorithm: crate::subtle_import_key::ImportAlgorithm,
+    #[webidl] encapsulation_key: SubtleKeyArg,
+    #[webidl] shared_key_algorithm: ImportAlgorithm,
     extractable: bool,
-    #[webidl] usages: Vec<String>,
+    #[webidl] usages: KeyUsages,
   ) -> Result<EncapsulateKeyOutput<'s>, CryptoError> {
+    let encapsulation_key = encapsulation_key.into_key()?;
+    shared_key_algorithm.validate()?;
+    let usages = usages.into_vec()?;
     run_encapsulate_key(
       scope,
       algorithm,
@@ -502,18 +557,22 @@ impl SubtleCrypto {
     &self,
     scope: &mut v8::PinScope<'s, '_>,
     #[webidl] algorithm: SubtleEncapsulateParams,
-    #[webidl] decapsulation_key: SubtleKey,
+    #[webidl] decapsulation_key: SubtleKeyArg,
     #[webidl] ciphertext: BufferSource,
-    #[webidl] shared_key_algorithm: crate::subtle_import_key::ImportAlgorithm,
+    #[webidl] shared_key_algorithm: ImportAlgorithm,
     extractable: bool,
-    #[webidl] usages: Vec<String>,
+    #[webidl] usages: KeyUsages,
   ) -> Result<v8::Local<'s, v8::Object>, CryptoError> {
+    let decapsulation_key = decapsulation_key.into_key()?;
+    let ciphertext = ciphertext.into_bytes()?;
+    shared_key_algorithm.validate()?;
+    let usages = usages.into_vec()?;
     run_decapsulate_key(
       scope,
       algorithm,
       decapsulation_key,
       shared_key_algorithm,
-      ciphertext.0,
+      ciphertext,
       extractable,
       usages,
     )
@@ -565,7 +624,13 @@ fn supports_inner<'s>(
       _ => None,
     };
     if let Some(check_op) = additional_check_op
-      && !check_support_for_algorithm(check_op, &additional_name)
+      && !supports_check(
+        scope,
+        check_op,
+        &additional_name,
+        additional_obj,
+        None,
+      )
     {
       return Some(false);
     }
@@ -666,18 +731,19 @@ fn supports_params_valid<'s>(
 ) -> bool {
   let upper = algorithm_name.to_ascii_uppercase();
 
-  // HKDF / PBKDF2 length constraint applies regardless of whether the
+  // HKDF / PBKDF2 / Argon2 length constraint applies regardless of whether the
   // algorithm argument was a string or a dictionary.
-  if registered_op == "deriveBits"
-    && (upper == "HKDF"
-      || upper == "PBKDF2"
-      || upper == "ARGON2I"
-      || upper == "ARGON2D"
-      || upper == "ARGON2ID")
-  {
-    let Some(l) = length else { return false };
-    if l == 0 || !l.is_multiple_of(8) {
-      return false;
+  if registered_op == "deriveBits" {
+    if upper == "HKDF" || upper == "PBKDF2" {
+      let Some(l) = length else { return false };
+      if !l.is_multiple_of(8) {
+        return false;
+      }
+    } else if upper == "ARGON2I" || upper == "ARGON2D" || upper == "ARGON2ID" {
+      let Some(l) = length else { return false };
+      if l == 0 || !l.is_multiple_of(8) {
+        return false;
+      }
     }
   }
 
@@ -695,8 +761,14 @@ fn supports_params_valid<'s>(
 
   match registered_op {
     "digest" => match upper.as_str() {
-      "CSHAKE128" | "CSHAKE256" | "TURBOSHAKE128" | "TURBOSHAKE256"
-      | "KT128" | "KT256" | "KANGAROOTWELVE" => {
+      "CSHAKE128" | "CSHAKE256" => {
+        let Some(l) = read_u32_member(scope, obj, b"outputLength") else {
+          return true;
+        };
+        l.is_multiple_of(8)
+      }
+      "TURBOSHAKE128" | "TURBOSHAKE256" | "KT128" | "KT256"
+      | "KANGAROOTWELVE" => {
         let Some(l) = read_u32_member(scope, obj, b"outputLength") else {
           return true;
         };
@@ -784,8 +856,33 @@ fn supports_params_valid<'s>(
       }
       "KMAC128" | "KMAC256" => {
         if let Some(l) = read_u32_member(scope, obj, b"length")
-          && (l == 0 || !l.is_multiple_of(8))
+          && (l < 32 || !l.is_multiple_of(8))
         {
+          return false;
+        }
+        true
+      }
+      "ECDSA" | "ECDH" => {
+        if let Some(curve) = read_string_member(scope, obj, b"namedCurve")
+          && !matches!(curve.as_str(), "P-256" | "P-384" | "P-521")
+        {
+          return false;
+        }
+        true
+      }
+      _ => true,
+    },
+    "importKey" => match upper.as_str() {
+      "KMAC128" | "KMAC256" => {
+        if let Some(l) = read_u32_member(scope, obj, b"length")
+          && (l < 32 || !l.is_multiple_of(8))
+        {
+          return false;
+        }
+        true
+      }
+      "HMAC" => {
+        if let Some(0) = read_u32_member(scope, obj, b"length") {
           return false;
         }
         true
@@ -805,11 +902,22 @@ fn supports_params_valid<'s>(
         let Some(l) = read_u32_member(scope, obj, b"outputLength") else {
           return true;
         };
-        l != 0 && l.is_multiple_of(8)
+        l.is_multiple_of(8)
       }
       _ => true,
     },
     "deriveBits" => match upper.as_str() {
+      "PBKDF2" => {
+        if let Some(iter) = read_u32_member(scope, obj, b"iterations") {
+          if iter == 0 {
+            return false;
+          }
+          if iter > i32::MAX as u32 && length != Some(0) {
+            return false;
+          }
+        }
+        true
+      }
       "ARGON2I" | "ARGON2D" | "ARGON2ID" => {
         if let Some(memory) = read_u32_member(scope, obj, b"memory")
           && memory == 0

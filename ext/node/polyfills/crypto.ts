@@ -4,12 +4,23 @@
 (function () {
 const { core, primordials } = __bootstrap;
 const {
+  ArrayPrototypeMap,
+  DataViewPrototypeGetBuffer,
+  DataViewPrototypeGetByteLength,
+  DataViewPrototypeGetByteOffset,
   Error,
   ObjectDefineProperty,
   ReflectHas,
   SafeArrayIterator,
+  StringPrototypeIncludes,
   StringPrototypeToLowerCase,
+  TypedArrayPrototypeGetBuffer,
+  TypedArrayPrototypeGetByteLength,
+  TypedArrayPrototypeGetByteOffset,
+  TypedArrayPrototypeIncludes,
+  Uint8Array,
 } = primordials;
+const { op_node_parse_pkcs12 } = core.ops;
 const { ERR_CRYPTO_FIPS_FORCED } = core.loadExtScript(
   "ext:deno_node/internal/errors.ts",
 );
@@ -77,6 +88,7 @@ const {
 const {
   ERR_INVALID_ARG_TYPE,
   ERR_INVALID_ARG_VALUE,
+  NodeError,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
 const {
   decapsulate,
@@ -108,12 +120,17 @@ const { default: Certificate } = core.loadExtScript(
 const { normalizeEncoding } = core.loadExtScript(
   "ext:deno_node/internal/util.mjs",
 );
-const { isArrayBufferView } = core.loadExtScript(
+const {
+  isAnyArrayBuffer,
+  isArrayBufferView,
+  isDataView,
+} = core.loadExtScript(
   "ext:deno_node/internal/util/types.ts",
 );
-const { validateString } = core.loadExtScript(
+const { validateObject, validateString } = core.loadExtScript(
   "ext:deno_node/internal/validators.mjs",
 );
+const { Buffer } = core.loadExtScript("ext:deno_node/internal/buffer.mjs");
 const { crypto: webcrypto } = core.loadExtScript(
   "ext:deno_crypto/00_crypto.js",
 );
@@ -379,6 +396,89 @@ ObjectDefineProperty(constants, "defaultCipherList", {
   value: getOptionValue("--tls-cipher-list"),
 });
 
+function toUint8View(val: ArrayBufferLike | ArrayBufferView): Uint8Array {
+  if (isAnyArrayBuffer(val)) {
+    return new Uint8Array(val);
+  }
+  if (isDataView(val)) {
+    return new Uint8Array(
+      DataViewPrototypeGetBuffer(val),
+      DataViewPrototypeGetByteOffset(val),
+      DataViewPrototypeGetByteLength(val),
+    );
+  }
+  return new Uint8Array(
+    TypedArrayPrototypeGetBuffer(val as Uint8Array),
+    TypedArrayPrototypeGetByteOffset(val as Uint8Array),
+    TypedArrayPrototypeGetByteLength(val as Uint8Array),
+  );
+}
+
+function parsePKCS12(
+  buffer: ArrayBufferLike | ArrayBufferView,
+  options?: { passphrase?: string | ArrayBufferLike | ArrayBufferView },
+) {
+  if (!isArrayBufferView(buffer) && !isAnyArrayBuffer(buffer)) {
+    throw new ERR_INVALID_ARG_TYPE(
+      "buffer",
+      ["Buffer", "TypedArray", "DataView", "ArrayBuffer"],
+      buffer,
+    );
+  }
+  let passphrase: string | undefined;
+  if (options !== undefined) {
+    validateObject(options, "options");
+    const rawPass = options.passphrase;
+    if (rawPass !== undefined) {
+      if (typeof rawPass === "string") {
+        if (StringPrototypeIncludes(rawPass, "\0")) {
+          throw new ERR_INVALID_ARG_VALUE(
+            "options.passphrase",
+            rawPass,
+            "must not contain null bytes",
+          );
+        }
+        passphrase = rawPass;
+      } else if (isArrayBufferView(rawPass) || isAnyArrayBuffer(rawPass)) {
+        const bytes = toUint8View(rawPass);
+        if (TypedArrayPrototypeIncludes(bytes, 0)) {
+          throw new ERR_INVALID_ARG_VALUE(
+            "options.passphrase",
+            rawPass,
+            "must not contain null bytes",
+          );
+        }
+        // deno-lint-ignore deno-internal/prefer-primordials -- Buffer.prototype.toString(encoding) has no primordial
+        passphrase = Buffer.from(bytes).toString("utf8");
+      } else {
+        throw new ERR_INVALID_ARG_TYPE(
+          "options.passphrase",
+          ["string", "Buffer", "TypedArray", "DataView", "ArrayBuffer"],
+          rawPass,
+        );
+      }
+    }
+  }
+
+  const parsed = op_node_parse_pkcs12(toUint8View(buffer), passphrase ?? null);
+  return {
+    privateKey: parsed.key !== null ? createPrivateKey(parsed.key) : null,
+    certificate: parsed.cert !== null ? new X509Certificate(parsed.cert) : null,
+    additionalCertificates: ArrayPrototypeMap(
+      parsed.ca,
+      (pem: string) => new X509Certificate(pem),
+    ),
+  };
+}
+
+function createMac() {
+  throw new NodeError("ERR_CRYPTO_MAC_NOT_SUPPORTED", "MAC is not supported");
+}
+
+function getMacs(): string[] {
+  return [];
+}
+
 const getDiffieHellman = createDiffieHellmanGroup;
 
 const getFips = fipsForced ? getFipsForced : getFipsCrypto;
@@ -405,6 +505,7 @@ const defaultExport = {
   createECDH,
   createHash,
   createHmac,
+  createMac,
   createPrivateKey,
   createPublicKey,
   createSecretKey,
@@ -430,12 +531,14 @@ const defaultExport = {
   getDiffieHellman,
   getFips,
   getHashes,
+  getMacs,
   hash,
   Hash,
   hkdf,
   hkdfSync,
   Hmac,
   KeyObject,
+  parsePKCS12,
   pbkdf2,
   pbkdf2Sync,
   privateDecrypt,
@@ -517,6 +620,7 @@ return {
   createECDH,
   createHash,
   createHmac,
+  createMac,
   createPrivateKey,
   createPublicKey,
   createSecretKey,
@@ -541,6 +645,7 @@ return {
   getDiffieHellman,
   getFips,
   getHashes,
+  getMacs,
   getRandomValues,
   Hash,
   hash,
@@ -548,6 +653,7 @@ return {
   hkdfSync,
   Hmac,
   KeyObject,
+  parsePKCS12,
   pbkdf2,
   pbkdf2Sync,
   privateDecrypt,

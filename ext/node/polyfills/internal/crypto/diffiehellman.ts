@@ -10,12 +10,14 @@ const {
   ArrayIsArray,
   ArrayPrototypeFind,
   ArrayPrototypeIncludes,
+  BigInt,
   DataViewPrototypeGetBuffer,
   DataViewPrototypeGetByteLength,
   DataViewPrototypeGetByteOffset,
   Error,
   ObjectPrototypeIsPrototypeOf,
   PromisePrototypeThen,
+  ReflectHas,
   String,
   StringPrototypeIncludes,
   TypeError,
@@ -25,8 +27,12 @@ const {
   TypedArrayPrototypeGetByteOffset,
 } = primordials;
 const {
+  op_node_create_private_key,
+  op_node_create_public_key,
+  op_node_derive_public_key_from_private_key,
   op_node_dh_check,
   op_node_dh_compute_secret,
+  op_node_dh_generate_prime,
   op_node_dh_keys_generate_and_export,
   op_node_diffie_hellman,
   op_node_ecdh_compute_public_key,
@@ -35,7 +41,7 @@ const {
   op_node_ecdh_generate_keys,
   op_node_ecdh_validate_private_key,
   op_node_ecdh_validate_public_key,
-  op_node_gen_prime,
+  op_node_get_asymmetric_key_type,
   op_void_async_deferred,
 } = core.ops;
 
@@ -66,9 +72,9 @@ const {
 } = core.loadExtScript("ext:deno_node/internal/crypto/util.ts");
 const {
   getArrayBufferOrView,
-  getKeyObjectHandle,
   kConsumePrivate,
   kConsumePublic,
+  prepareAsymmetricKey,
 } = core.loadExtScript("ext:deno_node/internal/crypto/keys.ts");
 
 const DH_GENERATOR = 2;
@@ -160,45 +166,13 @@ class DiffieHellmanImpl {
     keyEncoding = keyEncoding || encoding;
     genEncoding = genEncoding || encoding;
 
-    if (typeof sizeOrKey !== "number") {
-      if (isArrayBufferView(sizeOrKey) || isAnyArrayBuffer(sizeOrKey)) {
-        if (isArrayBufferView(sizeOrKey)) {
-          const parts = getViewParts(sizeOrKey as ArrayBufferView);
-          this.#prime = Buffer.from(parts.ab, parts.off, parts.len);
-        } else {
-          this.#prime = Buffer.from(
-            sizeOrKey,
-            0,
-            ArrayBufferPrototypeGetByteLength(sizeOrKey as ArrayBuffer),
-          );
-        }
-      } else {
-        this.#prime = toBuf(sizeOrKey as string, keyEncoding as string);
-      }
-    } else {
-      // The supplied parameter is our primeLength, generate a suitable prime.
-      this.#primeLength = sizeOrKey as number;
-      if (this.#primeLength < 2) {
-        throw new NodeError(
-          "ERR_OSSL_DH_MODULUS_TOO_SMALL",
-          "modulus too small",
-        );
-      }
-
-      this.#prime = Buffer.from(
-        TypedArrayPrototypeGetBuffer(
-          op_node_gen_prime(this.#primeLength, false, null, null),
-        ),
-      );
-    }
-
     if (!generator) {
       generator = DH_GENERATOR;
     }
 
     if (typeof generator === "number") {
       validateInt32(generator, "generator");
-      if (generator <= 0 || generator >= 0x7fffffff) {
+      if (generator <= 1 || generator >= 0x7fffffff) {
         throw new NodeError("ERR_OSSL_DH_BAD_GENERATOR", "bad generator");
       }
       // Store with minimal byte representation, matching Node.js/OpenSSL behavior
@@ -234,9 +208,50 @@ class DiffieHellmanImpl {
       this.#generator = Buffer.from(generator);
     }
 
-    this.#checkGenerator();
+    if (typeof sizeOrKey !== "number") {
+      if (isArrayBufferView(sizeOrKey) || isAnyArrayBuffer(sizeOrKey)) {
+        if (isArrayBufferView(sizeOrKey)) {
+          const parts = getViewParts(sizeOrKey as ArrayBufferView);
+          this.#prime = Buffer.from(parts.ab, parts.off, parts.len);
+        } else {
+          this.#prime = Buffer.from(
+            sizeOrKey,
+            0,
+            ArrayBufferPrototypeGetByteLength(sizeOrKey as ArrayBuffer),
+          );
+        }
+      } else {
+        this.#prime = toBuf(sizeOrKey as string, keyEncoding as string);
+      }
+    } else {
+      // The supplied parameter is our primeLength, generate a suitable prime.
+      this.#primeLength = sizeOrKey as number;
+      if (this.#primeLength < 2) {
+        throw new NodeError(
+          "ERR_OSSL_DH_MODULUS_TOO_SMALL",
+          "modulus too small",
+        );
+      }
 
-    this.verifyError = op_node_dh_check(this.#prime, this.#generator);
+      const genNum = this.#checkGenerator();
+      this.#prime = Buffer.from(
+        TypedArrayPrototypeGetBuffer(
+          op_node_dh_generate_prime(this.#primeLength, genNum),
+        ),
+      );
+    }
+
+    const checkCode = op_node_dh_check(this.#prime, this.#generator);
+    if (checkCode === -2) {
+      throw new NodeError("ERR_OSSL_DH_BAD_GENERATOR", "bad generator");
+    }
+    if (checkCode < 0) {
+      throw new NodeError(
+        "ERR_CRYPTO_OPERATION_FAILED",
+        "DH parameter check failed",
+      );
+    }
+    this.verifyError = checkCode;
   }
 
   #checkGenerator(): number {
@@ -265,10 +280,34 @@ class DiffieHellmanImpl {
     outputEncoding?: any,
   ): Buffer | string {
     const buf = getArrayBufferOrView(otherPublicKey, "key", inputEncoding);
-    if (buf.length === 0) {
+    const otherLen = TypedArrayPrototypeGetByteLength(buf);
+    if (otherLen === 0) {
       throw new NodeError(
         "ERR_CRYPTO_INVALID_KEYLEN",
-        "Unspecified validation error",
+        "Supplied key is too small",
+      );
+    }
+    const otherBuf = Buffer.from(
+      TypedArrayPrototypeGetBuffer(buf),
+      TypedArrayPrototypeGetByteOffset(buf),
+      otherLen,
+    );
+    // deno-lint-ignore deno-internal/prefer-primordials -- Buffer.prototype.toString(encoding) has no primordial
+    const otherHex = otherBuf.toString("hex");
+    // deno-lint-ignore deno-internal/prefer-primordials -- Buffer.prototype.toString(encoding) has no primordial
+    const primeHex = this.#prime.toString("hex");
+    const otherVal = BigInt(`0x${otherHex}`);
+    const primeVal = BigInt(`0x${primeHex}`);
+    if (otherVal <= 1n) {
+      throw new NodeError(
+        "ERR_CRYPTO_INVALID_KEYLEN",
+        "Supplied key is too small",
+      );
+    }
+    if (otherVal >= primeVal - 1n) {
+      throw new NodeError(
+        "ERR_CRYPTO_INVALID_KEYLEN",
+        "Supplied key is too large",
       );
     }
 
@@ -1594,15 +1633,53 @@ ECDH.prototype.setPublicKey = deprecate(
   "DEP0031",
 );
 
-function statelessDH(
-  privateKeyObject: KeyObject,
-  publicKeyObject: KeyObject,
-): Buffer {
-  const privateKey = getKeyObjectHandle(privateKeyObject, kConsumePrivate);
-  const publicKey = getKeyObjectHandle(publicKeyObject, kConsumePublic);
+function resolveDhKeyHandle(input: any, ctx: number, objName: string) {
+  const res = prepareAsymmetricKey(input, ctx, objName);
+  if (ReflectHas(res, "handle")) {
+    return res.handle;
+  }
+  if (ctx === kConsumePrivate) {
+    return op_node_create_private_key(
+      res.data,
+      res.format,
+      res.type ?? "",
+      res.passphrase,
+    );
+  }
+  if (res.type === "pkcs8" || res.type === "sec1") {
+    const privHandle = op_node_create_private_key(
+      res.data,
+      res.format,
+      res.type ?? "",
+      res.passphrase,
+    );
+    return op_node_derive_public_key_from_private_key(privHandle);
+  }
+  return op_node_create_public_key(
+    res.data,
+    res.format,
+    res.type ?? "",
+    res.passphrase,
+  );
+}
 
-  const privType = privateKeyObject.asymmetricKeyType;
-  const pubType = publicKeyObject.asymmetricKeyType;
+function statelessDH(
+  privateKeyInput: any,
+  publicKeyInput: any,
+): Buffer {
+  const privateKey = resolveDhKeyHandle(
+    privateKeyInput,
+    kConsumePrivate,
+    "options.privateKey",
+  );
+  const publicKey = resolveDhKeyHandle(
+    publicKeyInput,
+    kConsumePublic,
+    "options.publicKey",
+  );
+
+  const privType = op_node_get_asymmetric_key_type(privateKey);
+  const pubType = op_node_get_asymmetric_key_type(publicKey);
   if (
     privType !== undefined && pubType !== undefined && privType !== pubType
   ) {
