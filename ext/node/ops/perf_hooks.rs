@@ -619,7 +619,9 @@ impl HdrHistogram {
       for (idx, &c) in other.counts.iter().enumerate() {
         if c > 0 {
           let v = other.value_from_index(idx);
-          self.record_n(v, c);
+          if v >= self.lowest && v <= self.highest {
+            self.record_n(v, c);
+          }
         }
       }
       self.exceeds = self.exceeds.saturating_add(other.exceeds);

@@ -3,7 +3,7 @@
  * Lean 4.20.0 Formal Specification Oracle (`node-spec-oracle`).
  *
  * Run with:
- *   deno test -A tests/specs/lean/verify_differential.ts
+ *   deno test -A tests/lean_node_specs/verify_differential.ts
  *
  * Tests 2,500+ edge-case and deterministically seeded randomized inputs across:
  *   1. `node:path` (`path.posix.normalize`) & VFS confinement

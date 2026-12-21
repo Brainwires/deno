@@ -4153,14 +4153,18 @@ function closeSession(session, code, error) {
     handle !== undefined &&
     typeof code === "number" &&
     (state.flags & SESSION_FLAGS_CLOSED) === 0 &&
-    socket && !socket.destroyed && !socket[kSocketErrored] &&
+    socket && !socket.destroyed && socket.writable &&
     typeof handle.goaway === "function"
   ) {
     handle.goaway(code, 0);
     while (!socket.destroyed) {
       const chunk = handle.getOutgoingChunk();
       if (!chunk || chunk.byteLength === 0) break;
-      socket.write(chunk);
+      try {
+        socket.write(chunk, () => {});
+      } catch {
+        break;
+      }
     }
   }
 

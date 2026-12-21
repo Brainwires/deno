@@ -6,12 +6,14 @@ const { core, internals, primordials } = __bootstrap;
 const {
   op_create_worker,
   op_host_get_worker_cpu_usage,
+  op_host_node_worker_execution_stopped,
   op_host_post_message,
   op_host_post_message_raw,
   op_host_recv_ctrl,
   op_host_recv_message,
   op_host_recv_message_sync,
   op_host_terminate_worker,
+  op_host_worker_execution_completion,
   op_mark_as_untransferable,
   op_message_port_post_message_raw,
   op_message_port_recv_message,
@@ -762,6 +764,8 @@ class NodeWorker extends EventEmitter {
   // indicating that the worker is no longer running, but there might
   // still be messages left to receive.
   #status = "RUNNING";
+  // deno-lint-ignore no-explicit-any
+  #executionCompletion: any = undefined;
 
   // https://nodejs.org/api/worker_threads.html#workerthreadid
   threadId = this.#id;
@@ -1067,6 +1071,7 @@ class NodeWorker extends EventEmitter {
     );
     this.#id = id;
     this.threadId = id;
+    this.#executionCompletion = op_host_worker_execution_completion(id);
     activeWorkersById.set(id, this);
 
     // Emit async_hooks init for WORKER and its internal MESSAGEPORT handle
@@ -1522,24 +1527,35 @@ class NodeWorker extends EventEmitter {
   }
 
   // https://nodejs.org/api/worker_threads.html#workerterminate
-  terminate() {
+  async terminate() {
     if (this.#status === "TERMINATED") {
-      return PromiseResolve(undefined);
+      return undefined;
     }
 
     this.#status = "TERMINATED";
+    const wasExited = this.#exited;
     op_host_terminate_worker(this.#id);
     this.#closeStdio();
     this.#failPendingControls();
 
-    if (!this.#exited) {
+    const completion = this.#executionCompletion;
+    this.#executionCompletion = undefined;
+    if (completion !== undefined) {
+      try {
+        await op_host_node_worker_execution_stopped(completion);
+      } catch {
+        // Worker already exited before termination ack was awaited.
+      }
+    }
+
+    if (!wasExited && !this.#exited) {
       this.#finishExit(1);
-      return PromiseResolve(1);
+      return 1;
     }
 
     // Worker already exited - Node.js returns undefined in this case
     // (the internal handle is already null).
-    return PromiseResolve(undefined);
+    return undefined;
   }
 
   async [SymbolAsyncDispose]() {

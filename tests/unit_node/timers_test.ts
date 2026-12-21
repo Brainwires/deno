@@ -48,7 +48,7 @@ Deno.test("[node/perf_hooks] histogram parity regressions", () => {
   const high = createHistogram({ lowest: 1, highest: 100000 });
   high.record(1000);
   low.add(high);
-  assertEquals(low.count, 1);
+  assertEquals(low.count, 0);
   assertEquals(low.exceeds, 0);
   assertEquals(low.max, 0);
   assertEquals(low.percentile(100), 0);

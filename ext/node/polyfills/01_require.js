@@ -1316,74 +1316,78 @@ function _startEsmLoadLoop() {
   if (esmLoadLoopRunning) return;
   esmLoadLoopRunning = true;
   (async () => {
-    while (true) {
-      const pollPromise = op_module_hooks_poll_load();
-      core.unrefOpPromise(pollPromise);
-      const req = await pollPromise;
-      if (req === null) break;
-      const [id, fileUrl, format, rawAttributes] = req;
-      const importAttributes = { __proto__: null };
-      if (rawAttributes !== null && typeof rawAttributes === "object") {
-        const keys = ObjectKeys(rawAttributes);
-        for (let i = 0; i < keys.length; i++) {
-          const key = keys[i];
-          importAttributes[key] = rawAttributes[key];
-        }
-      }
-      const resolveFormat = esmResolveHookFormats.get(fileUrl);
-      if (resolveFormat !== undefined) {
-        esmResolveHookFormats.delete(fileUrl);
-      }
-      const context = {
-        format: resolveFormat !== undefined ? resolveFormat : format,
-        importAttributes,
-      };
-      try {
-        const chainResult = executeEsmLoadHookChain(fileUrl, context);
-        const result = chainResult?.result ?? null;
-        const effectiveUrl = chainResult?.effectiveUrl ?? null;
-        if (result?.format === "builtin") {
-          op_module_hooks_respond_load(id, null, "builtin", null, null);
-        } else if (result !== null && result.source != null) {
-          const format = result.format || null;
-          if (
-            format !== null && !SetPrototypeHas(kKnownLoadHookFormats, format)
-          ) {
-            throw new internalErrors.ERR_UNKNOWN_MODULE_FORMAT(
-              format,
-              fileUrl,
-            );
+    try {
+      while (true) {
+        const pollPromise = op_module_hooks_poll_load();
+        core.unrefOpPromise(pollPromise);
+        const req = await pollPromise;
+        if (req === null) break;
+        const [id, fileUrl, format, rawAttributes] = req;
+        const importAttributes = { __proto__: null };
+        if (rawAttributes !== null && typeof rawAttributes === "object") {
+          const keys = ObjectKeys(rawAttributes);
+          for (let i = 0; i < keys.length; i++) {
+            const key = keys[i];
+            importAttributes[key] = rawAttributes[key];
           }
-          const source = loadHookSourceToString(result.source);
-          op_module_hooks_respond_load(id, source, format, null, null);
-        } else {
-          // Fallthrough: tell Rust to use default loading. Pass the URL the
-          // hook chain ultimately delegated to (may differ from the original
-          // when a hook called `nextLoad(newUrl)`) so source is fetched from
-          // there while the module keeps the original URL as its identity.
-          op_module_hooks_respond_load(id, null, null, null, effectiveUrl);
         }
-      } catch (e) {
-        // The import rejects with the thrown error's class and `code`. The
-        // message keeps the error's name (`String(e)`): a failed static
-        // import is reported by its message alone.
-        const isError = e !== null && typeof e === "object";
-        let message;
+        const resolveFormat = esmResolveHookFormats.get(fileUrl);
+        if (resolveFormat !== undefined) {
+          esmResolveHookFormats.delete(fileUrl);
+        }
+        const context = {
+          format: resolveFormat !== undefined ? resolveFormat : format,
+          importAttributes,
+        };
         try {
-          message = String(e);
-        } catch {
-          message = "load hook failed";
+          const chainResult = executeEsmLoadHookChain(fileUrl, context);
+          const result = chainResult?.result ?? null;
+          const effectiveUrl = chainResult?.effectiveUrl ?? null;
+          if (result?.format === "builtin") {
+            op_module_hooks_respond_load(id, null, "builtin", null, null);
+          } else if (result !== null && result.source != null) {
+            const format = result.format || null;
+            if (
+              format !== null && !SetPrototypeHas(kKnownLoadHookFormats, format)
+            ) {
+              throw new internalErrors.ERR_UNKNOWN_MODULE_FORMAT(
+                format,
+                fileUrl,
+              );
+            }
+            const source = loadHookSourceToString(result.source);
+            op_module_hooks_respond_load(id, source, format, null, null);
+          } else {
+            // Fallthrough: tell Rust to use default loading. Pass the URL the
+            // hook chain ultimately delegated to (may differ from the original
+            // when a hook called `nextLoad(newUrl)`) so source is fetched from
+            // there while the module keeps the original URL as its identity.
+            op_module_hooks_respond_load(id, null, null, null, effectiveUrl);
+          }
+        } catch (e) {
+          // The import rejects with the thrown error's class and `code`. The
+          // message keeps the error's name (`String(e)`): a failed static
+          // import is reported by its message alone.
+          const isError = e !== null && typeof e === "object";
+          let message;
+          try {
+            message = String(e);
+          } catch {
+            message = "load hook failed";
+          }
+          op_module_hooks_respond_load(
+            id,
+            null,
+            null,
+            message,
+            null,
+            isError && typeof e.name === "string" ? e.name : null,
+            isError && typeof e.code === "string" ? e.code : null,
+          );
         }
-        op_module_hooks_respond_load(
-          id,
-          null,
-          null,
-          message,
-          null,
-          isError && typeof e.name === "string" ? e.name : null,
-          isError && typeof e.code === "string" ? e.code : null,
-        );
       }
+    } finally {
+      esmLoadLoopRunning = false;
     }
   })();
 }

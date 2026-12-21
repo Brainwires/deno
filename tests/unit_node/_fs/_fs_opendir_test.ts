@@ -34,12 +34,17 @@ Deno.test("[node/fs] opendir()", async (t) => {
 
   await t.step(
     "fails if bufferSize is invalid",
-    () =>
-      opendir(
-        path,
-        { bufferSize: -1 },
-        (err) => assertInstanceOf(err, RangeError),
-      ),
+    () => {
+      assertThrows(
+        () =>
+          opendir(
+            path,
+            { bufferSize: -1 },
+            () => {},
+          ),
+        RangeError,
+      );
+    },
   );
 
   await t.step(

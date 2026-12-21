@@ -1488,7 +1488,11 @@ export class REPLServer extends (Interface as any) {
             ) {
               compileCode = `'use strict'; void 0;\n${compileCode}`;
             }
-            script = new vm.Script(compileCode, { filename: _file });
+            script = new vm.Script(compileCode, {
+              filename: _file,
+              importModuleDynamically:
+                vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
+            });
           } catch (e) {
             if (wrappedCmd) {
               // Wrapped version failed, try original

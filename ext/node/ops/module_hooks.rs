@@ -351,6 +351,9 @@ pub fn op_module_hooks_register(
   *registry.resolve_callback.borrow_mut() = resolve_callback;
   registry.load_active.set(has_load);
   registry.hooks_active.set(has_resolve || has_load);
+  if !has_load && let Some(waker) = registry.load_waker.borrow_mut().take() {
+    waker.wake();
+  }
 }
 
 /// Poll for a pending load request. Returns `[id, url, format, importAttributes]` or
@@ -374,6 +377,9 @@ pub async fn op_module_hooks_poll_load(
         req.format,
         req.import_attributes,
       ))));
+    }
+    if !registry.load_active.get() {
+      return std::task::Poll::Ready(Ok(None));
     }
     *registry.load_waker.borrow_mut() = Some(cx.waker().clone());
     std::task::Poll::Pending

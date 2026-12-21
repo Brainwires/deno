@@ -1140,6 +1140,7 @@ function runWatchTestFiles(options, testTagFilters) {
         options.stripTypes !== false,
         () => {},
       );
+    setupWatchers();
     runningCycle = runCycle(testFiles);
     try {
       await runningCycle;
@@ -1148,7 +1149,6 @@ function runWatchTestFiles(options, testTagFilters) {
     }
     completedInitialRun = true;
     if (finished) return;
-    setupWatchers();
     report("test:watch:drained", { __proto__: null });
   };
 

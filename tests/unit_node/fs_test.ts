@@ -451,7 +451,7 @@ Deno.test("[node/fs] readFile aborted with signal", async () => {
   await assertRejects(
     () => readFile(src, { signal }),
     DOMException,
-    "The signal has been aborted",
+    "This operation was aborted",
   );
 });
 

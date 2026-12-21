@@ -439,8 +439,9 @@ Deno.test({
     const window =
       new (Window as unknown as new () => Record<string, unknown>)();
 
-    // Proto-chain hit: addEventListener lives on EventTarget.prototype
-    assertEquals(runInContext(`"addEventListener" in window`, window), true);
+    // Outer prototype is not on the inner global prototype chain (matches Node.js
+    // parallel/test-vm-global-property-prototype.js).
+    assertEquals(runInContext(`"addEventListener" in window`, window), false);
     // Own property: "window" is defined directly on the sandbox
     assertEquals(runInContext(`"window" in window`, window), true);
     // Negative case: property not on the chain
@@ -496,7 +497,19 @@ Deno.test("vm dynamic import callbacks still run after gc", async () => {
   const fn = runInThisContext(
     `() => import("some-specifier")`,
     {
-      importModuleDynamically: (specifier: string) => ({ specifier }),
+      importModuleDynamically: async (specifier: string) => {
+        const mod = new SyntheticModule(
+          ["specifier"],
+          function () {
+            this.setExport("specifier", specifier);
+          },
+        );
+        await mod.link(() => {
+          throw new Error("unreachable");
+        });
+        await mod.evaluate();
+        return mod;
+      },
     } as never,
   ) as () => Promise<{ specifier: string }>;
   v8.queryObjects(Script, { format: "count" });

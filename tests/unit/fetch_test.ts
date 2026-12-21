@@ -1887,7 +1887,7 @@ Deno.test(
     } catch (error) {
       assert(error instanceof DOMException);
       assertEquals(error.name, "AbortError");
-      assertEquals(error.message, "The signal has been aborted");
+      assertEquals(error.message, "This operation was aborted");
     }
   },
 );
@@ -2587,7 +2587,7 @@ Deno.test(
         await promise;
       },
       DOMException,
-      "The signal has been aborted",
+      "This operation was aborted",
     );
   },
 );

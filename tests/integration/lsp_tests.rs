@@ -10181,6 +10181,8 @@ fn lsp_completions_node_specifier() {
       "node:assert",
       "node:assert/strict",
       "node:async_hooks",
+      "node:bench",
+      "node:bench/reporters",
       "node:buffer",
       "node:child_process",
       "node:cluster",

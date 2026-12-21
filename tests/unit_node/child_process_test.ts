@@ -2480,6 +2480,7 @@ if (process.argv[2] === "child") {
 `,
     );
     const out = CP.spawnSync(Deno.execPath(), [
+      "--no-warnings",
       "--permission",
       "--allow-fs-read=*",
       "--allow-child-process",

@@ -441,7 +441,10 @@ class ReplHistory {
       const handle = await fs.promises.open(this[kHistoryPath], "r+");
       this[kHistoryHandle] = handle;
 
-      await handle.truncate(0);
+      const stat = await handle.stat();
+      if (stat.isFile()) {
+        await handle.truncate(0);
+      }
 
       this._boundOnLine = FunctionPrototypeBind(this[kHistOnLine], this);
       this[kContext].on("line", this._boundOnLine);

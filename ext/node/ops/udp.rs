@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::net::Ipv4Addr;
 use std::net::Ipv6Addr;
 use std::net::SocketAddr;
+use std::net::SocketAddrV6;
 use std::rc::Rc;
 use std::str::FromStr;
 
@@ -84,9 +85,20 @@ pub fn op_node_udp_bind(
     return Err(NodeUdpError::Io(not_supported_error()));
   }
 
-  let addr = deno_net::resolve_addr::resolve_addr_sync(hostname, port)?
-    .next()
-    .ok_or(NodeUdpError::NoResolvedAddress)?;
+  let addr = if let Some(pos) = hostname.rfind('%') {
+    let addr_part = hostname[..pos]
+      .trim_start_matches('[')
+      .trim_end_matches(']');
+    let ipv6 = Ipv6Addr::from_str(addr_part)?;
+    let scope_id = ipv6_interface_index(
+      hostname.trim_start_matches('[').trim_end_matches(']'),
+    )?;
+    SocketAddr::V6(SocketAddrV6::new(ipv6, port, 0, scope_id))
+  } else {
+    deno_net::resolve_addr::resolve_addr_sync(hostname, port)?
+      .next()
+      .ok_or(NodeUdpError::NoResolvedAddress)?
+  };
   state
     .borrow_mut::<PermissionsContainer>()
     .check_net_listen_resolved(

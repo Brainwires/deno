@@ -109,7 +109,7 @@ pub enum NApiError {
   #[class(type)]
   #[error(transparent)]
   DenoRtLoad(#[from] denort_helper::LoadError),
-  #[class(type)]
+  #[class(generic)]
   // libloading's `Display` for a failed load is opaque (e.g. just
   // `LoadLibraryExW failed` on Windows). Surface the underlying OS error via
   // `source` and the resolved path so the failure is actionable. See

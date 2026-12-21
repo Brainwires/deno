@@ -2216,7 +2216,12 @@ Deno.test("process.finalization", async () => {
     process.finalization.registerBeforeExit(early, (obj, event) => {
       console.log("beforeExit", obj.name, event);
     });
-    process.on("exit", () => console.log("user exit", kept.name));
+    process.on("exit", () => {
+      // Keep early strongly reachable until exit so the WeakRef-backed
+      // finalization registry does not drop it before beforeExit.
+      void early;
+      console.log("user exit", kept.name);
+    });
   `);
   assertEquals(status, 0);
   assertEquals(

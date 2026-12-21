@@ -290,6 +290,7 @@ deno_core::extension!(
     op_create_worker,
     op_host_terminate_worker,
     op_host_worker_execution_stopped,
+    op_host_node_worker_execution_stopped,
     op_host_worker_execution_completion,
     op_host_post_message,
     op_host_recv_ctrl,
@@ -677,6 +678,32 @@ fn op_host_worker_execution_stopped(
     })?;
     // V8 can clear a stop the worker was already interrupted with, so keep
     // requesting it until the worker acknowledges that execution has stopped.
+    loop {
+      tokio::select! {
+        result = &mut receiver => {
+          return result.map_err(|_| {
+            JsErrorBox::generic("Worker stopped without execution acknowledgment")
+          });
+        }
+        () = tokio::time::sleep(STOP_REREQUEST_INTERVAL) => stop.rerequest(),
+      }
+    }
+  }
+}
+
+/// Node `worker_threads.Worker.prototype.terminate()`: resolves once the
+/// worker's JS execution, OpState (including FdTable), and blocking-pool
+/// tasks have stopped.
+#[op2]
+fn op_host_node_worker_execution_stopped(
+  #[cppgc] completion: &WorkerExecutionCompletion,
+) -> impl Future<Output = Result<(), JsErrorBox>> + use<> {
+  let receiver = completion.receiver.borrow_mut().take();
+  let stop = completion.stop.clone();
+  async move {
+    let mut receiver = receiver.ok_or_else(|| {
+      JsErrorBox::generic("Worker execution-stop acknowledgment unavailable")
+    })?;
     loop {
       tokio::select! {
         result = &mut receiver => {

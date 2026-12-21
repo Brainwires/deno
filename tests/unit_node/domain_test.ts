@@ -69,9 +69,11 @@ Deno.test("should work on throws", async function () {
     assertEquals(err && err.message, "a thrown error", "error message");
     deferred.resolve();
   });
-  d.run(function () {
-    throw new Error("a thrown error");
-  });
+  setTimeout(function () {
+    d.run(function () {
+      throw new Error("a thrown error");
+    });
+  }, 0);
   await deferred.promise;
 });
 
@@ -128,12 +130,14 @@ Deno.test("bind should work", async function () {
     assertEquals(err && err.message, "a thrown error", "error message");
     deferred.resolve();
   });
-  d.bind(function (err: Error, a: number, b: number) {
-    assertEquals(err && err.message, "a passed error", "error message");
-    assertEquals(a, 2, "value of a");
-    assertEquals(b, 3, "value of b");
-    throw new Error("a thrown error");
-  })(new Error("a passed error"), 2, 3);
+  setTimeout(function () {
+    d.bind(function (err: Error, a: number, b: number) {
+      assertEquals(err && err.message, "a passed error", "error message");
+      assertEquals(a, 2, "value of a");
+      assertEquals(b, 3, "value of b");
+      throw new Error("a thrown error");
+    })(new Error("a passed error"), 2, 3);
+  }, 0);
   await deferred.promise;
 });
 
@@ -151,17 +155,21 @@ Deno.test("intercept should work", async function () {
     count++;
   });
 
-  d.intercept(function (a: number, b: number) {
-    assertEquals(a, 2, "value of a");
-    assertEquals(b, 3, "value of b");
-    throw new Error("a thrown error");
-    // @ts-ignore node:domain types are out of date
-  })(null, 2, 3);
+  setTimeout(function () {
+    d.intercept(function (a: number, b: number) {
+      assertEquals(a, 2, "value of a");
+      assertEquals(b, 3, "value of b");
+      throw new Error("a thrown error");
+      // @ts-ignore node:domain types are out of date
+    })(null, 2, 3);
+  }, 0);
 
-  d.intercept(function (_a: number, _b: number) {
-    throw new Error("should never reach here");
-    // @ts-ignore node:domain types are out of date
-  })(new Error("a passed error"), 2, 3);
+  setTimeout(function () {
+    d.intercept(function (_a: number, _b: number) {
+      throw new Error("should never reach here");
+      // @ts-ignore node:domain types are out of date
+    })(new Error("a passed error"), 2, 3);
+  }, 10);
   await deferred.promise;
 });
 

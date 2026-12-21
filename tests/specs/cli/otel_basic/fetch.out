@@ -254,7 +254,7 @@
         {
           "key": "exception.message",
           "value": {
-            "stringValue": "The signal has been aborted"
+            "stringValue": "This operation was aborted"
           }
         },
         {
@@ -270,7 +270,7 @@
       "links": [],
       "droppedLinksCount": 0,
       "status": {
-        "message": "The signal has been aborted",
+        "message": "This operation was aborted",
         "code": 2
       }
     },

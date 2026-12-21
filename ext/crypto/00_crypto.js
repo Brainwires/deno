@@ -101,6 +101,13 @@ ObjectDefineProperty(
     __proto__: null,
     value: function (inspect, inspectOptions) {
       if (!op_crypto_is_crypto_key(this)) {
+        if (typeof inspect !== "function") {
+          const err = new TypeError(
+            'Value of "this" must be of type CryptoKey',
+          );
+          err.code = "ERR_INVALID_THIS";
+          throw err;
+        }
         return inspect(
           createFilteredInspectProxy({
             object: this,

@@ -709,8 +709,11 @@ mod tests {
   fn test_translate_test_with_watch() {
     let parsed = parse_args(svec!["--test", "--watch", "test.js"]).unwrap();
     let result = translate_to_deno_args(parsed, false, true);
-    assert!(result.deno_args.contains(&"test".to_string()));
-    assert!(result.deno_args.contains(&"--watch".to_string()));
+    assert_eq!(result.deno_args[0], "run");
+    assert!(result.deno_args.iter().any(|arg| {
+      arg.starts_with("data:text/javascript,") && arg.contains("watch")
+    }));
+    assert!(result.deno_args.contains(&"test.js".to_string()));
   }
 
   #[test]

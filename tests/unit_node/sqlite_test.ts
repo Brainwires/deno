@@ -263,11 +263,13 @@ Deno.test("[node/sqlite] createSession rejects null bytes in options", () => {
 Deno.test("[node/sqlite] StatementSync integer too large", () => {
   const db = new DatabaseSync(":memory:");
   db.exec("CREATE TABLE data(key INTEGER PRIMARY KEY);");
-  db.prepare("INSERT INTO data (key) VALUES (?)").run(
-    Number.MAX_SAFE_INTEGER + 1,
+  assertThrows(
+    () =>
+      db.prepare("INSERT INTO data (key) VALUES (?)").run(
+        Number.MAX_SAFE_INTEGER + 1,
+      ),
+    RangeError,
   );
-
-  assertThrows(() => db.prepare("SELECT * FROM data").get());
 });
 
 Deno.test("[node/sqlite] StatementSync blob are Uint8Array", () => {
@@ -880,7 +882,7 @@ Deno.test("[node/sqlite] calling StatementSync and Session methods after connect
   stmt.run(1, 2);
   db.close();
 
-  assertThrows(() => stmt.run(), Error, errMessageClosed);
+  assertThrows(() => stmt.run(), Error, errMessage);
   assertThrows(() => stmt.all(), Error, errMessage);
   assertThrows(() => stmt.expandedSQL, Error, errMessage);
   assertThrows(() => stmt.get(), Error, errMessage);

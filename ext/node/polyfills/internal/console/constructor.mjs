@@ -819,6 +819,11 @@ function bindStreamsLazy(console, object) {
   FunctionPrototypeCall(Console.prototype[kBindStreamsLazy], console, object);
   if (console !== null && typeof console === "object") {
     console.clear = FunctionPrototypeBind(consoleMethods.clear, console);
+    ObjectDefineProperty(console.clear, "name", {
+      __proto__: null,
+      value: "clear",
+      configurable: true,
+    });
   }
 }
 
