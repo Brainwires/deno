@@ -191,7 +191,7 @@ Deno.test("[node/crypto] XTS refuses duplicated keys and short units", () => {
   const key = Buffer.concat([Buffer.alloc(16, 1), Buffer.alloc(16, 9)]);
   const short = crypto.createCipheriv("aes-128-xts", key, iv);
   assertThrows(() => short.update(Buffer.alloc(8)), Error, "unsupported state");
-  short.final();
+  assertThrows(() => short.final(), Error, "Unsupported state");
   // Node: 20 bytes with ciphertext stealing
   const x = crypto.createCipheriv("aes-128-xts", key, iv);
   assertEquals(

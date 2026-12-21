@@ -178,27 +178,11 @@ pub enum KeyObjectHandlePrehashedSignAndVerifyError {
   #[property("code" = "ERR_OSSL_EVP_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE")]
   DhKeyCannotBeUsedForVerification,
   #[class(generic)]
-  #[property("code" = "ERR_OSSL_RSA_UNKNOWN_ALGORITHM_TYPE")]
-  #[error(
-    "error:04000084:RSA routines:OPENSSL_internal:UNKNOWN_ALGORITHM_TYPE"
-  )]
-  RsaUnknownAlgorithmType,
-  #[class(generic)]
-  #[property("code" = "ERR_OSSL_EVP_INVALID_DIGEST_TYPE")]
-  #[error(
-    "error:06000072:public key routines:OPENSSL_internal:INVALID_DIGEST_TYPE"
-  )]
-  EcdsaInvalidDigestType,
-  #[class(generic)]
   #[error(
     "error:1C8000A5:Provider routines::illegal or unsupported padding mode"
   )]
   #[property("code" = "ERR_OSSL_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE")]
   IllegalOrUnsupportedPaddingMode,
-}
-
-fn is_sha3_digest(digest_type: &str) -> bool {
-  digest_type.contains("sha3-")
 }
 
 /// Constructs a PSS scheme for the given digest type and optional salt length.
@@ -434,12 +418,6 @@ impl KeyObjectHandle {
           return Ok(signature.into());
         }
 
-        if is_sha3_digest(digest_type) {
-          return Err(
-            KeyObjectHandlePrehashedSignAndVerifyError::RsaUnknownAlgorithmType,
-          );
-        }
-
         let signer = rsa_pkcs1v15_scheme(digest_type)?;
 
         let signature = key.sign(signer, digest).map_err(
@@ -537,9 +515,6 @@ impl KeyObjectHandle {
             key.verifying_key().components().q().bits().div_ceil(8);
           Ok(dsa_sig_to_p1363(&signature, q_len))
         }
-      }
-      AsymmetricPrivateKey::Ec(_) if is_sha3_digest(digest_type) => {
-        Err(KeyObjectHandlePrehashedSignAndVerifyError::EcdsaInvalidDigestType)
       }
       AsymmetricPrivateKey::Ec(key)
         if !ecdsa_prehash_len_ok(ec_private_field_len(key), digest) =>
@@ -660,10 +635,6 @@ impl KeyObjectHandle {
           );
         }
 
-        if is_sha3_digest(digest_type) {
-          return Ok(false);
-        }
-
         let signer = rsa_pkcs1v15_scheme(digest_type)?;
 
         Ok(key.verify(signer, digest, signature).is_ok())
@@ -725,9 +696,6 @@ impl KeyObjectHandle {
           sig
         };
         Ok(key.verify_prehash(digest, &sig).is_ok())
-      }
-      AsymmetricPublicKey::Ec(_) if is_sha3_digest(digest_type) => {
-        Err(KeyObjectHandlePrehashedSignAndVerifyError::EcdsaInvalidDigestType)
       }
       AsymmetricPublicKey::Ec(key)
         if !ecdsa_prehash_len_ok(ec_field_len(key), digest) =>

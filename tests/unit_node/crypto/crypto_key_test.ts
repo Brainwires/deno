@@ -1698,8 +1698,13 @@ const hmacCryptoKey = await crypto.subtle.generateKey(
   ["sign", "verify"],
 );
 
-Deno.test("createPublicKey from RSA CryptoKey (public)", function () {
-  const key = createPublicKey(rsaCryptoKeyPair.publicKey as any);
+Deno.test("createPublicKey rejects public RSA CryptoKey (use KeyObject.from)", function () {
+  assertThrows(
+    () => createPublicKey(rsaCryptoKeyPair.publicKey as any),
+    TypeError,
+    "Invalid key object type public, expected private.",
+  );
+  const key = KeyObject.from(rsaCryptoKeyPair.publicKey);
   assertEquals(key.type, "public");
   assertEquals(key.asymmetricKeyType, "rsa");
 });
@@ -1710,34 +1715,48 @@ Deno.test("createPublicKey from RSA CryptoKey (private derives public)", functio
   assertEquals(key.asymmetricKeyType, "rsa");
 });
 
-Deno.test("createPrivateKey from RSA CryptoKey direct", function () {
-  const key = createPrivateKey(rsaCryptoKeyPair.privateKey as any);
+Deno.test("createPrivateKey rejects RSA CryptoKey direct (use KeyObject.from)", function () {
+  assertThrows(
+    () => createPrivateKey(rsaCryptoKeyPair.privateKey as any),
+    TypeError,
+  );
+  const key = KeyObject.from(rsaCryptoKeyPair.privateKey);
   assertEquals(key.type, "private");
   assertEquals(key.asymmetricKeyType, "rsa");
 });
 
-Deno.test("createPrivateKey from RSA CryptoKey via { key }", function () {
-  const key = createPrivateKey({ key: rsaCryptoKeyPair.privateKey as any });
-  assertEquals(key.type, "private");
-  assertEquals(key.asymmetricKeyType, "rsa");
+Deno.test("createPrivateKey rejects RSA CryptoKey via { key }", function () {
+  assertThrows(
+    () => createPrivateKey({ key: rsaCryptoKeyPair.privateKey as any }),
+    TypeError,
+  );
 });
 
-Deno.test("createPublicKey from RSA CryptoKey round-trips to PEM", function () {
-  const key = createPublicKey(rsaCryptoKeyPair.publicKey as any);
+Deno.test("KeyObject.from RSA CryptoKey round-trips to PEM", function () {
+  const key = KeyObject.from(rsaCryptoKeyPair.publicKey);
   const pem = key.export({ type: "spki", format: "pem" }) as string;
   assert(pem.startsWith("-----BEGIN PUBLIC KEY-----"));
   assert(pem.trimEnd().endsWith("-----END PUBLIC KEY-----"));
 });
 
-Deno.test("createPublicKey from EC P-256 CryptoKey", function () {
-  const key = createPublicKey(ecCryptoKeyPair.publicKey as any);
+Deno.test("KeyObject.from EC P-256 public CryptoKey", function () {
+  assertThrows(
+    () => createPublicKey(ecCryptoKeyPair.publicKey as any),
+    TypeError,
+    "Invalid key object type public, expected private.",
+  );
+  const key = KeyObject.from(ecCryptoKeyPair.publicKey);
   assertEquals(key.type, "public");
   assertEquals(key.asymmetricKeyType, "ec");
   assertEquals(key.asymmetricKeyDetails?.namedCurve, "prime256v1");
 });
 
-Deno.test("createPrivateKey from EC P-256 CryptoKey", function () {
-  const key = createPrivateKey(ecCryptoKeyPair.privateKey as any);
+Deno.test("KeyObject.from EC P-256 private CryptoKey", function () {
+  assertThrows(
+    () => createPrivateKey(ecCryptoKeyPair.privateKey as any),
+    TypeError,
+  );
+  const key = KeyObject.from(ecCryptoKeyPair.privateKey);
   assertEquals(key.type, "private");
   assertEquals(key.asymmetricKeyType, "ec");
   assertEquals(key.asymmetricKeyDetails?.namedCurve, "prime256v1");

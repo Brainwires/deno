@@ -1,3 +1,5 @@
+// Copyright 2026 the Denext authors. MIT license.
+
 /**
  * Differential Property Test Runner: Denext-Deno Node.js Runtime vs. Compiled
  * Lean 4.20.0 Formal Specification Oracle (`node-spec-oracle`).

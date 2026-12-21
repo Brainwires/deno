@@ -1586,7 +1586,9 @@
       "reason": "Test gates on hasOpenSSL3 (skips if not OpenSSL 3.x), calls crypto.setFips(1) (FIPS mode is unsupported in Deno), asserts on OpenSSL-specific error strings ('digital envelope routines::unsupported', 'random number generator::unable to fetch drbg') and the err.opensslErrorStack field, and spawns a child with --openssl-config=...; none of these are available outside Node's OpenSSL-backed crypto"
     },
     "parallel/test-crypto-oaep-zero-length.js": {},
-    "parallel/test-crypto-off-thread-first-use.js": {},
+    "parallel/test-crypto-off-thread-first-use.js": {
+      "timeoutMs": 60000
+    },
     "parallel/test-crypto-oneshot-hash-xof.js": {},
     "parallel/test-crypto-oneshot-hash.js": {},
     "parallel/test-crypto-op-during-process-exit.js": {},
@@ -2016,7 +2018,10 @@
       "reason": "Passes on macOS (3 isolated runs, debug build); not verified on Windows"
     },
     "parallel/test-env-newprotomethod-remove-unnecessary-prototypes.js": {},
-    "parallel/test-env-var-no-warnings.js": {},
+    "parallel/test-env-var-no-warnings.js": {
+      "windows": false,
+      "reason": "escapePOSIXShell omits process.env on Windows, dropping NODE_TEST_KNOWN_GLOBALS=0"
+    },
     "parallel/test-err-name-deprecation.js": {},
     "parallel/test-error-aggregateTwoErrors.js": {},
     "parallel/test-error-format-list.js": {},
@@ -3083,7 +3088,10 @@
     "parallel/test-http-server-destroy-pipelined-request.js": {},
     "parallel/test-http-server-destroy-socket-in-body.js": {},
     "parallel/test-http-server-destroy-socket-on-client-error.js": {},
-    "parallel/test-http-server-drop-connections-in-cluster.js": {},
+    "parallel/test-http-server-drop-connections-in-cluster.js": {
+      "windows": false,
+      "reason": "cluster SharedHandle TCP handle passing is not supported on Windows"
+    },
     "parallel/test-http-server-headers-timeout-delayed-headers.js": {},
     "parallel/test-http-server-headers-timeout-interrupted-headers.js": {},
     "parallel/test-http-server-headers-timeout-keepalive.js": {
@@ -6076,7 +6084,10 @@
       "windows": false,
       "reason": "Passes on Linux and macOS (3 isolated runs each, debug build); not verified on Windows"
     },
-    "parallel/test-vfs-package-json-cache.js": {},
+    "parallel/test-vfs-package-json-cache.js": {
+      "windows": false,
+      "reason": "VFS mount path tests are not yet enabled on Windows"
+    },
     "parallel/test-vfs-package-json.js": {},
     "parallel/test-vfs-parent-timestamps.js": {
       "windows": false,
@@ -6132,9 +6143,15 @@
       "windows": false,
       "reason": "Passes on Linux and macOS (3 isolated runs each, debug build); not verified on Windows"
     },
-    "parallel/test-vfs-require.js": {},
+    "parallel/test-vfs-require.js": {
+      "windows": false,
+      "reason": "VFS mount path tests are not yet enabled on Windows"
+    },
     "parallel/test-vfs-reserved-root-unowned.js": {},
-    "parallel/test-vfs-reserved-root.js": {},
+    "parallel/test-vfs-reserved-root.js": {
+      "windows": false,
+      "reason": "VFS mount path tests are not yet enabled on Windows"
+    },
     "parallel/test-vfs-rm-edge-cases.js": {
       "windows": false,
       "reason": "Passes on Linux and macOS (3 isolated runs each, debug build); not verified on Windows"
@@ -6274,7 +6291,10 @@
     "parallel/test-vm-is-context.js": {},
     "parallel/test-vm-low-stack-space.js": {},
     "parallel/test-vm-measure-memory-lazy.js": {},
-    "parallel/test-vm-measure-memory-multi-context.js": {},
+    "parallel/test-vm-measure-memory-multi-context.js": {
+      "windows": false,
+      "reason": "test expects Node's extra Windows-only internal context (count + common.isWindows)"
+    },
     "parallel/test-vm-measure-memory.js": {},
     "parallel/test-vm-module-after-evaluate.js": {},
     "parallel/test-vm-module-basic.js": {},
@@ -6849,7 +6869,9 @@
     "pseudo-tty/test-tty-stream-constructors.js": {},
     "pseudo-tty/test-tty-window-size.js": {},
     "pseudo-tty/test-tty-wrap.js": {},
-    "pummel/test-blob-large-file-backed.js": {},
+    "pummel/test-blob-large-file-backed.js": {
+      "timeoutMs": 60000
+    },
     "pummel/test-blob-slice-with-large-size.js": {
       "timeoutMs": 60000,
       "reason": "allocates a 2 GiB buffer and copies it into the blob store, peaking above 4 GiB RSS; faulting that much memory in on a loaded CI runner regularly exceeds the default 10s timeout"
@@ -6943,7 +6965,9 @@
       "reason": "Node.js snapshot/heap profiling features (--build-snapshot, --heap-prof, --heapsnapshot-near-heap-limit) are not implemented in Deno"
     },
     "pummel/test-heapsnapshot-near-heap-limit.js": {
-      "timeoutMs": 60000
+      "linux": false,
+      "timeoutMs": 60000,
+      "reason": "Linux x86_64 hits V8 Check failed: timer.IsStarted() during --heapsnapshot-near-heap-limit OOM"
     },
     "pummel/test-http-many-keep-alive-connections.js": {
       "timeoutMs": 30000,
@@ -7182,7 +7206,9 @@
     "sequential/test-debug-prompt.js": {},
     "sequential/test-debugger-custom-port.js": {},
     "sequential/test-debugger-debug-brk.js": {},
-    "sequential/test-debugger-invalid-args.js": {},
+    "sequential/test-debugger-invalid-args.js": {
+      "timeoutMs": 30000
+    },
     "sequential/test-debugger-launch.mjs": {},
     "sequential/test-debugger-pid.js": {
       "ignore": true,

@@ -426,8 +426,8 @@ Deno.test({
         iv,
         aead ? { authTagLength: 16 } as crypto.CipherCCMOptions : undefined,
       );
-      if (info.mode === "wrap") {
-        // AES key wrap requires at least one update() before final() (Node 26.15.1).
+      if (info.mode === "wrap" || info.mode === "xts") {
+        // AES key wrap and XTS require at least one 16-byte update() before final() (Node 26.15.1).
         c.update(zeros(16));
       }
       c.final();

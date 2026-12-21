@@ -1,5 +1,7 @@
 (node:[WILDCARD]) internal/test/binding: These APIs are for internal testing only. Do not use them.
+(Use `deno --trace-warnings ...` to show where the warning was created)
 (node:[WILDCARD]) internal/test/binding: These APIs are for internal testing only. Do not use them.
+(Use `deno --trace-warnings ...` to show where the warning was created)
 PASS: worker rejected an unregistered descriptor
 PASS: owner adopted its registered descriptor
 PASS: descriptor could only be adopted once

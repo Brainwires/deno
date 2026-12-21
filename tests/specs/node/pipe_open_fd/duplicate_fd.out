@@ -2,3 +2,4 @@ fs.openSync returned fd: [WILDCARD]
 Pipe.open([WILDCARD]) returned: [WILDCARD]
 PASS: Pipe.open() correctly rejected already-registered fd
 (node:[WILDCARD]) internal/test/binding: These APIs are for internal testing only. Do not use them.
+(Use `deno --trace-warnings ...` to show where the warning was created)

@@ -485,7 +485,8 @@ class UDP extends HandleWrap {
   }
 
   getSendQueueSize(): number {
-    return this.#sendQueueSize;
+    // Matches libuv's win/udp.c (uv__send does not track send_queue_size on Windows).
+    return isWindows ? 0 : this.#sendQueueSize;
   }
 
   getSendQueueCount(): number {

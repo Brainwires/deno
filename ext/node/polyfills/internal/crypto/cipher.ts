@@ -422,6 +422,8 @@ Cipheriv.prototype.final = function (
   }
 
   if (this._isXts && !this._xtsUpdated) {
+    core.tryClose(this._context);
+    this._finalized = true;
     throw new Error("Unsupported state");
   }
 
@@ -809,6 +811,8 @@ Decipheriv.prototype.final = function (
   }
 
   if (this._isXts && !this._xtsUpdated) {
+    core.tryClose(this._context);
+    this._finalized = true;
     throw new Error("Unsupported state");
   }
 

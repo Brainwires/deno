@@ -88,7 +88,7 @@ try {
     }
   }
 } catch (error) {
-  if (error instanceof SyntaxError) {
+  if (isStdin && error instanceof SyntaxError) {
     process.stderr.write(`${file}:1\n\n${error.name}: ${error.message}\n`);
     process.exit(1);
   }

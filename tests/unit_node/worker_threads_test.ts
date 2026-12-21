@@ -222,7 +222,7 @@ Deno.test({
     await once(worker, "message");
     const message = await once(worker, "message");
     assertEquals(message[0].threadId, 1);
-    worker.terminate();
+    await worker.terminate();
 
     const worker1 = new workerThreads.Worker(
       new URL("./testdata/worker_threads.mjs", import.meta.url),
@@ -230,7 +230,7 @@ Deno.test({
     worker1.postMessage("Hello, how are you my thread?");
     await once(worker1, "message");
     assertEquals((await once(worker1, "message"))[0].threadId, 2);
-    worker1.terminate();
+    await worker1.terminate();
   },
 });
 
@@ -262,7 +262,7 @@ Deno.test({
       workerData: ["hey", true, false, 2],
       envData: ["test", { test: "random", random: "test" }],
     });
-    worker.terminate();
+    await worker.terminate();
   },
   sanitizeResources: false,
 });
@@ -280,7 +280,7 @@ Deno.test({
       },
     );
     assertEquals((await once(worker, "message"))[0], "It works!");
-    worker.terminate();
+    await worker.terminate();
   },
 });
 
@@ -507,7 +507,7 @@ Deno.test({
       },
     );
     assertEquals((await once(worker, "message"))[0], "It works!");
-    worker.terminate();
+    await worker.terminate();
   },
 });
 
@@ -656,7 +656,7 @@ Deno.test({
     assertEquals((await once(worker, "message"))[0], false);
     assert(worker instanceof EventEmitter);
     assert(!(worker instanceof EventTarget));
-    worker.terminate();
+    await worker.terminate();
   },
 });
 
@@ -672,7 +672,7 @@ Deno.test({
     worker.postMessage("Hello, how are you my thread?");
     await once(worker, "message");
     assertEquals((await once(worker, "message"))[0].workerData, null);
-    worker.terminate();
+    await worker.terminate();
 
     const worker1 = new workerThreads.Worker(
       new URL("./testdata/worker_threads.mjs", import.meta.url),
@@ -680,7 +680,7 @@ Deno.test({
     worker1.postMessage("Hello, how are you my thread?");
     await once(worker1, "message");
     assertEquals((await once(worker1, "message"))[0].workerData, undefined);
-    worker1.terminate();
+    await worker1.terminate();
   },
 });
 
@@ -695,7 +695,7 @@ Deno.test({
     );
     worker.postMessage("Hello, how are you my thread?");
     assertEquals((await once(worker, "message"))[0], "I'm fine!");
-    worker.terminate();
+    await worker.terminate();
   },
 });
 
@@ -728,7 +728,7 @@ Deno.test({
     worker.postMessage("Hello");
     if ((await once(worker, "message"))[0] != "Hello") throw new Error();
     await new Promise((resolve) => setTimeout(resolve, 100));
-    worker.terminate();
+    await worker.terminate();
     if (uint[0] != 1) throw new Error();
   },
   sanitizeResources: false,
@@ -1018,7 +1018,7 @@ Deno.test({
     worker.postMessage({ foo: { bar: channel.port1 } }, [channel.port1]);
 
     assertEquals((await once(worker, "message"))[0], "it works");
-    worker.terminate();
+    await worker.terminate();
     channel.port1.close();
     channel.port2.close();
   },
@@ -1049,7 +1049,7 @@ Deno.test({
       worker.postMessage("ok");
     });
     assertEquals((await once(worker, "message"))[0], "ok");
-    worker.terminate();
+    await worker.terminate();
   },
 });
 
@@ -1267,11 +1267,11 @@ Deno.test("[node/worker_threads] Worker runs async ops correctly", async () => {
     { eval: true },
   );
 
-  worker.on("message", (msg) => {
+  worker.on("message", async (msg) => {
     assertEquals(msg, "Hello from worker");
-    worker.terminate();
-    recvMessage.resolve();
     clearTimeout(timer);
+    await worker.terminate();
+    recvMessage.resolve();
   });
 
   await recvMessage.promise;
@@ -1293,11 +1293,11 @@ Deno.test("[node/worker_threads] Worker works with CJS require", async () => {
 
   const channel = new workerThreads.MessageChannel();
   worker.postMessage({ port: channel.port2 }, [channel.port2]);
-  channel.port1.on("message", (msg) => {
+  channel.port1.on("message", async (msg) => {
     assertEquals(msg, "Hello from worker");
     channel.port1.close();
     channel.port2.close();
-    worker.terminate();
+    await worker.terminate();
     recvMessage.resolve();
   });
 

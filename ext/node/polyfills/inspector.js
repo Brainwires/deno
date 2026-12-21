@@ -2,7 +2,10 @@
 // Copyright Joyent and Node contributors. All rights reserved. MIT license.
 
 (function () {
-const { core, primordials } = __bootstrap;
+const { core, internals, primordials } = __bootstrap;
+if (!internals.__inspectorNetwork) {
+  core.loadExtScript("ext:deno_node/inspector_network_bridge.js");
+}
 const {
   op_base64_encode_from_buffer,
   op_get_extras_binding_object,

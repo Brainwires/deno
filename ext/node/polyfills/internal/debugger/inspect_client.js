@@ -373,6 +373,12 @@ class Client extends EventEmitter {
 
       this._socket = socket;
       socket.on("data", this.handleChunk);
+      socket.on("error", (err) => {
+        if (err?.code === "ECONNRESET" || err?.code === "EPIPE") {
+          return;
+        }
+        this.emit("error", err);
+      });
       socket.on("close", () => {
         this.emit("close");
       });

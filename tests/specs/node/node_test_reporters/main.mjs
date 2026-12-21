@@ -34,7 +34,8 @@ assert.deepStrictEqual(output, [
   "TAP version 13\n",
   "1..1\n",
   "# Subtest: sample\n",
-  "ok 1 sample\n",
+  "ok 1 - sample\n",
+  "  ---\n  ...\n",
 ]);
 
 console.log("ok");

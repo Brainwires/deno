@@ -1,4 +1,4 @@
 --- before registerHooks ---
-TypeError
+Error
 --- after registerHooks ---
-TypeError
+Error

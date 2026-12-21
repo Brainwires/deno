@@ -1333,9 +1333,14 @@ impl<TGraphContainer: ModuleGraphContainer>
     graph: &ModuleGraph,
     specifier: &ModuleSpecifier,
     permissions: &PermissionsContainer,
+    retry_missing: bool,
   ) -> Result<bool, PrepareModuleLoadError> {
-    let specifiers_to_reload =
-      self.check_specifiers_to_reload_for_dynamic_import(graph, specifier);
+    let specifiers_to_reload = self
+      .check_specifiers_to_reload_for_dynamic_import(
+        graph,
+        specifier,
+        retry_missing,
+      );
 
     if specifiers_to_reload.is_empty() {
       return Ok(false);
@@ -1361,6 +1366,7 @@ impl<TGraphContainer: ModuleGraphContainer>
     &self,
     graph: &ModuleGraph,
     specifier: &ModuleSpecifier,
+    retry_missing: bool,
   ) -> Vec<ModuleSpecifier> {
     let mut specifiers_to_reload = Vec::new();
     let mut module_iter = graph.walk(
@@ -1400,11 +1406,40 @@ impl<TGraphContainer: ModuleGraphContainer>
       }
     }
 
-    if graph.get(specifier).is_some() {
+    if !retry_missing || graph.get(specifier).is_some() {
       self.loaded_files.borrow_mut().insert(specifier.clone());
     }
 
     specifiers_to_reload
+  }
+
+  fn should_retry_missing_dynamic_import(
+    &self,
+    graph: &ModuleGraph,
+    maybe_referrer: Option<&str>,
+  ) -> bool {
+    let Some(ref_url) =
+      maybe_referrer.and_then(|r| ModuleSpecifier::parse(r).ok())
+    else {
+      return false;
+    };
+    let media_type = MediaType::from_specifier(&ref_url);
+    if matches!(media_type, MediaType::Mjs | MediaType::Cjs) {
+      return true;
+    }
+    match graph.get(&ref_url) {
+      Some(deno_graph::Module::Js(m)) => self
+        .shared
+        .cjs_tracker
+        .is_cjs_with_known_is_script(&ref_url, m.media_type, m.is_script)
+        .unwrap_or(false),
+      None => self
+        .shared
+        .cjs_tracker
+        .is_maybe_cjs(&ref_url, media_type)
+        .unwrap_or(false),
+      _ => false,
+    }
   }
 
   fn has_module_changed_on_file_system(
@@ -2151,8 +2186,17 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
           // was previously loaded, so we can skip that and only check if
           // this part of the graph is valid.
           if !graph.roots.is_empty() && graph.get(&specifier).is_some() {
+            let retry_missing = inner.should_retry_missing_dynamic_import(
+              &graph,
+              maybe_referrer.as_deref(),
+            );
             let did_reload = inner
-              .maybe_reload_dynamic(&graph, &specifier, permissions)
+              .maybe_reload_dynamic(
+                &graph,
+                &specifier,
+                permissions,
+                retry_missing,
+              )
               .await
               .map_err(JsErrorBox::from_err)?;
             if did_reload {
@@ -2250,11 +2294,17 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
       }
 
       if is_dynamic {
+        let graph = graph_container.graph();
+        let retry_missing = inner.should_retry_missing_dynamic_import(
+          &graph,
+          maybe_referrer.as_deref(),
+        );
         inner
           .maybe_reload_dynamic(
-            &graph_container.graph(),
+            &graph,
             &specifiers[0],
             permissions,
+            retry_missing,
           )
           .await
           .map_err(JsErrorBox::from_err)?;

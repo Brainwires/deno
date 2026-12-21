@@ -8,7 +8,7 @@ beforeEach fails
 			<skipped type="skipped" message="true"/>
 		</testcase>
 	</testsuite>
-	<testcase name="fails" time="[WILDLINE]" classname="test" file="[WILDLINE]main.cjs" failure="Expected values to be strictly equal:&#10;&#10;1 !== 2&#10;">
+	<testcase name="fails" time="[WILDLINE]" classname="test" file="[WILDLINE]main.cjs">
 		<failure type="testCodeFailure" message="Expected values to be strictly equal:&#10;&#10;1 !== 2">
 [WILDCARD]  code: 'ERR_TEST_FAILURE',
   failureType: 'testCodeFailure',

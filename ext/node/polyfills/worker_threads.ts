@@ -1540,7 +1540,7 @@ class NodeWorker extends EventEmitter {
 
     const completion = this.#executionCompletion;
     this.#executionCompletion = undefined;
-    if (completion !== undefined) {
+    if (completion !== undefined && !wasExited) {
       try {
         await op_host_node_worker_execution_stopped(completion);
       } catch {

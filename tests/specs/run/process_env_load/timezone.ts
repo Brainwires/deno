@@ -6,6 +6,7 @@ if (!date.toString().match(/^Sat Apr 14 2018 13:34:56 GMT\+0100 \(.+\)$/)) {
   throw new Error(`date.toString() did not match the expected pattern`);
 }
 
+Deno.env.delete("TZ");
 process.loadEnvFile("./timezone.env");
 if (!date.toString().match(/^Sat Apr 14 2018 14:34:56 GMT\+0200 \(.+\)$/)) {
   throw new Error(`process.loadEnvFile() did not update the timezone`);

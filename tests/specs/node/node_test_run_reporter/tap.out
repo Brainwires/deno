@@ -1,7 +1,8 @@
 TAP version 13
+beforeEach passes
+beforeEach fails
 # Subtest: suite
     # Subtest: passes
-beforeEach passes
     ok 1 - passes
       ---
       duration_ms: [WILDLINE]
@@ -20,7 +21,6 @@ ok 1 - suite
   type: 'suite'
   ...
 # Subtest: fails
-beforeEach fails
 not ok 2 - fails
   ---
   duration_ms: [WILDLINE]

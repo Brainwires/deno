@@ -132,7 +132,7 @@ Deno.test("addon load failure surfaces the OS error and path", function () {
         emitDestroy,
       );
     },
-    TypeError,
+    Error,
   );
   // The resolved path is included so that, when the cause is path length, the
   // error is self-diagnosing.

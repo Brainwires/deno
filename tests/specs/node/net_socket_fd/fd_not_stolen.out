@@ -1,3 +1,4 @@
 Pipe.open() succeeded
 (node:[WILDCARD]) internal/test/binding: These APIs are for internal testing only. Do not use them.
+(Use `deno --trace-warnings ...` to show where the warning was created)
 PASS: fd was closed with the pipe (ownership transferred)

@@ -1336,6 +1336,7 @@ function _startEsmLoadLoop() {
           esmResolveHookFormats.delete(fileUrl);
         }
         const context = {
+          conditions: ["node", "import", "module-sync", "node-addons"],
           format: resolveFormat !== undefined ? resolveFormat : format,
           importAttributes,
         };
@@ -5605,6 +5606,12 @@ function makeHookContext(kind, raw) {
     });
   }
   return defineImportAssertionAlias({
+    conditions: raw?.conditions ?? [
+      "node",
+      "import",
+      "module-sync",
+      "node-addons",
+    ],
     format: raw?.format,
     importAttributes: raw?.importAttributes ?? { __proto__: null },
   });

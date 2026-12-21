@@ -121,8 +121,8 @@ const { ShutdownWrap } = core.loadExtScript(
 );
 const { default: assert } = core.loadExtScript("ext:deno_node/assert.ts");
 const { isLinux, isWindows } = core.loadExtScript("ext:deno_node/_util/os.ts");
-const { ADDRCONFIG, lookup: dnsLookup } = core.createLazyLoader("node:dns")()
-  .default;
+const dns = core.createLazyLoader("node:dns")().default;
+const { ADDRCONFIG, lookup: dnsLookup } = dns;
 const { kPermTokenSink } = core.loadExtScript(
   "ext:deno_node/internal_binding/cares_wrap.ts",
 );
@@ -207,7 +207,9 @@ const {
   Promise,
   PromiseWithResolvers,
   ReflectHas,
+  RegExpPrototypeTest,
   SafeArrayIterator,
+  SafeRegExp,
   StringPrototypeCharCodeAt,
   StringPrototypeSlice,
   StringPrototypeStartsWith,
@@ -3145,6 +3147,12 @@ function _listenInCluster(
   }
 }
 
+const kIpv6LinkLocalRe = new SafeRegExp(/^fe[89ab][0-9a-f]:/i);
+
+function isIPv6LinkLocal(address: string): boolean {
+  return RegExpPrototypeTest(kIpv6LinkLocalRe, address);
+}
+
 function _lookupAndListen(
   server: Server,
   port: number,
@@ -3154,27 +3162,60 @@ function _lookupAndListen(
   flags: number,
 ) {
   const listeningId = server._listeningId;
-  dnsLookup(address, { port }, function doListen(err, ip, addressType) {
-    if (server._listeningId !== listeningId) {
-      return;
-    }
-    if (err) {
-      server.emit("error", err);
-    } else {
-      addressType = ip ? addressType : 4;
+  dns.lookup(
+    address,
+    { all: true, port },
+    function doListen(
+      err: Error | null,
+      addresses:
+        | Array<{ address: string; family: number }>
+        | string
+        | undefined,
+      addressType?: number,
+    ) {
+      if (server._listeningId !== listeningId) {
+        return;
+      }
+      if (err) {
+        server.emit("error", err);
+      } else {
+        let ip: string | null = null;
+        let family = 4;
+        if (ArrayIsArray(addresses)) {
+          let chosen: { address: string; family: number } | undefined;
+          for (let i = 0; i < addresses.length; i++) {
+            const entry = addresses[i];
+            if (entry.family === 6 && isIPv6LinkLocal(entry.address)) {
+              continue;
+            }
+            chosen = entry;
+            break;
+          }
+          if (!chosen && addresses.length > 0) {
+            chosen = addresses[0];
+          }
+          if (chosen) {
+            ip = chosen.address;
+            family = chosen.family || 4;
+          }
+        } else {
+          ip = (addresses as string) ?? null;
+          family = ip ? (addressType ?? 4) : 4;
+        }
 
-      _listenInCluster(
-        server,
-        ip,
-        port,
-        addressType,
-        backlog,
-        null,
-        exclusive,
-        flags,
-      );
-    }
-  });
+        _listenInCluster(
+          server,
+          ip,
+          port,
+          family,
+          backlog,
+          null,
+          exclusive,
+          flags,
+        );
+      }
+    },
+  );
 }
 
 function _addAbortSignalOption(server: Server, options: ListenOptions) {

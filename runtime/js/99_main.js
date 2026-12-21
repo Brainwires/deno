@@ -1623,6 +1623,16 @@ function bootstrapMainRuntime(runtimeOptions, warmup = false) {
     // `Deno` with `Deno` namespace from "./deno.ts".
     ObjectDefineProperty(globalThis, "Deno", core.propReadOnly(finalDenoNs));
 
+    // denext: install the Network.* inspector bridge eagerly when `--inspect`
+    // is active so fetch/WebSocket events fire even if user code never touches
+    // `node:process` or `node:inspector` (which are lazily loaded).
+    if (
+      core.ops.op_inspector_enabled?.() &&
+      !internals.__inspectorNetwork
+    ) {
+      core.loadExtScript("ext:deno_node/inspector_network_bridge.js");
+    }
+
     // denext: Node's `NODE_V8_COVERAGE` collects precise (block) coverage
     // from before the program's first script compiles; node:process writes
     // it at exit and on `v8.takeCoverage()`.
