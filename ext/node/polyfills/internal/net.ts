@@ -28,7 +28,13 @@ const { writeBuffer } = core.loadExtScript(
   "ext:deno_node/internal_binding/node_file.ts",
 );
 
-const { RegExpPrototypeTest, SafeRegExp, Symbol } = primordials;
+const {
+  RegExpPrototypeTest,
+  SafeRegExp,
+  StringPrototypeStartsWith,
+  StringPrototypeToLowerCase,
+  Symbol,
+} = primordials;
 
 // IPv4 Segment
 const v4Seg = "(?:[0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])";
@@ -101,21 +107,39 @@ function makeSyncWrite(fd) {
   };
 }
 
+function isLoopback(host) {
+  const hostLower = StringPrototypeToLowerCase(host);
+
+  return (
+    hostLower === "localhost" ||
+    StringPrototypeStartsWith(hostLower, "127.") ||
+    hostLower === "[::1]" ||
+    hostLower === "::1" ||
+    hostLower === "[0:0:0:0:0:0:0:1]" ||
+    hostLower === "0:0:0:0:0:0:0:1"
+  );
+}
+
 const kReinitializeHandle = Symbol("kReinitializeHandle");
 const kSetNoDelay = Symbol("kSetNoDelay");
 const kSetKeepAlive = Symbol("kSetKeepAlive");
 const kSetKeepAliveInitialDelay = Symbol("kSetKeepAliveInitialDelay");
+const kSetKeepAliveInterval = Symbol("kSetKeepAliveInterval");
+const kSetKeepAliveCount = Symbol("kSetKeepAliveCount");
 const normalizedArgsSymbol = Symbol("normalizedArgs");
 
 return {
   isIPv4,
   isIPv6,
   isIP,
+  isLoopback,
   getIPFamily,
   makeSyncWrite,
   kReinitializeHandle,
   kSetKeepAlive,
   kSetKeepAliveInitialDelay,
+  kSetKeepAliveInterval,
+  kSetKeepAliveCount,
   kSetNoDelay,
   normalizedArgsSymbol,
 };

@@ -30,7 +30,7 @@ import { primordials } from "ext:core/mod.js";
 const { parseFileMode } = core.loadExtScript(
   "ext:deno_node/internal/validators.mjs",
 );
-import { op_node_lchmod, op_node_open } from "ext:core/ops";
+import { op_node_open } from "ext:core/ops";
 const { isMacOS } = core.loadExtScript("ext:deno_node/_util/os.ts");
 const {
   ERR_METHOD_NOT_IMPLEMENTED,
@@ -42,8 +42,14 @@ const {
 const lazyPath = core.createLazyLoader("node:path");
 const lazyProcess = core.createLazyLoader("node:process");
 
+const { isDataView } = core.loadExtScript(
+  "ext:deno_node/internal/util/types.ts",
+);
 const {
   ArrayBufferIsView,
+  DataViewPrototypeGetBuffer,
+  DataViewPrototypeGetByteLength,
+  DataViewPrototypeGetByteOffset,
   ErrorCaptureStackTrace,
   ErrorPrototype,
   ObjectDefineProperty,
@@ -55,7 +61,27 @@ const {
   ReflectApply,
   SafeArrayIterator,
   SymbolAsyncDispose,
+  TypedArrayPrototypeGetBuffer,
+  TypedArrayPrototypeGetByteLength,
+  TypedArrayPrototypeGetByteOffset,
+  TypedArrayPrototypeSet,
+  Uint8Array,
 } = primordials;
+
+function snapshotArrayBufferView(view: ArrayBufferView): Uint8Array {
+  const buf = isDataView(view)
+    ? DataViewPrototypeGetBuffer(view)
+    : TypedArrayPrototypeGetBuffer(view);
+  const byteOffset = isDataView(view)
+    ? DataViewPrototypeGetByteOffset(view)
+    : TypedArrayPrototypeGetByteOffset(view);
+  const byteLength = isDataView(view)
+    ? DataViewPrototypeGetByteLength(view)
+    : TypedArrayPrototypeGetByteLength(view);
+  const copy = new Uint8Array(byteLength);
+  TypedArrayPrototypeSet(copy, new Uint8Array(buf, byteOffset, byteLength));
+  return copy;
+}
 
 // Node's lib/internal/fs/promises.js `handleErrorFromBinding`: a rejection's
 // error gets its stack captured here, inside a promise reaction the calling
@@ -194,9 +220,11 @@ const lchmodPromise: (
 ) => Promise<void> = !isMacOS
   ? () => PromiseReject(new ERR_METHOD_NOT_IMPLEMENTED("lchmod()"))
   : async (path: string | Buffer | URL, mode: number) => {
-    path = getValidatedPathToString(path);
-    mode = parseFileMode(mode, "mode");
-    return await op_node_lchmod(path, mode);
+    const fd = await openPromise(
+      path,
+      constants.O_WRONLY | constants.O_SYMLINK,
+    );
+    return handleFdClose(fd.chmod(mode), () => fd.close());
   };
 
 const lchownPromise = lazyPromisifyFs("lchown", 3) as (
@@ -429,6 +457,12 @@ function writeFilePromise(
     : (options ?? {});
   const flag = opts.flag ?? "w";
   const mode = opts.mode ?? 0o666;
+  // Snapshot ArrayBufferView synchronously before any async suspension so
+  // resizing or detaching the caller's buffer immediately after calling
+  // writeFile() cannot corrupt the write.
+  if (ArrayBufferIsView(data)) {
+    data = snapshotArrayBufferView(data);
+  }
   return (async () => {
     // Node validates `data` before it opens (and so creates) the file.
     if (

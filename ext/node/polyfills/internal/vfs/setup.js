@@ -6,21 +6,27 @@
 (function () {
 "use strict";
 
-const { core, primordials } = __bootstrap;
+const { core, internals, primordials } = __bootstrap;
 
 const {
+  ArrayIsArray,
+  JSONParse,
   PromiseReject,
   PromiseResolve,
   SafeMap,
   String,
+  StringPrototypeCharCodeAt,
+  StringPrototypeEndsWith,
+  StringPrototypeSlice,
   StringPrototypeStartsWith,
+  SymbolFor,
 } = primordials;
 
 const { Buffer } = core.loadExtScript("ext:deno_node/internal/buffer.mjs");
 const { isArrayBufferView } = core.loadExtScript(
   "ext:deno_node/internal/util/types.ts",
 );
-const { sep } = core.loadExtScript("ext:deno_node/path/mod.ts");
+const { dirname, join, sep } = core.loadExtScript("ext:deno_node/path/mod.ts");
 const { fileURLToPath, URL } = core.loadExtScript("ext:deno_node/url.ts");
 const { kEmptyObject } = core.loadExtScript("ext:deno_node/internal/util.mjs");
 const { validateObject } = core.loadExtScript(
@@ -28,8 +34,25 @@ const { validateObject } = core.loadExtScript(
 );
 const {
   ERR_INVALID_ARG_TYPE,
+  ERR_INVALID_PACKAGE_CONFIG,
   ERR_INVALID_STATE,
+  ERR_MODULE_NOT_FOUND,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
+
+const kLoaderOverrideNoResult = SymbolFor("denext.vfsLoaderOverrideNoResult");
+const kLegacyMainResolveExtensions = [
+  "",
+  ".js",
+  ".json",
+  ".node",
+  "/index.js",
+  "/index.json",
+  "/index.node",
+  "./index.js",
+  "./index.json",
+  "./index.node",
+];
+const kResolvedByMainIndexNode = 6;
 const { createENOENT, createEROFS, createEXDEV } = core.loadExtScript(
   "ext:deno_node/internal/vfs/errors.js",
 );
@@ -160,6 +183,10 @@ function registerVFS(vfs) {
   } else if (vfsState.handlers === null) {
     setVfsHandlers(vfsHandlerObj);
   }
+  if (!internals.__vfsModuleLifecycle) {
+    core.createLazyLoader("node:module")();
+  }
+  internals.__vfsModuleLifecycle?.onMount?.(vfs.mountPoint, vfsHandlerObj);
 }
 
 function deregisterVFS(vfs) {
@@ -169,6 +196,7 @@ function deregisterVFS(vfs) {
     vfs[kLayerId],
     activeVFSLayers.size,
   );
+  internals.__vfsModuleLifecycle?.onUnmount?.(vfs.mountPoint);
   if (activeVFSLayers.size === 0) {
     uninstallHooks();
   }
@@ -251,6 +279,88 @@ function readVFS(vfs, filename, options) {
     }
     throw e;
   }
+}
+
+function findVFSForStat(filename) {
+  const r = findVFSOrRoot(filename);
+  if (r === null) return null;
+  if (r.vfs === null) return { vfs: null, result: UV_ENOENT };
+  return { vfs: r.vfs, result: vfsStat(r.vfs, filename) };
+}
+
+function parseVFSPackageJSON(content, jsonPath, isESM, base, specifier) {
+  let str = Buffer.isBuffer(content)
+    ? content.toString("utf8")
+    : String(content);
+  if (str.length > 0 && StringPrototypeCharCodeAt(str, 0) === 0xFEFF) {
+    str = StringPrototypeSlice(str, 1);
+  }
+  let parsed;
+  try {
+    parsed = JSONParse(str);
+  } catch (err) {
+    const reason = err?.message ?? "Invalid JSON";
+    const baseStr = base !== undefined
+      ? (specifier !== undefined ? `"${specifier}" from ${base}` : base)
+      : undefined;
+    throw new ERR_INVALID_PACKAGE_CONFIG(jsonPath, baseStr, reason);
+  }
+  if (parsed === null || typeof parsed !== "object" || ArrayIsArray(parsed)) {
+    const baseStr = base !== undefined
+      ? (specifier !== undefined ? `"${specifier}" from ${base}` : base)
+      : undefined;
+    throw new ERR_INVALID_PACKAGE_CONFIG(
+      jsonPath,
+      baseStr,
+      "package.json must be a JSON object",
+    );
+  }
+  const name = typeof parsed.name === "string" ? parsed.name : undefined;
+  const main = typeof parsed.main === "string" ? parsed.main : undefined;
+  const type = parsed.type === "module" || parsed.type === "commonjs"
+    ? parsed.type
+    : "none";
+  const imports = parsed.imports !== undefined ? parsed.imports : undefined;
+  const exportsField = parsed.exports !== undefined
+    ? parsed.exports
+    : undefined;
+  return [name, main, type, imports, exportsField, jsonPath];
+}
+
+function findVFSPackageJSON(vfs, startPath, normalizedStart) {
+  let currentDir = dirname(startPath);
+  let currentNorm = dirname(normalizedStart);
+  let lastDir;
+  let sentinel = join(currentDir, "package.json");
+  while (currentDir !== lastDir) {
+    if (
+      StringPrototypeEndsWith(currentDir, "/node_modules") ||
+      StringPrototypeEndsWith(currentDir, "\\node_modules")
+    ) {
+      break;
+    }
+    if (!vfs.shouldHandleNormalized(currentNorm)) {
+      break;
+    }
+    const pjsonPath = join(currentDir, "package.json");
+    sentinel = pjsonPath;
+    if (vfsStat(vfs, pjsonPath) === 0) {
+      let content;
+      try {
+        content = vfs.readFileSync(pjsonPath);
+      } catch {
+        content = null;
+      }
+      if (content !== null) {
+        const tuple = parseVFSPackageJSON(content, pjsonPath);
+        return { __proto__: null, vfs, pjsonPath, tuple, sentinel: pjsonPath };
+      }
+    }
+    lastDir = currentDir;
+    currentDir = dirname(currentDir);
+    currentNorm = dirname(currentNorm);
+  }
+  return { __proto__: null, sentinel };
 }
 
 function findVFSForExists(filename) {
@@ -380,8 +490,10 @@ function createVfsHandlers() {
         "scandir",
         (vfs, n) => vfs.readdirSync(n, options),
       );
+      const isBufferEnc = options === "buffer" ||
+        options?.encoding === "buffer";
       if (
-        result !== undefined && options?.encoding === "buffer" &&
+        result !== undefined && isBufferEnc &&
         !options?.withFileTypes
       ) {
         for (let i = 0; i < result.length; i++) {
@@ -758,8 +870,10 @@ function createVfsHandlers() {
 
     readdir(path, options) {
       const promise = vfsOp(path, (vfs, n) => vfs.promises.readdir(n, options));
+      const isBufferEnc = options === "buffer" ||
+        options?.encoding === "buffer";
       if (
-        promise !== undefined && options?.encoding === "buffer" &&
+        promise !== undefined && isBufferEnc &&
         !options?.withFileTypes
       ) {
         return promise.then((result) => {
@@ -992,6 +1106,9 @@ function createVfsHandlers() {
     // Exposed on vfsState.handlers so 01_require.js / module loader hooks can
     // consult mounted VFS layers with zero overhead when nothing is mounted.
 
+    isVfsPath(pathStr) {
+      return findVFSOrRoot(pathStr) !== null;
+    },
     internalModuleStat(filename) {
       const r = findVFSOrRoot(filename);
       if (r === null) return undefined;
@@ -1026,6 +1143,107 @@ function createVfsHandlers() {
         ? boundary
         : undefined;
     },
+    legacyMainResolve(pkgPath, main, base) {
+      if (findVFSOrRoot(pkgPath) === null) return undefined;
+      for (let i = 0; i < kLegacyMainResolveExtensions.length; i++) {
+        const byMain = i <= kResolvedByMainIndexNode;
+        if (byMain && !main) continue;
+        const prefix = byMain ? main : "";
+        const candidate = join(
+          pkgPath,
+          prefix + kLegacyMainResolveExtensions[i],
+        );
+        if (findVFSForStat(candidate)?.result === 0) return candidate;
+      }
+      const initial = main ? join(pkgPath, main) : join(pkgPath, "index.js");
+      throw new ERR_MODULE_NOT_FOUND(initial, base ?? "", "package");
+    },
+    getFormatOfExtensionlessFile(filePath) {
+      const r = findVFSOrRoot(filePath);
+      if (r === null) return undefined;
+      let content;
+      try {
+        content = r.vfs === null ? null : readVFS(r.vfs, filePath, null);
+      } catch {
+        return "module";
+      }
+      // Wasm magic bytes: 0x00 0x61 0x73 0x6d
+      if (
+        content && content.length >= 4 &&
+        content[0] === 0x00 && content[1] === 0x61 &&
+        content[2] === 0x73 && content[3] === 0x6d
+      ) {
+        return "wasm";
+      }
+      return "module";
+    },
+    readPackageJSON(jsonPath, isESM, base, specifier) {
+      const r = findVFSOrRoot(jsonPath);
+      if (r === null) return undefined;
+      if (r.vfs === null) return kLoaderOverrideNoResult;
+      const { vfs } = r;
+      if (vfsStat(vfs, jsonPath) !== 0) return kLoaderOverrideNoResult;
+      let content;
+      try {
+        content = vfs.readFileSync(jsonPath);
+      } catch {
+        return kLoaderOverrideNoResult;
+      }
+      return parseVFSPackageJSON(content, jsonPath, isESM, base, specifier);
+    },
+    getNearestParentPackageJSON(checkPath) {
+      const r = findVFSOrRoot(checkPath);
+      if (r === null) return undefined;
+      if (r.vfs === null) return kLoaderOverrideNoResult;
+      const found = findVFSPackageJSON(r.vfs, checkPath, r.normalized);
+      return found.tuple ?? kLoaderOverrideNoResult;
+    },
+    getNearestParentPackageJSONType(checkPath) {
+      const r = findVFSOrRoot(checkPath);
+      if (r === null) return undefined;
+      if (r.vfs === null) return kLoaderOverrideNoResult;
+      const found = findVFSPackageJSON(r.vfs, checkPath, r.normalized);
+      return found.tuple?.[2] ?? kLoaderOverrideNoResult;
+    },
+    getPackageScopeConfig(resolved) {
+      let filePath;
+      if (StringPrototypeStartsWith(resolved, "file:")) {
+        try {
+          filePath = fileURLToPath(resolved);
+        } catch {
+          return undefined;
+        }
+      } else {
+        filePath = resolved;
+      }
+      const r = findVFSOrRoot(filePath);
+      if (r === null) return undefined;
+      if (r.vfs === null) return join(dirname(filePath), "package.json");
+      const found = findVFSPackageJSON(r.vfs, filePath, r.normalized);
+      if (found.tuple !== undefined) return found.tuple;
+      return found.sentinel;
+    },
+    getPackageType(urlStr) {
+      let filePath;
+      if (StringPrototypeStartsWith(urlStr, "file:")) {
+        try {
+          filePath = fileURLToPath(urlStr);
+        } catch {
+          return undefined;
+        }
+      } else {
+        filePath = urlStr;
+      }
+      const r = findVFSOrRoot(filePath);
+      if (r === null) return undefined;
+      if (r.vfs === null) return kLoaderOverrideNoResult;
+      const found = findVFSPackageJSON(r.vfs, filePath, r.normalized);
+      if (found.tuple !== undefined) {
+        const type = found.tuple[2];
+        if (type === "module" || type === "commonjs") return type;
+      }
+      return kLoaderOverrideNoResult;
+    },
     readVirtualBinary,
   };
 }
@@ -1056,6 +1274,7 @@ function uninstallHooks() {
   setVfsHandlers(null);
   vfsHandlerObj = undefined;
   hooksInstalled = false;
+  internals.__vfsModuleLifecycle?.onUninstall?.();
 }
 
 return {
@@ -1063,5 +1282,6 @@ return {
   deregisterVFS,
   findVFSOrRoot,
   readVirtualBinary,
+  kLoaderOverrideNoResult,
 };
 })();

@@ -853,7 +853,30 @@ impl JsRuntimeInspectorState {
             w.poll_state = PollState::Parked;
             w.parked_thread.replace(thread::current());
           }
-          _ => unreachable!(),
+          PollState::Idle if !should_block => {
+            // Re-entrant nested poll_sessions returned to Idle; keep Idle.
+            if let Some(cx) = invoker_cx.take() {
+              w.task_waker.replace(cx.waker().clone());
+            }
+            w.inspector_state_ptr = NonNull::new(self as *const _ as *mut Self);
+          }
+          PollState::Idle if should_block => {
+            w.poll_state = PollState::Parked;
+            w.parked_thread.replace(thread::current());
+          }
+          PollState::Parked => {
+            if !should_block {
+              w.poll_state = PollState::Idle;
+            }
+          }
+          _ => {
+            w.poll_state = if should_block {
+              w.parked_thread.replace(thread::current());
+              PollState::Parked
+            } else {
+              PollState::Idle
+            };
+          }
         };
         w.poll_state
       });
@@ -1061,7 +1084,15 @@ impl JsRuntimeInspector {
   }
 
   pub fn sessions_state(&self) -> SessionsState {
-    self.state.sessions.borrow().sessions_state()
+    match self.state.sessions.try_borrow() {
+      Ok(sessions) => sessions.sessions_state(),
+      Err(_) => SessionsState {
+        has_active: true,
+        has_blocking: false,
+        has_nonblocking: true,
+        has_nonblocking_wait_for_disconnect: false,
+      },
+    }
   }
 
   pub fn poll_sessions_from_event_loop(&self, cx: &mut Context) {

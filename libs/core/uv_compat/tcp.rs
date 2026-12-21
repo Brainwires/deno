@@ -2103,3 +2103,20 @@ pub(crate) unsafe fn poll_tcp_handle(
 
   any_work
 }
+
+#[cfg(unix)]
+pub unsafe fn uv_tcp_fd(tcp: *mut uv_tcp_t) -> c_int {
+  use std::os::fd::AsRawFd;
+  if tcp.is_null() {
+    return -1;
+  }
+  // SAFETY: caller ensures `tcp` is a valid non-null `uv_tcp_t` pointer.
+  let tcp = unsafe { &*tcp };
+  if let Some(stream) = tcp.internal_stream.as_ref() {
+    stream.as_raw_fd()
+  } else if let Some(listener) = tcp.internal_listener.as_ref() {
+    listener.as_raw_fd()
+  } else {
+    tcp.internal_fd.unwrap_or(-1)
+  }
+}

@@ -11,7 +11,7 @@ const {
   Stream,
 } = core.loadExtScript("ext:deno_node/internal/streams/legacy.js");
 const { Buffer } = core.loadExtScript("ext:deno_node/internal/buffer.mjs");
-const { addAbortSignal } = core.loadExtScript(
+const { addAbortSignal, addAbortSignalNoValidate } = core.loadExtScript(
   "ext:deno_node/internal/streams/add-abort-signal.js",
 );
 const eos =
@@ -38,12 +38,15 @@ const {
 } = core.loadExtScript("ext:deno_node/internal/streams/utils.js");
 
 const imported1 = core.loadExtScript("ext:deno_node/internal/errors.ts");
-const { validateObject } = core.loadExtScript(
+const { validateAbortSignal, validateObject } = core.loadExtScript(
   "ext:deno_node/internal/validators.mjs",
 );
 const { StringDecoder } = core.loadExtScript("ext:deno_node/string_decoder.ts");
 const lazyFrom = core.createLazyLoader(
   "ext:deno_node/internal/streams/from.js",
+);
+const lazyCompose = core.createLazyLoader(
+  "ext:deno_node/internal/streams/compose.js",
 );
 const _mod2 = core.loadExtScript("ext:deno_node/internal/util/debuglog.ts");
 const webStreamsAdaptersSpecifier =
@@ -141,6 +144,11 @@ const kFlowing = 1 << 24;
 const kHasPaused = 1 << 25;
 const kPaused = 1 << 26;
 const kDataListening = 1 << 27;
+const kEndScheduled = 1 << 28;
+const kEofReadablePending = 1 << 29;
+// Set only while flowSync() is inside _read(). push() then keeps the
+// chunk on state.fastChunk instead of the buffer array.
+const kFastPush = 1 << 30;
 
 // TODO(benjamingr) it is likely slower to do it this way than with free functions
 function makeBitMapDescriptor(bit) {
@@ -307,6 +315,12 @@ function ReadableState(options, stream, isDuplex) {
   this.buffer = [];
   this.bufferIndex = 0;
   this.length = 0;
+  // Chunk prefetched by flowSync(), kept off the buffer array.
+  this.fastChunk = null;
+  // The sole pipe() 'data' listener, when there is exactly one destination.
+  // flowSync() writes buffers straight to that destination.
+  this.pipeOnData = null;
+  this.pipePause = null;
   this.pipes = [];
 
   // Should close be emitted on destroy. Defaults to true.
@@ -342,7 +356,11 @@ function ReadableState(options, stream, isDuplex) {
 
 ReadableState.prototype[kOnConstructed] = function onConstructed(stream) {
   if ((this[kState] & kNeedReadable) !== 0) {
-    maybeReadMore(stream, this);
+    if (this.highWaterMark === 0) {
+      process.nextTick(nReadingNextTick, stream);
+    } else {
+      maybeReadMore(stream, this);
+    }
   }
 };
 
@@ -422,9 +440,35 @@ Readable.prototype[SymbolAsyncDispose] = function () {
 // similar to how Writable.write() returns true if you should
 // write() some more.
 Readable.prototype.push = function (chunk, encoding) {
+  const state = this._readableState;
+
+  // flowSync() is inside _read() and wants a single buffer parked on
+  // fastChunk. A second push, a string, or EOF drops back to the buffer.
+  if (
+    (state[kState] & kFastPush) !== 0 && encoding == null &&
+    state.fastChunk == null && chunk instanceof Buffer && chunk.length > 0
+  ) {
+    state.fastChunk = chunk;
+    state.length = chunk.length;
+    state[kState] &= ~kReading;
+    return chunk.length < state.highWaterMark;
+  }
+  if ((state[kState] & kFastPush) !== 0) {
+    state[kState] &= ~kFastPush;
+    if (state.fastChunk != null) {
+      const first = state.fastChunk;
+      state.fastChunk = null;
+      state.length = 0;
+      readableAddChunkPushByteMode(this, state, first);
+    }
+  } else if (state.fastChunk != null) {
+    // A push() from flowSync()'s 'data' event goes behind the prefetched
+    // chunk, and flowSync() must see that the buffer is in use.
+    materializeFastChunk(state);
+  }
+
   debug("push", chunk);
 
-  const state = this._readableState;
   return (state[kState] & kObjectMode) === 0
     ? readableAddChunkPushByteMode(this, state, chunk, encoding)
     : readableAddChunkPushObjectMode(this, state, chunk, encoding);
@@ -434,6 +478,12 @@ Readable.prototype.push = function (chunk, encoding) {
 Readable.prototype.unshift = function (chunk, encoding) {
   debug("unshift", chunk);
   const state = this._readableState;
+  // An unshift() from flowSync()'s 'data' event or _read() goes in front of
+  // the prefetched chunk, and flowSync() must see that the buffer is in use.
+  if ((state[kState] & kFastPush) !== 0 || state.fastChunk != null) {
+    state[kState] &= ~kFastPush;
+    materializeFastChunk(state);
+  }
   return (state[kState] & kObjectMode) === 0
     ? readableAddChunkUnshiftByteMode(this, state, chunk, encoding)
     : readableAddChunkUnshiftObjectMode(this, state, chunk);
@@ -639,6 +689,11 @@ Readable.prototype.isPaused = function () {
 // Backwards compatibility.
 Readable.prototype.setEncoding = function (enc) {
   const state = this._readableState;
+  // A push() that follows a setEncoding() from _read() has to be decoded.
+  state[kState] &= ~kFastPush;
+  if (state.fastChunk != null) {
+    materializeFastChunk(state);
+  }
 
   const decoder = new StringDecoder(enc);
   state.decoder = decoder;
@@ -713,6 +768,12 @@ function howMuchToRead(n, state) {
 
 // You can override either this method, or the async _read(n) below.
 Readable.prototype.read = function (n) {
+  // A nested read() during flowSync()'s 'data' event or _read() must see
+  // the prefetched chunk. Null for every read that is not inside that loop.
+  if (this._readableState.fastChunk != null) {
+    materializeFastChunk(this._readableState);
+  }
+
   debug("read", n);
   // Same as parseInt(undefined, 10), however V8 7.3 performance regressed
   // in this scenario, so we are doing it manually.
@@ -730,7 +791,7 @@ Readable.prototype.read = function (n) {
   }
 
   if (n !== 0) {
-    state[kState] &= ~kEmittedReadable;
+    state[kState] &= ~(kEmittedReadable | kEofReadablePending);
   }
 
   // If we're doing read(0) to trigger a readable event, but we
@@ -887,7 +948,18 @@ function onEofChunk(stream, state) {
     // If we are sync, wait until next tick to emit the data.
     // Otherwise we risk emitting data in the flow()
     // the readable code triggers during a read() call.
-    emitReadable(stream);
+    if (
+      (state[kState] & (kFlowing | kNeedReadable)) !== 0 ||
+      stream.listenerCount("readable") > 0
+    ) {
+      emitReadable(stream);
+    } else {
+      // Nobody is observing the stream: do not schedule the 'readable'
+      // emission at all. A 'readable' listener attached later redeems it
+      // (see Readable.prototype.on), and read() and resume() reach the
+      // end of the stream on their own.
+      state[kState] |= kEofReadablePending;
+    }
   } else {
     // Emit 'readable' now to make sure it gets picked up.
     state[kState] &= ~kNeedReadable;
@@ -943,7 +1015,9 @@ function emitReadable_(stream) {
 // However, if we're not ended, or reading, and the length < hwm,
 // then go ahead and try to read some more preemptively.
 function maybeReadMore(stream, state) {
-  if ((state[kState] & (kReadingMore | kConstructed)) === kConstructed) {
+  if (
+    (state[kState] & (kReadingMore | kReading | kConstructed)) === kConstructed
+  ) {
     state[kState] |= kReadingMore;
     process.nextTick(maybeReadMore_, stream, state);
   }
@@ -1011,6 +1085,16 @@ Readable.prototype.pipe = function (dest, pipeOpts) {
   }
 
   state.pipes.push(dest);
+  // Only a single pipe destination can skip emit('data') and call write()
+  // directly. A second destination, or an extra 'data' listener, must go
+  // through emit so every listener still runs.
+  if (state.pipes.length === 1) {
+    state.pipeOnData = ondata;
+    state.pipePause = pause;
+  } else {
+    state.pipeOnData = null;
+    state.pipePause = null;
+  }
   debug("pipe count=%d opts=%j", state.pipes.length, pipeOpts);
 
   const doEnd = (!pipeOpts || pipeOpts.end !== false) &&
@@ -1063,11 +1147,7 @@ Readable.prototype.pipe = function (dest, pipeOpts) {
     // specific writer, then it would cause it to never start
     // flowing again.
     // So, if this is awaiting a drain, then we just call it now.
-    // If we don't know, then assume that we are waiting for one.
-    if (
-      ondrain && state.awaitDrainWriters &&
-      (!dest._writableState || dest._writableState.needDrain)
-    ) {
+    if (ondrain && state.awaitDrainWriters) {
       ondrain();
     }
   }
@@ -1101,10 +1181,15 @@ Readable.prototype.pipe = function (dest, pipeOpts) {
   src.on("data", ondata);
   function ondata(chunk) {
     debug("ondata");
-    const ret = dest.write(chunk);
-    debug("dest.write", ret);
-    if (ret === false) {
-      pause();
+    try {
+      const ret = dest.write(chunk);
+      debug("dest.write", ret);
+
+      if (ret === false) {
+        pause();
+      }
+    } catch (error) {
+      dest.destroy(error);
     }
   }
 
@@ -1198,6 +1283,8 @@ Readable.prototype.unpipe = function (dest) {
     // remove all.
     const dests = state.pipes;
     state.pipes = [];
+    state.pipeOnData = null;
+    state.pipePause = null;
     this.pause();
 
     for (let i = 0; i < dests.length; i++) {
@@ -1213,6 +1300,8 @@ Readable.prototype.unpipe = function (dest) {
   }
 
   state.pipes.splice(index, 1);
+  state.pipeOnData = null;
+  state.pipePause = null;
   if (state.pipes.length === 0) {
     this.pause();
   }
@@ -1248,8 +1337,17 @@ Readable.prototype.on = function (ev, fn) {
       debug("on readable");
       if (state.length) {
         emitReadable(this);
-      } else if ((state[kState] & kReading) === 0) {
-        process.nextTick(nReadingNextTick, this);
+      } else {
+        if ((state[kState] & kEofReadablePending) !== 0) {
+          // The end-of-stream 'readable' emission was skipped because
+          // nobody was listening when the stream ended (see onEofChunk):
+          // emit it now.
+          state[kState] &= ~kEofReadablePending;
+          emitReadable(this);
+        }
+        if ((state[kState] & kReading) === 0) {
+          process.nextTick(nReadingNextTick, this);
+        }
       }
     }
   }
@@ -1404,7 +1502,135 @@ Readable.prototype.pause = function () {
 function flow(stream) {
   const state = stream._readableState;
   debug("flow");
+  // Byte-mode pipe sits in read() to pull one already-buffered chunk and
+  // refill. That read is most of the per-chunk cost. flowSync() keeps the
+  // same prefetch order without the buffer array or the general read path.
+  if (flowSync(stream, state)) {
+    return;
+  }
   while ((state[kState] & kFlowing) !== 0 && stream.read() !== null);
+}
+
+const kFastFlowNeed = kConstructed | kFlowing | kDataListening;
+const kFastFlowBlock = kObjectMode | kDecoder | kEnded | kDestroyed |
+  kErrored | kPaused | kReading | kSync;
+
+let writeKnownBuffer;
+
+// Pipe's only listener is ondata(), which calls dest.write(). Skip emit
+// and the general write() checks for a single Buffer in that steady state.
+function deliverFlowChunk(stream, state, chunk) {
+  const pipeOnData = state.pipeOnData;
+  const events = stream._events;
+  if (
+    pipeOnData !== null && events !== undefined && events.data === pipeOnData
+  ) {
+    writeKnownBuffer ??=
+      core.loadExtScript("ext:deno_node/internal/streams/writable.js").default
+        .writeKnownBuffer;
+    const dest = state.pipes[0];
+    let ret;
+    try {
+      ret = writeKnownBuffer(dest, chunk);
+    } catch (error) {
+      dest.destroy(error);
+      return;
+    }
+    if (ret === undefined) {
+      stream.emit("data", chunk);
+    } else if (ret === false && state.pipePause !== null) {
+      state.pipePause();
+    }
+    return;
+  }
+  stream.emit("data", chunk);
+}
+
+// Returns true when this call owned the flowing loop, including any
+// fallback to read() after the fast path stops.
+function flowSync(stream, state) {
+  const bits = state[kState];
+  if (
+    (bits & kFastFlowNeed) !== kFastFlowNeed ||
+    (bits & kFastFlowBlock) !== 0 ||
+    !(state.highWaterMark > 0) ||
+    state.fastChunk != null
+  ) {
+    return false;
+  }
+
+  if (state.length !== 0) {
+    const buf = state.buffer;
+    const idx = state.bufferIndex;
+    const chunk = buf[idx];
+    // Only the one-chunk prefetch left by read(0) / the previous read.
+    if (
+      buf.length !== idx + 1 || chunk == null || chunk.length !== state.length
+    ) {
+      return false;
+    }
+    buf.length = 0;
+    state.bufferIndex = 0;
+    state.fastChunk = chunk;
+  }
+
+  while ((state[kState] & kFlowing) !== 0) {
+    const current = state.fastChunk;
+    if (current == null) {
+      break;
+    }
+    if ((state[kState] & kFastFlowBlock) !== 0) {
+      break;
+    }
+
+    // _read() of the next chunk runs before 'data', matching read().
+    state.fastChunk = null;
+    state.length = 0;
+    state[kState] |= kReading | kSync | kFastPush;
+    try {
+      stream._read(state.highWaterMark);
+    } catch (err) {
+      state[kState] &= ~(kSync | kFastPush);
+      errorOrDestroy(stream, err);
+      break;
+    }
+    state[kState] &= ~(kSync | kFastPush);
+
+    if ((state[kState] & (kErrorEmitted | kCloseEmitted)) === 0) {
+      state[kState] |= kDataEmitted;
+      deliverFlowChunk(stream, state, current);
+    }
+
+    // A nested read(), unshift() or push() moved fastChunk into the buffer
+    // and may have added to it.
+    if (state.fastChunk == null && state.length !== 0) {
+      break;
+    }
+  }
+
+  if (state.fastChunk != null) {
+    materializeFastChunk(state);
+  }
+
+  while ((state[kState] & kFlowing) !== 0 && stream.read() !== null);
+  return true;
+}
+
+// Put fastChunk at the head of the buffer. state.length already counts it.
+// The buffer is in use from here on, so a later push() from the same _read()
+// must add to it instead of replacing fastChunk and state.length.
+function materializeFastChunk(state) {
+  const chunk = state.fastChunk;
+  if (chunk == null) {
+    return;
+  }
+  state.fastChunk = null;
+  state[kState] &= ~kFastPush;
+  if (state.bufferIndex > 0) {
+    state.buffer[--state.bufferIndex] = chunk;
+  } else {
+    state.buffer.unshift(chunk);
+  }
 }
 
 // Wrap an old-style stream as the async data source.
@@ -1530,6 +1756,27 @@ async function* createAsyncIterator(stream, options) {
   }
 }
 
+Readable.prototype.compose = function compose(stream, options) {
+  if (options != null) {
+    validateObject(options, "options");
+  }
+  if (options?.signal != null) {
+    validateAbortSignal(options.signal, "options.signal");
+  }
+
+  const composedStream = lazyCompose().default(this, stream);
+
+  if (options?.signal) {
+    // Not validating as we already validated before
+    addAbortSignalNoValidate(
+      options.signal,
+      composedStream,
+    );
+  }
+
+  return composedStream;
+};
+
 // Making it explicit these properties are not enumerable
 // because otherwise some prototype manipulation in
 // userland will fail.
@@ -1585,7 +1832,19 @@ ObjectDefineProperties(Readable.prototype, {
     __proto__: null,
     enumerable: false,
     get: function () {
-      return this._readableState?.buffer;
+      const state = this._readableState;
+      if (state == null) {
+        return undefined;
+      }
+      if (state.fastChunk == null) {
+        return state.buffer;
+      }
+      if (state.bufferIndex === state.buffer.length) {
+        return [state.fastChunk];
+      }
+      const out = state.buffer.slice(state.bufferIndex);
+      out.push(state.fastChunk);
+      return out;
     },
   },
 
@@ -1815,14 +2074,17 @@ function endReadable(stream) {
   const state = stream._readableState;
 
   debug("endReadable");
-  if ((state[kState] & kEndEmitted) === 0) {
-    state[kState] |= kEnded;
+  if ((state[kState] & (kEndEmitted | kEndScheduled)) === 0) {
+    state[kState] |= kEnded | kEndScheduled;
     process.nextTick(endReadableNT, state, stream);
   }
 }
 
 function endReadableNT(state, stream) {
   debug("endReadableNT");
+
+  // The scheduled tick is running; allow endReadable() to schedule again.
+  state[kState] &= ~kEndScheduled;
 
   // Check that we didn't get one last unshift.
   if (

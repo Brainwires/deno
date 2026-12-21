@@ -16,10 +16,17 @@ use super::statement::InnerStatementPtr;
 use super::statement::StatementExecution;
 use super::statement::check_error_code;
 
+const MAX_SAFE_JS_INTEGER: i64 = 9_007_199_254_740_991;
+
 struct CachedStatement {
   inner: InnerStatementPtr,
-  return_arrays: bool,
-  use_big_ints: bool,
+  db: Rc<RefCell<Option<rusqlite::Connection>>>,
+  ignore_next_sqlite_error: Rc<Cell<bool>>,
+  suppress_trace: Rc<Cell<bool>>,
+  is_executing: Cell<bool>,
+  had_js_exception: Cell<bool>,
+  return_arrays: Cell<bool>,
+  use_big_ints: Cell<bool>,
   /// Reassigned from the store's counter whenever the statement is rebound or
   /// reset by `get`/`all`/`run`/`iterate`. A live iterator captures this and
   /// refuses to step once it changes, so it cannot resume over another
@@ -35,24 +42,34 @@ impl CachedStatement {
     self.inner.get().is_none()
   }
 
+  fn check_error_code_impl(&self, r: i32) -> Result<(), SqliteError> {
+    if r != libsqlite3_sys::SQLITE_OK {
+      if self.ignore_next_sqlite_error.replace(false) {
+        self.had_js_exception.set(true);
+        return Ok(());
+      }
+      let db = self.db.borrow();
+      let db = db.as_ref().ok_or(SqliteError::AlreadyClosed)?;
+      // SAFETY: `db.handle()` is valid while the connection is borrowed.
+      unsafe {
+        check_error_code(r, db.handle())?;
+      }
+    }
+    Ok(())
+  }
+
   fn reset(&self) -> Result<(), SqliteError> {
     let raw = self.stmt_ptr()?;
     // SAFETY: `raw` is a valid pointer to a sqlite3_stmt.
     let r = unsafe { libsqlite3_sys::sqlite3_reset(raw) };
-    if r != libsqlite3_sys::SQLITE_OK {
-      return Err(SqliteError::StatementFinalized);
-    }
-    Ok(())
+    self.check_error_code_impl(r)
   }
 
   fn clear_bindings(&self) -> Result<(), SqliteError> {
     let raw = self.stmt_ptr()?;
     // SAFETY: `raw` is a valid pointer to a sqlite3_stmt.
     let r = unsafe { libsqlite3_sys::sqlite3_clear_bindings(raw) };
-    if r != libsqlite3_sys::SQLITE_OK {
-      return Err(SqliteError::FailedBind("Failed to clear bindings"));
-    }
-    Ok(())
+    self.check_error_code_impl(r)
   }
 
   fn bind_params(
@@ -103,37 +120,40 @@ impl StatementExecution for CachedStatement {
         return Ok(true);
       }
       if r != libsqlite3_sys::SQLITE_ROW {
-        return Err(SqliteError::StatementFinalized);
+        if self.ignore_next_sqlite_error.replace(false) {
+          self.had_js_exception.set(true);
+          return Ok(true);
+        }
+        self.check_error_code_impl(r)?;
       }
     }
     Ok(false)
   }
 
   fn return_arrays(&self) -> bool {
-    self.return_arrays
+    self.return_arrays.get()
   }
 
   fn use_big_ints(&self) -> bool {
-    self.use_big_ints
+    self.use_big_ints.get()
   }
 
   fn check_bind_result(&self, r: i32) -> Result<(), SqliteError> {
-    if r != libsqlite3_sys::SQLITE_OK {
-      return Err(SqliteError::FailedBind("Failed to bind value"));
-    }
-    Ok(())
+    self.check_error_code_impl(r)
   }
 }
 
 pub struct SQLTagStore {
   db: Rc<RefCell<Option<rusqlite::Connection>>>,
   statements: Rc<RefCell<Vec<InnerStatementPtr>>>,
-  cache: RefCell<LRUCache<String, CachedStatement>>,
+  cache: RefCell<LRUCache<String, Rc<CachedStatement>>>,
   capacity: u32,
   return_arrays: bool,
   use_big_ints: bool,
   db_object: v8::Global<v8::Object>,
   authorizer_depth: Rc<Cell<usize>>,
+  ignore_next_sqlite_error: Rc<Cell<bool>>,
+  suppress_trace: Rc<Cell<bool>>,
   iter_contexts: RefCell<Vec<*mut SQLTagStoreIteratorContext>>,
   /// Monotonic source for `CachedStatement::iter_generation`.
   next_iter_generation: Cell<u64>,
@@ -205,6 +225,8 @@ impl SQLTagStore {
     use_big_ints: bool,
     db_object: v8::Global<v8::Object>,
     authorizer_depth: Rc<Cell<usize>>,
+    ignore_next_sqlite_error: Rc<Cell<bool>>,
+    suppress_trace: Rc<Cell<bool>>,
   ) -> Self {
     SQLTagStore {
       db,
@@ -215,6 +237,8 @@ impl SQLTagStore {
       use_big_ints,
       db_object,
       authorizer_depth,
+      ignore_next_sqlite_error,
+      suppress_trace,
       iter_contexts: RefCell::new(Vec::new()),
       next_iter_generation: Cell::new(0),
     }
@@ -291,9 +315,10 @@ impl SQLTagStore {
     &self,
     scope: &mut v8::PinScope<'a, '_>,
     args: &v8::FunctionCallbackArguments,
-  ) -> Result<std::cell::RefMut<'_, CachedStatement>, SqliteError> {
-    let db = self.db.borrow();
-    let db = db.as_ref().ok_or(SqliteError::AlreadyClosed)?;
+  ) -> Result<(String, Rc<CachedStatement>), SqliteError> {
+    if self.db.borrow().is_none() {
+      return Err(SqliteError::AlreadyClosed);
+    }
 
     let sql = Self::parse_template(scope, args)?;
 
@@ -301,37 +326,47 @@ impl SQLTagStore {
       let mut cache = self.cache.borrow_mut();
       if let Some(stmt) = cache.get_mut(&sql) {
         if !stmt.is_finalized() {
+          if stmt.is_executing.get() {
+            return Err(SqliteError::StatementExecuting);
+          }
           // Update settings from store
-          stmt.return_arrays = self.return_arrays;
-          stmt.use_big_ints = self.use_big_ints;
+          stmt.return_arrays.set(self.return_arrays);
+          stmt.use_big_ints.set(self.use_big_ints);
           // Rebinding for this caller resets the statement out from under any
           // live iterator over the same tagged literal.
           self.invalidate_iter(stmt);
-          // Need to return, but can't borrow mut twice
-          drop(cache);
-          return Ok(self.get_cached_statement(&sql));
+          return Ok((sql, Rc::clone(stmt)));
         }
         // Statement is finalized, remove it
         cache.erase(&sql);
       }
     }
 
-    // SAFETY: lifetime of the connection is guaranteed by reference counting.
-    let raw_handle = unsafe { db.handle() };
+    let raw_stmt = {
+      let db = self.db.borrow();
+      let db = db.as_ref().ok_or(SqliteError::AlreadyClosed)?;
+      // SAFETY: lifetime of the connection is guaranteed by reference counting.
+      let raw_handle = unsafe { db.handle() };
+      let mut raw_stmt = std::ptr::null_mut();
 
-    let mut raw_stmt = std::ptr::null_mut();
-
-    // SAFETY: `sql` points to valid memory.
-    let r = unsafe {
-      libsqlite3_sys::sqlite3_prepare_v2(
-        raw_handle,
-        sql.as_ptr() as *const _,
-        sql.len() as i32,
-        &mut raw_stmt,
-        std::ptr::null_mut(),
-      )
+      // SAFETY: `sql` points to valid memory.
+      let r = unsafe {
+        libsqlite3_sys::sqlite3_prepare_v2(
+          raw_handle,
+          sql.as_ptr() as *const _,
+          sql.len() as i32,
+          &mut raw_stmt,
+          std::ptr::null_mut(),
+        )
+      };
+      if r != libsqlite3_sys::SQLITE_OK {
+        if self.ignore_next_sqlite_error.replace(false) {
+          return Err(super::validators::Error::V8Exception.into());
+        }
+        check_error_code(r, raw_handle)?;
+      }
+      raw_stmt
     };
-    check_error_code(r, raw_handle)?;
 
     if raw_stmt.is_null() {
       return Err(SqliteError::InvalidBindValue(
@@ -342,31 +377,71 @@ impl SQLTagStore {
     let stmt_cell = Rc::new(Cell::new(Some(raw_stmt)));
     self.statements.borrow_mut().push(stmt_cell.clone());
 
-    let cached_stmt = CachedStatement {
+    let cached_stmt = Rc::new(CachedStatement {
       inner: stmt_cell,
-      return_arrays: self.return_arrays,
-      use_big_ints: self.use_big_ints,
+      db: Rc::clone(&self.db),
+      ignore_next_sqlite_error: Rc::clone(&self.ignore_next_sqlite_error),
+      suppress_trace: Rc::clone(&self.suppress_trace),
+      is_executing: Cell::new(false),
+      had_js_exception: Cell::new(false),
+      return_arrays: Cell::new(self.return_arrays),
+      use_big_ints: Cell::new(self.use_big_ints),
       iter_generation: Cell::new(self.bump_iter_generation()),
-    };
+    });
 
-    self.cache.borrow_mut().put(sql.clone(), cached_stmt);
-    Ok(self.get_cached_statement(&sql))
-  }
-
-  fn get_cached_statement(
-    &self,
-    sql: &str,
-  ) -> std::cell::RefMut<'_, CachedStatement> {
-    let cache = self.cache.borrow_mut();
-    std::cell::RefMut::map(cache, |c| c.get_mut(&sql.to_string()).unwrap())
+    self
+      .cache
+      .borrow_mut()
+      .put(sql.clone(), Rc::clone(&cached_stmt));
+    Ok((sql, cached_stmt))
   }
 }
 
-struct ResetGuard<'a>(&'a CachedStatement);
+struct ExecGuard<'a>(&'a Cell<bool>);
+
+impl<'a> ExecGuard<'a> {
+  fn acquire(flag: &'a Cell<bool>) -> Result<Self, SqliteError> {
+    if flag.get() {
+      return Err(SqliteError::StatementExecuting);
+    }
+    flag.set(true);
+    Ok(Self(flag))
+  }
+}
+
+impl Drop for ExecGuard<'_> {
+  fn drop(&mut self) {
+    self.0.set(false);
+  }
+}
+
+struct ResetGuard<'a> {
+  stmt: &'a CachedStatement,
+  suppress_trace: bool,
+}
+
+impl<'a> ResetGuard<'a> {
+  fn new(stmt: &'a CachedStatement) -> Self {
+    Self {
+      stmt,
+      suppress_trace: true,
+    }
+  }
+
+  fn finish(mut self) {
+    self.suppress_trace = false;
+  }
+}
 
 impl Drop for ResetGuard<'_> {
   fn drop(&mut self) {
-    let _ = self.0.reset();
+    if self.suppress_trace {
+      let prev = self.stmt.suppress_trace.replace(true);
+      let _ = self.stmt.reset();
+      self.stmt.suppress_trace.set(prev);
+    } else {
+      let _ = self.stmt.reset();
+    }
   }
 }
 
@@ -393,16 +468,28 @@ impl SQLTagStore {
       ),
     ))?;
 
-    let stmt = self.prepare_statement(scope, args)?;
+    let (_, stmt) = match self.prepare_statement(scope, args) {
+      Ok(v) => v,
+      Err(SqliteError::Validation(super::validators::Error::V8Exception)) => {
+        return Ok(v8::undefined(scope).into());
+      }
+      Err(e) => return Err(e),
+    };
+    let _exec_guard = ExecGuard::acquire(&stmt.is_executing)?;
     stmt.bind_params(scope, args, 1)?;
 
-    let _reset = ResetGuard(&stmt);
+    let reset = ResetGuard::new(&stmt);
+    stmt.had_js_exception.set(false);
     let entry = stmt.read_row(scope)?;
+    if !stmt.had_js_exception.get() {
+      reset.finish();
+    }
     let result = entry.unwrap_or_else(|| v8::undefined(scope).into());
 
     Ok(result)
   }
 
+  #[reentrant]
   fn run<'a>(
     &self,
     scope: &mut v8::PinScope<'a, '_>,
@@ -417,12 +504,24 @@ impl SQLTagStore {
       ),
     ))?;
 
-    let stmt = self.prepare_statement(scope, args)?;
+    let (_, stmt) = match self.prepare_statement(scope, args) {
+      Ok(v) => v,
+      Err(SqliteError::Validation(super::validators::Error::V8Exception)) => {
+        return Ok(v8::undefined(scope).into());
+      }
+      Err(e) => return Err(e),
+    };
+    let _exec_guard = ExecGuard::acquire(&stmt.is_executing)?;
     stmt.bind_params(scope, args, 1)?;
 
-    let _reset = ResetGuard(&stmt);
+    let reset = ResetGuard::new(&stmt);
+    stmt.had_js_exception.set(false);
     stmt.step()?;
-    drop(_reset);
+    if stmt.had_js_exception.get() {
+      drop(reset);
+      return Ok(v8::undefined(scope).into());
+    }
+    reset.finish();
 
     let db = self.db.borrow();
     let db = db.as_ref().ok_or(SqliteError::AlreadyClosed)?;
@@ -438,8 +537,10 @@ impl SQLTagStore {
     let last_insert_rowid = db.last_insert_rowid();
     let last_insert_row_id_val = if self.use_big_ints {
       v8::BigInt::new_from_i64(scope, last_insert_rowid).into()
-    } else {
+    } else if last_insert_rowid.abs() <= MAX_SAFE_JS_INTEGER {
       v8::Number::new(scope, last_insert_rowid as f64).into()
+    } else {
+      return Err(SqliteError::NumberTooLarge(last_insert_rowid));
     };
 
     obj
@@ -454,8 +555,10 @@ impl SQLTagStore {
     let changes = db.changes();
     let changes_val = if self.use_big_ints {
       v8::BigInt::new_from_u64(scope, changes).into()
-    } else {
+    } else if changes <= MAX_SAFE_JS_INTEGER as u64 {
       v8::Number::new(scope, changes as f64).into()
+    } else {
+      return Err(SqliteError::NumberTooLarge(changes as i64));
     };
 
     obj
@@ -465,11 +568,12 @@ impl SQLTagStore {
     Ok(obj.into())
   }
 
+  #[reentrant]
   fn all<'a>(
     &self,
     scope: &mut v8::PinScope<'a, '_>,
     #[varargs] args: Option<&v8::FunctionCallbackArguments>,
-  ) -> Result<v8::Local<'a, v8::Array>, SqliteError> {
+  ) -> Result<v8::Local<'a, v8::Value>, SqliteError> {
     if self.authorizer_depth.get() > 0 {
       return Err(SqliteError::InAuthorizerCallback);
     }
@@ -479,24 +583,36 @@ impl SQLTagStore {
       ),
     ))?;
 
-    let stmt = self.prepare_statement(scope, args)?;
+    let (_, stmt) = match self.prepare_statement(scope, args) {
+      Ok(v) => v,
+      Err(SqliteError::Validation(super::validators::Error::V8Exception)) => {
+        return Ok(v8::undefined(scope).into());
+      }
+      Err(e) => return Err(e),
+    };
+    let _exec_guard = ExecGuard::acquire(&stmt.is_executing)?;
     stmt.bind_params(scope, args, 1)?;
 
-    let _reset = ResetGuard(&stmt);
+    let reset = ResetGuard::new(&stmt);
+    stmt.had_js_exception.set(false);
     let mut arr = vec![];
     while let Some(result) = stmt.read_row(scope)? {
       arr.push(result);
     }
+    if !stmt.had_js_exception.get() {
+      reset.finish();
+    }
 
     let arr = v8::Array::new_with_elements(scope, &arr);
-    Ok(arr)
+    Ok(arr.into())
   }
 
+  #[reentrant]
   fn iterate<'a>(
     &self,
     scope: &mut v8::PinScope<'a, '_>,
     #[varargs] params: Option<&v8::FunctionCallbackArguments>,
-  ) -> Result<v8::Local<'a, v8::Object>, SqliteError> {
+  ) -> Result<v8::Local<'a, v8::Value>, SqliteError> {
     if self.authorizer_depth.get() > 0 {
       return Err(SqliteError::InAuthorizerCallback);
     }
@@ -518,69 +634,16 @@ impl SQLTagStore {
     // `args.this()` is stored in the iterator context below and keeps the
     // SQLTagStore cppgc wrapper alive for detached `next`/`return` callbacks.
 
-    {
-      let db = self.db.borrow();
-      let _ = db.as_ref().ok_or(SqliteError::AlreadyClosed)?;
-    }
-    let sql = Self::parse_template(scope, args)?;
-
-    {
-      let mut cache = self.cache.borrow_mut();
-      if let Some(stmt) = cache.get_mut(&sql)
-        && stmt.is_finalized()
-      {
-        cache.erase(&sql);
+    let (sql, stmt) = match self.prepare_statement(scope, args) {
+      Ok(v) => v,
+      Err(SqliteError::Validation(super::validators::Error::V8Exception)) => {
+        return Ok(v8::undefined(scope).into());
       }
-    }
-
-    {
-      let db = self.db.borrow();
-      let db_ref = db.as_ref().ok_or(SqliteError::AlreadyClosed)?;
-      if !self.cache.borrow().exists(&sql) {
-        // SAFETY: lifetime of the connection is guaranteed by reference counting.
-        let raw_handle = unsafe { db_ref.handle() };
-
-        let mut raw_stmt = std::ptr::null_mut();
-
-        // SAFETY: `sql` points to valid memory.
-        let r = unsafe {
-          libsqlite3_sys::sqlite3_prepare_v2(
-            raw_handle,
-            sql.as_ptr() as *const _,
-            sql.len() as i32,
-            &mut raw_stmt,
-            std::ptr::null_mut(),
-          )
-        };
-        check_error_code(r, raw_handle)?;
-
-        if raw_stmt.is_null() {
-          return Err(SqliteError::InvalidBindValue(
-            "SQL template contains no statements",
-          ));
-        }
-
-        let stmt_cell = Rc::new(Cell::new(Some(raw_stmt)));
-        self.statements.borrow_mut().push(stmt_cell.clone());
-
-        let cached_stmt = CachedStatement {
-          inner: stmt_cell,
-          return_arrays: self.return_arrays,
-          use_big_ints: self.use_big_ints,
-          iter_generation: Cell::new(self.bump_iter_generation()),
-        };
-
-        self.cache.borrow_mut().put(sql.clone(), cached_stmt);
-      }
-    }
+      Err(e) => return Err(e),
+    };
 
     let expected_generation = {
-      let mut stmt = self.get_cached_statement(&sql);
-      stmt.return_arrays = self.return_arrays;
-      stmt.use_big_ints = self.use_big_ints;
-      // A second `iterate` over the same tagged literal rebinds the shared
-      // statement, so the previous iterator has to stop here too.
-      self.invalidate_iter(&stmt);
+      let _exec_guard = ExecGuard::acquire(&stmt.is_executing)?;
       stmt.bind_params(scope, args, 1)?;
       stmt.iter_generation.get()
     };
@@ -616,15 +679,21 @@ impl SQLTagStore {
         VALUE.v8_string(scope).unwrap().into(),
       ];
 
-      let generation = store
-        .cache
-        .borrow()
-        .peek(&ctx.sql)
-        .map(|stmt| stmt.iter_generation.get());
+      let stmt = store.cache.borrow().peek(&ctx.sql).map(Rc::clone);
 
       // If the cached statement was evicted mid-iteration, finish the iterator
       // instead of re-preparing and restarting from the first row.
-      if ctx.finished.get() || generation.is_none() {
+      let Some(stmt) = stmt else {
+        let values =
+          &[v8::Boolean::new(scope, true).into(), v8::null(scope).into()];
+        let null = v8::null(scope).into();
+        let result =
+          v8::Object::with_prototype_and_properties(scope, null, names, values);
+        rv.set(result.into());
+        return;
+      };
+
+      if ctx.finished.get() {
         let values =
           &[v8::Boolean::new(scope, true).into(), v8::null(scope).into()];
         let null = v8::null(scope).into();
@@ -652,7 +721,15 @@ impl SQLTagStore {
         return;
       }
 
-      if generation != Some(ctx.expected_generation) {
+      if stmt.is_executing.get() {
+        deno_core::error::throw_op_error(
+          scope,
+          &SqliteError::StatementExecuting,
+        );
+        return;
+      }
+
+      if stmt.iter_generation.get() != ctx.expected_generation {
         let msg = v8::String::new(
           scope,
           "This iterator was invalidated because the statement was reset by calling get(), all(), run(), or iterate() on the same tagged template.",
@@ -670,12 +747,11 @@ impl SQLTagStore {
         return;
       }
 
-      let result = {
-        let stmt = store.get_cached_statement(&ctx.sql);
-        stmt.read_row(scope)
-      };
+      stmt.is_executing.set(true);
+      let _exec_guard = ExecGuard(&stmt.is_executing);
+      stmt.had_js_exception.set(false);
 
-      match result {
+      match stmt.read_row(scope) {
         Ok(Some(row)) => {
           let values = &[v8::Boolean::new(scope, false).into(), row];
           let null = v8::null(scope).into();
@@ -684,12 +760,15 @@ impl SQLTagStore {
           );
           rv.set(result.into());
         }
-        Ok(None) | Err(_) => {
+        Ok(None) => {
           ctx.finished.set(true);
-          let _ = {
-            let stmt = store.get_cached_statement(&ctx.sql);
-            stmt.reset()
-          };
+          if stmt.had_js_exception.get() {
+            let prev = stmt.suppress_trace.replace(true);
+            let _ = stmt.reset();
+            stmt.suppress_trace.set(prev);
+          } else {
+            let _ = stmt.reset();
+          }
           let values =
             &[v8::Boolean::new(scope, true).into(), v8::null(scope).into()];
           let null = v8::null(scope).into();
@@ -697,6 +776,13 @@ impl SQLTagStore {
             scope, null, names, values,
           );
           rv.set(result.into());
+        }
+        Err(err) => {
+          ctx.finished.set(true);
+          let prev = stmt.suppress_trace.replace(true);
+          let _ = stmt.reset();
+          stmt.suppress_trace.set(prev);
+          deno_core::error::throw_op_error(scope, &err);
         }
       }
     };
@@ -713,6 +799,19 @@ impl SQLTagStore {
       // SAFETY: The context's strong JS wrapper reference keeps the store's
       // cppgc object alive.
       let store = unsafe { &*ctx.store };
+
+      let stmt = store.cache.borrow().peek(&ctx.sql).map(Rc::clone);
+
+      if let Some(ref stmt) = stmt
+        && stmt.iter_generation.get() == ctx.expected_generation
+        && stmt.is_executing.get()
+      {
+        deno_core::error::throw_op_error(
+          scope,
+          &SqliteError::StatementExecuting,
+        );
+        return;
+      }
 
       if !ctx.finished.get() && store.authorizer_depth.get() > 0 {
         let msg = v8::String::new(
@@ -739,15 +838,12 @@ impl SQLTagStore {
       // — e.g. while `for...of` unwinds after next() reported the
       // invalidation — would restart that caller's iteration from the first
       // row.
-      let is_current =
-        store.cache.borrow().peek(&ctx.sql).is_some_and(|stmt| {
-          stmt.iter_generation.get() == ctx.expected_generation
-        });
-      if is_current {
-        let _ = {
-          let stmt = store.get_cached_statement(&ctx.sql);
-          stmt.reset()
-        };
+      if let Some(stmt) = stmt
+        && stmt.iter_generation.get() == ctx.expected_generation
+      {
+        stmt.is_executing.set(true);
+        let _exec_guard = ExecGuard(&stmt.is_executing);
+        let _ = stmt.reset();
       }
 
       let names = &[
@@ -837,7 +933,7 @@ impl SQLTagStore {
       .define_own_property(scope, store_ref_key, store_ref, attrs)
       .unwrap();
 
-    Ok(iterator)
+    Ok(iterator.into())
   }
 
   #[getter]

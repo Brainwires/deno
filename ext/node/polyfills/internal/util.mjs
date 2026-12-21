@@ -21,7 +21,7 @@ const { validateFunction, validateUint32 } = core.loadExtScript(
 const { shouldColorize } = core.loadExtScript(
   "ext:deno_node/internal/util/colorize.mjs",
 );
-const { isNativeError } = core.loadExtScript(
+const { isNativeError, isPromise } = core.loadExtScript(
   "ext:deno_node/internal/util/types.ts",
 );
 
@@ -40,6 +40,7 @@ const {
   ObjectHasOwn,
   ObjectPrototypeIsPrototypeOf,
   ObjectSetPrototypeOf,
+  ObjectValues,
   Promise,
   ReflectApply,
   ReflectConstruct,
@@ -135,7 +136,13 @@ function promisify(
           resolve(values[0]);
         }
       });
-      ReflectApply(original, this, args);
+      if (isPromise(ReflectApply(original, this, args))) {
+        globalThis.process.emitWarning(
+          "Calling promisify on a function that returns a Promise is likely a mistake.",
+          "DeprecationWarning",
+          "DEP0174",
+        );
+      }
     });
   }
 
@@ -148,10 +155,14 @@ function promisify(
     writable: false,
     configurable: true,
   });
-  return ObjectDefineProperties(
-    fn,
-    ObjectGetOwnPropertyDescriptors(original),
-  );
+  const descriptors = ObjectGetOwnPropertyDescriptors(original);
+  const propertiesValues = ObjectValues(descriptors);
+  for (let i = 0; i < propertiesValues.length; i++) {
+    // We want to use null-prototype objects to not rely on globally mutable
+    // %Object.prototype%.
+    ObjectSetPrototypeOf(propertiesValues[i], null);
+  }
+  return ObjectDefineProperties(fn, descriptors);
 }
 
 let signalsToNamesMapping;

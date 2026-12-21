@@ -44,12 +44,18 @@ const {
 const {
   ArrayPrototypeMap,
   ErrorPrototype,
+  MapPrototypeGet,
   ObjectPrototypeIsPrototypeOf,
   SafeRegExp,
+  SafeSet,
   StringPrototypeIncludes,
   StringPrototypeMatch,
   Uint8Array,
 } = primordials;
+
+// Tracks dup'd fds of active (receiving) UDP handles so `open(fd)` on an
+// already-active UDP socket returns EEXIST, matching libuv's uv_udp_open.
+const activeUdpFds = new SafeSet<number>();
 
 const osErrorRegExp = new SafeRegExp(/os error (40|90|10040)/);
 
@@ -140,6 +146,7 @@ class UDP extends HandleWrap {
   #remotePort?: number;
 
   #rid?: number;
+  #cachedFd = -1;
   #receiving = false;
   #recvPromiseId?: number;
   #unrefed = false;
@@ -148,6 +155,8 @@ class UDP extends HandleWrap {
   /** How many datagrams the current burst has asked for. */
   #recvBurst = 0;
   #sendBufferSize = UDP_DGRAM_MAXSIZE;
+  #sendQueueSize = 0;
+  #sendQueueCount = 0;
 
   onmessage!: (
     nread: number,
@@ -275,6 +284,15 @@ class UDP extends HandleWrap {
     }
 
     if (size !== 0) {
+      if (size > 0x7fffffff) {
+        const err = "EINVAL";
+        ctx.errno = MapPrototypeGet(codeMap, err)!;
+        ctx.code = err;
+        ctx.message = MapPrototypeGet(errorMap, ctx.errno)![1];
+        ctx.syscall = buffer ? "uv_recv_buffer_size" : "uv_send_buffer_size";
+        return;
+      }
+
       size = isLinux ? size * 2 : size;
 
       if (buffer) {
@@ -410,6 +428,9 @@ class UDP extends HandleWrap {
    * @return An error status code.
    */
   open(fd: number): number {
+    if (activeUdpFds.has(fd)) {
+      return MapPrototypeGet(codeMap, "EEXIST")!;
+    }
     try {
       const result = op_node_udp_open(fd);
       const rid = result[0];
@@ -424,8 +445,32 @@ class UDP extends HandleWrap {
         : ("IPv4" as const);
       return 0;
     } catch (e) {
-      return codeMap.get(e.code ?? "UNKNOWN") ?? codeMap.get("UNKNOWN")!;
+      return MapPrototypeGet(codeMap, e.code ?? "UNKNOWN") ??
+        MapPrototypeGet(codeMap, "UNKNOWN")!;
     }
+  }
+
+  /**
+   * Underlying OS file descriptor (or -1 if unbound/closed/Windows).
+   */
+  get fd(): number {
+    if (this.#rid === undefined) {
+      return -1;
+    }
+    if (this.#cachedFd >= 0) {
+      if (this.#receiving) {
+        activeUdpFds.add(this.#cachedFd);
+      }
+      return this.#cachedFd;
+    }
+    const fd = op_node_udp_fd_for_ipc(this.#rid);
+    if (fd >= 0) {
+      this.#cachedFd = fd;
+      if (this.#receiving) {
+        activeUdpFds.add(fd);
+      }
+    }
+    return fd;
   }
 
   /**
@@ -439,6 +484,18 @@ class UDP extends HandleWrap {
     return op_node_udp_fd_for_ipc(this.#rid);
   }
 
+  getSendQueueSize(): number {
+    return this.#sendQueueSize;
+  }
+
+  getSendQueueCount(): number {
+    return this.#sendQueueCount;
+  }
+
+  override hasRef(): boolean {
+    return !this.#unrefed;
+  }
+
   /**
    * Start receiving on the connection.
    * @return An error status code.
@@ -446,6 +503,9 @@ class UDP extends HandleWrap {
   recvStart(): number {
     if (!this.#receiving) {
       this.#receiving = true;
+      if (this.#cachedFd >= 0) {
+        activeUdpFds.add(this.#cachedFd);
+      }
       this.#recvBurst = 0;
       this.#receive();
     }
@@ -573,6 +633,13 @@ class UDP extends HandleWrap {
   }
 
   #doBind(ip: string, port: number, flags: number, family: number): number {
+    const ipFamily = typeof ip === "string" ? isIP(ip) : 0;
+    if (
+      (family === AF_INET && ipFamily !== 4) ||
+      (family === AF_INET6 && ipFamily !== 6)
+    ) {
+      return MapPrototypeGet(codeMap, "EINVAL")!;
+    }
     try {
       const result = op_node_udp_bind(
         ip,
@@ -595,7 +662,8 @@ class UDP extends HandleWrap {
       if (ObjectPrototypeIsPrototypeOf(Deno.errors.NotCapable.prototype, e)) {
         throw e;
       }
-      return codeMap.get(e.code ?? "UNKNOWN") ?? codeMap.get("UNKNOWN")!;
+      return MapPrototypeGet(codeMap, e.code ?? "UNKNOWN") ??
+        MapPrototypeGet(codeMap, "UNKNOWN")!;
     }
   }
 
@@ -640,6 +708,11 @@ class UDP extends HandleWrap {
       ),
     );
 
+    // deno-lint-ignore deno-internal/prefer-primordials
+    const payloadByteLength = payload.byteLength;
+    this.#sendQueueSize += payloadByteLength;
+    this.#sendQueueCount++;
+
     (async () => {
       let sent: number;
       let err: number | null = null;
@@ -655,20 +728,30 @@ class UDP extends HandleWrap {
         if (
           ObjectPrototypeIsPrototypeOf(Deno.errors.BadResource.prototype, e)
         ) {
-          err = codeMap.get("EBADF")!;
+          err = MapPrototypeGet(codeMap, "EBADF")!;
         } else if (
           ObjectPrototypeIsPrototypeOf(ErrorPrototype, e) &&
           StringPrototypeMatch(e.message, osErrorRegExp)
         ) {
-          err = codeMap.get("EMSGSIZE")!;
+          err = MapPrototypeGet(codeMap, "EMSGSIZE")!;
         } else {
           // denext: the OS error's own code (EHOSTUNREACH, ENETUNREACH and so on)
           // rather than UNKNOWN, as libuv reports it.
-          err = (typeof e?.code === "string" && codeMap.get(e.code)) ||
-            codeMap.get("UNKNOWN")!;
+          err =
+            (typeof e?.code === "string" && MapPrototypeGet(codeMap, e.code)) ||
+            MapPrototypeGet(codeMap, "UNKNOWN")!;
         }
 
         sent = 0;
+      } finally {
+        if (this.#sendQueueSize >= payloadByteLength) {
+          this.#sendQueueSize -= payloadByteLength;
+        } else {
+          this.#sendQueueSize = 0;
+        }
+        if (this.#sendQueueCount > 0) {
+          this.#sendQueueCount--;
+        }
       }
 
       if (hasCallback) {
@@ -748,6 +831,13 @@ class UDP extends HandleWrap {
   override _onClose(): number {
     this.#receiving = false;
 
+    if (this.#cachedFd >= 0) {
+      activeUdpFds.delete(this.#cachedFd);
+      this.#cachedFd = -1;
+    }
+    this.#sendQueueSize = 0;
+    this.#sendQueueCount = 0;
+
     this.#address = undefined;
     this.#port = undefined;
     this.#family = undefined;
@@ -765,9 +855,15 @@ class UDP extends HandleWrap {
   }
 }
 
+const constants = {
+  UV_UDP_IPV6ONLY: os.UV_UDP_IPV6ONLY,
+  UV_UDP_REUSEPORT: os.UV_UDP_REUSEPORT,
+};
+
 return {
-  default: { SendWrap, UDP },
+  default: { SendWrap, UDP, constants },
   SendWrap,
   UDP,
+  constants,
 };
 })();

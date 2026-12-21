@@ -7,7 +7,13 @@
 "use strict";
 
 const { core, primordials } = __bootstrap;
-const { ObjectPrototypeIsPrototypeOf, RangeError, TypeError } = primordials;
+const {
+  Number,
+  NumberIsNaN,
+  ObjectPrototypeIsPrototypeOf,
+  RangeError,
+  TypeError,
+} = primordials;
 const webidl = core.loadExtScript("ext:deno_webidl/00_webidl.js");
 const {
   converters: baseConverters,
@@ -49,10 +55,13 @@ function makeIntConverter(enforceRange) {
       return fn(value, prefix, context, mergedOpts);
     } catch (err) {
       if (enforceRange) {
-        if (typeof value !== "number") {
+        if (
+          typeof value === "symbol" || typeof value === "bigint" ||
+          (typeof value === "string" && NumberIsNaN(Number(value)))
+        ) {
           throw formatError(err, opts, "ERR_INVALID_ARG_TYPE");
         }
-        const out = new RangeError(err?.message ?? String(err));
+        const out = new TypeError(err?.message ?? String(err));
         out.code = opts?.code ?? "ERR_OUT_OF_RANGE";
         throw out;
       }

@@ -29,6 +29,7 @@ const { core, primordials } = __bootstrap;
 const {
   ArrayBuffer,
   MathMax,
+  MathMin,
   NumberIsInteger,
   NumberIsNaN,
   ObjectDefineProperties,
@@ -60,6 +61,7 @@ const {
 } = errorCodes;
 
 const { finished, Transform } = core.createLazyLoader("node:stream")();
+const { AsyncResource } = core.loadExtScript("ext:deno_node/async_hooks.ts");
 const {
   deprecateInstantiation,
   emitExperimentalWarning,
@@ -107,11 +109,22 @@ const {
 
 const kFlushFlag = Symbol("kFlushFlag");
 const kError = Symbol("kError");
+const kBufferResult = Symbol("kBufferResult");
+const kAsyncResource = Symbol("kAsyncResource");
+const kSync = Symbol("kSync");
 // Hold the unwrapped native write/writeSync methods so our own call sites can
 // invoke them directly, bypassing the arity-compat wrapper (see
 // `setupHandleWriteState`).
 const kNativeWrite = Symbol("kNativeWrite");
 const kNativeWriteSync = Symbol("kNativeWriteSync");
+
+function runInHandleScope(handle, fn, thisArg) {
+  const resource = handle?.[kAsyncResource];
+  if (resource !== undefined) {
+    return resource.runInAsyncScope(fn, thisArg);
+  }
+  return ReflectApply(fn, thisArg, []);
+}
 
 const {
   // Zlib flush levels
@@ -179,7 +192,7 @@ for (const ckey of ObjectKeys(codes)) {
 
 ObjectFreeze(codes);
 
-function zlibBuffer(engine, buffer, callback) {
+function zlibBuffer(engine, buffer, callback, finishInOneWrite) {
   validateFunction(callback, "callback");
   // Streams do not support non-Uint8Array ArrayBufferViews yet. Convert it to a
   // Buffer without copying.
@@ -191,23 +204,68 @@ function zlibBuffer(engine, buffer, callback) {
   engine.buffers = null;
   engine.nread = 0;
   engine.cb = callback;
-  engine.on("data", zlibBufferOnData);
   engine.on("error", zlibBufferOnError);
+
+  // The whole input is known up front. Unless the engine is handed to the
+  // caller (`info`) or a custom flush is requested, process it with the finish
+  // flush directly, like the synchronous methods do. This takes one round trip
+  // instead of a write followed by a separate final flush, and skips the
+  // stream machinery.
+  if (
+    finishInOneWrite && !engine._info &&
+    engine._defaultFlushFlag === FLUSH_BOUND[engine[kFlushBoundIdx]][0]
+  ) {
+    if (typeof buffer === "string") {
+      buffer = Buffer.from(buffer, engine._writableState.defaultEncoding);
+    }
+    if (isUint8Array(buffer)) {
+      engine[kBufferResult] = true;
+      processChunk(
+        engine,
+        buffer,
+        engine._finishFlushFlag,
+        zlibBufferOnWriteDone,
+      );
+      return;
+    }
+  }
+
+  engine.on("data", zlibBufferOnData);
   engine.on("end", zlibBufferOnEnd);
   engine.end(buffer);
 }
 
-function zlibBufferOnData(chunk) {
-  if (!this.buffers) {
-    this.buffers = [chunk];
+function zlibBufferAddChunk(engine, chunk) {
+  if (!engine.buffers) {
+    engine.buffers = [chunk];
   } else {
-    this.buffers.push(chunk);
+    engine.buffers.push(chunk);
   }
-  this.nread += chunk.length;
-  if (this.nread > this._maxOutputLength) {
-    this.close();
-    this.removeAllListeners("end");
-    this.cb(new ERR_BUFFER_TOO_LARGE(this._maxOutputLength));
+  engine.nread += chunk.length;
+  if (engine.nread > engine._maxOutputLength) {
+    engine.close();
+    engine.removeAllListeners("end");
+    engine.cb(new ERR_BUFFER_TOO_LARGE(engine._maxOutputLength));
+  }
+}
+
+function zlibBufferOnData(chunk) {
+  zlibBufferAddChunk(this, chunk);
+}
+
+// Only the concatenated output of a one-shot call is observable, so its output
+// buffer can double in size whenever it fills up, and large results take far
+// fewer round trips. It never grows past what is needed to detect that
+// maxOutputLength was exceeded.
+const kMaxBufferResultChunkSize = 1024 * 1024;
+function zlibBufferGrowChunkSize(engine) {
+  const size = MathMin(
+    engine._chunkSize * 2,
+    kMaxBufferResultChunkSize,
+    engine._maxOutputLength - engine.nread + 1,
+  );
+  if (size > engine._chunkSize) {
+    engine._chunkSize = size;
   }
 }
 
@@ -216,19 +274,30 @@ function zlibBufferOnError(err) {
   this.cb(err);
 }
 
-function zlibBufferOnEnd() {
+function zlibBufferFinish(engine) {
   let buf;
-  if (this.nread === 0) {
+  if (engine.nread === 0) {
     buf = Buffer.alloc(0);
   } else {
-    const bufs = this.buffers;
-    buf = bufs.length === 1 ? bufs[0] : Buffer.concat(bufs, this.nread);
+    const bufs = engine.buffers;
+    buf = bufs.length === 1 ? bufs[0] : Buffer.concat(bufs, engine.nread);
   }
-  this.close();
-  if (this._info) {
-    this.cb(null, { buffer: buf, engine: this });
+  engine.close();
+  if (engine._info) {
+    engine.cb(null, { buffer: buf, engine });
   } else {
-    this.cb(null, buf);
+    engine.cb(null, buf);
+  }
+}
+
+function zlibBufferOnEnd() {
+  zlibBufferFinish(this);
+}
+
+function zlibBufferOnWriteDone(err) {
+  const engine = this[owner_symbol];
+  if (err === undefined && !engine.destroyed) {
+    zlibBufferFinish(engine);
   }
 }
 
@@ -254,7 +323,8 @@ function zlibBufferSync(engine, buffer) {
 }
 
 function zlibOnError(message, errno, code) {
-  const self = this[owner_symbol];
+  const handle = this;
+  const self = handle[owner_symbol];
   // There is no way to cleanly recover.
   // Continuing only obscures problems.
 
@@ -265,12 +335,20 @@ function zlibOnError(message, errno, code) {
   // Set the error synchronously so sync operations can check it immediately
   self[kError] = error;
 
+  if (self[kSync]) {
+    // Synchronous error callbacks still fire the handle's async_hooks scope.
+    runInHandleScope(handle, () => {});
+    return;
+  }
+
   // Defer destroy to allow error listeners to be attached.
   // In Node.js, zlib operations run on the libuv threadpool and callbacks
   // are invoked asynchronously. Deno's implementation is synchronous, so
   // we need to explicitly defer to match Node.js behavior.
   process.nextTick(() => {
-    self.destroy(error);
+    runInHandleScope(handle, () => {
+      self.destroy(error);
+    });
   });
 }
 
@@ -345,11 +423,15 @@ function ZlibBase(opts, mode, handle, { flush, finishFlush, fullFlush }) {
       );
     }
 
-    if (opts.encoding || opts.objectMode || opts.writableObjectMode) {
+    if (
+      opts.encoding || opts.objectMode || opts.writableObjectMode ||
+      opts.decodeStrings === false
+    ) {
       opts = { ...opts };
       opts.encoding = null;
       opts.objectMode = false;
       opts.writableObjectMode = false;
+      opts.decodeStrings = true;
     }
   }
 
@@ -358,6 +440,7 @@ function ZlibBase(opts, mode, handle, { flush, finishFlush, fullFlush }) {
   this.bytesWritten = 0;
   this._handle = handle;
   handle[owner_symbol] = this;
+  handle[kAsyncResource] = new AsyncResource("ZLIB");
   // Used by processCallback() and zlibOnError()
   handle.onerror = zlibOnError;
   this._outBuffer = Buffer.allocUnsafe(chunkSize);
@@ -571,65 +654,70 @@ function processChunkSync(self, chunk, flushFlag) {
     chunk = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
   }
 
-  while (true) {
-    try {
-      handle[kNativeWriteSync](
-        flushFlag,
-        chunk, // in
-        inOff, // in_off
-        availInBefore, // in_len
-        buffer, // out
-        offset, // out_off
-        availOutBefore, // out_len
-        state,
-      );
-    } catch (err) {
-      throw nativeWriteError(err);
-    }
-    if (error) {
-      throw error;
-    } else if (self[kError]) {
-      throw self[kError];
-    }
-
-    availOutAfter = state[0];
-    availInAfter = state[1];
-
-    const inDelta = availInBefore - availInAfter;
-    inputRead += inDelta;
-
-    const have = availOutBefore - availOutAfter;
-    if (have > 0) {
-      const out = buffer.slice(offset, offset + have);
-      offset += have;
-      buffers.push(out);
-      nread += out.byteLength;
-
-      if (nread > self._maxOutputLength) {
-        _close(self);
-        throw new ERR_BUFFER_TOO_LARGE(self._maxOutputLength);
+  self[kSync] = true;
+  try {
+    while (true) {
+      try {
+        handle[kNativeWriteSync](
+          flushFlag,
+          chunk, // in
+          inOff, // in_off
+          availInBefore, // in_len
+          buffer, // out
+          offset, // out_off
+          availOutBefore, // out_len
+          state,
+        );
+      } catch (err) {
+        throw nativeWriteError(err);
       }
-    } else {
-      assert(have === 0, "have should not go down");
-    }
+      if (error) {
+        throw error;
+      } else if (self[kError]) {
+        throw self[kError];
+      }
 
-    // Exhausted the output buffer, or used all the input create a new one.
-    if (availOutAfter === 0 || offset >= chunkSize) {
-      availOutBefore = chunkSize;
-      offset = 0;
-      buffer = Buffer.allocUnsafe(chunkSize);
-    }
+      availOutAfter = state[0];
+      availInAfter = state[1];
 
-    if (availOutAfter === 0) {
-      // Not actually done. Need to reprocess.
-      // Also, update the availInBefore to the availInAfter value,
-      // so that if we have to hit it a third (fourth, etc.) time,
-      // it'll have the correct byte counts.
-      inOff += inDelta;
-      availInBefore = availInAfter;
-    } else {
-      break;
+      const inDelta = availInBefore - availInAfter;
+      inputRead += inDelta;
+
+      const have = availOutBefore - availOutAfter;
+      if (have > 0) {
+        const out = buffer.slice(offset, offset + have);
+        offset += have;
+        buffers.push(out);
+        nread += out.byteLength;
+
+        if (nread > self._maxOutputLength) {
+          _close(self);
+          throw new ERR_BUFFER_TOO_LARGE(self._maxOutputLength);
+        }
+      } else {
+        assert(have === 0, "have should not go down");
+      }
+
+      // Exhausted the output buffer, or used all the input create a new one.
+      if (availOutAfter === 0 || offset >= chunkSize) {
+        availOutBefore = chunkSize;
+        offset = 0;
+        buffer = Buffer.allocUnsafe(chunkSize);
+      }
+
+      if (availOutAfter === 0) {
+        // Not actually done. Need to reprocess.
+        // Also, update the availInBefore to the availInAfter value,
+        // so that if we have to hit it a third (fourth, etc.) time,
+        // it'll have the correct byte counts.
+        inOff += inDelta;
+        availInBefore = availInAfter;
+      } else {
+        break;
+      }
     }
+  } finally {
+    self[kSync] = false;
   }
 
   // Recorded before the trailing-junk check so the count of what was actually
@@ -666,7 +754,7 @@ function nativeWriteError(err) {
 
 function processChunk(self, chunk, flushFlag, cb) {
   const handle = self._handle;
-  if (!handle) return process.nextTick(cb);
+  if (!handle || self[kError]) return process.nextTick(cb);
 
   validateChunkBounds(self, chunk);
 
@@ -697,16 +785,31 @@ function processChunk(self, chunk, flushFlag, cb) {
     );
   } catch (err) {
     // A zstd engine throws its error with Node's message, errno and code.
-    self.destroy(nativeWriteError(err));
+    handle._callbackPending = false;
+    const error = nativeWriteError(err);
+    self[kError] = error;
+    process.nextTick(() => {
+      runInHandleScope(handle, () => {
+        self.destroy(error);
+      });
+    });
     return;
   }
 
   // If the native binding did not call processCallback synchronously
-  // (Zlib defers it to match Node.js where compression runs on the libuv
-  // threadpool), schedule it asynchronously. Always schedule even on error
-  // so processCallback can call cb() to unblock the Transform write chain.
+  // (Zlib/Brotli/Zstd defer it to match Node.js where compression runs on the
+  // libuv threadpool), schedule it asynchronously. Always schedule even on
+  // error so processCallback can call cb() to unblock the Transform write
+  // chain (without double-firing the async_hooks scope when zlibOnError
+  // already scheduled destroy inside it).
   if (handle._callbackPending) {
-    process.nextTick(processCallback.bind(handle));
+    process.nextTick(() => {
+      if (self[kError]) {
+        processCallback.call(handle);
+      } else {
+        runInHandleScope(handle, processCallback, handle);
+      }
+    });
   }
 }
 
@@ -745,7 +848,11 @@ function processCallback() {
   if (have > 0) {
     const out = self._outBuffer.slice(self._outOffset, self._outOffset + have);
     self._outOffset += have;
-    streamBufferIsFull = !self.push(out);
+    if (self[kBufferResult] === true) {
+      zlibBufferAddChunk(self, out);
+    } else {
+      streamBufferIsFull = !self.push(out);
+    }
   } else {
     assert(have === 0, "have should not go down");
   }
@@ -757,6 +864,9 @@ function processCallback() {
 
   // Exhausted the output buffer, or used all the input create a new one.
   if (availOutAfter === 0 || self._outOffset >= self._chunkSize) {
+    if (availOutAfter === 0 && self[kBufferResult] === true) {
+      zlibBufferGrowChunkSize(self);
+    }
     handle.availOutBefore = self._chunkSize;
     self._outOffset = 0;
     self._outBuffer = Buffer.allocUnsafe(self._chunkSize);
@@ -791,11 +901,20 @@ function processCallback() {
           );
         } catch (err) {
           // As in processChunk: a zstd engine throws its error.
-          self.destroy(nativeWriteError(err));
+          handle._callbackPending = false;
+          const error = nativeWriteError(err);
+          self[kError] = error;
+          runInHandleScope(handle, () => {
+            self.destroy(error);
+          });
           return;
         }
         if (handle._callbackPending) {
-          processCallback.call(this);
+          if (self[kError]) {
+            processCallback.call(this);
+          } else {
+            runInHandleScope(handle, processCallback, this);
+          }
         }
       });
     } else {
@@ -821,11 +940,16 @@ function processCallback() {
               self._writeState,
             );
           } catch (err) {
-            self.destroy(nativeWriteError(err));
+            handle._callbackPending = false;
+            const error = nativeWriteError(err);
+            self[kError] = error;
+            runInHandleScope(handle, () => {
+              self.destroy(error);
+            });
             return;
           }
           if (handle._callbackPending && !self[kError]) {
-            processCallback.call(this);
+            runInHandleScope(handle, processCallback, this);
           }
         });
         self._read(n);
@@ -849,7 +973,9 @@ function processCallback() {
       return;
     }
 
-    self.push(null);
+    if (self[kBufferResult] !== true) {
+      self.push(null);
+    }
   }
 
   // Finished with the chunk.
@@ -863,8 +989,11 @@ function processCallback() {
  */
 function _close(engine) {
   // Caller may invoke .close after a zlib error (which will null _handle)
-  engine._handle?.close();
-  engine._handle = null;
+  if (engine._handle) {
+    engine._handle[kAsyncResource]?.emitDestroy();
+    engine._handle.close();
+    engine._handle = null;
+  }
 }
 
 // As Node's ZlibContext: a reset while a write is in flight is refused.
@@ -884,8 +1013,9 @@ function defineGuardedReset(handle, nativeReset) {
   });
 }
 
-// The Brotli engines' write callback: processChunk schedules processCallback.
-function brotliWriteDone() {}
+// The Brotli/Zstd engines' write callback: processChunk schedules
+// processCallback asynchronously via nextTick.
+function noopWriteDone() {}
 
 // The native write/writeSync ops take the write-state buffer (where the
 // post-write avail_out/avail_in values are stored) as a per-write argument
@@ -1142,7 +1272,12 @@ function Unzip(opts) {
 ObjectSetPrototypeOf(Unzip.prototype, Zlib.prototype);
 ObjectSetPrototypeOf(Unzip, Zlib);
 
-function createConvenienceMethod(ctor, sync, prepareOpts) {
+function createConvenienceMethod(
+  ctor,
+  sync,
+  prepareOpts,
+  finishInOneWrite = true,
+) {
   if (sync) {
     return function syncBufferWrapper(buffer, opts) {
       return zlibBufferSync(new ctor(opts), buffer);
@@ -1156,7 +1291,7 @@ function createConvenienceMethod(ctor, sync, prepareOpts) {
     if (prepareOpts !== undefined) {
       opts = prepareOpts(buffer, opts);
     }
-    return zlibBuffer(new ctor(opts), buffer, callback);
+    return zlibBuffer(new ctor(opts), buffer, callback, finishInOneWrite);
   };
 }
 
@@ -1218,6 +1353,26 @@ function Brotli(opts, mode) {
     });
   }
 
+  let dictionary = opts?.dictionary;
+  if (dictionary !== undefined && !isArrayBufferView(dictionary)) {
+    if (isAnyArrayBuffer(dictionary)) {
+      dictionary = Buffer.from(dictionary);
+    } else {
+      throw new ERR_INVALID_ARG_TYPE(
+        "options.dictionary",
+        ["Buffer", "TypedArray", "DataView", "ArrayBuffer"],
+        dictionary,
+      );
+    }
+  }
+  if (dictionary !== undefined && !isUint8Array(dictionary)) {
+    dictionary = new Uint8Array(
+      dictionary.buffer,
+      dictionary.byteOffset,
+      dictionary.byteLength,
+    );
+  }
+
   const handle = mode === BROTLI_DECODE
     ? new binding.BrotliDecoder(mode)
     : new binding.BrotliEncoder(mode);
@@ -1229,7 +1384,8 @@ function Brotli(opts, mode) {
   // write is still in progress after write() returns.
   const success = handle.init(
     brotliInitParamsArray,
-    brotliWriteDone,
+    noopWriteDone,
+    dictionary,
   );
   if (!success) {
     throw new ERR_ZLIB_INITIALIZATION_FAILED("Initialization failed");
@@ -1330,13 +1486,13 @@ class Zstd extends ZlibBase {
     const success = mode === ZSTD_COMPRESS
       ? handle.init(
         initParamsArray,
-        processCallback,
+        noopWriteDone,
         pledgedSrcSize,
         dictionary,
       )
       : handle.init(
         initParamsArray,
-        processCallback,
+        noopWriteDone,
         pledgedSrcSize,
         opts?.rejectGarbageAfterEnd === true,
         dictionary,
@@ -1522,6 +1678,7 @@ const zstdCompress = createConvenienceMethod(
   ZstdCompress,
   false,
   withPledgedSrcSize,
+  false,
 );
 const zstdCompressSync = createConvenienceMethod(ZstdCompress, true);
 const zstdDecompress = createConvenienceMethod(ZstdDecompress, false);

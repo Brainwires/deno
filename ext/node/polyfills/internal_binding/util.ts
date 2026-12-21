@@ -115,10 +115,19 @@ const untransferableSymbol = SymbolFor(
   "nodejs.worker_threads.untransferable",
 );
 
+function getProxyDetails(value: unknown, fullProxy = true) {
+  const details = core.getProxyDetails(value);
+  if (details === null || details === undefined) {
+    return undefined;
+  }
+  return fullProxy ? details : details[0];
+}
+
 const _defaultExport = {
   guessHandleType,
   isArrayIndex,
   getOwnNonIndexProperties,
+  getProxyDetails,
   arrayBufferViewHasBuffer,
   parseEnv,
   untransferableSymbol,
@@ -128,6 +137,7 @@ return {
   guessHandleType,
   isArrayIndex,
   getOwnNonIndexProperties,
+  getProxyDetails,
   arrayBufferViewHasBuffer,
   ALL_PROPERTIES,
   ONLY_WRITABLE,

@@ -217,6 +217,9 @@ pub struct EnvironmentOptions {
   pub has_env_file_string: bool,
   pub test_runner: bool,
   pub experimental_bench: bool,
+  pub experimental_vfs: Option<bool>,
+  pub vfs_load: String,
+  pub vfs_load_count: usize,
   pub bench_runner: bool,
   pub bench_isolation: String,
   pub bench_name_pattern: String,
@@ -373,6 +376,9 @@ impl Default for EnvironmentOptions {
       has_env_file_string: false,
       test_runner: false,
       experimental_bench: false,
+      experimental_vfs: None,
+      vfs_load: String::new(),
+      vfs_load_count: 0,
       bench_runner: false,
       bench_isolation: String::new(),
       bench_name_pattern: String::new(),
@@ -510,13 +516,35 @@ impl EnvironmentOptions {
         "--experimental-bench is required to use --bench options".to_string(),
       );
     }
-    if self.bench_runner {
-      if !self.bench_isolation.is_empty()
-        && self.bench_isolation != "process"
-        && self.bench_isolation != "none"
-      {
-        errors.push("invalid value for --bench-isolation".to_string());
+    if let Some(ref s) = self.bench_samples {
+      if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        errors.push("invalid value for --bench-samples".to_string());
+      } else {
+        match s.parse::<u32>() {
+          Ok(0) => {
+            errors.push("--bench-samples must be greater than 0".to_string());
+          }
+          Ok(_) => {}
+          Err(_) => {
+            errors.push("--bench-samples is out of range".to_string());
+          }
+        }
       }
+    }
+    if let Some(ref w) = self.bench_warmup {
+      if w.is_empty() || !w.bytes().all(|b| b.is_ascii_digit()) {
+        errors.push("invalid value for --bench-warmup".to_string());
+      } else if w.parse::<u32>().is_err() {
+        errors.push("--bench-warmup is out of range".to_string());
+      }
+    }
+    if !self.bench_isolation.is_empty()
+      && self.bench_isolation != "process"
+      && self.bench_isolation != "none"
+    {
+      errors.push("invalid value for --bench-isolation".to_string());
+    }
+    if self.bench_runner {
       if self.syntax_check_only {
         errors
           .push("either --bench or --check can be used, not both".to_string());
@@ -530,10 +558,18 @@ impl EnvironmentOptions {
           "either --bench or --interactive can be used, not both".to_string(),
         );
       }
+      if self.watch_mode || !self.watch_mode_paths.is_empty() {
+        errors
+          .push("either --bench or --watch can be used, not both".to_string());
+      }
       if self.test_runner {
         errors
           .push("either --bench or --test can be used, not both".to_string());
       }
+    }
+
+    if self.vfs_load_count > 1 {
+      errors.push("--vfs-load may only be given once".to_string());
     }
 
     if self.test_runner {
@@ -1591,6 +1627,20 @@ impl OptionsParser {
       false,
     );
     self.add_option(
+      "--experimental-vfs",
+      "enable experimental virtual file system",
+      OptionType::Boolean,
+      OptionEnvvarSettings::AllowedInEnvvar,
+      false,
+    );
+    self.add_option(
+      "--vfs-load",
+      "mount a virtual file system source and run its entry point",
+      OptionType::String,
+      OptionEnvvarSettings::DisallowedInEnvvar,
+      false,
+    );
+    self.add_option(
       "--bench",
       "launch benchmark runner on startup",
       OptionType::Boolean,
@@ -2403,6 +2453,7 @@ impl OptionsParser {
     );
     self.add_alias("--prof-process", vec!["--prof-process", "--"]);
     self.add_alias("--experimental-test-isolation", vec!["--test-isolation"]);
+    self.add_alias("--config-file", vec!["--experimental-config-file"]);
     self.add_alias("-c", vec!["--check"]);
     self.add_alias("-e", vec!["--eval"]);
     self.add_alias("--print <arg>", vec!["-pe"]);
@@ -2657,6 +2708,9 @@ impl OptionsParser {
       "--experimental-bench" => {
         options.per_isolate.per_env.experimental_bench = value
       }
+      "--experimental-vfs" => {
+        options.per_isolate.per_env.experimental_vfs = Some(value)
+      }
       "--bench" => options.per_isolate.per_env.bench_runner = value,
       "--test" => options.per_isolate.per_env.test_runner = value,
       "--test-force-exit" => {
@@ -2880,6 +2934,10 @@ impl OptionsParser {
       }
       "--experimental-config-file" => {
         options.per_isolate.per_env.experimental_config_file_path = value
+      }
+      "--vfs-load" => {
+        options.per_isolate.per_env.vfs_load = value;
+        options.per_isolate.per_env.vfs_load_count += 1;
       }
       "--bench-isolation" => {
         options.per_isolate.per_env.bench_isolation = value
@@ -3293,6 +3351,16 @@ impl OptionsParser {
       && args.is_empty()
     {
       errors.push("--watch requires specifying a file".to_string());
+    }
+
+    // Apply --config-file / --experimental-config-file before option validation
+    if !options
+      .per_isolate
+      .per_env
+      .experimental_config_file_path
+      .is_empty()
+    {
+      apply_config_file(&mut options.per_isolate.per_env, &mut errors);
     }
 
     // Run option validation
@@ -3851,6 +3919,12 @@ pub fn translate_to_deno_args(
   add_tls_node_options(node_options, env_opts);
   add_http_node_options(node_options, env_opts);
 
+  match env_opts.experimental_vfs {
+    Some(true) => node_options.push("--experimental-vfs".to_string()),
+    Some(false) => node_options.push("--no-experimental-vfs".to_string()),
+    None => {}
+  }
+
   // Forward --trace-event-categories regardless of subcommand path. Set here
   // so it survives early-returning translations (`-e`, `--test`, REPL, etc.).
   if !opts.trace_event_categories.is_empty() {
@@ -3977,8 +4051,13 @@ pub fn translate_to_deno_args(
     if options.use_node_subcommand {
       deno_args.push("node".to_string());
     }
-    deno_args.push("eval".to_string());
-    // Note: deno eval has implicit permissions, so we don't add -A
+    if env_opts.permission {
+      deno_args.push("run".to_string());
+      push_permission_flags(deno_args, node_options, env_opts);
+    } else {
+      deno_args.push("eval".to_string());
+      // Note: deno eval has implicit permissions, so we don't add -A
+    }
 
     if options.add_unstable_flags {
       deno_args.push("--unstable-node-errors".to_string());
@@ -3990,6 +4069,12 @@ pub fn translate_to_deno_args(
       deno_args.push("--node-modules-dir=manual".to_string());
       deno_args.push("--no-config".to_string());
     }
+    if !env_opts.warnings {
+      if !env_opts.debug_options.inspector_enabled {
+        deno_args.push("--quiet".to_string());
+      }
+      node_options.push("--no-warnings".to_string());
+    }
 
     if env_opts.has_env_file_string {
       if env_opts.env_file.is_empty() {
@@ -3999,7 +4084,7 @@ pub fn translate_to_deno_args(
       }
     }
 
-    if env_opts.print_eval {
+    if env_opts.print_eval && !env_opts.permission {
       deno_args.push("--print".to_string());
     }
 
@@ -4046,17 +4131,37 @@ pub fn translate_to_deno_args(
     // extensions keep it an ES module.
     let input_is_module =
       matches!(env_opts.input_type.as_str(), "module" | "module-typescript");
-    if env_opts.input_type == "module" {
-      deno_args.push("--ext=mjs".to_string());
-    } else if env_opts.input_type == "module-typescript" {
-      deno_args.push("--ext=mts".to_string());
+    if !env_opts.permission {
+      if env_opts.input_type == "module" {
+        deno_args.push("--ext=mjs".to_string());
+      } else if env_opts.input_type == "module-typescript" {
+        deno_args.push("--ext=mts".to_string());
+      }
     }
     let eval_code = if options.wrap_eval_code && !input_is_module {
-      wrap_eval_code(raw_eval_code)
+      if env_opts.permission {
+        let wrapped = wrap_eval_code(raw_eval_code).replace(
+          "createRequire(import.meta.url)",
+          "createRequire(process.cwd()+\"/[eval]\")",
+        );
+        if env_opts.print_eval {
+          format!(
+            "import process from \"node:process\";console.log({wrapped});"
+          )
+        } else {
+          format!("import process from \"node:process\";{wrapped};")
+        }
+      } else {
+        wrap_eval_code(raw_eval_code)
+      }
     } else {
       raw_eval_code.to_string()
     };
-    deno_args.push(eval_code);
+    if env_opts.permission {
+      deno_args.push(data_url(&eval_code));
+    } else {
+      deno_args.push(eval_code);
+    }
 
     if options.use_node_subcommand {
       deno_args.push("--".to_string());
@@ -4158,7 +4263,16 @@ pub fn translate_to_deno_args(
       deno_args.push("--node-modules-dir=manual".to_string());
       deno_args.push("--no-config".to_string());
     }
-    add_common_flags(deno_args, &parsed_args, env_opts, options);
+    if env_opts.bench_isolation == "none" {
+      add_common_flags(deno_args, &parsed_args, env_opts, options);
+    } else {
+      add_common_flags_for_bench_parent(
+        deno_args,
+        &parsed_args,
+        env_opts,
+        options,
+      );
+    }
     if !env_opts.warnings {
       deno_args.push("--quiet".to_string());
       node_options.push("--no-warnings".to_string());
@@ -4170,10 +4284,10 @@ pub fn translate_to_deno_args(
         .push(format!("--bench-isolation={}", env_opts.bench_isolation));
     }
     if !env_opts.bench_name_pattern.is_empty() {
-      node_options.push(format!(
+      node_options.push(node_options_token(&format!(
         "--bench-name-pattern={}",
         env_opts.bench_name_pattern
-      ));
+      )));
     }
     if let Some(ref samples) = env_opts.bench_samples {
       node_options.push(format!("--bench-samples={samples}"));
@@ -4182,17 +4296,95 @@ pub fn translate_to_deno_args(
       node_options.push(format!("--bench-warmup={warmup}"));
     }
     for r in &env_opts.bench_reporter {
-      node_options.push(format!("--bench-reporter={r}"));
+      node_options.push(node_options_token(&format!("--bench-reporter={r}")));
     }
     for d in &env_opts.bench_reporter_destination {
-      node_options.push(format!("--bench-reporter-destination={d}"));
+      node_options.push(node_options_token(&format!(
+        "--bench-reporter-destination={d}"
+      )));
     }
     for imp in &env_opts.preload_esm_modules {
-      node_options.push(format!("--import={imp}"));
+      node_options.push(node_options_token(&format!("--import={imp}")));
     }
-    deno_args.push(data_url(
-      "import b from \"node:bench\";await b[Symbol.for(\"denext.nodeBenchCli\")](Deno.args);",
-    ));
+    let mut bench_exec_argv: Vec<String> = Vec::new();
+    if !env_opts.warnings {
+      bench_exec_argv.push("--no-warnings".to_string());
+    }
+    for module in &env_opts.preload_cjs_modules {
+      bench_exec_argv.push(format!("--require={module}"));
+    }
+    for loader in &env_opts.userland_loaders {
+      bench_exec_argv.push(format!("--experimental-loader={loader}"));
+    }
+    for condition in &env_opts.conditions {
+      bench_exec_argv.push(format!("--conditions={condition}"));
+    }
+    if !parsed_args.v8_args.is_empty() {
+      bench_exec_argv.extend(parsed_args.v8_args.iter().cloned());
+    }
+    if env_opts.debug_options.inspector_enabled {
+      let flag = if env_opts.debug_options.break_first_line {
+        "--inspect-brk"
+      } else if env_opts.debug_options.inspect_wait {
+        "--inspect-wait"
+      } else {
+        "--inspect"
+      };
+      bench_exec_argv.push(format!(
+        "{}={}:{}",
+        flag,
+        env_opts.debug_options.host_port.host,
+        env_opts.debug_options.host_port.port
+      ));
+      if env_opts.debug_options.host_port.port == 0 {
+        bench_exec_argv.push("--inspect-port=0".to_string());
+      }
+    }
+    let bench_config = serde_json::json!({
+      "execArgv": bench_exec_argv,
+    });
+    let bench_entry = format!(
+      "import b from \"node:bench\";await b[Symbol.for(\"denext.nodeBenchCli\")](Deno.args,{bench_config});"
+    );
+    deno_args.push(data_url(&bench_entry));
+    append_remaining_args(
+      deno_args,
+      parsed_args.remaining_args,
+      parsed_args.had_double_dash,
+    );
+    return result;
+  }
+
+  // `--vfs-load=<source>`: mount the VFS source (after `-r` and `--import`
+  // preloads have had a chance to register providers) and run its entry point.
+  if !env_opts.vfs_load.is_empty() {
+    if options.use_node_subcommand {
+      deno_args.push("node".to_string());
+    }
+    deno_args.push("run".to_string());
+    push_permission_flags(deno_args, node_options, env_opts);
+    if options.add_unstable_flags {
+      deno_args.push("--unstable-node-errors".to_string());
+      deno_args.push("--unstable-bare-node-builtins".to_string());
+      deno_args.push("--unstable-detect-cjs".to_string());
+      deno_args.push("--unstable-unsafe-proto".to_string());
+    }
+    if options.add_standalone_config {
+      deno_args.push("--node-modules-dir=manual".to_string());
+      deno_args.push("--no-config".to_string());
+    }
+    add_common_flags(deno_args, &parsed_args, env_opts, options);
+    if !env_opts.warnings {
+      if !env_opts.debug_options.inspector_enabled {
+        deno_args.push("--quiet".to_string());
+      }
+      node_options.push("--no-warnings".to_string());
+    }
+    let source_json = serde_json::Value::String(env_opts.vfs_load.clone());
+    let vfs_entry = format!(
+      "import vfs from \"node:vfs\";vfs[Symbol.for(\"denext.vfsLoadMain\")]({source_json},Deno.args);"
+    );
+    deno_args.push(data_url(&vfs_entry));
     append_remaining_args(
       deno_args,
       parsed_args.remaining_args,
@@ -4306,9 +4498,12 @@ pub fn translate_to_deno_args(
 
   add_common_flags(deno_args, &parsed_args, env_opts, options);
 
-  // Handle --no-warnings -> --quiet
+  // Handle --no-warnings -> --quiet (unless inspector is attached, so the
+  // `Debugger listening on ws://...` banner is not suppressed).
   if !env_opts.warnings {
-    deno_args.push("--quiet".to_string());
+    if !env_opts.debug_options.inspector_enabled {
+      deno_args.push("--quiet".to_string());
+    }
     node_options.push("--no-warnings".to_string());
   }
 
@@ -4671,6 +4866,114 @@ fn add_tls_node_options(
   if env_opts.tls_max_v1_3 {
     node_options.push("--tls-max-v1.3".to_string());
   }
+}
+
+fn apply_config_file(
+  env_opts: &mut EnvironmentOptions,
+  errors: &mut Vec<String>,
+) {
+  let path = env_opts.experimental_config_file_path.clone();
+  #[allow(
+    clippy::disallowed_methods,
+    reason = "reading Node's --config-file as Node does"
+  )]
+  let contents = match std::fs::read_to_string(&path) {
+    Ok(c) => c,
+    Err(err) => {
+      errors.push(format!("Cannot read config file '{path}': {err}"));
+      return;
+    }
+  };
+  let parsed: serde_json::Value = match serde_json::from_str(&contents) {
+    Ok(v) => v,
+    Err(err) => {
+      errors.push(format!("Invalid JSON in config file '{path}': {err}"));
+      return;
+    }
+  };
+  let Some(root) = parsed.as_object() else {
+    errors.push(format!("Config file '{path}' must be a JSON object"));
+    return;
+  };
+  if let Some(bench_obj) = root.get("bench").and_then(|v| v.as_object()) {
+    env_opts.bench_runner = true;
+    if let Some(iso) = bench_obj.get("bench-isolation").and_then(|v| v.as_str())
+      && env_opts.bench_isolation.is_empty()
+    {
+      env_opts.bench_isolation = iso.to_string();
+    }
+    if let Some(pat) =
+      bench_obj.get("bench-name-pattern").and_then(|v| v.as_str())
+      && env_opts.bench_name_pattern.is_empty()
+    {
+      env_opts.bench_name_pattern = pat.to_string();
+    }
+    if env_opts.bench_reporter.is_empty()
+      && let Some(rep) = bench_obj.get("bench-reporter")
+    {
+      if let Some(arr) = rep.as_array() {
+        for item in arr {
+          if let Some(s) = item.as_str() {
+            env_opts.bench_reporter.push(s.to_string());
+          }
+        }
+      } else if let Some(s) = rep.as_str() {
+        env_opts.bench_reporter.push(s.to_string());
+      }
+    }
+    if env_opts.bench_reporter_destination.is_empty()
+      && let Some(dest) = bench_obj.get("bench-reporter-destination")
+    {
+      if let Some(arr) = dest.as_array() {
+        for item in arr {
+          if let Some(s) = item.as_str() {
+            env_opts.bench_reporter_destination.push(s.to_string());
+          }
+        }
+      } else if let Some(s) = dest.as_str() {
+        env_opts.bench_reporter_destination.push(s.to_string());
+      }
+    }
+    if env_opts.bench_samples.is_none()
+      && let Some(samples) = bench_obj.get("bench-samples")
+    {
+      if let Some(n) = samples.as_u64() {
+        env_opts.bench_samples = Some(n.to_string());
+      } else if let Some(s) = samples.as_str() {
+        env_opts.bench_samples = Some(s.to_string());
+      }
+    }
+    if env_opts.bench_warmup.is_none()
+      && let Some(warmup) = bench_obj.get("bench-warmup")
+    {
+      if let Some(n) = warmup.as_u64() {
+        env_opts.bench_warmup = Some(n.to_string());
+      } else if let Some(s) = warmup.as_str() {
+        env_opts.bench_warmup = Some(s.to_string());
+      }
+    }
+  }
+}
+
+fn add_common_flags_for_bench_parent(
+  deno_args: &mut Vec<String>,
+  parsed_args: &ParseResult,
+  env_opts: &EnvironmentOptions,
+  options: &TranslateOptions,
+) {
+  if env_opts.has_env_file_string {
+    if env_opts.env_file.is_empty() {
+      deno_args.push("--env-file".to_string());
+    } else {
+      deno_args.push(format!("--env-file={}", env_opts.env_file));
+    }
+  }
+  if !parsed_args.v8_args.is_empty() {
+    deno_args.push(format!("--v8-flags={}", parsed_args.v8_args.join(",")));
+  }
+  add_conditions(deno_args, env_opts);
+  add_profiler_flags(deno_args, env_opts);
+  add_preload_flags(deno_args, env_opts, options);
 }
 
 fn add_common_flags(

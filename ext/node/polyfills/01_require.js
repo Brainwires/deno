@@ -61,6 +61,7 @@ const {
   ArrayPrototypeSplice,
   Error,
   JSONParse,
+  MapPrototypeForEach,
   MathFloor,
   MathRandom,
   NumberPrototypeToString,
@@ -76,6 +77,7 @@ const {
   ObjectSetPrototypeOf,
   Proxy,
   ReflectSet,
+  RegExp,
   RegExpPrototypeExec,
   RegExpPrototypeTest,
   SafeArrayIterator,
@@ -257,6 +259,64 @@ const { getOptionValue } = internalOptions;
 const nativeModuleExports = ObjectCreate(null);
 const builtinModules = [];
 
+let loadedFsModule = null;
+let originalFsReadFileSync = null;
+let originalFsRealpathSync = null;
+let vfsHandlers = null;
+let vfsEsmHooksActive = false;
+const kVfsLoaderNoResult = SymbolFor("denext.vfsLoaderOverrideNoResult");
+
+function isVfsDisabledByFlags() {
+  const raw = op_get_env_no_permission_check
+    ? op_get_env_no_permission_check("NODE_OPTIONS")
+    : undefined;
+  let explicit;
+  let defaultOff = false;
+  if (raw) {
+    let inQuotes = false;
+    let current = "";
+    let hasToken = false;
+    const checkToken = (t) => {
+      if (t === "--experimental-vfs" || t === "--experimental_vfs") {
+        explicit = true;
+      } else if (
+        t === "--no-experimental-vfs" || t === "--no_experimental_vfs"
+      ) {
+        explicit = false;
+      } else if (t === "--denext-vfs-default-off") {
+        defaultOff = true;
+      }
+    };
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+      if (ch === "\\" && inQuotes && i + 1 < raw.length) {
+        current += raw[++i];
+        hasToken = true;
+      } else if (ch === '"') {
+        inQuotes = !inQuotes;
+        hasToken = true;
+      } else if (
+        !inQuotes && (ch === " " || ch === "\t" || ch === "\n" || ch === "\r")
+      ) {
+        if (hasToken) {
+          checkToken(current);
+          current = "";
+          hasToken = false;
+        }
+      } else {
+        current += ch;
+        hasToken = true;
+      }
+    }
+    if (hasToken) checkToken(current);
+  }
+  if (explicit !== undefined) return !explicit;
+  if (defaultOff) return true;
+  const argv1 = globalThis.process?.argv?.[1];
+  return typeof argv1 === "string" &&
+    StringPrototypeIncludes(argv1, "$deno$eval.");
+}
+
 // Modules installed as lazy getters on `nativeModuleExports`. Each value is
 // a `() => exports` thunk that's only invoked the first time the require name
 // is accessed. Keeping these out of the eager `nodeModules` map means the
@@ -278,7 +338,13 @@ const lazyNodeModules = {
   "dns/promises": () =>
     core.loadExtScript("ext:deno_node/dns/promises.ts").default,
   "domain": () => core.loadExtScript("ext:deno_node/domain.ts").default,
-  "fs": () => core.loadExtScript("ext:deno_node/fs.ts"),
+  "fs": () => {
+    const fsMod = core.loadExtScript("ext:deno_node/fs.ts");
+    loadedFsModule = fsMod;
+    originalFsReadFileSync = fsMod.readFileSync;
+    originalFsRealpathSync = fsMod.realpathSync;
+    return fsMod;
+  },
   "os": () => core.loadExtScript("ext:deno_node/os.ts").default,
   "punycode": () => core.loadExtScript("ext:deno_node/punycode.ts").default,
   "string_decoder": () =>
@@ -330,9 +396,15 @@ const lazyNodeModules = {
     core.loadExtScript("ext:deno_node/internal/priority_queue.ts").default,
   "internal/readline/utils": () =>
     core.loadExtScript("ext:deno_node/internal/readline/utils.mjs").default,
+  "internal/fs/watchers": () =>
+    core.loadExtScript("ext:deno_node/internal/fs/watchers.js"),
+  "internal/fs/recursive_watch": () =>
+    core.loadExtScript("ext:deno_node/internal/fs/recursive_watch.js"),
   "internal/streams/add-abort-signal": () =>
     core.loadExtScript("ext:deno_node/internal/streams/add-abort-signal.js")
       .default,
+  "internal/streams/end-of-stream": () =>
+    core.loadExtScript("ext:deno_node/internal/streams/end-of-stream.js"),
   "internal/streams/state": () =>
     core.loadExtScript("ext:deno_node/internal/streams/state.js").default,
   "internal/socketaddress": () =>
@@ -353,6 +425,9 @@ const lazyNodeModules = {
     };
   },
   "internal/url": () => core.loadExtScript("ext:deno_node/internal/url.ts"),
+  "internal/modules/helpers": () => createInternalModulesHelpers(),
+  "internal/modules/package_json_reader": () =>
+    createInternalPackageJsonReader(),
   "internal/vfs/dir": () =>
     core.loadExtScript("ext:deno_node/internal/vfs/dir.js"),
   "internal/vfs/errors": () =>
@@ -630,6 +705,14 @@ setupBuiltinModules();
 // every CommonJS entry point pulls it in anyway.
 core.createLazyLoader("node:process")();
 
+if (isVfsDisabledByFlags()) {
+  delete nativeModuleExports["vfs"];
+  const vfsIdx = ArrayPrototypeIndexOf(builtinModules, "node:vfs");
+  if (vfsIdx !== -1) {
+    ArrayPrototypeSplice(builtinModules, vfsIdx, 1);
+  }
+}
+
 function pathDirname(filepath) {
   if (filepath == null) {
     throw new Error("Empty filepath.");
@@ -881,7 +964,7 @@ function executeEsmResolveHookChain(specifier, context) {
   if (asyncHooksEntry?.resolve) {
     ArrayPrototypePush(resolveHooks, asyncHooksEntry.resolve);
   }
-  if (resolveHooks.length === 0) return null;
+  if (resolveHooks.length === 0 && !vfsEsmHooksActive) return null;
 
   let index = 0;
   let currentContext = context;
@@ -894,6 +977,17 @@ function executeEsmResolveHookChain(specifier, context) {
     if (index >= resolveHooks.length) {
       if (StringPrototypeStartsWith(spec, "node:")) {
         return { url: spec, shortCircuit: true };
+      }
+      if (vfsHandlers !== null) {
+        const vfsResolved = vfsEsmResolve(
+          vfsHandlers,
+          spec,
+          currentContext.parentURL,
+          currentContext.conditions,
+        );
+        if (vfsResolved !== undefined) {
+          return { url: vfsResolved, shortCircuit: true };
+        }
       }
       const conditions = hookConditions(
         currentContext.conditions,
@@ -1042,7 +1136,7 @@ function executeEsmLoadHookChain(fileUrl, context) {
   if (asyncHooksEntry?.load) {
     ArrayPrototypePush(loadHooks, asyncHooksEntry.load);
   }
-  if (loadHooks.length === 0) return null;
+  if (loadHooks.length === 0 && !vfsEsmHooksActive) return null;
 
   let index = 0;
   let currentContext = context;
@@ -1062,6 +1156,17 @@ function executeEsmLoadHookChain(fileUrl, context) {
         return { source: null, format: "builtin", shortCircuit: true };
       }
       if (StringPrototypeStartsWith(loadUrl, "file://")) {
+        if (vfsHandlers !== null) {
+          const vfsLoaded = vfsEsmLoad(vfsHandlers, loadUrl, currentContext);
+          if (vfsLoaded !== undefined) {
+            return vfsLoaded;
+          }
+        }
+        // When only VFS hooks are active (no user load hooks), fall through
+        // directly to Rust default loading for real-disk modules.
+        if (loadHooks.length === 0) {
+          return { source: null, shortCircuit: true };
+        }
         // `type: "bytes"` and WebAssembly modules cannot be faithfully
         // represented as a JS string here; fall through to Rust default
         // loading, which reads the file as bytes and produces a
@@ -1199,8 +1304,8 @@ function _startEsmLoadLoop() {
 }
 
 function _activateEsmHooks() {
-  let hasResolve = false;
-  let hasLoad = false;
+  let hasResolve = vfsEsmHooksActive;
+  let hasLoad = vfsEsmHooksActive;
   for (let i = 0; i < hookEntries.length; i++) {
     if (hookEntries[i].resolve !== null) hasResolve = true;
     if (hookEntries[i].load !== null) hasLoad = true;
@@ -1220,12 +1325,59 @@ function stat(filename) {
       return result;
     }
   }
-  const result = internalModuleStat(filename);
+  let result;
+  if (vfsHandlers !== null && internalModuleStat === op_require_stat) {
+    const vfsRc = vfsHandlers.internalModuleStat(filename);
+    if (vfsRc !== undefined) {
+      result = vfsRc;
+    }
+  }
+  if (result === undefined) {
+    result = internalModuleStat(filename);
+  }
   if (statCache !== null && result >= 0) {
     statCache.set(filename, result);
   }
 
   return result;
+}
+
+function readPackageScope(packageJsonPath, isESM = false, base, specifier) {
+  if (vfsHandlers !== null) {
+    const res = vfsHandlers.readPackageJSON(
+      packageJsonPath,
+      isESM,
+      base,
+      specifier,
+    );
+    if (res !== undefined) {
+      if (res === kVfsLoaderNoResult) return null;
+      return {
+        __proto__: null,
+        name: res[0],
+        main: res[1],
+        type: res[2],
+        imports: res[3],
+        exports: res[4],
+        path: res[5],
+      };
+    }
+  }
+  return op_require_read_package_scope(packageJsonPath);
+}
+
+function readModuleFile(filename) {
+  if (vfsHandlers !== null) {
+    const vfsContent = vfsHandlers.readModuleFileSync(filename, "utf8");
+    if (vfsContent !== undefined) return vfsContent;
+  }
+  if (
+    loadedFsModule !== null &&
+    loadedFsModule.readFileSync !== originalFsReadFileSync
+  ) {
+    return loadedFsModule.readFileSync(filename, "utf8");
+  }
+  return op_require_read_file(filename);
 }
 
 function updateChildren(parent, child, scan) {
@@ -1282,7 +1434,7 @@ function tryPackage(requestPath, exts, isMain, originalPath) {
     requestPath,
     "package.json",
   );
-  const pkg = op_require_read_package_scope(packageJsonPath)?.main;
+  const pkg = readPackageScope(packageJsonPath)?.main;
   if (!pkg) {
     return tryExtensions(
       pathResolve(requestPath, "index"),
@@ -1360,7 +1512,20 @@ function toRealPath(requestPath) {
   if (maybeCached) {
     return maybeCached;
   }
-  const rp = op_require_real_path(requestPath);
+  let rp;
+  if (vfsHandlers !== null) {
+    rp = vfsHandlers.realpathModuleSync(requestPath);
+  }
+  if (rp === undefined) {
+    if (
+      loadedFsModule !== null &&
+      loadedFsModule.realpathSync !== originalFsRealpathSync
+    ) {
+      rp = loadedFsModule.realpathSync(requestPath);
+    } else {
+      rp = op_require_real_path(requestPath);
+    }
+  }
   realpathCache.set(requestPath, rp);
   return rp;
 }
@@ -1543,6 +1708,18 @@ function resolveExports(
     return;
   }
 
+  if (vfsHandlers !== null && vfsHandlers.isVfsPath(modulesPath)) {
+    return resolveVfsExports(
+      vfsHandlers,
+      modulesPath,
+      name,
+      expansion,
+      parentPath,
+      conditions,
+      isImport,
+    );
+  }
+
   return op_require_resolve_exports(
     usesLocalNodeModulesDir,
     modulesPath,
@@ -1677,6 +1854,12 @@ Module._findPath = function (
  * @returns {string[]} List of module directories
  */
 Module._nodeModulePaths = function (fromPath) {
+  if (vfsHandlers !== null) {
+    const root = vfsHandlers.getResolutionRoot(fromPath);
+    if (root !== undefined) {
+      return nodeModulePathsWithRoot(fromPath, root);
+    }
+  }
   return op_require_node_module_paths(fromPath);
 };
 
@@ -1710,7 +1893,9 @@ Module._resolveLookupPaths = function (request, parent) {
   }
 
   if (
-    !usesLocalNodeModulesDir && parent?.filename && parent.filename.length > 0
+    !usesLocalNodeModulesDir && parent?.filename &&
+    parent.filename.length > 0 &&
+    !(vfsHandlers !== null && vfsHandlers.isVfsPath(parent.filename))
   ) {
     const denoDirPath = op_require_resolve_deno_dir(
       request,
@@ -1918,8 +2103,10 @@ Module._load = function (request, parent, isMain) {
     relativeResolveCache[relResolveCacheIdentifier] = filename;
   }
 
-  let threw = true;
-  try {
+  const skipMainCatch = isMain && parent === null &&
+    globalThis[SymbolFor("denext.skipCjsMainCatch")] === true;
+  const loadModule = () => {
+    let threw = true;
     try {
       module.load(filename);
       threw = false;
@@ -1949,40 +2136,47 @@ Module._load = function (request, parent, isMain) {
         ObjectSetPrototypeOf(module.exports, ObjectPrototype);
       }
     }
-  } catch (err) {
-    // For a top-level CommonJS throw in the entry module, fire
-    // 'uncaughtExceptionMonitor' and 'uncaughtException' synchronously with
-    // origin === 'uncaughtException', matching Node.js semantics.
-    //
-    // Without this, the throw bubbles up to the ESM wrapper that loads the
-    // main CJS module, becomes a module evaluation rejection, and is routed
-    // through Deno's unhandled-rejection path.
-    if (
-      isMain &&
-      parent === null &&
-      typeof process !== "undefined" &&
-      typeof process._fatalException === "function"
-    ) {
-      if (process._fatalException(err)) {
-        return module.exports;
-      }
-      if (err !== null && typeof err === "object") {
-        const set = internals._dispatchedFatalErrors;
-        if (set !== undefined) set.add(err);
-      }
-      // denext: in Node mode (`--unstable-node-errors`) the throw ends the
-      // program as an uncaught exception, not as the ESM wrapper's rejection,
-      // so it is reported as Node reports a synchronous throw.
+  };
+  if (skipMainCatch) {
+    loadModule();
+  } else {
+    try {
+      loadModule();
+    } catch (err) {
+      // For a top-level CommonJS throw in the entry module, fire
+      // 'uncaughtExceptionMonitor' and 'uncaughtException' synchronously with
+      // origin === 'uncaughtException', matching Node.js semantics.
+      //
+      // Without this, the throw bubbles up to the ESM wrapper that loads the
+      // main CJS module, becomes a module evaluation rejection, and is routed
+      // through Deno's unhandled-rejection path.
       if (
-        ArrayPrototypeIncludes(
-          op_bootstrap_unstable_args(),
-          "--unstable-node-errors",
-        )
+        isMain &&
+        parent === null &&
+        typeof process !== "undefined" &&
+        typeof process._fatalException === "function"
       ) {
-        core.reportUnhandledException(err);
+        if (process._fatalException(err)) {
+          return module.exports;
+        }
+        if (err !== null && typeof err === "object") {
+          const set = internals._dispatchedFatalErrors;
+          if (set !== undefined) set.add(err);
+        }
+        // denext: in Node mode (`--unstable-node-errors`) the throw ends the
+        // program as an uncaught exception, not as the ESM wrapper's rejection,
+        // so it is reported as Node reports a synchronous throw.
+        if (
+          ArrayPrototypeIncludes(
+            op_bootstrap_unstable_args(),
+            "--unstable-node-errors",
+          )
+        ) {
+          core.reportUnhandledException(err);
+        }
       }
+      throw err;
     }
-    throw err;
   }
 
   if (isMain && parent === null) {
@@ -2178,7 +2372,8 @@ Module._resolveFilename = function (
 
   // Try module self resolution first
   const parentPath = trySelfParentPath(parent);
-  const selfResolved = parentPath != null
+  const selfResolved = parentPath != null &&
+      !(vfsHandlers !== null && vfsHandlers.isVfsPath(parentPath))
     ? op_require_try_self(parentPath, request)
     : undefined;
   if (selfResolved) {
@@ -2198,7 +2393,7 @@ Module._resolveFilename = function (
     options?.[kHookConditionsImport],
   );
   if (filename) {
-    return op_require_real_path(filename);
+    return toRealPath(filename);
   }
   // fallback and attempt to resolve bare specifiers using
   // the global cache when not using --node-modules-dir
@@ -2299,12 +2494,12 @@ Module.prototype.load = function (filename) {
   }
   if (hasLoadHooks) {
     try {
-      this.filename = op_require_real_path(filename);
+      this.filename = toRealPath(filename);
     } catch {
       this.filename = filename;
     }
   } else {
-    this.filename = op_require_real_path(filename);
+    this.filename = toRealPath(filename);
   }
   this.paths = Module._nodeModulePaths(pathDirname(this.filename));
 
@@ -3447,8 +3642,29 @@ function loadMaybeCjs(module, filename) {
     module.exports = override;
     return;
   }
-  const content = op_require_read_file(filename);
-  const format = op_require_is_maybe_cjs(filename) ? undefined : "module";
+  let format;
+  if (vfsHandlers !== null && vfsHandlers.isVfsPath(filename)) {
+    if (StringPrototypeEndsWith(filename, ".js")) {
+      const pkgType = vfsHandlers.getNearestParentPackageJSONType(filename);
+      if (pkgType === "module") {
+        format = "module";
+      } else if (pkgType === "commonjs") {
+        format = "commonjs";
+      } else {
+        format = undefined;
+      }
+    } else {
+      format = "commonjs";
+    }
+  } else if (
+    loadedFsModule !== null &&
+    loadedFsModule.readFileSync !== originalFsReadFileSync
+  ) {
+    format = undefined;
+  } else {
+    format = op_require_is_maybe_cjs(filename) ? undefined : "module";
+  }
+  const content = readModuleFile(filename);
   module._compile(content, filename, format);
 }
 
@@ -3485,6 +3701,10 @@ function getLoadHookFormat(filename) {
 // file up to, but not including, the root, stopping at a node_modules
 // directory.
 function nearestPackageJsonType(filename) {
+  if (vfsHandlers !== null && vfsHandlers.isVfsPath(filename)) {
+    const t = vfsHandlers.getNearestParentPackageJSONType(filename);
+    return t === kVfsLoaderNoResult || t === "none" ? undefined : t;
+  }
   let currentPath = filename;
   while (true) {
     currentPath = pathDirname(currentPath);
@@ -3519,7 +3739,7 @@ function hasParentPath(path) {
 }
 
 function loadCjs(module, filename) {
-  const content = op_require_read_file(filename);
+  const content = readModuleFile(filename);
   module._compile(content, filename, "commonjs");
 }
 
@@ -3620,6 +3840,13 @@ function nearestPackageJsonPathWithType(filename, type) {
 
 function loadESMFromCJS(module, filename, code, sourceFromHook = false) {
   const specifier = url.pathToFileURL(filename).toString();
+  if (vfsHandlers !== null && vfsHandlers.isVfsPath(filename)) {
+    if (code === undefined) {
+      code = vfsHandlers.readModuleFileSync(filename, "utf8");
+    }
+    sourceFromHook = true;
+    preloadVfsEsmDeps(vfsHandlers, specifier, code, new SafeSet([specifier]));
+  }
   let namespace;
   try {
     namespace = sourceFromHook && code !== undefined
@@ -3654,7 +3881,7 @@ function stripBOM(content) {
 
 // Native extension for .json
 Module._extensions[".json"] = function (module, filename) {
-  const content = op_require_read_file(filename);
+  const content = readModuleFile(filename);
 
   try {
     module.exports = JSONParse(stripBOM(content));
@@ -5351,6 +5578,641 @@ function loadHookedCommonJS(moduleUrl, source) {
   mod.loaded = true;
   return mod.exports;
 }
+
+function nodeModulePathsWithRoot(fromPath, root) {
+  const sep = path.sep;
+  const resolved = pathResolve(fromPath);
+  const paths = [];
+  let cur = resolved;
+  while (true) {
+    const base = op_require_path_basename(cur);
+    if (base !== "node_modules") {
+      ArrayPrototypePush(paths, pathResolve(cur, "node_modules"));
+    }
+    if (cur === root) break;
+    const parent = pathDirname(cur);
+    if (parent === cur) break;
+    // Do not walk above root even if casing/normalization differs.
+    if (
+      parent.length < root.length &&
+      !StringPrototypeStartsWith(parent, root)
+    ) {
+      break;
+    }
+    cur = parent;
+  }
+  return paths;
+}
+
+function resolveVfsExportsTargetValue(target, conditionSet) {
+  if (typeof target === "string") return target;
+  if (ArrayIsArray(target)) {
+    for (let i = 0; i < target.length; i++) {
+      const resolved = resolveVfsExportsTargetValue(target[i], conditionSet);
+      if (resolved !== null) return resolved;
+    }
+    return null;
+  }
+  if (target !== null && typeof target === "object") {
+    const keys = ObjectKeys(target);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (key === "default" || SetPrototypeHas(conditionSet, key)) {
+        const resolved = resolveVfsExportsTargetValue(
+          target[key],
+          conditionSet,
+        );
+        if (resolved !== null) return resolved;
+      }
+    }
+  }
+  return null;
+}
+
+function resolveVfsExportsTarget(
+  pkgDir,
+  exportsField,
+  subpath,
+  conditionSet,
+) {
+  let targetValue = null;
+  let patternMatch = null;
+  if (typeof exportsField === "string" || ArrayIsArray(exportsField)) {
+    if (subpath === ".") {
+      targetValue = resolveVfsExportsTargetValue(exportsField, conditionSet);
+    }
+  } else if (exportsField !== null && typeof exportsField === "object") {
+    const keys = ObjectKeys(exportsField);
+    let isSubpathMap = false;
+    for (let i = 0; i < keys.length; i++) {
+      if (StringPrototypeStartsWith(keys[i], ".")) {
+        isSubpathMap = true;
+        break;
+      }
+    }
+    if (!isSubpathMap) {
+      if (subpath === ".") {
+        targetValue = resolveVfsExportsTargetValue(exportsField, conditionSet);
+      }
+    } else if (ObjectHasOwn(exportsField, subpath)) {
+      targetValue = resolveVfsExportsTargetValue(
+        exportsField[subpath],
+        conditionSet,
+      );
+    } else {
+      let bestKey = null;
+      let bestPrefixLen = -1;
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        const starIdx = StringPrototypeIndexOf(key, "*");
+        if (starIdx === -1) continue;
+        const prefix = StringPrototypeSlice(key, 0, starIdx);
+        const suffix = StringPrototypeSlice(key, starIdx + 1);
+        if (
+          StringPrototypeStartsWith(subpath, prefix) &&
+          StringPrototypeEndsWith(subpath, suffix) &&
+          subpath.length >= prefix.length + suffix.length &&
+          prefix.length > bestPrefixLen
+        ) {
+          bestKey = key;
+          bestPrefixLen = prefix.length;
+          patternMatch = StringPrototypeSlice(
+            subpath,
+            prefix.length,
+            subpath.length - suffix.length,
+          );
+        }
+      }
+      if (bestKey !== null) {
+        const raw = resolveVfsExportsTargetValue(
+          exportsField[bestKey],
+          conditionSet,
+        );
+        if (typeof raw === "string") {
+          targetValue = StringPrototypeReplace(raw, "*", patternMatch);
+        }
+      }
+    }
+  }
+  if (
+    typeof targetValue !== "string" ||
+    !StringPrototypeStartsWith(targetValue, "./")
+  ) {
+    return null;
+  }
+  return pathResolve(pkgDir, targetValue);
+}
+
+function resolveVfsExports(
+  h,
+  modulesPath,
+  pkgName,
+  expansion,
+  parentPath,
+  conditions,
+  isImport,
+) {
+  const pkgDir = pathResolve(modulesPath, pkgName);
+  if (h.internalModuleStat(pkgDir) !== 1) return false;
+  const pkgJsonPath = pathResolve(pkgDir, "package.json");
+  const pkg = readPackageScope(
+    pkgJsonPath,
+    !!isImport,
+    parentPath,
+    pkgName + expansion,
+  );
+  if (!pkg || pkg.exports === undefined) return false;
+  const subpath = expansion ? "." + expansion : ".";
+  const condList = conditions ??
+    (isImport
+      ? ["node", "import", "module-sync", "node-addons", "default"]
+      : ["node", "require", "module-sync", "node-addons", "default"]);
+  const condSet = new SafeSet(condList);
+  const target = resolveVfsExportsTarget(pkgDir, pkg.exports, subpath, condSet);
+  if (target === null) {
+    throw new internalErrors.ERR_PACKAGE_PATH_NOT_EXPORTED(
+      pkgDir,
+      subpath,
+      parentPath,
+    );
+  }
+  if (h.internalModuleStat(target) !== 0) return false;
+  return toRealPath(target);
+}
+
+function vfsEsmResolve(h, spec, parentURL, conditions) {
+  if (StringPrototypeStartsWith(spec, "file:")) {
+    let filePath;
+    try {
+      filePath = url.fileURLToPath(spec);
+    } catch {
+      return undefined;
+    }
+    if (!h.isVfsPath(filePath)) return undefined;
+    // Trigger ancestor package.json validation (throws ERR_INVALID_PACKAGE_CONFIG
+    // on malformed ancestor package.json).
+    h.getNearestParentPackageJSONType(filePath);
+    if (h.internalModuleStat(filePath) !== 0) {
+      throw new internalErrors.ERR_MODULE_NOT_FOUND(
+        filePath,
+        parentURL ?? "",
+        "module",
+      );
+    }
+    return spec;
+  }
+
+  let parentPath = null;
+  if (
+    typeof parentURL === "string" &&
+    StringPrototypeStartsWith(parentURL, "file:")
+  ) {
+    try {
+      const p = url.fileURLToPath(parentURL);
+      if (h.isVfsPath(p)) parentPath = p;
+    } catch {
+      // ignore
+    }
+  }
+  if (parentPath === null) return undefined;
+
+  if (StringPrototypeStartsWith(spec, "node:")) return spec;
+  if (nativeModuleCanBeRequiredByUsers(spec)) return "node:" + spec;
+
+  if (
+    spec === "." || spec === ".." ||
+    StringPrototypeStartsWith(spec, "./") ||
+    StringPrototypeStartsWith(spec, "../") ||
+    StringPrototypeStartsWith(spec, "/")
+  ) {
+    const resolvedUrl = new URL(spec, parentURL).href;
+    const filePath = url.fileURLToPath(resolvedUrl);
+    if (h.isVfsPath(filePath)) {
+      h.getNearestParentPackageJSONType(filePath);
+      if (h.internalModuleStat(filePath) !== 0) {
+        throw new internalErrors.ERR_MODULE_NOT_FOUND(
+          filePath,
+          parentURL,
+          "module",
+        );
+      }
+    }
+    return resolvedUrl;
+  }
+
+  const match = StringPrototypeMatch(spec, EXPORTS_PATTERN);
+  const pkgName = match?.[1];
+  const expansion = match?.[2] ?? "";
+  if (!pkgName) return undefined;
+
+  const root = h.getResolutionRoot(parentPath);
+  const paths = root !== undefined
+    ? nodeModulePathsWithRoot(pathDirname(parentPath), root)
+    : [];
+  const subpath = expansion ? "." + expansion : ".";
+  const condSet = new SafeSet(
+    conditions ?? ["node", "import", "module-sync", "node-addons", "default"],
+  );
+
+  for (let i = 0; i < paths.length; i++) {
+    const pkgDir = pathResolve(paths[i], pkgName);
+    if (h.internalModuleStat(pkgDir) !== 1) continue;
+    const pkgJsonPath = pathResolve(pkgDir, "package.json");
+    const pkg = readPackageScope(pkgJsonPath, true, parentURL, spec);
+    if (pkg && pkg.exports !== undefined) {
+      const target = resolveVfsExportsTarget(
+        pkgDir,
+        pkg.exports,
+        subpath,
+        condSet,
+      );
+      if (target === null) {
+        throw new internalErrors.ERR_PACKAGE_PATH_NOT_EXPORTED(
+          pkgDir,
+          subpath,
+          parentURL,
+        );
+      }
+      if (h.internalModuleStat(target) !== 0) {
+        throw new internalErrors.ERR_MODULE_NOT_FOUND(
+          target,
+          parentURL,
+          "module",
+        );
+      }
+      return url.pathToFileURL(target).href;
+    }
+    if (subpath === ".") {
+      const resolved = h.legacyMainResolve(pkgDir, pkg?.main, parentURL);
+      return url.pathToFileURL(resolved).href;
+    }
+    const target = pathResolve(pkgDir, StringPrototypeSlice(subpath, 2));
+    if (h.internalModuleStat(target) === 0) {
+      return url.pathToFileURL(target).href;
+    }
+    throw new internalErrors.ERR_MODULE_NOT_FOUND(
+      target,
+      parentURL,
+      "module",
+    );
+  }
+
+  throw new internalErrors.ERR_MODULE_NOT_FOUND(pkgName, parentURL, "package");
+}
+
+function vfsEsmLoad(h, loadUrl, context) {
+  let filePath;
+  try {
+    filePath = url.fileURLToPath(loadUrl);
+  } catch {
+    return undefined;
+  }
+  if (!h.isVfsPath(filePath)) return undefined;
+
+  const source = h.readModuleFileSync(filePath, "utf8");
+  let format;
+  if (
+    context?.importAttributes?.type === "json" ||
+    StringPrototypeEndsWith(filePath, ".json")
+  ) {
+    format = "json";
+  } else if (
+    StringPrototypeEndsWith(filePath, ".mjs") ||
+    StringPrototypeEndsWith(filePath, ".mts")
+  ) {
+    format = "module";
+  } else if (
+    StringPrototypeEndsWith(filePath, ".cjs") ||
+    StringPrototypeEndsWith(filePath, ".cts")
+  ) {
+    format = "commonjs";
+  } else if (
+    StringPrototypeEndsWith(filePath, ".js") ||
+    StringPrototypeEndsWith(filePath, ".ts")
+  ) {
+    const pkgType = h.getNearestParentPackageJSONType(filePath);
+    if (pkgType === "module") {
+      format = "module";
+    } else if (pkgType === "commonjs") {
+      format = "commonjs";
+    } else {
+      format = op_require_can_parse_as_esm(source) ? "module" : "commonjs";
+    }
+  } else {
+    const pkgType = h.getNearestParentPackageJSONType(filePath);
+    if (pkgType === "module") {
+      format = h.getFormatOfExtensionlessFile(filePath);
+    } else {
+      format = op_require_can_parse_as_esm(source) ? "module" : "commonjs";
+    }
+  }
+  return { source, format, shortCircuit: true };
+}
+
+const kStaticImportSpecRegex =
+  /(?:^|[;\n])\s*(?:import|export)\s+(?:[^'"\n;]*?\s+from\s+)?(['"])([^'"]+)\1/g;
+
+function preloadVfsEsmDeps(h, parentUrl, source, seen) {
+  const re = new RegExp(kStaticImportSpecRegex.source, "g");
+  let m;
+  while ((m = RegExpPrototypeExec(re, source)) !== null) {
+    const depSpec = m[2];
+    if (
+      StringPrototypeStartsWith(depSpec, "node:") ||
+      nativeModuleCanBeRequiredByUsers(depSpec)
+    ) {
+      continue;
+    }
+    let resolvedUrl;
+    try {
+      resolvedUrl = vfsEsmResolve(h, depSpec, parentUrl, undefined);
+    } catch {
+      continue;
+    }
+    if (
+      !resolvedUrl ||
+      !StringPrototypeStartsWith(resolvedUrl, "file:") ||
+      SetPrototypeHas(seen, resolvedUrl)
+    ) {
+      continue;
+    }
+    let depPath;
+    try {
+      depPath = url.fileURLToPath(resolvedUrl);
+    } catch {
+      continue;
+    }
+    if (!h.isVfsPath(depPath)) continue;
+    SetPrototypeAdd(seen, resolvedUrl);
+    const depSource = h.readModuleFileSync(depPath, "utf8");
+    preloadVfsEsmDeps(h, resolvedUrl, depSource, seen);
+    op_import_sync_with_source(resolvedUrl, depSource);
+  }
+}
+
+function purgeModuleCachesForPrefix(mountPoint) {
+  if (typeof mountPoint !== "string" || mountPoint.length === 0) return;
+  const sep = path.sep;
+  const mpPrefix = StringPrototypeEndsWith(mountPoint, sep)
+    ? mountPoint
+    : mountPoint + sep;
+  const matchesMount = (p) =>
+    typeof p === "string" &&
+    (p === mountPoint || StringPrototypeStartsWith(p, mpPrefix));
+
+  const cacheKeys = ObjectKeys(Module._cache);
+  for (let i = 0; i < cacheKeys.length; i++) {
+    const key = cacheKeys[i];
+    if (matchesMount(key)) {
+      delete Module._cache[key];
+    }
+  }
+
+  const pathCacheKeys = ObjectKeys(Module._pathCache);
+  for (let i = 0; i < pathCacheKeys.length; i++) {
+    const key = pathCacheKeys[i];
+    const val = Module._pathCache[key];
+    if (
+      matchesMount(val) ||
+      StringPrototypeStartsWith(key, mpPrefix) ||
+      StringPrototypeStartsWith(key, mountPoint + "\x00") ||
+      StringPrototypeIncludes(key, "\x00" + mpPrefix) ||
+      StringPrototypeIncludes(key, "\x00" + mountPoint + "\x00") ||
+      StringPrototypeEndsWith(key, "\x00" + mountPoint)
+    ) {
+      delete Module._pathCache[key];
+    }
+  }
+
+  const relKeys = ObjectKeys(relativeResolveCache);
+  for (let i = 0; i < relKeys.length; i++) {
+    const key = relKeys[i];
+    const nulIdx = StringPrototypeIndexOf(key, "\x00");
+    const parentDir = nulIdx === -1
+      ? key
+      : StringPrototypeSlice(key, 0, nulIdx);
+    if (matchesMount(parentDir) || matchesMount(relativeResolveCache[key])) {
+      delete relativeResolveCache[key];
+    }
+  }
+
+  const realpathToDelete = [];
+  MapPrototypeForEach(realpathCache, (val, key) => {
+    if (matchesMount(key) || matchesMount(val)) {
+      ArrayPrototypePush(realpathToDelete, key);
+    }
+  });
+  for (let i = 0; i < realpathToDelete.length; i++) {
+    realpathCache.delete(realpathToDelete[i]);
+  }
+
+  if (statCache !== null) {
+    const statToDelete = [];
+    MapPrototypeForEach(statCache, (_val, key) => {
+      if (matchesMount(key)) {
+        ArrayPrototypePush(statToDelete, key);
+      }
+    });
+    for (let i = 0; i < statToDelete.length; i++) {
+      statCache.delete(statToDelete[i]);
+    }
+  }
+}
+
+function createInternalPackageJsonReader() {
+  function tupleToConfig(tuple) {
+    return {
+      __proto__: null,
+      exists: true,
+      pjsonPath: tuple[5],
+      name: tuple[0],
+      main: tuple[1],
+      type: tuple[2],
+      imports: tuple[3],
+      exports: tuple[4],
+    };
+  }
+  function emptyConfig(pjsonPath) {
+    return {
+      __proto__: null,
+      exists: false,
+      pjsonPath,
+      name: undefined,
+      main: undefined,
+      type: "none",
+      imports: undefined,
+      exports: undefined,
+    };
+  }
+  return {
+    __proto__: null,
+    read(pjsonPath, options = {}) {
+      if (vfsHandlers !== null) {
+        const res = vfsHandlers.readPackageJSON(
+          pjsonPath,
+          false,
+          options?.base,
+          options?.specifier,
+        );
+        if (res !== undefined) {
+          return res === kVfsLoaderNoResult
+            ? emptyConfig(pjsonPath)
+            : tupleToConfig(res);
+        }
+      }
+      const pkg = op_require_read_package_scope(pjsonPath);
+      if (!pkg) return emptyConfig(pjsonPath);
+      return {
+        __proto__: null,
+        exists: true,
+        pjsonPath,
+        name: pkg.name,
+        main: pkg.main,
+        type: pkg.type ?? "none",
+        imports: pkg.imports,
+        exports: pkg.exports,
+      };
+    },
+    getNearestParentPackageJSON(filePath) {
+      if (vfsHandlers !== null) {
+        const res = vfsHandlers.getNearestParentPackageJSON(filePath);
+        if (res !== undefined) {
+          if (res === kVfsLoaderNoResult) return undefined;
+          return {
+            __proto__: null,
+            exists: true,
+            path: res[5],
+            data: {
+              __proto__: null,
+              name: res[0],
+              main: res[1],
+              type: res[2],
+              imports: res[3],
+              exports: res[4],
+            },
+          };
+        }
+      }
+      return undefined;
+    },
+    getPackageScopeConfig(resolved) {
+      if (vfsHandlers !== null) {
+        const res = vfsHandlers.getPackageScopeConfig(resolved);
+        if (res !== undefined) {
+          if (typeof res === "string") return emptyConfig(res);
+          return tupleToConfig(res);
+        }
+      }
+      const filePath = StringPrototypeStartsWith(resolved, "file:")
+        ? url.fileURLToPath(resolved)
+        : resolved;
+      return emptyConfig(pathResolve(pathDirname(filePath), "package.json"));
+    },
+    getPackageType(urlOrPath) {
+      if (vfsHandlers !== null) {
+        const res = vfsHandlers.getPackageType(urlOrPath);
+        if (res !== undefined) {
+          return res === kVfsLoaderNoResult ? "none" : res;
+        }
+      }
+      return "none";
+    },
+    purgePackageJSONCacheForPrefix() {},
+  };
+}
+
+function createInternalModulesHelpers() {
+  const loaderMethods = {
+    __proto__: null,
+    internalModuleStat(p) {
+      if (vfsHandlers !== null) {
+        const res = vfsHandlers.internalModuleStat(p);
+        if (res !== undefined) return res;
+      }
+      return op_require_stat(p);
+    },
+    readFileSync(p, options) {
+      if (vfsHandlers !== null) {
+        const res = vfsHandlers.readModuleFileSync(p, options);
+        if (res !== undefined) return res;
+      }
+      return op_require_read_file(p);
+    },
+    realpathSync(p) {
+      if (vfsHandlers !== null) {
+        const res = vfsHandlers.realpathModuleSync(p);
+        if (res !== undefined) return res;
+      }
+      return op_require_real_path(p);
+    },
+    getNearestParentPackageJSON(p) {
+      if (vfsHandlers !== null) {
+        const res = vfsHandlers.getNearestParentPackageJSON(p);
+        if (res !== undefined) {
+          return res === kVfsLoaderNoResult ? undefined : res;
+        }
+      }
+      return undefined;
+    },
+    readPackageJSON(p, isESM, base, specifier) {
+      if (vfsHandlers !== null) {
+        const res = vfsHandlers.readPackageJSON(p, isESM, base, specifier);
+        if (res !== undefined) {
+          return res === kVfsLoaderNoResult ? undefined : res;
+        }
+      }
+      return undefined;
+    },
+    getPackageType(urlStr) {
+      if (vfsHandlers !== null) {
+        const res = vfsHandlers.getPackageType(urlStr);
+        if (res !== undefined) {
+          return res === kVfsLoaderNoResult ? undefined : res;
+        }
+      }
+      return undefined;
+    },
+    getPackageScopeConfig(urlStr) {
+      if (vfsHandlers !== null) {
+        const res = vfsHandlers.getPackageScopeConfig(urlStr);
+        if (res !== undefined) return res;
+      }
+      return undefined;
+    },
+    getResolutionRoot(p) {
+      if (vfsHandlers !== null) {
+        return vfsHandlers.getResolutionRoot(p);
+      }
+      return undefined;
+    },
+  };
+  return {
+    __proto__: null,
+    loaderMethods,
+    purgeRealpathCacheForPrefix: purgeModuleCachesForPrefix,
+  };
+}
+
+internals.__vfsModuleLifecycle = {
+  __proto__: null,
+  onMount(_mountPoint, handlers) {
+    vfsHandlers = handlers;
+    if (!vfsEsmHooksActive) {
+      vfsEsmHooksActive = true;
+      _activateEsmHooks();
+    }
+  },
+  onUnmount(mountPoint) {
+    purgeModuleCachesForPrefix(mountPoint);
+  },
+  onUninstall() {
+    vfsHandlers = null;
+    if (vfsEsmHooksActive) {
+      vfsEsmHooksActive = false;
+      _activateEsmHooks();
+    }
+  },
+};
 
 internals.loadHookedCommonJS = loadHookedCommonJS;
 

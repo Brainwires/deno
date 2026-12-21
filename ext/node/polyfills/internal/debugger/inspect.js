@@ -227,7 +227,19 @@ class NodeInspector {
     }
 
     const textToPrint = ArrayPrototypeJoin(
-      ArrayPrototypeMap(lines, (chunk) => `< ${chunk}`),
+      ArrayPrototypeMap(lines, (chunk) => {
+        let line = chunk;
+        if (which === "stderr") {
+          if (line === "Debugger session started.") {
+            line = "Debugger attached.";
+          } else if (
+            line === "Debugger session ended (runtime was torn down)"
+          ) {
+            line = "Waiting for the debugger to disconnect...";
+          }
+        }
+        return `< ${line}`;
+      }),
       "\n",
     );
 

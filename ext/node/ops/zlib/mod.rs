@@ -66,6 +66,8 @@ struct ZlibInner {
   err: i32,
   flush: Flush,
   init_done: bool,
+  initial_mode: Mode,
+  has_emitted_incomplete_output: bool,
   level: i32,
   mem_level: i32,
   mode: Mode,
@@ -119,7 +121,15 @@ impl ZlibInner {
     self.flush = flush;
     match self.mode {
       Mode::Deflate | Mode::Gzip | Mode::DeflateRaw => {
+        let out_before = self.strm.avail_out;
         self.err = self.strm.deflate(flush);
+        if self.mode == Mode::Gzip {
+          if self.err == Z_STREAM_END {
+            self.has_emitted_incomplete_output = false;
+          } else if self.strm.avail_out < out_before {
+            self.has_emitted_incomplete_output = true;
+          }
+        }
       }
       // Auto-detect mode.
       Mode::Unzip if self.strm.avail_in > 0 => 'blck: {
@@ -258,6 +268,11 @@ impl ZlibInner {
   }
 
   fn reset_stream(&mut self) {
+    if self.initial_mode == Mode::Unzip {
+      self.mode = Mode::Unzip;
+      self.gzib_id_bytes_read = 0;
+    }
+    self.has_emitted_incomplete_output = false;
     self.err = self.strm.reset(self.mode);
     if self.err == Z_OK {
       self.set_dictionary();
@@ -371,6 +386,7 @@ impl Zlib {
 
     let inner = ZlibInner {
       mode,
+      initial_mode: mode,
       ..Default::default()
     };
 
@@ -404,14 +420,49 @@ impl Zlib {
   }
 
   #[fast]
+  #[reentrant]
   #[smi]
-  pub fn reset(&self) -> Result<i32, ZlibError> {
-    let mut zlib = self.inner.borrow_mut();
-    let zlib = zlib.as_mut().ok_or(ZlibError::NotInitialized)?;
+  pub fn reset(
+    &self,
+    #[this] this: v8::Global<v8::Object>,
+    scope: &mut v8::PinScope<'_, '_>,
+  ) -> Result<i32, ZlibError> {
+    let (err, incomplete) = {
+      let mut zlib = self.inner.borrow_mut();
+      let zlib = zlib.as_mut().ok_or(ZlibError::NotInitialized)?;
 
-    zlib.reset_stream();
+      if zlib.mode == Mode::Gzip && zlib.has_emitted_incomplete_output {
+        zlib.err = Z_STREAM_ERROR;
+        (Z_STREAM_ERROR, true)
+      } else {
+        zlib.reset_stream();
+        (zlib.err, false)
+      }
+    };
 
-    Ok(zlib.err)
+    if incomplete {
+      let this = v8::Local::new(scope, &this);
+      v8_static_strings! {
+        ONERROR_STR = "onerror",
+      }
+      let onerror_str = ONERROR_STR.v8_string(scope).unwrap();
+      let onerror = this.get(scope, onerror_str.into()).unwrap();
+      let cb = v8::Local::<v8::Function>::try_from(onerror).unwrap();
+      let msg = v8::String::new(
+        scope,
+        "Cannot reset stream after incomplete frame output has been emitted",
+      )
+      .unwrap();
+      let err_val = v8::Integer::new(scope, Z_STREAM_ERROR);
+      let code = v8::String::new(scope, "ERR_ZLIB_INCOMPLETE_FRAME").unwrap();
+      cb.call(
+        scope,
+        this.into(),
+        &[msg.into(), err_val.into(), code.into()],
+      );
+    }
+
+    Ok(err)
   }
 
   #[fast]
@@ -696,6 +747,7 @@ impl BrotliEncoder {
     &self,
     #[buffer] params: &[u32],
     #[scoped] callback: v8::Global<v8::Function>,
+    #[buffer] dictionary: Option<&[u8]>,
   ) -> bool {
     if params.len() > usize::from(u8::MAX) + 1 {
       return false;
@@ -714,6 +766,12 @@ impl BrotliEncoder {
         if !state.set_parameter(parameter, value) {
           return false;
         }
+      }
+
+      if let Some(dict) = dictionary
+        && !dict.is_empty()
+      {
+        state.set_custom_dictionary(dict.len(), dict);
       }
 
       state
@@ -837,6 +895,22 @@ impl BrotliEncoder {
 struct BrotliDecoderCtx {
   inst: *mut ffi::decompressor::ffi::BrotliDecoderState,
   callback: v8::Global<v8::Function>,
+  // Must stay allocated and unmodified until BrotliDecoderDestroyInstance
+  // returns in Drop below.
+  _dictionary: Option<Box<[u8]>>,
+}
+
+impl Drop for BrotliDecoderCtx {
+  fn drop(&mut self) {
+    if !self.inst.is_null() {
+      // SAFETY: `self.inst` is a valid pointer to a BrotliDecoderState and
+      // `self._dictionary` is still alive until after this drop body completes.
+      unsafe {
+        ffi::decompressor::ffi::BrotliDecoderDestroyInstance(self.inst);
+      }
+      self.inst = std::ptr::null_mut();
+    }
+  }
 }
 
 /// Node's `code` for a Brotli decoder error: `ERR_` followed by the C
@@ -905,8 +979,15 @@ impl BrotliDecoder {
     &self,
     #[buffer] params: &[u32],
     #[scoped] callback: v8::Global<v8::Function>,
+    #[buffer] dictionary: Option<&[u8]>,
   ) -> bool {
-    // SAFETY: creates new brotli decoder instance. `params` is a valid slice of u32 values.
+    let dict_box = dictionary
+      .filter(|d| !d.is_empty())
+      .map(|d| d.to_vec().into_boxed_slice());
+
+    // SAFETY: creates new brotli decoder instance. `params` is a valid slice of
+    // u32 values. If `dict_box` is Some, it is stored in `BrotliDecoderCtx` and
+    // outlives `state` because `BrotliDecoderCtx::drop` destroys `state` first.
     let inst = unsafe {
       let state = ffi::decompressor::ffi::BrotliDecoderCreateInstance(
         Some(brotli_alloc),
@@ -922,14 +1003,28 @@ impl BrotliDecoder {
           );
         }
       }
+      if let Some(ref dict) = dict_box {
+        // 0 = BROTLI_SHARED_DICTIONARY_RAW
+        let ok = ffi::decompressor::ffi::BrotliDecoderAttachDictionary(
+          state,
+          0,
+          dict.len(),
+          dict.as_ptr(),
+        );
+        if ok == 0 {
+          ffi::decompressor::ffi::BrotliDecoderDestroyInstance(state);
+          return false;
+        }
+      }
 
       state
     };
 
-    self
-      .ctx
-      .borrow_mut()
-      .replace(BrotliDecoderCtx { inst, callback });
+    self.ctx.borrow_mut().replace(BrotliDecoderCtx {
+      inst,
+      callback,
+      _dictionary: dict_box,
+    });
     true
   }
 
@@ -947,7 +1042,7 @@ impl BrotliDecoder {
     &self,
     #[this] this: v8::Global<v8::Object>,
     scope: &mut v8::PinScope<'_, '_>,
-    #[smi] _flush: i32,
+    #[smi] flush: i32,
     #[buffer] input: &[u8],
     #[smi] in_off: u32,
     #[smi] in_len: u32,
@@ -988,7 +1083,23 @@ impl BrotliDecoder {
         ) {
           let error_code =
             ffi::decompressor::ffi::BrotliDecoderGetErrorCode(ctx.inst);
-          Some((error_code as i32, brotli_decoder_error_code(error_code)))
+          Some((
+            "Decompression failed",
+            error_code as i32,
+            brotli_decoder_error_code(error_code),
+          ))
+        } else if flush == 2
+          && avail_out > 0
+          && matches!(
+            res,
+            ffi::decompressor::ffi::interface::BrotliDecoderResult::BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT
+          )
+        {
+          Some((
+            "unexpected end of file",
+            Z_BUF_ERROR,
+            "Z_BUF_ERROR".to_string(),
+          ))
         } else {
           None
         }
@@ -999,14 +1110,14 @@ impl BrotliDecoder {
 
     let this = v8::Local::new(scope, &this);
 
-    if let Some((err, code)) = error_info {
+    if let Some((msg_str, err, code)) = error_info {
       v8_static_strings! {
         ONERROR_STR = "onerror",
       }
       let onerror_str = ONERROR_STR.v8_string(scope).unwrap();
       let onerror = this.get(scope, onerror_str.into()).unwrap();
       let cb = v8::Local::<v8::Function>::try_from(onerror).unwrap();
-      let msg = v8::String::new(scope, "Decompression failed").unwrap();
+      let msg = v8::String::new(scope, msg_str).unwrap();
       let err = v8::Integer::new(scope, err);
       let code = v8::String::new(scope, &code).unwrap();
       cb.call(scope, this.into(), &[msg.into(), err.into(), code.into()]);
@@ -1023,7 +1134,7 @@ impl BrotliDecoder {
     &self,
     #[this] this: v8::Global<v8::Object>,
     scope: &mut v8::PinScope<'_, '_>,
-    #[smi] _flush: i32,
+    #[smi] flush: i32,
     #[buffer] input: &[u8],
     #[smi] in_off: u32,
     #[smi] in_len: u32,
@@ -1059,24 +1170,38 @@ impl BrotliDecoder {
           write_result[1] = avail_in as u32;
         }
 
-        // A malformed stream must surface an error instead of silently
-        // returning the partial output decoded so far. This mirrors the
-        // async `write` path above; without it `brotliDecompressSync`
-        // accepts invalid input (e.g. CVE-2026-111497 block-switch streams).
+        // A malformed or truncated stream must surface an error instead of
+        // silently returning the partial output decoded so far.
         if matches!(
           res,
           ffi::decompressor::ffi::interface::BrotliDecoderResult::BROTLI_DECODER_RESULT_ERROR
         ) {
           let error_code =
             ffi::decompressor::ffi::BrotliDecoderGetErrorCode(ctx.inst);
-          Some((error_code as i32, brotli_decoder_error_code(error_code)))
+          Some((
+            "Decompression failed",
+            error_code as i32,
+            brotli_decoder_error_code(error_code),
+          ))
+        } else if flush == 2
+          && avail_out > 0
+          && matches!(
+            res,
+            ffi::decompressor::ffi::interface::BrotliDecoderResult::BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT
+          )
+        {
+          Some((
+            "unexpected end of file",
+            Z_BUF_ERROR,
+            "Z_BUF_ERROR".to_string(),
+          ))
         } else {
           None
         }
       }
     };
 
-    if let Some((err, code)) = error_info {
+    if let Some((msg_str, err, code)) = error_info {
       let this = v8::Local::new(scope, &this);
       v8_static_strings! {
         ONERROR_STR = "onerror",
@@ -1084,7 +1209,7 @@ impl BrotliDecoder {
       let onerror_str = ONERROR_STR.v8_string(scope).unwrap();
       let onerror = this.get(scope, onerror_str.into()).unwrap();
       let cb = v8::Local::<v8::Function>::try_from(onerror).unwrap();
-      let msg = v8::String::new(scope, "Decompression failed").unwrap();
+      let msg = v8::String::new(scope, msg_str).unwrap();
       let err = v8::Integer::new(scope, err);
       let code = v8::String::new(scope, &code).unwrap();
       cb.call(scope, this.into(), &[msg.into(), err.into(), code.into()]);
@@ -1096,12 +1221,7 @@ impl BrotliDecoder {
   #[fast]
   fn close(&self) {
     let mut ctx = self.ctx.borrow_mut();
-    if let Some(ctx) = ctx.take() {
-      // SAFETY: `ctx.inst` is a valid pointer to a BrotliDecoderState.
-      unsafe {
-        ffi::decompressor::ffi::BrotliDecoderDestroyInstance(ctx.inst);
-      }
-    }
+    let _ = ctx.take();
   }
 }
 
@@ -1139,7 +1259,8 @@ impl ZstdError {
 struct ZstdCompressCtx {
   encoder: zstd_safe::CCtx<'static>,
   callback: v8::Global<v8::Function>,
-  end_finished_on_exact_fill: bool,
+  frame_ended: bool,
+  emitted_in_frame: bool,
   pledged_src_size: Option<u64>,
   total_in: u64,
 }
@@ -1164,21 +1285,18 @@ impl ZstdCompressCtx {
       _ => ZSTD_EndDirective::ZSTD_e_continue,
     };
 
-    // processChunkSync and processCallback retry an exact-fill write with the
-    // same directive and no remaining input. Only those retry loops issue an
-    // empty-input e_end immediately after a completed frame. `reset` clears
-    // this state before reusing the context, and `close` drops the context.
-    if self.end_finished_on_exact_fill
-      && end_op == ZSTD_EndDirective::ZSTD_e_end
-      && input.is_empty()
-    {
-      self.end_finished_on_exact_fill = false;
+    // Once a frame has completed, empty flushes/ends (including exact-fill
+    // retries or a trailing stream.end() after flush(ZSTD_e_end)) must not
+    // start a spurious empty frame until new input arrives.
+    if self.frame_ended && input.is_empty() {
       return Ok(ZstdWriteResult {
         avail_out: output.len(),
         avail_in: 0,
       });
     }
-    self.end_finished_on_exact_fill = false;
+    if !input.is_empty() {
+      self.frame_ended = false;
+    }
 
     let input_len = input.len();
     let output_len = output.len();
@@ -1205,10 +1323,15 @@ impl ZstdCompressCtx {
     let avail_in = input_len - input.pos();
     let avail_out = output_len - output.pos();
 
-    self.end_finished_on_exact_fill = end_op == ZSTD_EndDirective::ZSTD_e_end
+    if end_op == ZSTD_EndDirective::ZSTD_e_end
       && remaining == 0
       && avail_in == 0
-      && avail_out == 0;
+    {
+      self.frame_ended = true;
+      self.emitted_in_frame = false;
+    } else if output.pos() > 0 {
+      self.emitted_in_frame = true;
+    }
 
     Ok(ZstdWriteResult {
       avail_out,
@@ -1330,7 +1453,8 @@ impl ZstdCompress {
     self.ctx.borrow_mut().replace(ZstdCompressCtx {
       encoder,
       callback,
-      end_finished_on_exact_fill: false,
+      frame_ended: false,
+      emitted_in_frame: false,
       pledged_src_size: pledged,
       total_in: 0,
     });
@@ -1343,15 +1467,52 @@ impl ZstdCompress {
   }
 
   #[fast]
-  fn reset(&self) {
-    let mut ctx = self.ctx.borrow_mut();
-    if let Some(ctx) = ctx.as_mut() {
-      let _ = ctx.encoder.reset(zstd_safe::ResetDirective::SessionOnly);
-      ctx.end_finished_on_exact_fill = false;
-      ctx.total_in = 0;
-      if let Some(pledged) = ctx.pledged_src_size {
-        let _ = ctx.encoder.set_pledged_src_size(Some(pledged));
+  #[reentrant]
+  fn reset(
+    &self,
+    #[this] this: v8::Global<v8::Object>,
+    scope: &mut v8::PinScope<'_, '_>,
+  ) {
+    let incomplete = {
+      let mut ctx = self.ctx.borrow_mut();
+      if let Some(ctx) = ctx.as_mut() {
+        if ctx.emitted_in_frame {
+          true
+        } else {
+          let _ = ctx.encoder.reset(zstd_safe::ResetDirective::SessionOnly);
+          ctx.frame_ended = false;
+          ctx.emitted_in_frame = false;
+          ctx.total_in = 0;
+          if let Some(pledged) = ctx.pledged_src_size {
+            let _ = ctx.encoder.set_pledged_src_size(Some(pledged));
+          }
+          false
+        }
+      } else {
+        false
       }
+    };
+
+    if incomplete {
+      let this = v8::Local::new(scope, &this);
+      v8_static_strings! {
+        ONERROR_STR = "onerror",
+      }
+      let onerror_str = ONERROR_STR.v8_string(scope).unwrap();
+      let onerror = this.get(scope, onerror_str.into()).unwrap();
+      let cb = v8::Local::<v8::Function>::try_from(onerror).unwrap();
+      let msg = v8::String::new(
+        scope,
+        "Cannot reset stream after incomplete frame output has been emitted",
+      )
+      .unwrap();
+      let err_val = v8::Integer::new(scope, Z_STREAM_ERROR);
+      let code = v8::String::new(scope, "ERR_ZLIB_INCOMPLETE_FRAME").unwrap();
+      cb.call(
+        scope,
+        this.into(),
+        &[msg.into(), err_val.into(), code.into()],
+      );
     }
   }
 

@@ -25,9 +25,13 @@ const { core, primordials } = __bootstrap;
 const {
   ArrayIsArray,
   ArrayPrototypeFilter,
-  FunctionPrototypeCall,
+  ArrayPrototypePush,
+  ArrayPrototypeSlice,
   JSONStringify,
+  MathTrunc,
   Number,
+  NumberIsFinite,
+  NumberIsNaN,
   NumberParseFloat,
   NumberParseInt,
   ObjectAssign,
@@ -36,6 +40,7 @@ const {
   ObjectGetPrototypeOf,
   ObjectGetOwnPropertyDescriptor,
   ObjectGetOwnPropertyNames,
+  ObjectIs,
   ObjectKeys,
   ObjectPrototypeHasOwnProperty,
   RegExpPrototypeTest,
@@ -47,12 +52,14 @@ const {
   StringPrototypeAt,
   StringPrototypeCharCodeAt,
   StringPrototypeCodePointAt,
+  StringPrototypeIncludes,
   StringPrototypeNormalize,
   StringPrototypeIndexOf,
   StringPrototypeReplace,
   StringPrototypeSlice,
   StringPrototypeSplit,
   SymbolFor,
+  SymbolToPrimitive,
 } = primordials;
 const {
   validateBoolean,
@@ -65,9 +72,6 @@ const { shouldColorize } = core.loadExtScript(
   "ext:deno_node/internal/util/colorize.mjs",
 );
 const {
-  createStylizeWithColor,
-  formatBigInt,
-  formatNumber,
   formatValue,
 } = core.loadExtScript("ext:deno_web/01_console.js");
 
@@ -151,7 +155,6 @@ defineColorAlias("inverse", "swapColors");
 defineColorAlias("inverse", "swapcolors");
 defineColorAlias("doubleunderline", "doubleUnderline");
 
-// TODO(BridgeAR): Add function style support for more complex styles.
 // Don't use 'blue' not visible on cmd.exe
 inspect.styles = ObjectAssign(ObjectCreate(null), {
   special: "cyan",
@@ -164,10 +167,274 @@ inspect.styles = ObjectAssign(ObjectCreate(null), {
   symbol: "green",
   date: "magenta",
   // "name": intentionally not styling
-  // TODO(BridgeAR): Highlight regular expressions properly.
-  regexp: "red",
+  regexp: highlightRegExp,
   module: "underline",
 });
+
+// Define the palette for RegExp group depth highlighting. Can be changed by users.
+inspect.styles.regexp.colors = ["green", "red", "yellow", "cyan", "magenta"];
+
+const highlightRegExpColors = ArrayPrototypeSlice(inspect.styles.regexp.colors);
+
+/**
+ * Colorize a JavaScript RegExp pattern per ECMAScript grammar.
+ * Adapted from Node.js lib/internal/util/inspect.js.
+ */
+function highlightRegExp(regexpString) {
+  let out = "";
+  let i = 0;
+  let depth = 0;
+  let inClass = false;
+
+  const paletteNames = highlightRegExp.colors?.length > 0
+    ? highlightRegExp.colors
+    : highlightRegExpColors;
+
+  const palette = [];
+  for (let p = 0; p < paletteNames.length; p++) {
+    const color = inspect.colors[paletteNames[p]];
+    if (color) {
+      ArrayPrototypePush(palette, [
+        `\u001b[${color[0]}m`,
+        `\u001b[${color[1]}m`,
+      ]);
+    }
+  }
+
+  function writeGroup(start, end, decreaseDepth = 1) {
+    let seq = "";
+    i++;
+    while (i < regexpString.length && regexpString[i] !== end) {
+      seq += regexpString[i++];
+    }
+    if (i < regexpString.length) {
+      depth -= decreaseDepth;
+      write(start);
+      writeDepth(seq, 1, 1);
+      write(end);
+      depth += decreaseDepth;
+    } else {
+      writeDepth(start, 1, -seq.length);
+    }
+  }
+
+  const write = (str) => {
+    const idx = depth % palette.length;
+    const color = palette[idx] ?? palette[0];
+    out += color[0] + str + color[1];
+    return idx;
+  };
+
+  function writeDepth(str, incDepth, incI) {
+    depth += incDepth;
+    write(str);
+    depth -= incDepth;
+    i += incI;
+  }
+
+  // Opening '/'
+  write("/");
+  depth++;
+  i = 1;
+
+  // Parse pattern until next unescaped '/'
+  while (i < regexpString.length) {
+    const ch = regexpString[i];
+
+    if (inClass) {
+      if (ch === "\\") {
+        let seq = "\\";
+        i++;
+        if (i < regexpString.length) {
+          seq += regexpString[i++];
+          const next = seq[1];
+          if (next === "u" && regexpString[i] === "{") {
+            writeGroup(`${seq}{`, "}", 0);
+            continue;
+          } else if (
+            (next === "p" || next === "P") && regexpString[i] === "{"
+          ) {
+            writeGroup(`${seq}{`, "}", 0);
+            continue;
+          } else if (seq[1] === "x") {
+            seq += StringPrototypeSlice(regexpString, i, i + 2);
+            i += 2;
+          }
+        }
+        write(seq);
+      } else if (ch === "]") {
+        depth--;
+        write("]");
+        i++;
+        inClass = false;
+      } else if (
+        ch === "-" && regexpString[i - 1] !== "[" &&
+        i + 1 < regexpString.length && regexpString[i + 1] !== "]"
+      ) {
+        writeDepth("-", 1, 1);
+      } else {
+        write(ch);
+        i++;
+      }
+    } else if (ch === "[") {
+      write("[");
+      depth++;
+      i++;
+      inClass = true;
+    } else if (ch === "(") {
+      write("(");
+      depth++;
+      i++;
+      if (i < regexpString.length && regexpString[i] === "?") {
+        i++;
+        const a = i < regexpString.length ? regexpString[i] : "";
+        if (a === ":" || a === "=" || a === "!") {
+          writeDepth(`?${a}`, -1, 1);
+        } else {
+          const b = i + 1 < regexpString.length ? regexpString[i + 1] : "";
+          if (a === "<" && (b === "=" || b === "!")) {
+            writeDepth(`?<${b}`, -1, 2);
+          } else if (a === "<") {
+            i++;
+            const start = i;
+            while (i < regexpString.length && regexpString[i] !== ">") {
+              i++;
+            }
+            const name = StringPrototypeSlice(regexpString, start, i);
+            if (i < regexpString.length && regexpString[i] === ">") {
+              depth--;
+              write("?<");
+              writeDepth(name, 1, 0);
+              write(">");
+              depth++;
+              i++;
+            } else {
+              writeDepth("?<", -1, 0);
+              write(name);
+            }
+          } else {
+            write("?");
+          }
+        }
+      }
+    } else if (ch === ")") {
+      depth--;
+      write(")");
+      i++;
+    } else if (ch === "\\") {
+      let seq = "\\";
+      i++;
+      if (i < regexpString.length) {
+        seq += regexpString[i++];
+        const next = seq[1];
+        if (i < regexpString.length) {
+          if (next === "u" && regexpString[i] === "{") {
+            writeGroup(`${seq}{`, "}", 0);
+            continue;
+          } else if (next === "x") {
+            seq += StringPrototypeSlice(regexpString, i, i + 2);
+            i += 2;
+          } else if (next >= "0" && next <= "9") {
+            while (
+              i < regexpString.length && regexpString[i] >= "0" &&
+              regexpString[i] <= "9"
+            ) {
+              seq += regexpString[i++];
+            }
+          } else if (next === "k" && regexpString[i] === "<") {
+            writeGroup(`${seq}<`, ">");
+            continue;
+          } else if (
+            (next === "p" || next === "P") && regexpString[i] === "{"
+          ) {
+            writeGroup(`${seq}{`, "}", 0);
+            continue;
+          }
+        }
+      }
+      writeDepth(seq, 1, 0);
+    } else if (
+      ch === "|" || ch === "+" || ch === "*" || ch === "?" || ch === "," ||
+      ch === "^" || ch === "$"
+    ) {
+      writeDepth(ch, 3, 1);
+    } else if (ch === "{") {
+      i++;
+      let digits = "";
+      while (
+        i < regexpString.length && regexpString[i] >= "0" &&
+        regexpString[i] <= "9"
+      ) {
+        digits += regexpString[i++];
+      }
+      if (digits) {
+        write("{");
+        depth++;
+        writeDepth(digits, 1, 0);
+      }
+      if (i < regexpString.length) {
+        if (regexpString[i] === ",") {
+          if (!digits) {
+            write("{");
+            depth++;
+          }
+          write(",");
+          i++;
+        } else if (!digits) {
+          depth += 1;
+          write("{");
+          depth -= 1;
+          continue;
+        }
+      }
+      let digits2 = "";
+      while (
+        i < regexpString.length && regexpString[i] >= "0" &&
+        regexpString[i] <= "9"
+      ) {
+        digits2 += regexpString[i++];
+      }
+      if (digits2) {
+        writeDepth(digits2, 1, 0);
+      }
+      if (i < regexpString.length && regexpString[i] === "}") {
+        depth--;
+        write("}");
+        i++;
+      }
+      if (i < regexpString.length && regexpString[i] === "?") {
+        writeDepth("?", 3, 1);
+      }
+    } else if (ch === ".") {
+      writeDepth(ch, 2, 1);
+    } else if (ch === "/") {
+      break;
+    } else {
+      writeDepth(ch, 1, 1);
+    }
+  }
+
+  // Closing delimiter and flags
+  writeDepth("/", -1, 1);
+  if (i < regexpString.length) {
+    write(StringPrototypeSlice(regexpString, i));
+  }
+  return out;
+}
+
+function stylizeWithColor(str, styleType) {
+  const style = inspect.styles[styleType];
+  if (style !== undefined) {
+    const color = inspect.colors[style];
+    if (color !== undefined) {
+      return `\u001b[${color[0]}m${str}\u001b[${color[1]}m`;
+    }
+    if (typeof style === "function") {
+      return style(str);
+    }
+  }
+  return str;
+}
 
 const inspectDefaultOptions = {
   indentationLvl: 0,
@@ -183,6 +450,7 @@ const inspectDefaultOptions = {
   compact: 3,
   sorted: false,
   getters: false,
+  numericSeparator: false,
 
   // node only
   maxArrayLength: 100,
@@ -249,7 +517,7 @@ function inspect(value, opts) {
     }
   }
   if (ctx.colors) {
-    ctx.stylize = createStylizeWithColor(inspect.styles, inspect.colors);
+    ctx.stylize = stylizeWithColor;
   }
   if (ctx.maxArrayLength === null) ctx.maxArrayLength = Infinity;
   if (ctx.maxStringLength === null) ctx.maxStringLength = Infinity;
@@ -380,35 +648,48 @@ const isZeroWidthCodePoint = (code) => {
     (code >= 0xE0100 && code <= 0xE01EF); // Variation Selectors
 };
 
+function returnFalse() {
+  return false;
+}
+
 function hasBuiltInToString(value) {
-  // TODO(wafuwafu13): Implement
-  // // Prevent triggering proxy traps.
-  // const getFullProxy = false;
-  // const proxyTarget = getProxyDetails(value, getFullProxy);
-  const proxyTarget = undefined;
-  if (proxyTarget !== undefined) {
-    value = proxyTarget;
+  // Prevent triggering proxy traps.
+  const details = core.getProxyDetails(value);
+  if (details !== null) {
+    const proxyTarget = details[0];
+    if (proxyTarget === null) {
+      return true;
+    }
+    return hasBuiltInToString(proxyTarget);
   }
 
-  // Count objects that have no `toString` function as built-in.
+  let hasOwnToString = ObjectPrototypeHasOwnProperty;
+  let hasOwnToPrimitive = ObjectPrototypeHasOwnProperty;
+
+  // Count objects without `toString` and `Symbol.toPrimitive` function as built-in.
   if (typeof value.toString !== "function") {
-    return true;
-  }
-
-  // The object has a own `toString` property. Thus it's not a built-in one.
-  if (
-    FunctionPrototypeCall(Object.prototype.hasOwnProperty, value, "toString")
-  ) {
+    if (typeof value[SymbolToPrimitive] !== "function") {
+      return true;
+    } else if (ObjectPrototypeHasOwnProperty(value, SymbolToPrimitive)) {
+      return false;
+    }
+    hasOwnToString = returnFalse;
+  } else if (ObjectPrototypeHasOwnProperty(value, "toString")) {
+    return false;
+  } else if (typeof value[SymbolToPrimitive] !== "function") {
+    hasOwnToPrimitive = returnFalse;
+  } else if (ObjectPrototypeHasOwnProperty(value, SymbolToPrimitive)) {
     return false;
   }
 
-  // Find the object that has the `toString` property as own property in the
-  // prototype chain.
+  // Find the object that has the `toString` property or `Symbol.toPrimitive`
+  // property as own property in the prototype chain.
   let pointer = value;
   do {
     pointer = ObjectGetPrototypeOf(pointer);
   } while (
-    !FunctionPrototypeCall(Object.prototype.hasOwnProperty, pointer, "toString")
+    !hasOwnToString(pointer, "toString") &&
+    !hasOwnToPrimitive(pointer, SymbolToPrimitive)
   );
 
   // Check closer if the object is a built-in.
@@ -458,6 +739,67 @@ function formatWithOptions(inspectOptions, ...args) {
     );
   }
   return formatWithOptionsInternal(inspectOptions, args);
+}
+
+function addNumericSeparator(integerString) {
+  let result = "";
+  let i = integerString.length;
+  const start = integerString[0] === "-" ? 1 : 0;
+  for (; i >= start + 4; i -= 3) {
+    result = `_${StringPrototypeSlice(integerString, i - 3, i)}${result}`;
+  }
+  return i === integerString.length
+    ? integerString
+    : `${StringPrototypeSlice(integerString, 0, i)}${result}`;
+}
+
+function addNumericSeparatorEnd(integerString) {
+  let result = "";
+  let i = 0;
+  for (; i < integerString.length - 3; i += 3) {
+    result += `${StringPrototypeSlice(integerString, i, i + 3)}_`;
+  }
+  return i === 0
+    ? integerString
+    : `${result}${StringPrototypeSlice(integerString, i)}`;
+}
+
+function formatNumber(fn, number, numericSeparator) {
+  // Format -0 as '-0'. Checking `number === -0` won't distinguish 0 from -0.
+  if (ObjectIs(number, -0)) {
+    return fn("-0", "number");
+  }
+  if (!numericSeparator) {
+    return fn(`${number}`, "number");
+  }
+  const numberString = String(number);
+  const integer = MathTrunc(number);
+  if (integer === number) {
+    if (!NumberIsFinite(number) || StringPrototypeIncludes(numberString, "e")) {
+      return fn(numberString, "number");
+    }
+    return fn(addNumericSeparator(numberString), "number");
+  }
+  if (NumberIsNaN(number) || StringPrototypeIncludes(numberString, "e")) {
+    return fn(numberString, "number");
+  }
+  const decimalIndex = StringPrototypeIndexOf(numberString, ".");
+  const integerPart = StringPrototypeSlice(numberString, 0, decimalIndex);
+  const fractionalPart = StringPrototypeSlice(numberString, decimalIndex + 1);
+  return fn(
+    `${addNumericSeparator(integerPart)}.${
+      addNumericSeparatorEnd(fractionalPart)
+    }`,
+    "number",
+  );
+}
+
+function formatBigInt(fn, bigint, numericSeparator) {
+  const string = String(bigint);
+  if (!numericSeparator) {
+    return fn(`${string}n`, "bigint");
+  }
+  return fn(`${addNumericSeparator(string)}n`, "bigint");
 }
 
 function formatNumberNoColor(number, options) {

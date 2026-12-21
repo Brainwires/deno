@@ -37,11 +37,43 @@ const { TCPWrap } = core.ops;
 const { AsyncWrap, providerType } = core.loadExtScript(
   "ext:deno_node/internal_binding/async_wrap.ts",
 );
-const { FunctionPrototypeCall } = primordials;
+const {
+  FunctionPrototypeCall,
+  ObjectDefineProperty,
+  ObjectHasOwn,
+  Symbol,
+} = primordials;
 
 // Mark TCPWrap as a StreamBase handle, matching Node's StreamBase::AddMethods.
 // This allows parser.consume(socket._handle) to detect it as consumable.
 TCPWrap.prototype.isStreamBase = true;
+
+// Fallback `.fd` getter when Rust TCPWrap does not yet define a native
+// `#[getter] fn fd`. Uses `fdForIpc()` once per bound/opened handle and
+// resets on close. If Rust defines `TCPWrap.prototype.fd`, this is skipped.
+if (!ObjectHasOwn(TCPWrap.prototype, "fd")) {
+  const kCachedFd = Symbol("kCachedFd");
+  const nativeClose = TCPWrap.prototype.close;
+  TCPWrap.prototype.close = function (cb?: () => void) {
+    this[kCachedFd] = -1;
+    return FunctionPrototypeCall(nativeClose, this, cb);
+  };
+  ObjectDefineProperty(TCPWrap.prototype, "fd", {
+    __proto__: null,
+    get: function () {
+      if (typeof this[kCachedFd] === "number" && this[kCachedFd] >= 0) {
+        return this[kCachedFd];
+      }
+      const fd = typeof this.fdForIpc === "function" ? this.fdForIpc() : -1;
+      if (fd >= 0) {
+        this[kCachedFd] = fd;
+      }
+      return fd;
+    },
+    configurable: true,
+    enumerable: false,
+  });
+}
 
 /** The type of TCP socket. */
 enum socketType {
@@ -74,50 +106,52 @@ enum constants {
   UV_TCP_REUSEPORT = 4,
 }
 
+// Transparent `onconnection` accessor on TCPWrap.prototype.
+// Rust's `server_connection_cb` invokes `handle.onconnection(status)` with a
+// single argument; Node's JS contract expects `onconnection(status, clientHandle)`.
+// Defining `onconnection` as an accessor ensures that even if user code or tests
+// wrap `server._handle.onconnection` after `listen()`, the wrapper still receives
+// an accepted `clientHandle` and forwarding `(err, clientHandle)` to the saved
+// callback does not call `accept()` a second time.
+const kOnConnectionWrapped = Symbol("kOnConnectionWrapped");
+ObjectDefineProperty(TCPWrap.prototype, "onconnection", {
+  __proto__: null,
+  get: function () {
+    return this[kOnConnectionWrapped];
+  },
+  set: function (fn: unknown) {
+    if (typeof fn !== "function") {
+      this[kOnConnectionWrapped] = fn;
+      return;
+    }
+    this[kOnConnectionWrapped] = function (
+      this: InstanceType<typeof TCPWrap>,
+      status: number,
+      clientHandle?: unknown,
+    ) {
+      if (arguments.length >= 2) {
+        return FunctionPrototypeCall(fn, this, status, clientHandle);
+      }
+      if (status !== 0) {
+        return FunctionPrototypeCall(fn, this, status, undefined);
+      }
+      const accepted = new TCPWrap(socketType.SOCKET);
+      const acceptErr = this.accept(accepted);
+      if (acceptErr !== 0) {
+        return FunctionPrototypeCall(fn, this, acceptErr, undefined);
+      }
+      return FunctionPrototypeCall(fn, this, 0, accepted);
+    };
+  },
+  configurable: true,
+  enumerable: true,
+});
+
 /**
- * Wrap the native TCPWrap.listen() to handle connection acceptance.
- * The Rust server_connection_cb fires onconnection(status), and this
- * wrapper creates client handles and calls uv_accept before forwarding
- * to the user's onconnection(status, clientHandle).
- *
- * TODO: Move this logic into Rust by making the connection callback
- * allocate a CppGC TCPWrap directly, removing the need for this JS shim.
+ * Retained as a no-op for compatibility; `TCPWrap.prototype.onconnection`
+ * handles client handle creation and `accept()` transparently.
  */
-function setupListenWrap(serverHandle: InstanceType<typeof TCPWrap>) {
-  const userOnConnection = serverHandle.onconnection;
-  serverHandle.onconnection = function (status: number) {
-    if (status !== 0) {
-      if (userOnConnection) {
-        FunctionPrototypeCall(
-          userOnConnection,
-          serverHandle,
-          status,
-          undefined,
-        );
-      }
-      return;
-    }
-
-    // Create a new client handle and accept the connection
-    const clientHandle = new TCPWrap(socketType.SOCKET);
-    const acceptErr = serverHandle.accept(clientHandle);
-    if (acceptErr !== 0) {
-      if (userOnConnection) {
-        FunctionPrototypeCall(
-          userOnConnection,
-          serverHandle,
-          acceptErr,
-          undefined,
-        );
-      }
-      return;
-    }
-
-    if (userOnConnection) {
-      FunctionPrototypeCall(userOnConnection, serverHandle, 0, clientHandle);
-    }
-  };
-}
+function setupListenWrap(_serverHandle: InstanceType<typeof TCPWrap>) {}
 
 // Re-export the Rust TCPWrap as TCP.
 

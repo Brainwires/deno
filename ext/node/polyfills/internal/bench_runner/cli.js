@@ -919,49 +919,27 @@ function getInheritedChildArgs() {
 }
 
 function getChildArgs(path, options) {
-  const process = globalThis.process;
   const args = options.execArgv === undefined
     ? getInheritedChildArgs()
     : ArrayPrototypeSlice(options.execArgv);
   const resolvedPath = resolve(options.cwd, path);
-  if (options.execPath === undefined || options.execPath === process.execPath) {
-    const childConfig = {
-      __proto__: null,
-      cwd: options.cwd,
-      file: resolvedPath,
-      namePatternSource: options.namePatternSource ?? "",
-      samples: options.samples,
-      warmup: options.warmup,
-    };
-    const code =
-      `import b from"node:bench";await b[Symbol.for("denext.nodeBenchChild")](${
-        JSONStringify(childConfig)
-      });`;
-    ArrayPrototypePush(
-      args,
-      `data:text/javascript,${encodeURIComponent(code)}`,
-    );
-    return args;
-  }
+  const childConfig = {
+    __proto__: null,
+    cwd: options.cwd,
+    execArgv: ArrayPrototypeSlice(args),
+    file: resolvedPath,
+    namePatternSource: options.namePatternSource ?? "",
+    samples: options.samples,
+    warmup: options.warmup,
+  };
+  const code =
+    `import b from"node:bench";await b[Symbol.for("denext.nodeBenchChild")](${
+      JSONStringify(childConfig)
+    });`;
   ArrayPrototypePush(
     args,
-    "--experimental-bench",
-    "--bench",
-    "--bench-isolation=none",
+    `data:text/javascript,${encodeURIComponent(code)}`,
   );
-  if (options.namePatternSource.length > 0) {
-    ArrayPrototypePush(
-      args,
-      `--bench-name-pattern=${options.namePatternSource}`,
-    );
-  }
-  if (options.samples !== undefined) {
-    ArrayPrototypePush(args, `--bench-samples=${options.samples}`);
-  }
-  if (options.warmup !== undefined) {
-    ArrayPrototypePush(args, `--bench-warmup=${options.warmup}`);
-  }
-  ArrayPrototypePush(args, "--", resolvedPath);
   return args;
 }
 
@@ -988,8 +966,19 @@ async function runChild(path, options, scope, onRecord) {
       resource,
     );
   }
+  const execPath = options.execPath ?? process.execPath;
+  if (
+    process.permission !== undefined &&
+    !process.permission.has("child")
+  ) {
+    throw createAccessDeniedError(
+      "Access to this API has been restricted. Use --allow-child-process to manage permissions.",
+      "ChildProcess",
+      execPath,
+    );
+  }
   const child = spawn(
-    options.execPath ?? process.execPath,
+    execPath,
     getChildArgs(path, options),
     {
       __proto__: null,

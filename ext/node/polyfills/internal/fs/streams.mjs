@@ -4,7 +4,9 @@
 import { core, primordials } from "ext:core/mod.js";
 const {
   Array,
+  Error,
   FunctionPrototypeBind,
+  FunctionPrototypeCall,
   MathMin,
   NumberPOSITIVE_INFINITY,
   ObjectDefineProperty,
@@ -18,11 +20,18 @@ const {
   Symbol,
 } = primordials;
 const {
+  ERR_FEATURE_UNAVAILABLE_ON_PLATFORM,
+  ERR_INCOMPATIBLE_OPTION_PAIR,
   ERR_INVALID_ARG_TYPE,
   ERR_INVALID_THIS,
   ERR_METHOD_NOT_IMPLEMENTED,
+  ERR_MISSING_OPTION,
   ERR_OUT_OF_RANGE,
+  ERR_STREAM_DESTROYED,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
+const { getUserDefaultHighWaterMark } = core.loadExtScript(
+  "ext:deno_node/internal/streams/state.js",
+);
 const { kEmptyObject } = core.loadExtScript("ext:deno_node/internal/util.mjs");
 const { deprecate } = core.loadExtScript("ext:deno_node/util.ts");
 const {
@@ -197,6 +206,33 @@ function importFd(stream, options) {
   );
 }
 
+function importWindowsHandle(_stream, options) {
+  if (options.windowsHandle == null) {
+    throw new ERR_MISSING_OPTION("options.windowsHandle");
+  }
+  if (core.build.os !== "windows") {
+    throw new ERR_FEATURE_UNAVAILABLE_ON_PLATFORM("windowsHandle");
+  }
+  if (options.fs) {
+    throw new ERR_METHOD_NOT_IMPLEMENTED("windowsHandle with fs");
+  }
+  if (typeof options.windowsHandle !== "bigint") {
+    throw new ERR_INVALID_ARG_TYPE(
+      "options.windowsHandle",
+      "bigint",
+      options.windowsHandle,
+    );
+  }
+  if (options.windowsHandle < 0n || options.windowsHandle >= (1n << 64n)) {
+    throw new ERR_OUT_OF_RANGE(
+      "options.windowsHandle",
+      ">= 0n and < 2n ** 64n",
+      options.windowsHandle,
+    );
+  }
+  throw new ERR_FEATURE_UNAVAILABLE_ON_PLATFORM("windowsHandle");
+}
+
 export function ReadStream(path, options) {
   if (!(ObjectPrototypeIsPrototypeOf(ReadStream.prototype, this))) {
     return new ReadStream(path, options);
@@ -205,14 +241,18 @@ export function ReadStream(path, options) {
   // A little bit bigger buffer and water marks by default
   options = copyObject(getOptions(options, kEmptyObject));
   if (options.highWaterMark === undefined) {
-    options.highWaterMark = 64 * 1024;
+    options.highWaterMark = getUserDefaultHighWaterMark() ?? 64 * 1024;
   }
 
   if (options.autoDestroy === undefined) {
     options.autoDestroy = false;
   }
 
-  if (options.fd == null) {
+  if (options.fd != null && options.windowsHandle != null) {
+    throw new ERR_INCOMPATIBLE_OPTION_PAIR("windowsHandle", "fd");
+  } else if (options.windowsHandle != null) {
+    this.fd = getValidatedFd(importWindowsHandle(this, options));
+  } else if (options.fd == null) {
     this.fd = null;
     this[kFs] = options.fs || lazyFs();
     validateFunction(this[kFs].open, "options.fs.open");
@@ -302,6 +342,10 @@ ReadStream.prototype.open = openReadFs;
 ReadStream.prototype._construct = _construct;
 
 ReadStream.prototype._read = async function (n) {
+  if (n === 0) {
+    n = 64 * 1024;
+  }
+
   n = this.pos !== undefined
     ? MathMin(this.end - this.pos + 1, n)
     : MathMin(this.end - this.bytesRead + 1, n);
@@ -425,7 +469,11 @@ export function WriteStream(path, options) {
   // Only buffers are supported.
   options.decodeStrings = true;
 
-  if (options.fd == null) {
+  if (options.fd != null && options.windowsHandle != null) {
+    throw new ERR_INCOMPATIBLE_OPTION_PAIR("windowsHandle", "fd");
+  } else if (options.windowsHandle != null) {
+    this.fd = getValidatedFd(importWindowsHandle(this, options));
+  } else if (options.fd == null) {
     this.fd = null;
     this[kFs] = options.fs || lazyFs();
     validateFunction(this[kFs].open, "options.fs.open");
@@ -524,9 +572,97 @@ WriteStream.prototype.open = openWriteFs;
 
 WriteStream.prototype._construct = _construct;
 
+function makeSystemWriteError(msg) {
+  const err = new Error(msg);
+  err.code = "ERR_SYSTEM_ERROR";
+  return err;
+}
+
+function writeAll(data, size, pos, cb, retries = 0) {
+  this[kFs].write(this.fd, data, 0, size, pos, (er, bytesWritten, buffer) => {
+    // No data currently available and operation should be retried later.
+    if (er?.code === "EAGAIN") {
+      er = null;
+      bytesWritten = 0;
+    }
+
+    if (this.destroyed || er) {
+      return cb(er || new ERR_STREAM_DESTROYED("write"));
+    }
+
+    this.bytesWritten += bytesWritten;
+
+    retries = bytesWritten ? 0 : retries + 1;
+    size -= bytesWritten;
+    if (pos !== undefined && pos !== null) {
+      pos += bytesWritten;
+    }
+
+    // Try writing non-zero number of bytes up to 5 times.
+    if (retries > 5) {
+      cb(makeSystemWriteError("write failed"));
+    } else if (size) {
+      const buf = buffer ?? data;
+      FunctionPrototypeCall(
+        writeAll,
+        this,
+        // deno-lint-ignore deno-internal/prefer-primordials
+        buf.slice(bytesWritten),
+        size,
+        pos,
+        cb,
+        retries,
+      );
+    } else {
+      cb();
+    }
+  });
+}
+
+function writevAll(chunks, size, pos, cb, retries = 0) {
+  this[kFs].writev(this.fd, chunks, pos, (er, bytesWritten, buffers) => {
+    // No data currently available and operation should be retried later.
+    if (er?.code === "EAGAIN") {
+      er = null;
+      bytesWritten = 0;
+    }
+
+    if (this.destroyed || er) {
+      return cb(er || new ERR_STREAM_DESTROYED("writev"));
+    }
+
+    this.bytesWritten += bytesWritten;
+
+    retries = bytesWritten ? 0 : retries + 1;
+    size -= bytesWritten;
+    if (pos !== undefined && pos !== null) {
+      pos += bytesWritten;
+    }
+
+    // Try writing non-zero number of bytes up to 5 times.
+    if (retries > 5) {
+      cb(makeSystemWriteError("writev failed"));
+    } else if (size) {
+      const bufs = buffers ?? chunks;
+      FunctionPrototypeCall(
+        writevAll,
+        this,
+        // deno-lint-ignore deno-internal/prefer-primordials
+        [Buffer.concat(bufs).slice(bytesWritten)],
+        size,
+        pos,
+        cb,
+        retries,
+      );
+    } else {
+      cb();
+    }
+  });
+}
+
 WriteStream.prototype._write = function (data, _encoding, cb) {
   this[kIsPerformingIO] = true;
-  this[kFs].write(this.fd, data, 0, data.length, this.pos, (er, bytes) => {
+  FunctionPrototypeCall(writeAll, this, data, data.length, this.pos, (er) => {
     this[kIsPerformingIO] = false;
     if (this.destroyed) {
       // Tell ._destroy() that it's safe to close the fd now.
@@ -534,12 +670,7 @@ WriteStream.prototype._write = function (data, _encoding, cb) {
       return this.emit(kIoDone, er);
     }
 
-    if (er) {
-      return cb(er);
-    }
-
-    this.bytesWritten += bytes;
-    cb();
+    cb(er);
   });
 
   if (this.pos !== undefined) {
@@ -560,7 +691,7 @@ WriteStream.prototype._writev = function (data, cb) {
   }
 
   this[kIsPerformingIO] = true;
-  this[kFs].writev(this.fd, chunks, this.pos ?? null, (er, bytes) => {
+  FunctionPrototypeCall(writevAll, this, chunks, size, this.pos, (er) => {
     this[kIsPerformingIO] = false;
     if (this.destroyed) {
       // Tell ._destroy() that it's safe to close the fd now.
@@ -568,12 +699,7 @@ WriteStream.prototype._writev = function (data, cb) {
       return this.emit(kIoDone, er);
     }
 
-    if (er) {
-      return cb(er);
-    }
-
-    this.bytesWritten += bytes;
-    cb();
+    cb(er);
   });
 
   if (this.pos !== undefined) {

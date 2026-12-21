@@ -29,6 +29,7 @@ const {
   PromiseReject,
   PromiseResolve,
   SafeWeakSet,
+  Symbol,
   SymbolAsyncIterator,
   TypedArrayPrototypeGetBuffer,
   TypedArrayPrototypeGetByteLength,
@@ -230,6 +231,34 @@ function onSignalAbort(signal, handler) {
  * a signal created with the pipeline. Code inside the pipeline checks
  * `aborted` instead of reading the signal.
  */
+const kUndefinedAbortReason = Symbol("kUndefinedAbortReason");
+
+function abortPipelineController(controller, reason) {
+  if (reason === undefined) {
+    const signal = controller.signal;
+    ObjectDefineProperty(signal, "reason", {
+      __proto__: null,
+      configurable: true,
+      enumerable: true,
+      get() {
+        return undefined;
+      },
+    });
+    ObjectDefineProperty(signal, "throwIfAborted", {
+      __proto__: null,
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value() {
+        throw undefined;
+      },
+    });
+    controller.abort(kUndefinedAbortReason);
+  } else {
+    controller.abort(reason);
+  }
+}
+
 class PipelineAbort {
   aborted = false;
   reason = undefined;
@@ -239,7 +268,7 @@ class PipelineAbort {
     let controller = this.#controller;
     if (controller === null) {
       controller = this.#controller = new AbortController();
-      if (this.aborted) controller.abort(this.reason);
+      if (this.aborted) abortPipelineController(controller, this.reason);
     }
     return controller.signal;
   }
@@ -255,7 +284,7 @@ class PipelineAbort {
     this.aborted = true;
     this.reason = reason;
     if (this.#controller !== null) {
-      this.#controller.abort(reason);
+      abortPipelineController(this.#controller, reason);
     }
   }
 

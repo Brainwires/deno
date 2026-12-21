@@ -29,10 +29,13 @@ const {
   FunctionPrototypeBind,
   FunctionPrototypeCall,
   ObjectDefineProperty,
+  ObjectFreeze,
+  ObjectSetPrototypeOf,
   Promise,
   PromiseResolve,
   ReflectApply,
   SafeArrayIterator,
+  StringPrototypeToLowerCase,
   Symbol,
   SymbolAsyncDispose,
 } = primordials;
@@ -41,7 +44,9 @@ const { EventEmitter } = core.loadExtScript("ext:deno_node/_events.mjs");
 const {
   ERR_BUFFER_OUT_OF_BOUNDS,
   ERR_INVALID_ARG_TYPE,
+  ERR_INVALID_ARG_VALUE,
   ERR_INVALID_FD_TYPE,
+  ERR_IP_BLOCKED,
   ERR_MISSING_ARGS,
   ERR_SOCKET_ALREADY_BOUND,
   ERR_SOCKET_BAD_BUFFER_SIZE,
@@ -55,6 +60,10 @@ const {
 const { kStateSymbol, newHandle } = core.loadExtScript(
   "ext:deno_node/internal/dgram.ts",
 );
+const { isIP } = core.loadExtScript("ext:deno_node/internal/net.ts");
+const { BlockList } = core.loadExtScript(
+  "ext:deno_node/internal/blocklist.mjs",
+);
 const {
   asyncIdSymbol,
   defaultTriggerAsyncIdScope,
@@ -66,13 +75,15 @@ const {
   ownerSymbol,
 } = core.loadExtScript("ext:deno_node/internal/async_hooks.ts");
 const kUdpWrapReported = Symbol("kUdpWrapReported");
-const { SendWrap } = core.loadExtScript(
+const kEmptyObject = ObjectFreeze(ObjectSetPrototypeOf({}, null));
+const { SendWrap, UDP } = core.loadExtScript(
   "ext:deno_node/internal_binding/udp_wrap.ts",
 );
 const {
   isInt32,
   validateAbortSignal,
   validateNumber,
+  validateObject,
   validatePort,
   validateString,
   validateUint32,
@@ -147,6 +158,10 @@ interface SocketOptions extends Abortable {
   recvBufferSize?: number;
   sendBufferSize?: number;
   lookup?: typeof defaultLookup;
+  // deno-lint-ignore no-explicit-any
+  receiveBlockList?: any;
+  // deno-lint-ignore no-explicit-any
+  sendBlockList?: any;
 }
 
 interface SocketInternalState {
@@ -166,6 +181,10 @@ interface SocketInternalState {
   ipv6Only?: boolean;
   recvBufferSize?: number;
   sendBufferSize?: number;
+  // deno-lint-ignore no-explicit-any
+  receiveBlockList?: any;
+  // deno-lint-ignore no-explicit-any
+  sendBlockList?: any;
 }
 
 const isSocketOptions = (
@@ -202,6 +221,8 @@ class Socket extends EventEmitter {
     let lookup;
     let recvBufferSize;
     let sendBufferSize;
+    let receiveBlockList;
+    let sendBlockList;
 
     let options: SocketOptions | undefined;
 
@@ -220,6 +241,26 @@ class Socket extends EventEmitter {
       }
       recvBufferSize = options.recvBufferSize;
       sendBufferSize = options.sendBufferSize;
+      if (options.receiveBlockList) {
+        if (!BlockList.isBlockList(options.receiveBlockList)) {
+          throw new ERR_INVALID_ARG_TYPE(
+            "options.receiveBlockList",
+            "net.BlockList",
+            options.receiveBlockList,
+          );
+        }
+        receiveBlockList = options.receiveBlockList;
+      }
+      if (options.sendBlockList) {
+        if (!BlockList.isBlockList(options.sendBlockList)) {
+          throw new ERR_INVALID_ARG_TYPE(
+            "options.sendBlockList",
+            "net.BlockList",
+            options.sendBlockList,
+          );
+        }
+        sendBlockList = options.sendBlockList;
+      }
     }
 
     const handle = newHandle(type, lookup);
@@ -253,6 +294,8 @@ class Socket extends EventEmitter {
       ipv6Only: options && options.ipv6Only,
       recvBufferSize,
       sendBufferSize,
+      receiveBlockList,
+      sendBlockList,
     };
 
     if (options?.signal !== undefined) {
@@ -447,7 +490,7 @@ class Socket extends EventEmitter {
     if (typeof cb === "function") {
       // deno-lint-ignore no-inner-declarations
       function removeListeners(this: Socket) {
-        this.removeListener("error", removeListeners);
+        this.removeListener(EventEmitter.errorMonitor, removeListeners);
         this.removeListener("listening", onListening);
       }
 
@@ -457,7 +500,7 @@ class Socket extends EventEmitter {
         FunctionPrototypeCall(cb, this);
       }
 
-      this.on("error", removeListeners);
+      this.on(EventEmitter.errorMonitor, removeListeners);
       this.on("listening", onListening);
     }
 
@@ -530,6 +573,10 @@ class Socket extends EventEmitter {
 
     // Resolve address first
     state.handle!.lookup(address, (lookupError, ip) => {
+      if (!state.handle) {
+        return; // Handle has been closed in the mean time
+      }
+
       if (lookupError) {
         state.bindState = BIND_STATE_UNBOUND;
         this.emit("error", lookupError);
@@ -550,10 +597,6 @@ class Socket extends EventEmitter {
       if (state.reusePort) {
         exclusive = true;
         flags |= UV_UDP_REUSEPORT;
-      }
-
-      if (!state.handle) {
-        return; // Handle has been closed in the mean time
       }
 
       // denext: a cluster worker shares the primary's socket (Node's
@@ -592,6 +635,55 @@ class Socket extends EventEmitter {
     });
 
     return this;
+  }
+
+  bindSync(options: BindOptions = kEmptyObject): AddressInfo {
+    healthCheck(this);
+    validateObject(options, "options");
+    const state = this[kStateSymbol];
+
+    if (state.bindState !== BIND_STATE_UNBOUND) {
+      throw new ERR_SOCKET_ALREADY_BOUND();
+    }
+
+    const port = validatePort(options.port ?? 0, "options.port");
+    let { address } = options;
+    if (!address) {
+      address = this.type === "udp4" ? "0.0.0.0" : "::";
+    } else {
+      validateString(address, "options.address");
+      if (isIP(address) === 0) {
+        throw new ERR_INVALID_ARG_VALUE(
+          "options.address",
+          address,
+          "must be a numeric IP address; bindSync does not perform DNS resolution",
+        );
+      }
+    }
+
+    state.bindState = BIND_STATE_BINDING;
+
+    let flags = 0;
+    if (state.reuseAddr) {
+      flags |= UV_UDP_REUSEADDR;
+    }
+    if (state.ipv6Only) {
+      flags |= UV_UDP_IPV6ONLY!;
+    }
+    if (state.reusePort) {
+      flags |= UV_UDP_REUSEPORT;
+    }
+
+    // deno-lint-ignore deno-internal/prefer-primordials -- UDP handle's bind method, not Function.prototype.bind
+    const err = state.handle!.bind(address, port, flags);
+    if (err) {
+      state.bindState = BIND_STATE_UNBOUND;
+      throw exceptionWithHostPort(err, "bind", address, port);
+    }
+
+    startReceiving(this);
+    nextTick(emitListeningNT, this);
+    return this.address();
   }
 
   /**
@@ -698,6 +790,52 @@ class Socket extends EventEmitter {
     ReflectApply(_connect, this, [port, address, callback]);
   }
 
+  connectSync(port: number, address?: string) {
+    healthCheck(this);
+    port = validatePort(port, "Port", false);
+
+    const state = this[kStateSymbol];
+
+    if (state.connectState !== CONNECT_STATE_DISCONNECTED) {
+      throw new ERR_SOCKET_DGRAM_IS_CONNECTED();
+    }
+
+    if (address == null || address === "") {
+      address = this.type === "udp4" ? "127.0.0.1" : "::1";
+    } else {
+      validateString(address, "address");
+      if (isIP(address) === 0) {
+        throw new ERR_INVALID_ARG_VALUE(
+          "address",
+          address,
+          "must be a numeric IP address; connectSync does not perform DNS resolution",
+        );
+      }
+    }
+
+    if (state.bindState === BIND_STATE_UNBOUND) {
+      this.bindSync();
+    } else if (state.bindState !== BIND_STATE_BOUND) {
+      throw new ERR_SOCKET_ALREADY_BOUND();
+    }
+
+    state.connectState = CONNECT_STATE_CONNECTING;
+
+    if (state.sendBlockList?.check(address, `ipv${isIP(address)}`)) {
+      state.connectState = CONNECT_STATE_DISCONNECTED;
+      throw new ERR_IP_BLOCKED(address);
+    }
+
+    const err = state.handle!.connect(address, port);
+    if (err) {
+      state.connectState = CONNECT_STATE_DISCONNECTED;
+      throw exceptionWithHostPort(err, "connect", address, port);
+    }
+
+    state.connectState = CONNECT_STATE_CONNECTED;
+    nextTick(emitConnectNT, this);
+  }
+
   /**
    * A synchronous function that disassociates a connected `dgram.Socket` from
    * its remote address. Trying to call `disconnect()` on an unbound or already
@@ -795,6 +933,14 @@ class Socket extends EventEmitter {
    */
   getSendBufferSize(): number {
     return bufferSize(this, 0, SEND_BUFFER);
+  }
+
+  getSendQueueSize(): number {
+    return this[kStateSymbol].handle!.getSendQueueSize();
+  }
+
+  getSendQueueCount(): number {
+    return this[kStateSymbol].handle!.getSendQueueCount();
   }
 
   /**
@@ -1422,7 +1568,7 @@ function createSocket(
   return new Socket(type, listener);
 }
 
-function startListening(socket: Socket) {
+function startReceiving(socket: Socket) {
   const state = socket[kStateSymbol];
 
   state.handle!.onmessage = onMessage;
@@ -1438,8 +1584,23 @@ function startListening(socket: Socket) {
   if (state.sendBufferSize) {
     bufferSize(socket, state.sendBufferSize, SEND_BUFFER);
   }
+}
 
+function startListening(socket: Socket) {
+  startReceiving(socket);
   socket.emit("listening");
+}
+
+function emitListeningNT(socket: Socket) {
+  if (socket[kStateSymbol].handle) {
+    socket.emit("listening");
+  }
+}
+
+function emitConnectNT(socket: Socket) {
+  if (socket[kStateSymbol].handle) {
+    socket.emit("connect");
+  }
 }
 
 /**
@@ -1543,6 +1704,16 @@ function onMessage(
   if (nread < 0) {
     self.emit("error", errnoException(nread, "recvmsg"));
 
+    return;
+  }
+
+  if (
+    rinfo &&
+    self[kStateSymbol]?.receiveBlockList?.check(
+      rinfo.address,
+      rinfo.family ? StringPrototypeToLowerCase(rinfo.family) : undefined,
+    )
+  ) {
     return;
   }
 
@@ -1678,6 +1849,10 @@ function doConnect(
     return;
   }
 
+  if (!ex && state.sendBlockList?.check(ip, `ipv${isIP(ip)}`)) {
+    ex = new ERR_IP_BLOCKED(ip);
+  }
+
   if (!ex) {
     const err = state.handle.connect(ip, port);
 
@@ -1730,6 +1905,13 @@ function doSend(
     return;
   }
 
+  if (ip && state.sendBlockList?.check(ip, `ipv${isIP(ip)}`)) {
+    if (callback) {
+      nextTick(callback, new ERR_IP_BLOCKED(ip));
+    }
+    return;
+  }
+
   const req = new SendWrap();
   req.list = list; // Keep reference alive.
   req.address = address;
@@ -1778,6 +1960,16 @@ function afterSend(this: SendWrap, err: number | null, sent?: number) {
 
   this.callback(ex, sent);
 }
+
+ObjectDefineProperty(UDP.prototype, "owner", {
+  __proto__: null,
+  get() {
+    return this[ownerSymbol];
+  },
+  set(v) {
+    return (this[ownerSymbol] = v);
+  },
+});
 
 return {
   default: {

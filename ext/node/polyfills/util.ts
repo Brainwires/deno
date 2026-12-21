@@ -7,6 +7,7 @@ const {
   ArrayIsArray,
   ArrayPrototypeJoin,
   ArrayPrototypeMap,
+  ArrayPrototypePush,
   ArrayPrototypeReverse,
   Date,
   DatePrototypeGetDate,
@@ -62,7 +63,7 @@ const { isDeepStrictEqual, isPartialStrictEqual } = core.loadExtScript(
 const {
   validateAbortSignal,
   validateBoolean,
-  validateNumber,
+  validateInteger,
   validateObject,
   validateString,
   validateStringArray,
@@ -93,6 +94,13 @@ const { validateOneOf } = core.loadExtScript(
   "ext:deno_node/internal/validators.mjs",
 );
 const lazyV8 = core.createLazyLoader("node:v8");
+const lazyModule = core.createLazyLoader("node:module");
+let _getOptionValue;
+function getOptionValue(optionName) {
+  _getOptionValue ??= core.loadExtScript("ext:deno_node/internal/options.ts")
+    .getOptionValue;
+  return _getOptionValue(optionName);
+}
 const { os: osConstants } = core.loadExtScript(
   "ext:deno_node/internal_binding/constants.ts",
 );
@@ -327,25 +335,66 @@ function prepareStackTrace(_error, stackTraces) {
 
 const kDefaultMaxCallStackSizeToCapture = 200;
 
+function reconstructCallSite(callSite) {
+  const { scriptName, lineNumber, columnNumber } = callSite;
+  if (!scriptName) return;
+  const sourceMap = lazyModule().findSourceMap(scriptName);
+  if (!sourceMap) return;
+  const entry = sourceMap.findEntry(lineNumber - 1, columnNumber - 1);
+  if (!entry?.originalSource) return;
+  return {
+    __proto__: null,
+    functionName: entry.name || callSite.functionName,
+    scriptName: entry.originalSource,
+    lineNumber: entry.originalLine + 1,
+    column: entry.originalColumn + 1,
+    columnNumber: entry.originalColumn + 1,
+  };
+}
+
+function mapCallSite(callSites) {
+  const result = [];
+  for (let i = 0; i < callSites.length; ++i) {
+    const callSite = callSites[i];
+    const found = reconstructCallSite(callSite);
+    ArrayPrototypePush(result, found ?? callSite);
+  }
+  return result;
+}
+
 /**
  * Returns the call sites of the current call stack
  * @param frameCount The limit of the number of frames to return
- * @param _options The options
+ * @param options The options
  * @returns The call sites
  */
 function getCallSites(
   frameCount = 10,
   options = undefined,
 ) {
-  validateNumber(
+  if (options === undefined) {
+    if (typeof frameCount === "object") {
+      options = frameCount;
+      validateObject(options, "options");
+      if (options.sourceMap !== undefined) {
+        validateBoolean(options.sourceMap, "options.sourceMap");
+      }
+      frameCount = 10;
+    } else {
+      options = kEmptyObject;
+    }
+  } else {
+    validateObject(options, "options");
+    if (options.sourceMap !== undefined) {
+      validateBoolean(options.sourceMap, "options.sourceMap");
+    }
+  }
+  validateInteger(
     frameCount,
     "frameCount",
-    0,
+    1,
     kDefaultMaxCallStackSizeToCapture,
   );
-  if (options) {
-    validateObject(options, "options");
-  }
   const target = {};
   // deno-lint-ignore deno-internal/prefer-primordials
   const original = Error.prepareStackTrace;
@@ -364,6 +413,12 @@ function getCallSites(
   // deno-lint-ignore deno-internal/prefer-primordials
   Error.stackTraceLimit = limitOriginal;
 
+  if (
+    options.sourceMap === true ||
+    (getOptionValue("--enable-source-maps") && options.sourceMap !== false)
+  ) {
+    return mapCallSite(capturedTraces);
+  }
   return capturedTraces;
 }
 
@@ -446,6 +501,18 @@ function markPromiseAsHandled(promise) {
   PromisePrototypeThen(promise, undefined, () => {});
 }
 
+function _errnoException(err, syscall, original) {
+  const ex = errnoException(err, syscall, original);
+  ErrorCaptureStackTrace(ex, _errnoException);
+  return ex;
+}
+
+function _exceptionWithHostPort(err, syscall, address, port, additional) {
+  const ex = exceptionWithHostPort(err, syscall, address, port, additional);
+  ErrorCaptureStackTrace(ex, _exceptionWithHostPort);
+  return ex;
+}
+
 const utilExports = {
   callbackify,
   diff,
@@ -485,8 +552,8 @@ const utilExports = {
   markPromiseAsHandled,
   // Node's undocumented `util._errnoException()` /
   // `util._exceptionWithHostPort()` (`lib/util.js`).
-  _errnoException: errnoException,
-  _exceptionWithHostPort: exceptionWithHostPort,
+  _errnoException,
+  _exceptionWithHostPort,
 };
 
 ObjectDefineProperties(utilExports, {

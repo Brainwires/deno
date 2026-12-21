@@ -31,7 +31,6 @@ export const EXPECTED_VIOLATIONS: Record<string, number> = {
   "ext/node/polyfills/child_process.ts": 2,
   "ext/node/polyfills/worker_threads.ts": 1,
   "ext/node/polyfills/net.ts": 1,
-  "ext/node/polyfills/internal/util/debuglog.ts": 1,
   "ext/node/polyfills/internal/util/colors.ts": 1,
   "ext/node/polyfills/internal/options.ts": 1,
   "ext/node/polyfills/internal/assert/assertion_error.js": 1,

@@ -102,6 +102,7 @@ function isObjectLiteral(code) {
 }
 
 const kJsExtRegex = new SafeRegExp(/\.js$/);
+const kDenoNodeExtRegex = new SafeRegExp(/\.(?:mjs|cjs|ts|js)$/);
 const kMarkColRegex = new SafeRegExp(/(.+?)([^\w]|$)/);
 const kErrorMsgRegex = new SafeRegExp(/^\w+: ([^\n]+)/);
 const kMapPrefixRegex = new SafeRegExp(/^Map /);
@@ -184,6 +185,11 @@ function isNativeUrl(url) {
 }
 
 function getRelativePath(filenameOrURL) {
+  if (StringPrototypeStartsWith(filenameOrURL, "ext:deno_node/")) {
+    const inner = StringPrototypeSlice(filenameOrURL, "ext:deno_node/".length);
+    return `node:${RegExpPrototypeSymbolReplace(kDenoNodeExtRegex, inner, "")}`;
+  }
+
   const dir = StringPrototypeSlice(Path.join(Path.resolve(), "x"), 0, -1);
 
   const filename = StringPrototypeStartsWith(filenameOrURL, "file://")
@@ -492,6 +498,7 @@ function createRepl(inspector) {
 
   function formatScripts(displayNatives = false) {
     function isVisible(script) {
+      if (script.isCjsWrapper) return false;
       if (displayNatives) return true;
       return !script.isNative || isCurrentScript(script);
     }
@@ -688,25 +695,47 @@ function createRepl(inspector) {
       return ArrayPrototypeMap(scopes, (scope) => scope.completionGroup);
     }
 
-    if (selectedFrame) {
-      return PromisePrototypeThen(
-        Debugger.evaluateOnCallFrame({
-          callFrameId: selectedFrame.callFrameId,
-          expression: code,
-          objectGroup: "node-inspect",
-          generatePreview: true,
-        }),
-        RemoteObject.fromEvalResult,
-      );
-    }
-    return PromisePrototypeThen(
-      Runtime.evaluate({
+    const evalResult = selectedFrame
+      ? await Debugger.evaluateOnCallFrame({
+        callFrameId: selectedFrame.callFrameId,
         expression: code,
         objectGroup: "node-inspect",
         generatePreview: true,
-      }),
-      RemoteObject.fromEvalResult,
-    );
+      })
+      : await Runtime.evaluate({
+        expression: code,
+        objectGroup: "node-inspect",
+        generatePreview: true,
+      });
+
+    // In Deno, process.env is a JS Proxy rather than a C++ interceptor object,
+    // so V8's CDP returns subtype "proxy" ("Proxy(Object)") without property
+    // previews. Materialize a shallow copy when the value is process.env so
+    // watchers/exec display its entries with overflow "..." like Node.js.
+    if (
+      evalResult &&
+      !evalResult.wasThrown &&
+      evalResult.result?.type === "object" &&
+      evalResult.result.subtype === "proxy" &&
+      evalResult.result.objectId
+    ) {
+      try {
+        const materialized = await Runtime.callFunctionOn({
+          objectId: evalResult.result.objectId,
+          functionDeclaration:
+            "function() { return this === globalThis.process?.env ? Object.assign({}, this) : this; }",
+          objectGroup: "node-inspect",
+          generatePreview: true,
+        });
+        if (materialized && !materialized.wasThrown && materialized.result) {
+          return new RemoteObject(materialized.result);
+        }
+      } catch {
+        // Fall through to the original RemoteObject.
+      }
+    }
+
+    return RemoteObject.fromEvalResult(evalResult);
   }
 
   function controlEval(input, context, filename, callback) {
@@ -806,7 +835,10 @@ function createRepl(inspector) {
   }
 
   function handleBreakpointResolved({ breakpointId, location }) {
-    const script = knownScripts[location.scriptId];
+    const script = location ? knownScripts[location.scriptId] : null;
+    if (script?.isCjsWrapper) {
+      return;
+    }
     const scriptUrl = script?.url;
     if (scriptUrl) {
       ObjectAssign(location, { scriptUrl });
@@ -898,66 +930,76 @@ function createRepl(inspector) {
     }
 
     // setBreakpoint('scriptname')
-    let scriptId = null;
-    let ambiguous = false;
-    if (knownScripts[script]) {
-      scriptId = script;
-    } else {
-      ArrayPrototypeForEach(ObjectKeys(knownScripts), (id) => {
-        const scriptUrl = knownScripts[id].url;
-        if (scriptUrl && StringPrototypeIncludes(scriptUrl, script)) {
-          if (scriptId !== null) {
-            ambiguous = true;
-          }
-          scriptId = id;
-        }
-      });
-    }
-
-    if (ambiguous) {
-      print("Script name is ambiguous");
-      return undefined;
-    }
     if (line <= 0) {
       print("Line should be a positive value");
       return undefined;
     }
 
-    if (scriptId !== null) {
-      const location = { scriptId, lineNumber: line - 1 };
-      return PromisePrototypeThen(
-        Debugger.setBreakpoint({ location, condition }),
-        registerBreakpoint,
+    return (async () => {
+      let scriptId = null;
+      let ambiguous = false;
+      if (knownScripts[script] && !knownScripts[script].isCjsWrapper) {
+        if (!(await ensureCjsWrapperChecked(knownScripts[script]))) {
+          scriptId = script;
+        }
+      } else {
+        const candidateIds = [];
+        ArrayPrototypeForEach(ObjectKeys(knownScripts), (id) => {
+          const s = knownScripts[id];
+          if (s.isCjsWrapper) return;
+          const scriptUrl = s.url;
+          if (scriptUrl && StringPrototypeIncludes(scriptUrl, script)) {
+            ArrayPrototypePush(candidateIds, id);
+          }
+        });
+        for (let i = 0; i < candidateIds.length; i++) {
+          const id = candidateIds[i];
+          const s = knownScripts[id];
+          if (await ensureCjsWrapperChecked(s)) {
+            continue;
+          }
+          if (scriptId !== null) {
+            ambiguous = true;
+          }
+          scriptId = id;
+        }
+      }
+
+      if (ambiguous) {
+        print("Script name is ambiguous");
+        return undefined;
+      }
+
+      if (scriptId !== null) {
+        const location = { scriptId, lineNumber: line - 1 };
+        const bp = await Debugger.setBreakpoint({ location, condition });
+        return registerBreakpoint(bp);
+      }
+
+      const escapedPath = RegExpPrototypeSymbolReplace(
+        kEscapePathRegex,
+        script,
+        "\\$1",
       );
-    }
+      const urlRegex = `^(?!(?:ext|node):)(.*[\\/\\\\])?${escapedPath}$`;
 
-    const escapedPath = RegExpPrototypeSymbolReplace(
-      kEscapePathRegex,
-      script,
-      "\\$1",
-    );
-    const urlRegex = `^(.*[\\/\\\\])?${escapedPath}$`;
-
-    return PromisePrototypeThen(
-      Debugger.setBreakpointByUrl({
+      const bp = await Debugger.setBreakpointByUrl({
         urlRegex,
         lineNumber: line - 1,
         condition,
-      }),
-      (bp) => {
-        // TODO: handle bp.locations in case the regex matches existing files
-        if (!bp.location) {
-          // Fake it for now.
-          ObjectAssign(bp, {
-            actualLocation: {
-              scriptUrl: `.*/${script}$`,
-              lineNumber: line - 1,
-            },
-          });
-        }
-        return registerBreakpoint(bp);
-      },
-    );
+      });
+      // TODO: handle bp.locations in case the regex matches existing files
+      if (!bp.location) {
+        // Fake it for now.
+        ObjectAssign(bp, {
+          actualLocation: {
+            scriptUrl: `.*/${script}$`,
+            lineNumber: line - 1,
+          },
+        });
+      }
+      return registerBreakpoint(bp);
+    })();
   }
 
   function clearBreakpoint(url, line) {
@@ -1021,45 +1063,76 @@ function createRepl(inspector) {
   let hasBrokenInUserCode = false;
   const kDenoCjsWrapperPrefix =
     'import { createRequire as __internalCreateRequire, Module as __internalModule } from "node:module";';
+  const kUserBlackboxPatterns = ["^ext:(?!deno_node/)"];
+
+  function ensureCjsWrapperChecked(script) {
+    if (!script) return PromiseResolve(false);
+    if (script.isCjsWrapper) return PromiseResolve(true);
+    if (script.isNative) return PromiseResolve(false);
+    if (script._cjsCheckPromise !== undefined) {
+      return script._cjsCheckPromise;
+    }
+    // Synthetic CJS wrappers are always ES modules.
+    if (script.isModule === false) {
+      script._cjsCheckPromise = PromiseResolve(false);
+      return script._cjsCheckPromise;
+    }
+    script._cjsCheckPromise = (async () => {
+      try {
+        const { scriptSource } = await Debugger.getScriptSource({
+          scriptId: script.scriptId,
+        });
+        if (
+          typeof scriptSource === "string" &&
+          StringPrototypeStartsWith(scriptSource, kDenoCjsWrapperPrefix)
+        ) {
+          script.isNative = true;
+          script.isCjsWrapper = true;
+          return true;
+        }
+      } catch {
+        // ignore
+      }
+      return false;
+    })();
+    return script._cjsCheckPromise;
+  }
 
   async function handlePaused({ callFrames, reason }) {
     const topLocation = callFrames[0]?.location;
     const topScript = topLocation ? knownScripts[topLocation.scriptId] : null;
-    if (
-      !hasBrokenInUserCode &&
-      (reason === "debugCommand" || reason === "Break on start" ||
-        reason === "other" || reason === "step")
-    ) {
-      if (topScript && !topScript.isNative && topScript._cjsChecked !== true) {
-        topScript._cjsChecked = true;
-        try {
-          const { scriptSource } = await Debugger.getScriptSource({
-            scriptId: topLocation.scriptId,
-          });
-          if (
-            typeof scriptSource === "string" &&
-            StringPrototypeStartsWith(scriptSource, kDenoCjsWrapperPrefix)
-          ) {
-            topScript.isNative = true;
-            topScript.isCjsWrapper = true;
-          }
-        } catch {
-          // ignore
+    if (topScript && !topScript.isNative) {
+      await ensureCjsWrapperChecked(topScript);
+    }
+
+    if (!hasBrokenInUserCode) {
+      if (
+        reason === "debugCommand" || reason === "Break on start" ||
+        reason === "other" || reason === "step" || reason === "ambiguous"
+      ) {
+        if (!topScript || topScript.isNative) {
+          inspector.client.callMethod("Debugger.stepInto");
+          return;
         }
-      }
-      if (!topScript || topScript.isNative) {
-        inspector.client.callMethod("Debugger.stepInto");
+      } else if (reason === "exception" && (!topScript || topScript.isNative)) {
+        inspector.client.callMethod("Debugger.resume");
         return;
       }
+    } else if (topScript?.isCjsWrapper && reason !== "exception") {
+      // Never pause inside Deno's synthetic CJS ESM wrapper after reaching
+      // user code (e.g., if a urlRegex breakpoint also matched the wrapper).
+      inspector.client.callMethod("Debugger.resume");
+      return;
     }
 
     if (
       proc.env.NODE_INSPECT_RESUME_ON_START === "1" &&
       (reason === "Break on start" ||
-        ((reason === "debugCommand" || reason === "step") &&
-          !hasBrokenInUserCode))
+        ((reason === "debugCommand" || reason === "step" ||
+          reason === "ambiguous") && !hasBrokenInUserCode))
     ) {
       hasBrokenInUserCode = true;
+      await Debugger.setBlackboxPatterns({ patterns: kUserBlackboxPatterns });
       debuglog(
         "Paused on start, but NODE_INSPECT_RESUME_ON_START" +
           " environment variable is set to 1, resuming",
@@ -1070,8 +1143,11 @@ function createRepl(inspector) {
 
     const isInitialBreak = !hasBrokenInUserCode &&
       (reason === "debugCommand" || reason === "Break on start" ||
-        reason === "other" || reason === "step");
-    hasBrokenInUserCode = true;
+        reason === "other" || reason === "step" || reason === "ambiguous");
+    if (!hasBrokenInUserCode) {
+      hasBrokenInUserCode = true;
+      await Debugger.setBlackboxPatterns({ patterns: kUserBlackboxPatterns });
+    }
 
     // Save execution context's data
     currentBacktrace = Backtrace.from(callFrames);
@@ -1393,11 +1469,25 @@ function createRepl(inspector) {
     await Runtime.enable();
     await Profiler.enable();
     await Profiler.setSamplingInterval({ interval: 100 });
-    hasBrokenInUserCode = false;
+    hasBrokenInUserCode = !waitForDebuggerOnStart;
     await Debugger.enable();
     await Debugger.setAsyncCallStackDepth({ maxDepth: 0 });
-    await Debugger.setBlackboxPatterns({ patterns: ["^node:", "^ext:"] });
+    await Debugger.setBlackboxPatterns({
+      patterns: waitForDebuggerOnStart
+        ? ["^node:", "^ext:"]
+        : kUserBlackboxPatterns,
+    });
     await Debugger.setPauseOnExceptions({ state: pauseOnExceptionState });
+    if (waitForDebuggerOnStart) {
+      try {
+        await Runtime.evaluate({
+          expression:
+            'globalThis[Symbol.for("denext.skipCjsMainCatch")] = true;',
+        });
+      } catch {
+        // ignore if runtime context is not ready
+      }
+    }
     await restoreBreakpoints();
     await Runtime.runIfWaitingForDebugger();
     await PromiseResolve();

@@ -7,7 +7,7 @@
 // before the Node process is fully initialized (e.g. when stdin is unavailable
 // in compiled binaries run as Windows services or detached processes).
 (function () {
-const { primordials } = __bootstrap;
+const { core, primordials } = __bootstrap;
 const {
   MathFloor,
   Number,
@@ -18,7 +18,6 @@ const {
   RegExpPrototypeExec,
   SafeArrayIterator,
   SafeRegExp,
-  String,
   StringPrototypePadStart,
   StringPrototypeReplace,
   StringPrototypeReplaceAll,
@@ -26,6 +25,20 @@ const {
   StringPrototypeToLowerCase,
   StringPrototypeToUpperCase,
 } = primordials;
+
+let inspectMod;
+function lazyInspect() {
+  inspectMod ??= core.loadExtScript("ext:deno_node/internal/util/inspect.mjs");
+  return inspectMod;
+}
+
+let colorizeMod;
+function lazyColorize() {
+  colorizeMod ??= core.loadExtScript(
+    "ext:deno_node/internal/util/colorize.mjs",
+  );
+  return colorizeMod;
+}
 
 let debugImpls: Record<string, (...args: unknown[]) => void> = ObjectCreate(
   null,
@@ -60,8 +73,7 @@ function initializeDebugEnv(debugEnv: string) {
 // NODE_DEBUG=http or NODE_DEBUG=http2.
 function emitWarningIfNeeded(set: string) {
   if ("HTTP" === set || "HTTP2" === set) {
-    // deno-lint-ignore no-console
-    console.warn(
+    globalThis.process.emitWarning(
       "Setting the NODE_DEBUG environment variable " +
         "to '" + StringPrototypeToLowerCase(set) + "' can expose sensitive " +
         "data (such as passwords, tokens and authentication headers) " +
@@ -78,14 +90,18 @@ function debuglogImpl(
 ): (...args: unknown[]) => void {
   if (debugImpls[set] === undefined) {
     if (enabled) {
+      const pid = globalThis.process.pid;
       emitWarningIfNeeded(set);
-      debugImpls[set] = function debug(msg, ...args: unknown[]) {
-        // deno-lint-ignore no-console
-        console.error(
-          "%s %s: " + msg,
-          set,
-          String(Deno.pid),
+      debugImpls[set] = function debug(...args: unknown[]) {
+        const { inspect, format, formatWithOptions } = lazyInspect();
+        const colors = lazyColorize().shouldColorize(globalThis.process.stderr);
+        const msg = formatWithOptions(
+          { colors },
           ...new SafeArrayIterator(args),
+        );
+        const coloredPID = inspect(pid, { colors });
+        globalThis.process.stderr.write(
+          format("%s %s: %s\n", set, coloredPID, msg),
         );
       };
     } else {
@@ -116,6 +132,14 @@ function debuglog(
     debug = debuglogImpl(enabled, set);
 
     if (typeof cb === "function") {
+      ObjectDefineProperty(debug, "enabled", {
+        __proto__: null,
+        get() {
+          return enabled;
+        },
+        configurable: true,
+        enumerable: true,
+      });
       cb(debug);
     }
 

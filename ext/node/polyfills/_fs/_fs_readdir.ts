@@ -16,8 +16,10 @@ import {
   op_fs_read_dir_async,
   op_fs_read_dir_async_next,
   op_fs_read_dir_sync,
+  op_fs_stat_async,
 } from "ext:core/ops";
 const lazyPath = core.createLazyLoader("node:path");
+const lazyFs = () => core.loadExtScript("ext:deno_node/fs.ts");
 
 const {
   ArrayPrototypePush,
@@ -172,7 +174,9 @@ export function readdir(
   const options = normalizeOptions(
     typeof optionsOrCallback === "function" ? null : optionsOrCallback,
   );
-  path = getValidatedPathToString(path);
+  const origPath = path;
+  const isBufferPath = Buffer.isBuffer(origPath);
+  const pathStr = getValidatedPathToString(path);
 
   if (!callback) throw new Error("No callback function supplied");
 
@@ -180,7 +184,7 @@ export function readdir(
 
   const { join, relative } = lazyPath();
   const result: Array<string | Dirent> = [];
-  const dirs = [path];
+  const dirs = [pathStr];
   let current: string | undefined;
   (async () => {
     while ((current = ArrayPrototypeShift(dirs)) !== undefined) {
@@ -189,12 +193,25 @@ export function readdir(
 
         for (let i = 0; i < entries.length; i++) {
           const entry = entries[i];
-          if (options?.recursive && entry.isDirectory) {
-            ArrayPrototypePush(dirs, join(current, entry.name));
+          if (options?.recursive) {
+            let isDir = entry.isDirectory;
+            if (!isDir && entry.isSymlink) {
+              try {
+                isDir = (await op_fs_stat_async(join(current, entry.name)))
+                  .isDirectory;
+              } catch {
+                isDir = false;
+              }
+            }
+            if (isDir) {
+              ArrayPrototypePush(dirs, join(current, entry.name));
+            }
           }
 
           if (options?.withFileTypes) {
-            entry.parentPath = current;
+            entry.parentPath = isBufferPath
+              ? (current === pathStr ? origPath : Buffer.from(current))
+              : current;
             ArrayPrototypePush(
               result,
               applyDirentEncoding(
@@ -205,7 +222,7 @@ export function readdir(
           } else {
             let name = entry.name;
             if (options?.recursive) {
-              name = relative(path, join(current, name));
+              name = relative(pathStr, join(current, name));
             }
             ArrayPrototypePush(result, decode(name, options?.encoding));
           }
@@ -274,13 +291,15 @@ export function readdirSync(
   rawOptions?: readDirOptions | string,
 ): Array<string | Dirent> {
   const options = normalizeOptions(rawOptions);
-  path = getValidatedPathToString(path);
+  const origPath = path;
+  const isBufferPath = Buffer.isBuffer(origPath);
+  const pathStr = getValidatedPathToString(path);
 
   validateEncoding(options?.encoding);
 
   const { join, relative } = lazyPath();
   const result: Array<string | Dirent> = [];
-  const dirs = [path];
+  const dirs = [pathStr];
   let current: string | undefined;
   while ((current = ArrayPrototypeShift(dirs)) !== undefined) {
     try {
@@ -288,12 +307,25 @@ export function readdirSync(
 
       for (let i = 0; i < entries.length; i++) {
         const entry = entries[i];
-        if (options?.recursive && entry.isDirectory) {
-          ArrayPrototypePush(dirs, join(current, entry.name));
+        if (options?.recursive) {
+          let isDir = entry.isDirectory;
+          if (!isDir && entry.isSymlink) {
+            try {
+              isDir = lazyFs().statSync(join(current, entry.name))
+                .isDirectory();
+            } catch {
+              isDir = false;
+            }
+          }
+          if (isDir) {
+            ArrayPrototypePush(dirs, join(current, entry.name));
+          }
         }
 
         if (options?.withFileTypes) {
-          entry.parentPath = current;
+          entry.parentPath = isBufferPath
+            ? (current === pathStr ? origPath : Buffer.from(current))
+            : current;
           ArrayPrototypePush(
             result,
             applyDirentEncoding(
@@ -304,7 +336,7 @@ export function readdirSync(
         } else {
           let name = entry.name;
           if (options?.recursive) {
-            name = relative(path, join(current, name));
+            name = relative(pathStr, join(current, name));
           }
           ArrayPrototypePush(result, decode(name, options?.encoding));
         }

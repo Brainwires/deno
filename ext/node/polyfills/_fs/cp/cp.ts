@@ -9,6 +9,12 @@ const lazyFsPromises = core.createLazyLoader(
 );
 const lazyConstants = core.createLazyLoader("node:constants");
 const {
+  emitInit,
+  enabledHooksExist,
+  executionAsyncId,
+  newAsyncId,
+} = core.loadExtScript("ext:deno_node/internal/async_hooks.ts");
+const {
   denoErrorToNodeError,
   ERR_FS_CP_DIR_TO_NON_DIR,
   ERR_FS_CP_EEXIST,
@@ -173,7 +179,8 @@ function canUseNativeFastPath(opts) {
     opts.errorOnExist === false &&
     opts.preserveTimestamps === false &&
     opts.verbatimSymlinks === false &&
-    opts.mode === 0;
+    opts.mode === 0 &&
+    !enabledHooksExist();
 }
 
 function getStatsForCopy(
@@ -253,7 +260,13 @@ function setDestMode(dest, srcMode) {
   return Deno.chmod(dest, srcMode);
 }
 
-function onDir(
+async function setDestTimestamps(src, dest) {
+  const fsPromises = lazyFsPromises().default;
+  const updatedSrcStat = await fsPromises.stat(src);
+  return fsPromises.utimes(dest, updatedSrcStat.atime, updatedSrcStat.mtime);
+}
+
+async function onDir(
   statInfo,
   src,
   dest,
@@ -278,7 +291,10 @@ function onDir(
       }),
     );
   }
-  return copyDir(src, dest, opts);
+  await copyDir(src, dest, opts);
+  if (opts.preserveTimestamps) {
+    await setDestTimestamps(src, dest);
+  }
 }
 
 async function mkDirAndCopy(
@@ -287,8 +303,14 @@ async function mkDirAndCopy(
   dest,
   opts,
 ) {
+  if (enabledHooksExist()) {
+    emitInit(newAsyncId(), "FSREQCALLBACK", executionAsyncId(), {});
+  }
   await lazyFsPromises().mkdirPromise(dest);
   await copyDir(src, dest, opts);
+  if (opts.preserveTimestamps) {
+    await setDestTimestamps(src, dest);
+  }
   return setDestMode(dest, srcMode);
 }
 

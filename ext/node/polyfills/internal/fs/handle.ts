@@ -46,12 +46,16 @@ const assert = core.loadExtScript("ext:deno_node/internal/assert.mjs");
 const {
   denoErrorToNodeError,
   ERR_INVALID_STATE,
+  ERR_OPERATION_FAILED,
+  ERR_OUT_OF_RANGE,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
 const { readableStreamCancel } = core.loadExtScript(
   "ext:deno_web/06_streams.js",
 );
 const {
+  validateAbortSignal,
   validateBoolean,
+  validateInteger,
   validateObject,
 } = core.loadExtScript("ext:deno_node/internal/validators.mjs");
 const { isDataView } = core.loadExtScript(
@@ -84,8 +88,10 @@ const fsyncPromise = (fd: number): Promise<void> => {
 };
 
 const {
+  ArrayPrototypePush,
   DataViewPrototypeGetByteLength,
   Error,
+  MathMin,
   ObjectAssign,
   ObjectPrototypeIsPrototypeOf,
   Promise,
@@ -95,11 +101,44 @@ const {
   SafePromisePrototypeFinally,
   PromiseResolve,
   SafeArrayIterator,
+  SafeSet,
+  SafeSetIterator,
   Symbol,
   SymbolAsyncDispose,
+  SymbolAsyncIterator,
+  SymbolDispose,
+  SymbolIterator,
   TypedArrayPrototypeGetByteLength,
+  TypedArrayPrototypeSubarray,
   Uint8ArrayPrototype,
 } = primordials;
+
+const kNullProto = { __proto__: null };
+const kDefaultChunkSize = 131072;
+const kNone = -1;
+const kCloseSync = Symbol("kCloseSync");
+
+let _iterPull: any;
+let _iterUtils: any;
+function lazyIterStreams() {
+  _iterPull ??= core.loadExtScript(
+    "ext:deno_node/internal/streams/iter/pull.js",
+  );
+  _iterUtils ??= core.loadExtScript(
+    "ext:deno_node/internal/streams/iter/utils.js",
+  );
+  return { pullMod: _iterPull, utilsMod: _iterUtils };
+}
+
+function promiseWithResolvers<T = any>() {
+  let resolve!: (v: T | PromiseLike<T>) => void;
+  let reject!: (reason?: any) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { __proto__: null, promise, resolve, reject };
+}
 
 function getByteLength(buffer: ArrayBufferView): number {
   return isDataView(buffer)
@@ -465,6 +504,736 @@ export class FileHandle extends EventEmitter {
     });
 
     return readable;
+  }
+
+  [kCloseSync]() {
+    if (this.#rid === -1) {
+      return;
+    }
+    this[kRefs]--;
+    if (this[kRefs] <= 0) {
+      try {
+        op_node_fs_close(this.#rid);
+        this.#rid = -1;
+      } catch (err) {
+        throw denoErrorToNodeError(err as Error, { syscall: "close" });
+      }
+      this.emit("close");
+    }
+  }
+
+  #lockForIteration(fd: number) {
+    if (this.#rid === kNone || this.#rid !== fd) {
+      throw new ERR_INVALID_STATE("The FileHandle is closed");
+    }
+    if (this[kClosePromise]) {
+      throw new ERR_INVALID_STATE("The FileHandle is closing");
+    }
+    if (this[kLocked]) {
+      throw new ERR_INVALID_STATE("The FileHandle is locked");
+    }
+    this[kLocked] = true;
+  }
+
+  pull(...args: any[]) {
+    if (this.#rid === kNone) {
+      throw new ERR_INVALID_STATE("The FileHandle is closed");
+    }
+    if (this[kClosePromise]) {
+      throw new ERR_INVALID_STATE("The FileHandle is closing");
+    }
+    if (this[kLocked]) {
+      throw new ERR_INVALID_STATE("The FileHandle is locked");
+    }
+
+    const { pullMod, utilsMod } = lazyIterStreams();
+    const { transforms, options = kNullProto } = utilsMod.parsePullArgs(args);
+
+    const {
+      autoClose = false,
+      chunkSize: readSize = kDefaultChunkSize,
+      signal,
+    } = options;
+    let {
+      start: pos = kNone,
+      limit: remaining = kNone,
+    } = options;
+
+    // deno-lint-ignore no-this-alias
+    const handle = this;
+    const fd = this.#rid;
+
+    validateBoolean(autoClose, "options.autoClose");
+
+    if (pos !== kNone) {
+      validateInteger(pos, "options.start", 0);
+    }
+    if (remaining !== kNone) {
+      validateInteger(remaining, "options.limit", 1);
+    }
+    if (readSize !== undefined) {
+      validateInteger(readSize, "options.chunkSize", 1);
+    }
+    if (signal !== undefined) {
+      validateAbortSignal(signal, "options.signal");
+    }
+
+    const source = {
+      __proto__: null,
+      async *[SymbolAsyncIterator]() {
+        handle.#lockForIteration(fd);
+        handle[kRef]();
+        try {
+          if (signal) {
+            while (remaining !== 0) {
+              if (signal.aborted) {
+                throw signal.reason;
+              }
+              const toRead = remaining > 0
+                ? MathMin(readSize, remaining)
+                : readSize;
+              const buf = lazyBuffer().Buffer.allocUnsafe(toRead);
+              const { bytesRead } = await readPromise(
+                fd,
+                buf,
+                0,
+                toRead,
+                pos >= 0 ? pos : null,
+              );
+              if (bytesRead === 0) break;
+              if (pos >= 0) pos += bytesRead;
+              if (remaining > 0) remaining -= bytesRead;
+              yield [
+                bytesRead < toRead
+                  ? TypedArrayPrototypeSubarray(buf, 0, bytesRead)
+                  : buf,
+              ];
+            }
+          } else {
+            while (remaining !== 0) {
+              const toRead = remaining > 0
+                ? MathMin(readSize, remaining)
+                : readSize;
+              const buf = lazyBuffer().Buffer.allocUnsafe(toRead);
+              const { bytesRead } = await readPromise(
+                fd,
+                buf,
+                0,
+                toRead,
+                pos >= 0 ? pos : null,
+              );
+              if (bytesRead === 0) break;
+              if (pos >= 0) pos += bytesRead;
+              if (remaining > 0) remaining -= bytesRead;
+              yield [
+                bytesRead < toRead
+                  ? TypedArrayPrototypeSubarray(buf, 0, bytesRead)
+                  : buf,
+              ];
+            }
+          }
+        } finally {
+          handle[kLocked] = false;
+          handle[kUnref]();
+          if (autoClose) {
+            await handle.close();
+          }
+        }
+      },
+    };
+
+    if (transforms.length > 0) {
+      const pullArgs = [...new SafeArrayIterator(transforms)];
+      if (options) {
+        ArrayPrototypePush(pullArgs, options);
+      }
+      return pullMod.pull(source, ...new SafeArrayIterator(pullArgs));
+    }
+    return source;
+  }
+
+  pullSync(...args: any[]) {
+    if (this.#rid === kNone) {
+      throw new ERR_INVALID_STATE("The FileHandle is closed");
+    }
+    if (this[kClosePromise]) {
+      throw new ERR_INVALID_STATE("The FileHandle is closing");
+    }
+    if (this[kLocked]) {
+      throw new ERR_INVALID_STATE("The FileHandle is locked");
+    }
+
+    const { pullMod, utilsMod } = lazyIterStreams();
+    const { transforms, options = kNullProto } = utilsMod.parsePullArgs(args);
+
+    const {
+      autoClose = false,
+      chunkSize: readSize = kDefaultChunkSize,
+    } = options;
+    let {
+      start: pos = kNone,
+      limit: remaining = kNone,
+    } = options;
+
+    // deno-lint-ignore no-this-alias
+    const handle = this;
+    const fd = this.#rid;
+
+    validateBoolean(autoClose, "options.autoClose");
+
+    if (pos !== kNone) {
+      validateInteger(pos, "options.start", 0);
+    }
+    if (remaining !== kNone) {
+      validateInteger(remaining, "options.limit", 1);
+    }
+    if (readSize !== undefined) {
+      validateInteger(readSize, "options.chunkSize", 1);
+    }
+
+    function cleanup() {
+      handle[kLocked] = false;
+      handle[kUnref]();
+      if (autoClose) {
+        handle[kCloseSync]();
+      }
+    }
+
+    const source = {
+      __proto__: null,
+      [SymbolIterator]() {
+        let started = false;
+        let done = false;
+        return {
+          __proto__: null,
+          next() {
+            if (done) {
+              return { value: undefined, done: true };
+            }
+            if (!started) {
+              handle.#lockForIteration(fd);
+              handle[kRef]();
+              started = true;
+            }
+            if (remaining === 0) {
+              done = true;
+              cleanup();
+              return { value: undefined, done: true };
+            }
+            const toRead = remaining > 0
+              ? MathMin(readSize, remaining)
+              : readSize;
+            const buf = lazyBuffer().Buffer.allocUnsafe(toRead);
+            let bytesRead: number;
+            try {
+              bytesRead = lazyFs().readSync(
+                fd,
+                buf,
+                0,
+                toRead,
+                pos >= 0 ? pos : null,
+              ) || 0;
+            } catch (err) {
+              done = true;
+              cleanup();
+              throw err;
+            }
+            if (bytesRead === 0) {
+              done = true;
+              cleanup();
+              return { value: undefined, done: true };
+            }
+            if (pos >= 0) pos += bytesRead;
+            if (remaining > 0) remaining -= bytesRead;
+            const chunk = bytesRead < toRead
+              ? TypedArrayPrototypeSubarray(buf, 0, bytesRead)
+              : buf;
+            return { value: [chunk], done: false };
+          },
+          return() {
+            if (!done) {
+              done = true;
+              if (started) cleanup();
+            }
+            return { value: undefined, done: true };
+          },
+        };
+      },
+    };
+
+    if (transforms.length > 0) {
+      return pullMod.pullSync(source, ...new SafeArrayIterator(transforms));
+    }
+    return source;
+  }
+
+  writer(options: any = kNullProto) {
+    if (this.#rid === kNone) {
+      throw new ERR_INVALID_STATE("The FileHandle is closed");
+    }
+    if (this[kClosePromise]) {
+      throw new ERR_INVALID_STATE("The FileHandle is closing");
+    }
+    if (this[kLocked]) {
+      throw new ERR_INVALID_STATE("The FileHandle is locked");
+    }
+
+    const { utilsMod } = lazyIterStreams();
+
+    validateObject(options, "options");
+    const {
+      autoClose = false,
+      chunkSize: syncWriteThreshold = kDefaultChunkSize,
+    } = options;
+    let {
+      start: pos = kNone,
+      limit: bytesRemaining = kNone,
+    } = options;
+
+    // deno-lint-ignore no-this-alias
+    const handle = this;
+    const fd = this.#rid;
+    let totalBytesWritten = 0;
+    let closed = false;
+    let closing = false;
+    let pendingEnd: any = null;
+    let endingCleanup = false;
+    let errored = false;
+    let error: any;
+    let asyncPending = 0;
+    let released = false;
+    const pendingWrites = new SafeSet();
+    let writeQueue: Promise<any> = PromiseResolve();
+
+    validateBoolean(autoClose, "options.autoClose");
+
+    if (pos !== kNone) {
+      validateInteger(pos, "options.start", 0);
+    }
+    if (bytesRemaining !== kNone) {
+      validateInteger(bytesRemaining, "options.limit", 1);
+    }
+    if (syncWriteThreshold !== undefined) {
+      validateInteger(syncWriteThreshold, "options.chunkSize", 1);
+    }
+
+    this[kLocked] = true;
+    handle[kRef]();
+
+    async function writeAll(
+      buf: Uint8Array,
+      offset: number,
+      length: number,
+      position: number,
+      signal: any,
+    ) {
+      let retries = 0;
+      while (length > 0) {
+        const res = await writePromise(
+          fd,
+          buf as any,
+          offset,
+          length,
+          position >= 0 ? position : (null as any),
+        );
+        const bytesWritten = res.bytesWritten || 0;
+
+        signal?.throwIfAborted();
+
+        if (bytesWritten === 0) {
+          if (++retries > 5) {
+            throw new ERR_OPERATION_FAILED("write failed after retries");
+          }
+        } else {
+          retries = 0;
+        }
+
+        totalBytesWritten += bytesWritten;
+        offset += bytesWritten;
+        length -= bytesWritten;
+        if (position >= 0) position += bytesWritten;
+      }
+    }
+
+    async function writevAll(
+      buffers: Uint8Array[],
+      position: number,
+      signal: any,
+    ) {
+      let totalSize = 0;
+      for (let i = 0; i < buffers.length; i++) {
+        totalSize += TypedArrayPrototypeGetByteLength(buffers[i]);
+      }
+
+      let retries = 0;
+      while (totalSize > 0) {
+        const res = await writevPromise(
+          fd,
+          buffers,
+          position >= 0 ? position : undefined,
+        );
+        const bytesWritten = res.bytesWritten || 0;
+
+        signal?.throwIfAborted();
+
+        if (bytesWritten === 0) {
+          if (++retries > 5) {
+            throw new ERR_OPERATION_FAILED("writev failed after retries");
+          }
+        } else {
+          retries = 0;
+        }
+
+        totalBytesWritten += bytesWritten;
+        totalSize -= bytesWritten;
+        if (position >= 0) position += bytesWritten;
+
+        if (totalSize > 0) {
+          // deno-lint-ignore deno-internal/prefer-primordials
+          const remaining = lazyBuffer().Buffer.concat(buffers);
+          const wrote = bytesWritten;
+          await writeAll(
+            remaining,
+            wrote,
+            remaining.length - wrote,
+            position,
+            signal,
+          );
+          return;
+        }
+      }
+    }
+
+    function releaseAfterFailure() {
+      if (!errored || asyncPending !== 0 || released) return;
+      released = true;
+      handle[kLocked] = false;
+      handle[kUnref]();
+      if (autoClose) {
+        handle[kCloseSync]();
+      }
+    }
+
+    function finishEnd() {
+      if (!closing || errored || asyncPending !== 0 || endingCleanup) return;
+      endingCleanup = true;
+      PromisePrototypeThen(cleanup(), () => {
+        endingCleanup = false;
+        if (errored) return;
+        closing = false;
+        closed = true;
+        pendingEnd.resolve(totalBytesWritten);
+        pendingEnd = null;
+      }, (err: any) => {
+        endingCleanup = false;
+        if (errored) return;
+        closing = false;
+        closed = true;
+        pendingEnd.reject(err);
+        pendingEnd = null;
+      });
+    }
+
+    function ignoreWriteQueueResult() {}
+
+    function enqueueWrite(start: () => Promise<any>, signal: any) {
+      const operation = PromisePrototypeThen(writeQueue, () => {
+        if (errored) throw error;
+        signal?.throwIfAborted();
+        return start();
+      });
+      writeQueue = PromisePrototypeThen(
+        operation,
+        ignoreWriteQueueResult,
+        ignoreWriteQueueResult,
+      );
+      return operation;
+    }
+
+    function trackOperation(operation: Promise<any>) {
+      const { promise, resolve, reject } = promiseWithResolvers();
+      const pending = { __proto__: null, reject };
+      pendingWrites.add(pending);
+      asyncPending++;
+      PromisePrototypeThen(operation, (value: any) => {
+        const active = pendingWrites.delete(pending);
+        asyncPending--;
+        releaseAfterFailure();
+        if (active) resolve(value);
+        finishEnd();
+      }, (err: any) => {
+        const active = pendingWrites.delete(pending);
+        asyncPending--;
+        releaseAfterFailure();
+        if (active) reject(err);
+        finishEnd();
+      });
+      return promise;
+    }
+
+    function writeSyncAll(
+      buf: Uint8Array,
+      offset: number,
+      length: number,
+      position: number,
+    ) {
+      let retries = 0;
+      while (length > 0) {
+        const bytesWritten = lazyFs().writeSync(
+          fd,
+          buf,
+          offset,
+          length,
+          position >= 0 ? position : null,
+        ) || 0;
+        if (bytesWritten === 0) {
+          if (++retries > 5) {
+            throw new ERR_OPERATION_FAILED("write failed after retries");
+          }
+        } else {
+          retries = 0;
+        }
+        totalBytesWritten += bytesWritten;
+        offset += bytesWritten;
+        length -= bytesWritten;
+        if (position >= 0) position += bytesWritten;
+      }
+    }
+
+    async function cleanup() {
+      if (released) return;
+      released = true;
+      handle[kLocked] = false;
+      handle[kUnref]();
+      if (autoClose) {
+        await handle.close();
+      }
+    }
+
+    return {
+      __proto__: null,
+      write(chunk: any, opts: any = kNullProto) {
+        chunk = utilsMod.toWriterUint8Array(chunk);
+        const signal = utilsMod.getWriterSignal(opts);
+        if (errored) {
+          return PromiseReject(error);
+        }
+        if (closed) {
+          return PromiseReject(
+            new ERR_INVALID_STATE.TypeError("The writer is closed"),
+          );
+        }
+        if (closing) {
+          return PromiseReject(
+            new ERR_INVALID_STATE.TypeError("The writer is closing"),
+          );
+        }
+        if (signal?.aborted) {
+          return PromiseReject(signal.reason);
+        }
+        const byteLength = TypedArrayPrototypeGetByteLength(chunk);
+        if (bytesRemaining >= 0 && byteLength > bytesRemaining) {
+          return PromiseReject(
+            new ERR_OUT_OF_RANGE(
+              "write",
+              `<= ${bytesRemaining} bytes`,
+              byteLength,
+            ),
+          );
+        }
+        if (bytesRemaining > 0) bytesRemaining -= byteLength;
+        const position = pos;
+        if (pos >= 0) pos += byteLength;
+        return trackOperation(enqueueWrite(
+          () => writeAll(chunk, 0, byteLength, position, signal),
+          signal,
+        ));
+      },
+
+      writev(chunks: any, opts: any = kNullProto) {
+        chunks = utilsMod.convertChunks(chunks);
+        const signal = utilsMod.getWriterSignal(opts);
+        if (errored) {
+          return PromiseReject(error);
+        }
+        if (closed) {
+          return PromiseReject(
+            new ERR_INVALID_STATE.TypeError("The writer is closed"),
+          );
+        }
+        if (closing) {
+          return PromiseReject(
+            new ERR_INVALID_STATE.TypeError("The writer is closing"),
+          );
+        }
+        if (signal?.aborted) {
+          return PromiseReject(signal.reason);
+        }
+        let totalSize = 0;
+        for (let i = 0; i < chunks.length; i++) {
+          totalSize += TypedArrayPrototypeGetByteLength(chunks[i]);
+        }
+        if (bytesRemaining >= 0 && totalSize > bytesRemaining) {
+          return PromiseReject(
+            new ERR_OUT_OF_RANGE(
+              "writev",
+              `<= ${bytesRemaining} bytes`,
+              totalSize,
+            ),
+          );
+        }
+        if (bytesRemaining > 0) bytesRemaining -= totalSize;
+        const position = pos;
+        if (pos >= 0) pos += totalSize;
+        return trackOperation(enqueueWrite(
+          () => writevAll(chunks, position, signal),
+          signal,
+        ));
+      },
+
+      writeSync(chunk: any) {
+        chunk = utilsMod.toWriterUint8Array(chunk);
+        if (errored || closed || closing || asyncPending) return false;
+        const length = TypedArrayPrototypeGetByteLength(chunk);
+        if (length > syncWriteThreshold) return false;
+        if (length === 0) return true;
+        if (bytesRemaining >= 0 && length > bytesRemaining) return false;
+        const position = pos;
+        let bytesWritten: number;
+        try {
+          bytesWritten = lazyFs().writeSync(
+            fd,
+            chunk,
+            0,
+            length,
+            position >= 0 ? position : null,
+          ) || 0;
+        } catch {
+          return false;
+        }
+        totalBytesWritten += bytesWritten;
+        if (position >= 0) {
+          pos = position + bytesWritten;
+        }
+        if (bytesWritten === length) {
+          if (bytesRemaining > 0) bytesRemaining -= length;
+          return true;
+        }
+        writeSyncAll(
+          chunk,
+          bytesWritten,
+          length - bytesWritten,
+          position >= 0 ? position + bytesWritten : -1,
+        );
+        if (bytesRemaining > 0) bytesRemaining -= length;
+        return true;
+      },
+
+      writevSync(chunks: any) {
+        chunks = utilsMod.convertChunks(chunks);
+        if (errored || closed || closing || asyncPending) return false;
+        let totalSize = 0;
+        for (let i = 0; i < chunks.length; i++) {
+          totalSize += TypedArrayPrototypeGetByteLength(chunks[i]);
+        }
+        if (totalSize > syncWriteThreshold) return false;
+        if (totalSize === 0) return true;
+        if (bytesRemaining >= 0 && totalSize > bytesRemaining) return false;
+        const position = pos;
+        let bytesWritten: number;
+        try {
+          bytesWritten = lazyFs().writevSync(
+            fd,
+            chunks,
+            position >= 0 ? position : null,
+          ) || 0;
+        } catch {
+          return false;
+        }
+        totalBytesWritten += bytesWritten;
+        if (position >= 0) {
+          pos = position + bytesWritten;
+        }
+        if (bytesWritten === totalSize) {
+          if (bytesRemaining > 0) bytesRemaining -= totalSize;
+          return true;
+        }
+        // deno-lint-ignore deno-internal/prefer-primordials
+        const rest = lazyBuffer().Buffer.concat(chunks);
+        writeSyncAll(
+          rest,
+          bytesWritten,
+          TypedArrayPrototypeGetByteLength(rest) - bytesWritten,
+          position >= 0 ? position + bytesWritten : -1,
+        );
+        if (bytesRemaining > 0) bytesRemaining -= totalSize;
+        return true;
+      },
+
+      end(opts: any = kNullProto) {
+        const signal = utilsMod.getWriterSignal(opts);
+        if (errored) {
+          return PromiseReject(error);
+        }
+        if (closed) {
+          return PromiseResolve(totalBytesWritten);
+        }
+        if (closing) {
+          return pendingEnd.promise;
+        }
+        if (signal?.aborted) {
+          return PromiseReject(signal.reason);
+        }
+        closing = true;
+        pendingEnd = promiseWithResolvers();
+        finishEnd();
+        return pendingEnd.promise;
+      },
+
+      endSync() {
+        if (errored) return -1;
+        if (closed) return totalBytesWritten;
+        if (closing) return -1;
+        if (asyncPending) return -1;
+        closed = true;
+        released = true;
+        handle[kLocked] = false;
+        handle[kUnref]();
+        if (autoClose) {
+          handle[kCloseSync]();
+        }
+        return totalBytesWritten;
+      },
+
+      fail(reason?: any) {
+        if (closed || errored) return;
+        errored = true;
+        error = reason;
+        closing = false;
+        closed = true;
+        pendingEnd?.reject(reason);
+        pendingEnd = null;
+        for (const pending of new SafeSetIterator(pendingWrites)) {
+          pending.reject(reason);
+        }
+        pendingWrites.clear();
+        releaseAfterFailure();
+      },
+
+      [SymbolAsyncDispose]() {
+        if (closing) {
+          return pendingEnd?.promise ?? PromiseResolve();
+        }
+        if (!closed && !errored) {
+          this.fail();
+        }
+        return PromiseResolve();
+      },
+
+      [SymbolDispose]() {
+        this.fail();
+      },
+    };
   }
 
   [SymbolAsyncDispose]() {

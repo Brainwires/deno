@@ -57,9 +57,7 @@ const { structuredClone } = core.loadExtScript(
   "ext:deno_node/internal/worker/js_transferable.js",
 );
 
-function hrtime() {
-  return globalThis.process.hrtime.bigint();
-}
+const { bigint: hrtime } = globalThis.process.hrtime;
 
 const kDefaultSamples = 30;
 const kDefaultWarmup = 10;

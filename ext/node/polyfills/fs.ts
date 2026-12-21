@@ -346,8 +346,9 @@ const {
   validateObject,
   validateOneOf,
   validateString,
+  validateUint32,
 } = core.loadExtScript("ext:deno_node/internal/validators.mjs");
-const { isArrayBufferView } = core.loadExtScript(
+const { isArrayBufferView, isDataView } = core.loadExtScript(
   "ext:deno_node/internal/util/types.ts",
 );
 const { Blob, markFileBackedBlob } = core.loadExtScript(
@@ -355,6 +356,7 @@ const { Blob, markFileBackedBlob } = core.loadExtScript(
 );
 // Re-exported under both names for tests.
 const _toUnixTimestamp = toUnixTimestamp;
+const assert = core.loadExtScript("ext:deno_node/internal/assert.mjs");
 const {
   createFSReqCallback,
   unregisterActiveRequest,
@@ -364,6 +366,9 @@ const {
   ArrayBufferIsView,
   ArrayIsArray,
   BigInt,
+  DataViewPrototypeGetBuffer,
+  DataViewPrototypeGetByteLength,
+  DataViewPrototypeGetByteOffset,
   DateUTC,
   Error,
   FunctionPrototypeBind,
@@ -392,7 +397,9 @@ const {
   Symbol,
   SymbolFor,
   ArrayPrototypePush,
+  TypedArrayPrototypeGetBuffer,
   TypedArrayPrototypeGetByteLength,
+  TypedArrayPrototypeGetByteOffset,
   TypedArrayPrototypeSet,
   TypedArrayPrototypeSubarray,
   Uint8Array,
@@ -1191,7 +1198,11 @@ function readFile(
         cb(
           denoErrorToNodeError(err, {
             path: typeof pathOrRid === "string" ? pathOrRid : undefined,
-            syscall: "open",
+            syscall:
+              typeof pathOrRid !== "string" || err?.name === "IsADirectory" ||
+                err?.code === "EISDIR"
+                ? "read"
+                : "open",
           }),
         ),
     );
@@ -2488,6 +2499,7 @@ function rmSync(path: string | URL, options?: rmOptions) {
   const h = vfsState.handlers;
   if (h !== null && h.rmSync(path, options) !== undefined) return;
   options = validateRmOptionsSync(path, options, false);
+  const pathStr = getValidatedPathToString(path);
   let madeWritable = false;
   for (let tries = 0;;) {
     try {
@@ -2500,12 +2512,33 @@ function rmSync(path: string | URL, options?: rmOptions) {
       ) {
         return;
       }
-      const nodeErr = denoErrorToNodeError(err, { syscall: "rm" });
-      const code = (nodeErr as NodeJS.ErrnoException).code;
+      let nodeErr = denoErrorToNodeError(err, { syscall: "rm", path: pathStr });
+      let code = (nodeErr as NodeJS.ErrnoException).code;
       if (isWindows && code === "EPERM" && !madeWritable) {
         madeWritable = true;
-        makeTreeWritableSync(getValidatedPathToString(path));
+        makeTreeWritableSync(pathStr);
         continue;
+      }
+      if (isMacOS && options?.recursive && code === "EACCES") {
+        // Match Node on macOS: when unlinking inside a non-writable directory
+        // fails with EACCES, attempting to remove the non-empty directory
+        // reports ENOTEMPTY.
+        try {
+          rmdirSync(path);
+          return;
+        } catch (rmdirErr: unknown) {
+          const rmdirNodeErr = denoErrorToNodeError(rmdirErr, {
+            syscall: "rm",
+            path: pathStr,
+          });
+          if (
+            (rmdirErr as NodeJS.ErrnoException)?.code === "ENOTEMPTY" ||
+            (rmdirNodeErr as NodeJS.ErrnoException).code === "ENOTEMPTY"
+          ) {
+            nodeErr = rmdirNodeErr;
+            code = "ENOTEMPTY";
+          }
+        }
       }
       if (!isRmRetryable(code) || tries >= (options?.maxRetries ?? 0)) {
         throw nodeErr;
@@ -2805,10 +2838,11 @@ function mkdtemp(
   }
   callback = makeCallback(callback);
   const encoding = parseMkdtempEncoding(options);
+  const rawPrefix = prefix;
   prefix = getValidatedPathToString(prefix, "prefix");
 
   const h = vfsState.handlers;
-  if (h !== null && vfsResult(h.mkdtemp(prefix, options), callback)) return;
+  if (h !== null && vfsResult(h.mkdtemp(rawPrefix, options), callback)) return;
 
   warnOnNonPortableTemplate(prefix);
 
@@ -2836,11 +2870,12 @@ function mkdtempSync(
   options?: { encoding: string } | string,
 ): string | Buffer<ArrayBufferLike> {
   const encoding = parseMkdtempEncoding(options);
+  const rawPrefix = prefix;
   prefix = getValidatedPathToString(prefix, "prefix");
 
   const h = vfsState.handlers;
   if (h !== null) {
-    const result = h.mkdtempSync(prefix, options);
+    const result = h.mkdtempSync(rawPrefix, options);
     if (result !== undefined) return result;
   }
 
@@ -3190,6 +3225,24 @@ function _opendirGetPathString(
 
 // Node's `lib/internal/fs/dir.js`: the directory is opened first (an
 // `opendir` error), then `Dir` validates `options.bufferSize`.
+function validateOpendirOptions(
+  options: OpendirOptions | OpendirCallback | undefined,
+) {
+  if (
+    options === null || options === undefined || typeof options === "function"
+  ) {
+    return { encoding: "utf8", bufferSize: 32 };
+  }
+  if (typeof options === "object") {
+    const copied = { encoding: "utf8", bufferSize: 32, ...options };
+    getOptions(copied, { encoding: "utf8" });
+    validateUint32(copied.bufferSize, "options.bufferSize", true);
+    return copied;
+  }
+  const normalized = getOptions(options, { encoding: "utf8" });
+  return { bufferSize: 32, ...normalized };
+}
+
 function opendir(
   path: string | Buffer | URL,
   options: OpendirOptions | OpendirCallback,
@@ -3213,14 +3266,14 @@ function opendir(
   }
 
   path = _opendirGetPathString(getValidatedPath(path));
-  options = getOptions(options, { encoding: "utf8" });
+  const validatedOptions = validateOpendirOptions(options);
 
   PromisePrototypeThen(
     openDirHandle(path),
     (handle) => {
       let dir;
       try {
-        dir = new Dir(path, options, handle);
+        dir = new Dir(path, validatedOptions, handle);
       } catch (err) {
         return callback(err as Error);
       }
@@ -3240,9 +3293,148 @@ function opendirSync(
     if (result !== undefined) return result;
   }
   path = _opendirGetPathString(getValidatedPath(path));
-  options = getOptions(options, { encoding: "utf8" });
+  const validatedOptions = validateOpendirOptions(options);
   const handle = openDirHandleSync(path);
-  return new Dir(path, options, handle);
+  return new Dir(path, validatedOptions, handle);
+}
+
+function createFileBackedBlob(
+  pathStr: string,
+  expectedSize: number,
+  expectedMtimeMs: number,
+  type: string,
+  sliceStart = 0,
+  sliceEnd = expectedSize,
+): Blob {
+  const blobSize = MathMax(0, sliceEnd - sliceStart);
+  const blob = markFileBackedBlob(new Blob([], { type }));
+
+  async function readVerifiedBytes(): Promise<Uint8Array> {
+    let currentStat: Stats;
+    try {
+      currentStat = await new Promise((resolve, reject) => {
+        stat(pathStr, (err, st) => (err ? reject(err) : resolve(st)));
+      });
+    } catch {
+      throw new DOMException(
+        "The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.",
+        "NotReadableError",
+      );
+    }
+    if (
+      currentStat.size !== expectedSize ||
+      currentStat.mtimeMs !== expectedMtimeMs
+    ) {
+      throw new DOMException(
+        "The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.",
+        "NotReadableError",
+      );
+    }
+    try {
+      const data = await op_fs_read_file_async(pathStr, undefined, 0);
+      return sliceStart === 0 && sliceEnd === expectedSize
+        ? data
+        : TypedArrayPrototypeSubarray(data, sliceStart, sliceEnd);
+    } catch {
+      throw new DOMException(
+        "The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.",
+        "NotReadableError",
+      );
+    }
+  }
+
+  ObjectDefineProperty(blob, "size", {
+    __proto__: null,
+    configurable: true,
+    enumerable: true,
+    get() {
+      return blobSize;
+    },
+  });
+  ObjectDefineProperty(blob, "bytes", {
+    __proto__: null,
+    configurable: true,
+    writable: true,
+    value() {
+      return readVerifiedBytes();
+    },
+  });
+  ObjectDefineProperty(blob, "arrayBuffer", {
+    __proto__: null,
+    configurable: true,
+    writable: true,
+    value() {
+      return PromisePrototypeThen(readVerifiedBytes(), (bytes) => {
+        // deno-lint-ignore deno-internal/prefer-primordials
+        const buf = bytes.buffer;
+        // deno-lint-ignore deno-internal/prefer-primordials
+        const off = bytes.byteOffset;
+        // deno-lint-ignore deno-internal/prefer-primordials
+        const len = bytes.byteLength;
+        // deno-lint-ignore deno-internal/prefer-primordials
+        return buf.slice(off, off + len);
+      });
+    },
+  });
+  ObjectDefineProperty(blob, "text", {
+    __proto__: null,
+    configurable: true,
+    writable: true,
+    value() {
+      return PromisePrototypeThen(
+        readVerifiedBytes(),
+        (bytes) => new Blob([bytes]).text(),
+      );
+    },
+  });
+  ObjectDefineProperty(blob, "stream", {
+    __proto__: null,
+    configurable: true,
+    writable: true,
+    value() {
+      const { ReadableStream } = core.loadExtScript(
+        "ext:deno_web/06_streams.js",
+      );
+      return new ReadableStream({
+        async pull(controller) {
+          try {
+            const bytes = await readVerifiedBytes();
+            // deno-lint-ignore deno-internal/prefer-primordials
+            if (bytes.byteLength > 0) {
+              controller.enqueue(bytes);
+            }
+            controller.close();
+          } catch (err) {
+            controller.error(err);
+          }
+        },
+      });
+    },
+  });
+  ObjectDefineProperty(blob, "slice", {
+    __proto__: null,
+    configurable: true,
+    writable: true,
+    value(start = 0, end = blobSize, contentType = "") {
+      const relativeStart = start < 0
+        ? MathMax(blobSize + start, 0)
+        : MathMin(start, blobSize);
+      let relativeEnd = end < 0
+        ? MathMax(blobSize + end, 0)
+        : MathMin(end, blobSize);
+      if (relativeEnd < relativeStart) relativeEnd = relativeStart;
+      return createFileBackedBlob(
+        pathStr,
+        expectedSize,
+        expectedMtimeMs,
+        contentType,
+        sliceStart + relativeStart,
+        sliceStart + relativeEnd,
+      );
+    },
+  });
+
+  return blob;
 }
 
 /**
@@ -3253,18 +3445,23 @@ function openAsBlob(
   options: { type?: string } = kEmptyObject,
 ): Promise<Blob> {
   validateObject(options, "options");
-  const type = options.type || "";
+  const type = options.type === undefined ? "" : options.type;
   validateString(type, "options.type");
-  path = getValidatedPath(path);
+  const pathStr = getValidatedPathToString(path);
   const h = vfsState.handlers;
   if (h !== null) {
-    const result = h.openAsBlob(path, options);
+    const result = h.openAsBlob(pathStr, options);
     if (result !== undefined) return PromiseResolve(result);
   }
-  return PromisePrototypeThen(
-    op_fs_read_file_async(path as string, undefined, 0),
-    (data: Uint8Array) => markFileBackedBlob(new Blob([data], { type })),
-  );
+  return new Promise((resolve, reject) => {
+    stat(pathStr, (err, st) => {
+      if (err) {
+        reject(err);
+      } else {
+        resolve(createFileBackedBlob(pathStr, st.size, st.mtimeMs, type));
+      }
+    });
+  });
 }
 
 function openAsBlobSync(
@@ -3272,23 +3469,16 @@ function openAsBlobSync(
   options: { type?: string } = kEmptyObject,
 ): Blob {
   validateObject(options, "options");
-  const type = options.type || "";
+  const type = options.type === undefined ? "" : options.type;
   validateString(type, "options.type");
-  path = getValidatedPath(path);
+  const pathStr = getValidatedPathToString(path);
   const h = vfsState.handlers;
   if (h !== null && typeof h.openAsBlobSync === "function") {
-    const result = h.openAsBlobSync(path, options);
+    const result = h.openAsBlobSync(pathStr, options);
     if (result !== undefined) return result;
   }
-  try {
-    const data = op_fs_read_file_sync(path as string, 0, kIoMaxLength);
-    return markFileBackedBlob(new Blob([data], { type }));
-  } catch (err) {
-    throw denoErrorToNodeError(err as Error, {
-      syscall: "open",
-      path: path as string,
-    });
-  }
+  const st = statSync(pathStr);
+  return createFileBackedBlob(pathStr, st.size, st.mtimeMs, type);
 }
 
 // -- write --
@@ -3776,6 +3966,19 @@ function writeFile(
   if (!ArrayBufferIsView(data) && !_isCustomIterable(data)) {
     validateStringAfterArrayBufferView(data, "data");
     data = Buffer.from(data, encoding);
+  } else if (ArrayBufferIsView(data)) {
+    const buf = isDataView(data)
+      ? DataViewPrototypeGetBuffer(data)
+      : TypedArrayPrototypeGetBuffer(data);
+    const byteOffset = isDataView(data)
+      ? DataViewPrototypeGetByteOffset(data)
+      : TypedArrayPrototypeGetByteOffset(data);
+    const byteLength = isDataView(data)
+      ? DataViewPrototypeGetByteLength(data)
+      : TypedArrayPrototypeGetByteLength(data);
+    const copy = new Uint8Array(byteLength);
+    TypedArrayPrototypeSet(copy, new Uint8Array(buf, byteOffset, byteLength));
+    data = copy;
   }
 
   // Node opens the path with fs.open(), which validates it at once: a null
@@ -4535,6 +4738,10 @@ function watch(
   if (options != null && options.persistent != null) {
     validateBoolean(options.persistent, "options.persistent");
   }
+  if (options != null && options.throwIfNoEntry != null) {
+    validateBoolean(options.throwIfNoEntry, "options.throwIfNoEntry");
+  }
+  const throwIfNoEntry = options?.throwIfNoEntry;
   const recursive = options?.recursive || false;
   const encoding = options?.encoding;
   validateIgnoreOption(options?.ignore, "options.ignore");
@@ -4553,32 +4760,32 @@ function watch(
     // The notify crate's PathNotFound/WatchNotFound error messages don't
     // include the "(os error N)" suffix that `denoErrorToNodeError` parses,
     // so detect NotFound by class and build a Node-style ENOENT manually.
+    let err: Error;
     if (ObjectPrototypeIsPrototypeOf(notFoundProto, e)) {
-      return uvException({
+      err = uvException({
         errno: codeMap.get("ENOENT")!,
         syscall: "watch",
         path: watchPath,
       });
+    } else {
+      err = denoErrorToNodeError(e as Error, {
+        syscall: "watch",
+        path: watchPath,
+      });
     }
-    return denoErrorToNodeError(e as Error, {
-      syscall: "watch",
-      path: watchPath,
-    });
+    (err as any).filename = watchPath;
+    return err;
   };
 
   let iterator: Deno.FsWatcher | undefined;
   let openError: Error | undefined;
   let resolvedWatchPath = watchPath;
+  let watchIsDir = true;
   try {
     // Pre-validate path existence so missing-path failures surface as a
-    // typed `Deno.errors.NotFound` consistently across platforms. The
-    // notify crate's Windows backend (`add_watch` in src/windows.rs)
-    // reports a missing path as a Generic error rather than a typed
-    // NotFound; runtime/ops/fs_events.rs maps that message to NotFound so
-    // the prototype check in makeWatchNodeError above also covers paths
-    // that vanish between this check and the watch (or mid-watch), see
-    // denoland/deno#35855.
-    Deno.lstatSync(watchPath);
+    // typed `Deno.errors.NotFound` consistently across platforms.
+    const watchStat = Deno.lstatSync(watchPath);
+    watchIsDir = watchStat.isDirectory;
     iterator = Deno.watchFs(watchPath, { recursive });
     // Resolve the watched path once so we can compute relative paths.
     // Use realPathSync to resolve symlinks (e.g. macOS /var -> /private/var)
@@ -4591,7 +4798,17 @@ function watch(
       } catch { /* ignore */ }
       iterator = undefined;
     }
-    openError = makeWatchNodeError(e);
+    const nodeErr = makeWatchNodeError(e);
+    if (
+      throwIfNoEntry === false &&
+      (nodeErr as NodeJS.ErrnoException).code === "ENOENT"
+    ) {
+      // Suppress ENOENT when throwIfNoEntry is explicitly false.
+    } else if (throwIfNoEntry === true) {
+      throw nodeErr;
+    } else {
+      openError = nodeErr;
+    }
   }
 
   if (iterator) {
@@ -4602,15 +4819,20 @@ function watch(
     asyncIterableToCallback<Deno.FsEvent>(iterator, (val, done) => {
       if (done) return;
       // Node.js returns the relative path from the watched directory for
-      // recursive watches, but just the basename for non-recursive watches.
-      const filename = recursive
+      // recursive directory watches, and basename for non-recursive or file watches.
+      const filename = recursive && watchIsDir
         ? relative(resolvedWatchPath, val.paths[0])
         : basename(val.paths[0]);
       if (ignoreMatcher !== null && ignoreMatcher(filename)) {
         return;
       }
+      // On macOS FSEvents, watching an already-existing single file can deliver
+      // a coalesced "create" flag on modification; Node reports this as "change".
+      const eventType = (!watchIsDir && val.kind === "create")
+        ? "change"
+        : convertDenoFsEventToNodeFsEvent(val.kind);
       fsWatcher[kFSWatcherEmitChange](
-        convertDenoFsEventToNodeFsEvent(val.kind),
+        eventType,
         encodeWatchFilename(filename, encoding),
       );
     }, (e) => {
@@ -4777,8 +4999,7 @@ function watchFile(
     const result = h.watchFile?.(filename, listenerOrOptions, listener);
     if (result !== undefined) return result;
   }
-  // deno-lint-ignore deno-internal/prefer-primordials
-  const watchPath = getValidatedPath(filename).toString();
+  const watchPath = resolve(getValidatedPathToString(filename));
   const handler = typeof listenerOrOptions === "function"
     ? listenerOrOptions
     : listener!;
@@ -4824,8 +5045,7 @@ function unwatchFile(
 ) {
   const h = vfsState.handlers;
   if (h !== null && h.unwatchFile?.(filename, listener)) return;
-  // deno-lint-ignore deno-internal/prefer-primordials
-  const watchPath = getValidatedPath(filename).toString();
+  const watchPath = resolve(getValidatedPathToString(filename));
   const watcher = MapPrototypeGet(statWatchers, watchPath);
 
   if (!watcher) {
@@ -5015,11 +5235,39 @@ class StatWatcher extends EventEmitter {
 }
 
 const kFSWatcherEmitChange = Symbol("kFSWatcherEmitChange");
+const kFSWatchStart = SymbolFor("kFSWatchStart");
+
+class FSEvent {
+  #closer: () => void;
+  #watcher: () => Deno.FsWatcher | undefined;
+  #closed = false;
+
+  constructor(
+    closer: () => void,
+    getter: () => Deno.FsWatcher | undefined,
+  ) {
+    this.#closer = closer;
+    this.#watcher = getter;
+  }
+
+  close() {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#closer();
+  }
+
+  ref() {
+    this.#watcher()?.ref();
+  }
+
+  unref() {
+    this.#watcher()?.unref();
+  }
+}
 
 class FSWatcher extends EventEmitter {
-  #closer: () => void;
   #closed = false;
-  #watcher: () => Deno.FsWatcher | undefined;
+  _handle: FSEvent | null;
 
   // Node's FSEVENTWRAP, reported while a hook is enabled.
   #asyncId: number | undefined;
@@ -5030,14 +5278,19 @@ class FSWatcher extends EventEmitter {
     getter: () => Deno.FsWatcher | undefined,
   ) {
     super();
-    this.#closer = closer;
-    this.#watcher = getter;
+    this._handle = new FSEvent(closer, getter);
     const hooks = lazyAsyncHooks();
     if (hooks.enabledHooksExist()) {
       this.#asyncId = hooks.newAsyncId();
       this.#triggerAsyncId = hooks.getDefaultTriggerAsyncId();
       hooks.emitInit(this.#asyncId, "FSEVENTWRAP", this.#triggerAsyncId, this);
     }
+  }
+  [kFSWatchStart]() {
+    assert(
+      ObjectPrototypeIsPrototypeOf(FSEvent.prototype, this._handle),
+      "handle must be a FSEvent",
+    );
   }
   // A change is a native callback of the watcher handle (MakeCallback).
   [kFSWatcherEmitChange](eventType: string, filename: unknown) {
@@ -5062,21 +5315,32 @@ class FSWatcher extends EventEmitter {
     }
   }
   close() {
+    if (this._handle === null) {
+      return;
+    }
+    assert(
+      ObjectPrototypeIsPrototypeOf(FSEvent.prototype, this._handle),
+      "handle must be a FSEvent",
+    );
     if (this.#closed) {
       return;
     }
     this.#closed = true;
+    const handle = this._handle;
+    this._handle = null;
+    handle.close();
     this.emit("close");
-    this.#closer();
     if (this.#asyncId !== undefined) {
       lazyAsyncHooks().emitDestroy(this.#asyncId);
     }
   }
   ref() {
-    this.#watcher()?.ref();
+    if (this._handle) this._handle.ref();
+    return this;
   }
   unref() {
-    this.#watcher()?.unref();
+    if (this._handle) this._handle.unref();
+    return this;
   }
 }
 

@@ -16,7 +16,6 @@ const {
   Number,
   ObjectAssign,
   Promise,
-  PromisePrototypeThen,
   PromiseWithResolvers,
   RegExpPrototypeExec,
   RegExpPrototypeSymbolReplace,
@@ -33,8 +32,10 @@ const { spawn } = core.loadExtScript("ext:deno_node/child_process.ts");
 const net = core.loadExtScript("ext:deno_node/net.ts");
 const {
   setInterval: pSetInterval,
-  setTimeout: pSetTimeout,
 } = core.loadExtScript("ext:deno_node/timers/promises.ts");
+const { clearTimeout, setTimeout } = core.loadExtScript(
+  "ext:deno_node/timers.ts",
+);
 const { AbortController } = core.loadExtScript(
   "ext:deno_web/03_abort_signal.js",
 );
@@ -339,12 +340,10 @@ async function portIsFree(host, port, timeout = 3000) {
   const ac = new AbortController();
   const { signal } = ac;
 
-  PromisePrototypeThen(
-    pSetTimeout(timeout, undefined, { ref: false }),
-    () => ac.abort(),
-  );
+  const timer = setTimeout(() => ac.abort(), timeout);
+  timer.unref();
 
-  const asyncIterator = pSetInterval(retryDelay, undefined, { ref: false });
+  const asyncIterator = pSetInterval(retryDelay);
   try {
     while (true) {
       await asyncIterator.next();
@@ -366,6 +365,7 @@ async function portIsFree(host, port, timeout = 3000) {
       }
     }
   } finally {
+    clearTimeout(timer);
     await asyncIterator.return();
   }
 }

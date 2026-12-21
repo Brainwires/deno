@@ -9,10 +9,7 @@
     "abort/test-addon-uv-handle-leak.js": {
       "expectedSkip": "needs a compiled test addon"
     },
-    "abort/test-zlib-invalid-internals-usage.js": {
-      "ignore": true,
-      "reason": "Tests Node.js internal C++ binding (internalBinding('zlib').Zlib) which is not implemented in Deno"
-    },
+    "abort/test-zlib-invalid-internals-usage.js": {},
     "client-proxy/test-https-request-proxy-post.mjs": {},
     "client-proxy/test-https-proxy-request.mjs": {},
     "client-proxy/test-https-proxy-request-tunnel-timeout.mjs": {},
@@ -491,7 +488,12 @@
     "parallel/test-beforeexit-event-exit.js": {},
     "parallel/test-bench-auto-run.js": {},
     "parallel/test-bench-cli-ack.js": {},
+    "parallel/test-bench-cli-arguments.js": {},
     "parallel/test-bench-cli-backpressure.js": {},
+    "parallel/test-bench-cli-lifecycle.js": {},
+    "parallel/test-bench-cli-reporters.js": {},
+    "parallel/test-bench-cli.js": {},
+    "parallel/test-bench-clock-precision.js": {},
     "parallel/test-bench-context-control.js": {},
     "parallel/test-bench-context-errors.js": {},
     "parallel/test-bench-create-runner.js": {},
@@ -506,8 +508,10 @@
     "parallel/test-bench-module.mjs": {},
     "parallel/test-bench-reporters.js": {},
     "parallel/test-bench-run-exit-code.js": {},
+    "parallel/test-bench-run-file.js": {},
     "parallel/test-bench-run-options.js": {},
     "parallel/test-bench-run.js": {},
+    "parallel/test-bench-stream.js": {},
     "parallel/test-bench-validation.js": {},
     "parallel/test-bench-yield-between-samples.js": {},
     "parallel/test-benchmark-cli.js": {
@@ -1233,25 +1237,13 @@
     "parallel/test-crypto-x509.js": {},
     "parallel/test-cwd-enoent-repl.js": {},
     "parallel/test-datetime-change-notify.js": {},
-    "parallel/test-debugger-address.mjs": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-address.mjs": {},
     "parallel/test-debugger-auto-resume.mjs": {},
     "parallel/test-debugger-backtrace.js": {},
-    "parallel/test-debugger-break.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-break.js": {},
     "parallel/test-debugger-breakpoint-exists.js": {},
-    "parallel/test-debugger-clear-breakpoints.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "parallel/test-debugger-exceptions.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-clear-breakpoints.js": {},
+    "parallel/test-debugger-exceptions.js": {},
     "parallel/test-debugger-exec-scope.mjs": {},
     "parallel/test-debugger-exec.js": {},
     "parallel/test-debugger-extract-function-name.mjs": {},
@@ -1262,52 +1254,45 @@
     "parallel/test-debugger-invalid-json.mjs": {},
     "parallel/test-debugger-list.js": {},
     "parallel/test-debugger-low-level.js": {},
+    "parallel/test-debugger-no-inspect-brk.js": {},
     "parallel/test-debugger-object-type-remote-object.js": {},
     "parallel/test-debugger-pid.js": {},
-    "parallel/test-debugger-preserve-breaks.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-preserve-breaks.js": {},
     "parallel/test-debugger-probe-activation.js": {},
+    "parallel/test-debugger-probe-bound-never-hit.js": {},
+    "parallel/test-debugger-probe-child-inspect-port-zero.js": {},
     "parallel/test-debugger-probe-cond-invalid.js": {},
     "parallel/test-debugger-probe-cond-max-hit.js": {},
     "parallel/test-debugger-probe-cond-shared.js": {},
     "parallel/test-debugger-probe-cond-throws.js": {},
     "parallel/test-debugger-probe-cond.js": {},
+    "parallel/test-debugger-probe-explicit-column.js": {},
     "parallel/test-debugger-probe-expression-throws.js": {},
+    "parallel/test-debugger-probe-failure-process-exit.js": {},
+    "parallel/test-debugger-probe-global-option-order.js": {},
     "parallel/test-debugger-probe-json-preview.js": {},
     "parallel/test-debugger-probe-json-special-values.js": {},
+    "parallel/test-debugger-probe-json.js": {},
+    "parallel/test-debugger-probe-late-resolution.js": {},
     "parallel/test-debugger-probe-max-hit-invalid.js": {},
     "parallel/test-debugger-probe-max-hit-miss.js": {},
-    "parallel/test-debugger-probe-max-hit-partial.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "parallel/test-debugger-probe-max-hit-shared.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "parallel/test-debugger-probe-max-hit-text.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "parallel/test-debugger-probe-max-hit.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-probe-max-hit-partial.js": {},
+    "parallel/test-debugger-probe-max-hit-shared.js": {},
+    "parallel/test-debugger-probe-max-hit-text.js": {},
+    "parallel/test-debugger-probe-max-hit.js": {},
     "parallel/test-debugger-probe-miss.js": {},
     "parallel/test-debugger-probe-missing-expr.js": {},
+    "parallel/test-debugger-probe-multi-location.js": {},
     "parallel/test-debugger-probe-narrow-suffix.js": {},
     "parallel/test-debugger-probe-no-column-indent.js": {},
     "parallel/test-debugger-probe-requires-separator.js": {},
+    "parallel/test-debugger-probe-script-throws.js": {},
     "parallel/test-debugger-probe-startup-disconnect.js": {},
     "parallel/test-debugger-probe-startup-pause.js": {},
     "parallel/test-debugger-probe-text-special-values.js": {},
+    "parallel/test-debugger-probe-text.js": {},
     "parallel/test-debugger-probe-timeout.js": {},
-    "parallel/test-debugger-probe-typescript.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-probe-typescript.js": {},
     "parallel/test-debugger-profile-command.js": {
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
@@ -1316,29 +1301,17 @@
     "parallel/test-debugger-random-port-with-inspect-port.js": {},
     "parallel/test-debugger-random-port.js": {},
     "parallel/test-debugger-repeat-last.js": {},
-    "parallel/test-debugger-restart-message.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-restart-message.js": {},
     "parallel/test-debugger-run-after-quit-restart.js": {},
     "parallel/test-debugger-run-restart-init.js": {},
     "parallel/test-debugger-sb-before-load.js": {},
-    "parallel/test-debugger-scripts.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-scripts.js": {},
     "parallel/test-debugger-set-context-line-number.mjs": {},
-    "parallel/test-debugger-unavailable-port.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-unavailable-port.js": {},
     "parallel/test-debugger-use-strict.js": {},
     "parallel/test-debugger-wait-for-debugger.js": {},
     "parallel/test-debugger-watch-validation.js": {},
-    "parallel/test-debugger-watchers.mjs": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-watchers.mjs": {},
     "parallel/test-debugger-websocket-secret-mismatch.js": {},
     "parallel/test-delayed-require.js": {},
     "parallel/test-destroy-socket-in-lookup.js": {},
@@ -1346,8 +1319,12 @@
     "parallel/test-dgram-address.js": {},
     "parallel/test-dgram-async-dispose.mjs": {},
     "parallel/test-dgram-bind-default-address.js": {},
+    "parallel/test-dgram-bind-error-callback.js": {},
     "parallel/test-dgram-bind-error-repeat.js": {},
+    "parallel/test-dgram-bind-socket-close-before-lookup.js": {},
+    "parallel/test-dgram-bind-sync.js": {},
     "parallel/test-dgram-bind.js": {},
+    "parallel/test-dgram-blocklist.js": {},
     "parallel/test-dgram-bytes-length.js": {},
     "parallel/test-dgram-close-during-bind.js": {},
     "parallel/test-dgram-close-in-listening.js": {},
@@ -1363,7 +1340,9 @@
     "parallel/test-dgram-connect-send-empty-packet.js": {},
     "parallel/test-dgram-connect-send-multi-buffer-copy.js": {},
     "parallel/test-dgram-connect-send-multi-string-array.js": {},
+    "parallel/test-dgram-connect-sync.js": {},
     "parallel/test-dgram-connect.js": {},
+    "parallel/test-dgram-create-socket-handle.js": {},
     "parallel/test-dgram-createSocket-type.js": {},
     "parallel/test-dgram-custom-lookup.js": {},
     "parallel/test-dgram-default-lookup-ip.js": {},
@@ -1406,6 +1385,7 @@
     "parallel/test-dgram-send-invalid-msg-type.js": {},
     "parallel/test-dgram-send-multi-buffer-copy.js": {},
     "parallel/test-dgram-send-multi-string-array.js": {},
+    "parallel/test-dgram-send-queue-info.js": {},
     "parallel/test-dgram-sendto.js": {},
     "parallel/test-dgram-setBroadcast.js": {},
     "parallel/test-dgram-setTTL.js": {},
@@ -1739,6 +1719,7 @@
     "parallel/test-fs-cp-async-dereference-force-false-silent-fail.mjs": {},
     "parallel/test-fs-cp-async-dereference-symlink.mjs": {},
     "parallel/test-fs-cp-async-dest-symlink-points-to-src-error.mjs": {},
+    "parallel/test-fs-cp-async-destination-appears-late.mjs": {},
     "parallel/test-fs-cp-async-dir-to-file.mjs": {},
     "parallel/test-fs-cp-async-dir-exists-error-on-exist.mjs": {},
     "parallel/test-fs-cp-async-error-on-exist.mjs": {},
@@ -1754,11 +1735,13 @@
     "parallel/test-fs-cp-async-no-errors-force-false.mjs": {},
     "parallel/test-fs-cp-async-no-recursive.mjs": {},
     "parallel/test-fs-cp-async-overwrites-force-true.mjs": {},
+    "parallel/test-fs-cp-async-preserve-timestamps-dir.mjs": {},
     "parallel/test-fs-cp-async-preserve-timestamps-readonly-file.mjs": {},
     "parallel/test-fs-cp-async-preserve-timestamps.mjs": {},
     "parallel/test-fs-cp-async-same-dir-twice.mjs": {},
     "parallel/test-fs-cp-async-skip-validation-when-filtered.mjs": {},
     "parallel/test-fs-cp-async-socket.mjs": {},
+    "parallel/test-fs-cp-async-special-files-in-tree.mjs": {},
     "parallel/test-fs-cp-async-subdirectory-of-self.mjs": {},
     "parallel/test-fs-cp-async-symlink-dest-points-to-src.mjs": {},
     "parallel/test-fs-cp-async-symlink-over-file.mjs": {},
@@ -1783,10 +1766,12 @@
     "parallel/test-fs-cp-sync-copy-to-subdirectory-error.mjs": {},
     "parallel/test-fs-cp-sync-dereference-directory.mjs": {},
     "parallel/test-fs-cp-sync-dereference-file.mjs": {},
+    "parallel/test-fs-cp-sync-dereference-nested-symlink.mjs": {},
     "parallel/test-fs-cp-sync-dereference-twice.mjs": {},
     "parallel/test-fs-cp-sync-dereference.js": {},
     "parallel/test-fs-cp-sync-dest-name-prefix-match.mjs": {},
     "parallel/test-fs-cp-sync-dest-parent-name-prefix-match.mjs": {},
+    "parallel/test-fs-cp-sync-dir-exists-error-on-exist.mjs": {},
     "parallel/test-fs-cp-sync-directory-not-exist-error.mjs": {},
     "parallel/test-fs-cp-sync-error-on-exist.mjs": {},
     "parallel/test-fs-cp-sync-file-url.mjs": {},
@@ -1799,6 +1784,7 @@
     "parallel/test-fs-cp-sync-options-invalid-type-error.mjs": {},
     "parallel/test-fs-cp-sync-overwrite-force-true.mjs": {},
     "parallel/test-fs-cp-sync-parent-symlink-dest-points-to-src-error.mjs": {},
+    "parallel/test-fs-cp-sync-preserve-timestamps-dir.mjs": {},
     "parallel/test-fs-cp-sync-preserve-timestamps-readonly.mjs": {},
     "parallel/test-fs-cp-sync-preserve-timestamps.mjs": {},
     "parallel/test-fs-cp-sync-resolve-relative-symlinks-default.mjs": {},
@@ -1827,6 +1813,7 @@
     "parallel/test-fs-filehandle-use-after-close.js": {},
     "parallel/test-fs-fmap.js": {},
     "parallel/test-fs-fsync.js": {},
+    "parallel/test-fs-glob-no-follow-symlink-globstar.mjs": {},
     "parallel/test-fs-glob-throw.mjs": {},
     "parallel/test-fs-glob.mjs": {},
     "parallel/test-fs-internal-assertencoding.js": {},
@@ -1869,6 +1856,8 @@
     "parallel/test-fs-open-no-close.js": {},
     "parallel/test-fs-open-numeric-flags.js": {},
     "parallel/test-fs-open.js": {},
+    "parallel/test-fs-openAsBlobSync.js": {},
+    "parallel/test-fs-opendir-invalid-buffersize.js": {},
     "parallel/test-fs-opendir.js": {},
     "parallel/test-fs-operations-with-surrogate-pairs.js": {},
     "parallel/test-fs-options-immutable.js": {},
@@ -1888,6 +1877,8 @@
       "darwin": false,
       "reason": "macOS branch exercises path-based lchmod which doesn't route through FileHandle yet"
     },
+    "parallel/test-fs-promises-file-handle-pull.js": {},
+    "parallel/test-fs-promises-file-handle-pullsync.js": {},
     "parallel/test-fs-promises-file-handle-read.js": {},
     "parallel/test-fs-promises-file-handle-readFile.js": {},
     "parallel/test-fs-promises-file-handle-readLines.mjs": {},
@@ -1897,6 +1888,7 @@
     "parallel/test-fs-promises-file-handle-truncate.js": {},
     "parallel/test-fs-promises-file-handle-write.js": {},
     "parallel/test-fs-promises-file-handle-writeFile.js": {},
+    "parallel/test-fs-promises-file-handle-writer.js": {},
     "parallel/test-fs-promises-mkdtempDisposable.js": {},
     "parallel/test-fs-promises-readfile-empty.js": {},
     "parallel/test-fs-promises-readfile-with-fd.js": {},
@@ -1939,6 +1931,7 @@
     "parallel/test-fs-read-stream-fd-leak.js": {},
     "parallel/test-fs-read-stream-fd.js": {},
     "parallel/test-fs-read-stream-file-handle.js": {},
+    "parallel/test-fs-read-stream-hwm-zero.js": {},
     "parallel/test-fs-read-stream-inherit.js": {},
     "parallel/test-fs-read-stream-patch-open.js": {},
     "parallel/test-fs-read-stream-pos.js": {
@@ -1947,6 +1940,7 @@
       "reason": "Exit is timing-probabilistic: the reader must catch the file mid-append to observe a sub-highWaterMark chunk (isLow) and then receive one more chunk before EOF. The test's own safety budget is 90s, but the node_compat runner caps each test at 10s (20s on macOS), so on a slow/loaded runner (e.g. linux-aarch64) the interleaving can fail to occur in time and the test times out (denoland/deno#36048)"
     },
     "parallel/test-fs-read-stream-resume.js": {},
+    "parallel/test-fs-read-stream-set-default-hwm.js": {},
     "parallel/test-fs-read-stream-throw-type-error.js": {},
     "parallel/test-fs-read-stream.js": {},
     "parallel/test-fs-read-type.js": {},
@@ -1959,6 +1953,8 @@
         "linux": "Windows-only test"
       }
     },
+    "parallel/test-fs-readdir-recursive-permission.js": {},
+    "parallel/test-fs-readdir-recursive-tree.js": {},
     "parallel/test-fs-readdir-recursive.js": {},
     "parallel/test-fs-readdir-stack-overflow.js": {},
     "parallel/test-fs-readdir-types-symlinks.js": {},
@@ -1967,6 +1963,7 @@
     "parallel/test-fs-readfile-error.js": {},
     "parallel/test-fs-readfile-fd.js": {},
     "parallel/test-fs-readfile-flags.js": {},
+    "parallel/test-fs-readfile-one-roundtrip.js": {},
     "parallel/test-fs-readfile-pipe-large.js": {},
     "parallel/test-fs-readfile-pipe.js": {},
     "parallel/test-fs-readfile-unlink.js": {},
@@ -2022,6 +2019,7 @@
     "parallel/test-fs-stream-double-close.js": {},
     "parallel/test-fs-stream-fs-options.js": {},
     "parallel/test-fs-stream-options.js": {},
+    "parallel/test-fs-stream-windows-handle.js": {},
     "parallel/test-fs-symlink-buffer-path.js": {},
     "parallel/test-fs-symlink-dir-junction.js": {},
     "parallel/test-fs-symlink-dir-junction-relative.js": {},
@@ -2059,6 +2057,7 @@
     "parallel/test-fs-watch-recursive-add-file-to-existing-subfolder.js": {},
     "parallel/test-fs-watch-recursive-add-file-to-new-folder.js": {},
     "parallel/test-fs-watch-recursive-add-folder.js": {},
+    "parallel/test-fs-watch-recursive-delete-race.js": {},
     "parallel/test-fs-watch-recursive-delete.js": {},
     "parallel/test-fs-watch-recursive-linux-parallel-remove.js": {
       "expectedSkip": {
@@ -2073,7 +2072,14 @@
       }
     },
     "parallel/test-fs-watch-recursive-promise.js": {},
+    "parallel/test-fs-watch-recursive-retry-directory-disappears-before-read.js": {},
+    "parallel/test-fs-watch-recursive-retry-directory-disappears-before-watch.js": {},
+    "parallel/test-fs-watch-recursive-root-disappears-before-read.js": {},
+    "parallel/test-fs-watch-recursive-root-disappears-before-watch-no-throw.js": {},
+    "parallel/test-fs-watch-recursive-root-disappears-before-watch.js": {},
     "parallel/test-fs-watch-recursive-validate.js": {},
+    "parallel/test-fs-watch-recursive-watch-before-read.js": {},
+    "parallel/test-fs-watch-recursive-watch-file.js": {},
     "parallel/test-fs-watch-ref-unref.js": {},
     "parallel/test-fs-watch-stop-async.js": {},
     "parallel/test-fs-watch-stop-sync.js": {},
@@ -2101,6 +2107,7 @@
     "parallel/test-fs-write-stream-change-open.js": {},
     "parallel/test-fs-write-stream-close-without-callback.js": {},
     "parallel/test-fs-write-stream-double-close.js": {},
+    "parallel/test-fs-write-stream-eagain.mjs": {},
     "parallel/test-fs-write-stream-encoding.js": {},
     "parallel/test-fs-write-stream-end.js": {},
     "parallel/test-fs-write-stream-err.js": {},
@@ -2114,9 +2121,11 @@
       "windows": false,
       "reason": "Passes on Linux and macOS (3 isolated runs each, debug build); not verified on Windows"
     },
+    "parallel/test-fs-write-stream-writev-retry-position.js": {},
     "parallel/test-fs-write-stream.js": {},
     "parallel/test-fs-write-sync-optional-params.js": {},
     "parallel/test-fs-write-sync.js": {},
+    "parallel/test-fs-writefile-one-roundtrip.js": {},
     "parallel/test-fs-writestream-open-write.js": {},
     "parallel/test-fs-writesync-crash.js": {
       "windows": false,
@@ -2990,10 +2999,7 @@
       "reason": "Tests Node.js internal modules (require('internal/...')) which are not exposed in Deno"
     },
     "parallel/test-internal-modules.js": {},
-    "parallel/test-internal-net-isLoopback.js": {
-      "ignore": true,
-      "reason": "Tests Node.js internal modules (require('internal/...')) which are not exposed in Deno"
-    },
+    "parallel/test-internal-net-isLoopback.js": {},
     "parallel/test-internal-only-binding.js": {
       "ignore": true,
       "reason": "Tests Node.js internal modules (require('internal/...')) which are not exposed in Deno"
@@ -3097,7 +3103,9 @@
     "parallel/test-net-access-byteswritten.js": {},
     "parallel/test-net-after-close.js": {},
     "parallel/test-net-allow-half-open.js": {},
+    "parallel/test-net-autoselectfamily-attempt-timeout-cli-option.js": {},
     "parallel/test-net-autoselectfamily-attempt-timeout-default-value.js": {},
+    "parallel/test-net-autoselectfamily-commandline-option.js": {},
     "parallel/test-net-autoselectfamily-default.js": {},
     "parallel/test-net-autoselectfamily-ipv4first.js": {},
     "parallel/test-net-autoselectfamily.js": {},
@@ -3118,9 +3126,11 @@
     "parallel/test-net-connect-buffer.js": {},
     "parallel/test-net-connect-buffer2.js": {},
     "parallel/test-net-connect-call-socket-connect.js": {},
+    "parallel/test-net-connect-custom-lookup-non-string-address.mjs": {},
     "parallel/test-net-connect-destroy.js": {},
     "parallel/test-net-connect-immediate-destroy.js": {},
     "parallel/test-net-connect-immediate-finish.js": {},
+    "parallel/test-net-connect-keepalive.js": {},
     "parallel/test-net-connect-no-arg.js": {},
     "parallel/test-net-connect-options-allowhalfopen.js": {},
     "parallel/test-net-connect-options-invalid.js": {},
@@ -3145,6 +3155,7 @@
     "parallel/test-net-isip.js": {},
     "parallel/test-net-isipv4.js": {},
     "parallel/test-net-isipv6.js": {},
+    "parallel/test-net-keepalive-interval-count.js": {},
     "parallel/test-net-keepalive.js": {},
     "parallel/test-net-large-string.js": {},
     "parallel/test-net-listen-after-destroying-stdin.js": {},
@@ -3171,17 +3182,21 @@
     "parallel/test-net-remote-address.js": {},
     "parallel/test-net-reuseport.js": {},
     "parallel/test-net-server-async-dispose.mjs": {},
+    "parallel/test-net-server-blocklist-fail-closed.js": {},
     "parallel/test-net-server-blocklist.js": {},
     "parallel/test-net-server-call-listen-multiple-times.js": {},
     "parallel/test-net-server-capture-rejection.js": {},
     "parallel/test-net-server-close-before-calling-lookup-callback.js": {},
     "parallel/test-net-server-close.js": {},
+    "parallel/test-net-server-drop-connections.js": {},
+    "parallel/test-net-server-keepalive.js": {},
     "parallel/test-net-server-listen-options-signal.js": {},
     "parallel/test-net-server-listen-options.js": {},
     "parallel/test-net-server-listen-path.js": {},
     "parallel/test-net-server-listen-remove-callback.js": {},
     "parallel/test-net-server-max-connections-close-makes-more-available.js": {},
     "parallel/test-net-server-max-connections.js": {},
+    "parallel/test-net-server-nodelay.js": {},
     "parallel/test-net-server-options.js": {},
     "parallel/test-net-server-pause-on-connect.js": {},
     "parallel/test-net-server-reset.js": {},
@@ -3207,6 +3222,7 @@
     "parallel/test-net-socket-setnodelay.js": {},
     "parallel/test-net-socket-timeout-unref.js": {},
     "parallel/test-net-socket-timeout.js": {},
+    "parallel/test-net-socket-tos.js": {},
     "parallel/test-net-socket-write-after-close.js": {
       "windows": false,
       "reason": "On Windows Deno reports a write after close as EBADF where Node/libuv reports EPIPE"
@@ -3215,6 +3231,7 @@
     "parallel/test-net-stream.js": {},
     "parallel/test-net-sync-cork.js": {},
     "parallel/test-net-timeout-no-handle.js": {},
+    "parallel/test-net-transfer-guards.js": {},
     "parallel/test-net-writable.js": {},
     "parallel/test-net-write-after-close.js": {},
     "parallel/test-net-write-after-end-nt.js": {},
@@ -3820,38 +3837,14 @@
     "parallel/test-set-incoming-message-header.js": {},
     "parallel/test-set-process-debug-port.js": {},
     "parallel/test-setproctitle.js": {},
-    "parallel/test-shadow-realm-allowed-builtin-modules.js": {
-      "ignore": true,
-      "reason": "Deno does not expose `ShadowRealm` globally; the spec is still TC39 Stage 2.7"
-    },
-    "parallel/test-shadow-realm-gc-module.js": {
-      "ignore": true,
-      "reason": "Deno does not expose `ShadowRealm` globally; the spec is still TC39 Stage 2.7"
-    },
-    "parallel/test-shadow-realm-gc.js": {
-      "ignore": true,
-      "reason": "Deno does not expose `ShadowRealm` globally; the spec is still TC39 Stage 2.7"
-    },
-    "parallel/test-shadow-realm-globals.js": {
-      "ignore": true,
-      "reason": "Deno does not expose `ShadowRealm` globally; the spec is still TC39 Stage 2.7"
-    },
-    "parallel/test-shadow-realm-import-value-resolve.js": {
-      "ignore": true,
-      "reason": "Deno does not expose `ShadowRealm` globally; the spec is still TC39 Stage 2.7"
-    },
-    "parallel/test-shadow-realm-module.js": {
-      "ignore": true,
-      "reason": "Deno does not expose `ShadowRealm` globally; the spec is still TC39 Stage 2.7"
-    },
-    "parallel/test-shadow-realm-prepare-stack-trace.js": {
-      "ignore": true,
-      "reason": "Deno does not expose `ShadowRealm` globally; the spec is still TC39 Stage 2.7"
-    },
-    "parallel/test-shadow-realm.js": {
-      "ignore": true,
-      "reason": "Deno does not expose `ShadowRealm` globally; the spec is still TC39 Stage 2.7"
-    },
+    "parallel/test-shadow-realm-allowed-builtin-modules.js": {},
+    "parallel/test-shadow-realm-gc-module.js": {},
+    "parallel/test-shadow-realm-gc.js": {},
+    "parallel/test-shadow-realm-globals.js": {},
+    "parallel/test-shadow-realm-import-value-resolve.js": {},
+    "parallel/test-shadow-realm-module.js": {},
+    "parallel/test-shadow-realm-prepare-stack-trace.js": {},
+    "parallel/test-shadow-realm.js": {},
     "parallel/test-sigint-infinite-loop.js": {},
     "parallel/test-signal-handler-remove-on-exit.js": {},
     "parallel/test-signal-handler.js": {},
@@ -3969,13 +3962,19 @@
     "parallel/test-sqlite-config.js": {},
     "parallel/test-sqlite-custom-functions.js": {},
     "parallel/test-sqlite-data-types.js": {},
+    "parallel/test-sqlite-database.js": {},
+    "parallel/test-sqlite-diagnostic-channel.js": {},
     "parallel/test-sqlite-limits.js": {},
     "parallel/test-sqlite-named-parameters.js": {},
+    "parallel/test-sqlite-options-getter-reentry.js": {},
     "parallel/test-sqlite-serialize.js": {},
     "parallel/test-sqlite-session.js": {},
+    "parallel/test-sqlite-statement-binding-reentry.js": {},
+    "parallel/test-sqlite-statement.js": {},
     "parallel/test-sqlite-timeout.js": {},
     "parallel/test-sqlite-transactions.js": {},
     "parallel/test-sqlite-typed-array-and-data-view.js": {},
+    "parallel/test-sqlite-udf-close.js": {},
     "parallel/test-stack-size-limit.js": {},
     "parallel/test-stdin-child-proc.js": {},
     "parallel/test-stdin-from-file-spawn.js": {},
@@ -4037,10 +4036,9 @@
     "parallel/test-stream-event-names.js": {},
     "parallel/test-stream-events-prepend.js": {},
     "parallel/test-stream-filter.js": {},
-    "parallel/test-stream-finished.js": {
-      "ignore": true,
-      "reason": "Uses the new Node 26 internal API internal/streams/end-of-stream kEosNodeSynchronousCallback which Deno does not expose"
-    },
+    "parallel/test-stream-finished-bindAsyncResource-path.js": {},
+    "parallel/test-stream-finished-protocol-close.js": {},
+    "parallel/test-stream-finished.js": {},
     "parallel/test-stream-flatMap.js": {},
     "parallel/test-stream-forEach.js": {},
     "parallel/test-stream-inheritance.js": {},
@@ -4202,6 +4200,9 @@
       "windows": false,
       "reason": "Passes on Linux and macOS (3 isolated runs each, debug build); not verified on Windows"
     },
+    "parallel/test-stream-iter-reason-propagation.js": {},
+    "parallel/test-stream-iter-transform-buffering.js": {},
+    "parallel/test-stream-iter-webidl.js": {},
     "parallel/test-stream-map.js": {},
     "parallel/test-stream-objectmode-undefined.js": {},
     "parallel/test-stream-once-readable-pipe.js": {},
@@ -4219,8 +4220,10 @@
     "parallel/test-stream-pipe-flow-after-unpipe.js": {},
     "parallel/test-stream-pipe-flow.js": {},
     "parallel/test-stream-pipe-manual-resume.js": {},
+    "parallel/test-stream-pipe-multiple-destinations-error.js": {},
     "parallel/test-stream-pipe-multiple-pipes.js": {},
     "parallel/test-stream-pipe-needDrain.js": {},
+    "parallel/test-stream-pipe-objectmode-to-non-objectmode.js": {},
     "parallel/test-stream-pipe-same-destination-twice.js": {},
     "parallel/test-stream-pipe-unpipe-streams.js": {},
     "parallel/test-stream-pipe-without-listenerCount.js": {},
@@ -4231,16 +4234,14 @@
     "parallel/test-stream-pipeline-queued-end-in-destroy.js": {},
     "parallel/test-stream-pipeline-uncaught.js": {},
     "parallel/test-stream-pipeline-with-empty-string.js": {},
-    "parallel/test-stream-pipeline.js": {
-      "ignore": true,
-      "reason": "pipeline over an infinite stream with .map() throwing surfaces AbortError instead of the original error"
-    },
+    "parallel/test-stream-pipeline.js": {},
     "parallel/test-stream-preprocess.js": {},
     "parallel/test-stream-promises.js": {},
     "parallel/test-stream-push-order.js": {},
     "parallel/test-stream-push-strings.js": {},
     "parallel/test-stream-readable-aborted.js": {},
     "parallel/test-stream-readable-add-chunk-during-data.js": {},
+    "parallel/test-stream-readable-construct-hwm-zero.js": {},
     "parallel/test-stream-readable-constructor-set-methods.js": {},
     "parallel/test-stream-readable-data.js": {},
     "parallel/test-stream-readable-default-encoding.js": {},
@@ -4254,6 +4255,7 @@
     "parallel/test-stream-readable-error-end.js": {},
     "parallel/test-stream-readable-event.js": {},
     "parallel/test-stream-readable-flow-recursion.js": {},
+    "parallel/test-stream-readable-flow-sync-buffered.js": {},
     "parallel/test-stream-readable-from-web-termination.js": {},
     "parallel/test-stream-readable-hwm-0-async.js": {},
     "parallel/test-stream-readable-hwm-0-no-flow-data.js": {},
@@ -4278,6 +4280,7 @@
     "parallel/test-stream-readable-to-web-termination-byob.js": {},
     "parallel/test-stream-readable-to-web-termination.js": {},
     "parallel/test-stream-readable-to-web.mjs": {},
+    "parallel/test-stream-readable-unobserved-eof-readable.js": {},
     "parallel/test-stream-readable-unpipe-resume.js": {
       "flaky": true
     },
@@ -4736,15 +4739,18 @@
     "parallel/test-util-deprecate-invalid-code.js": {},
     "parallel/test-util-deprecate.js": {},
     "parallel/test-util-emit-experimental-warning.js": {},
+    "parallel/test-util-exception-with-host-port.js": {},
     "parallel/test-util-getcallsites-preparestacktrace.js": {},
     "parallel/test-util-getcallsites.js": {},
     "parallel/test-util-inherits.js": {},
     "parallel/test-util-inspect-getters-accessing-this.js": {},
+    "parallel/test-util-inspect-regexp.js": {},
     "parallel/test-util-isDeepStrictEqual.js": {},
     "parallel/test-util-isPartialDeepStrictEqual.js": {},
     "parallel/test-util-parse-env.js": {},
     "parallel/test-util-primordial-monkeypatching.js": {},
     "parallel/test-util-promisify-custom-names.mjs": {},
+    "parallel/test-util-promisify.js": {},
     "parallel/test-util-sleep.js": {},
     "parallel/test-util-stripvtcontrolcharacters.js": {},
     "parallel/test-util-styletext-hex.js": {},
@@ -4754,10 +4760,7 @@
     "parallel/test-util-text-decoder.js": {},
     "parallel/test-util-throttle.js": {},
     "parallel/test-util-types-exists.js": {},
-    "parallel/test-util-types.js": {
-      "ignore": true,
-      "reason": "Tests Node.js internal C++ binding (internalBinding('js_stream').JSStream) which is not implemented in Deno"
-    },
+    "parallel/test-util-types.js": {},
     "parallel/test-util.js": {},
     "parallel/test-uv-binding-constant.js": {},
     "parallel/test-uv-errmap.js": {
@@ -4776,10 +4779,22 @@
     "parallel/test-v8-global-setter.js": {},
     "parallel/test-v8-stats.js": {},
     "parallel/test-vfs-composable-provider.js": {},
+    "parallel/test-vfs-fs-matches-real-fs.js": {},
     "parallel/test-vfs-handle-semantics.js": {},
+    "parallel/test-vfs-import.mjs": {},
+    "parallel/test-vfs-invalid-package-json.js": {},
+    "parallel/test-vfs-layer-tag-prefix.mjs": {},
     "parallel/test-vfs-lchown-symlink.js": {},
     "parallel/test-vfs-mkstemp.js": {},
+    "parallel/test-vfs-module-hooks-cleanup.js": {},
+    "parallel/test-vfs-module-hooks.mjs": {},
+    "parallel/test-vfs-package-json-cache.js": {},
+    "parallel/test-vfs-package-json.js": {},
+    "parallel/test-vfs-path-encoding.js": {},
+    "parallel/test-vfs-require.js": {},
+    "parallel/test-vfs-reserved-root-unowned.js": {},
     "parallel/test-vfs-reserved-root.js": {},
+    "parallel/test-vfs-scoped-cache-purge.js": {},
     "parallel/test-vfs-zip-provider-commit.js": {},
     "parallel/test-vfs-zip-provider-dispose.js": {},
     "parallel/test-vfs-zip-provider-handle.js": {},
@@ -5324,10 +5339,7 @@
       "ignore": true,
       "reason": "Node.js snapshot/heap profiling features (--build-snapshot, --heap-prof, --heapsnapshot-near-heap-limit) are not implemented in Deno"
     },
-    "pummel/test-heapdump-shadow-realm.js": {
-      "ignore": true,
-      "reason": "Node.js snapshot/heap profiling features (--build-snapshot, --heap-prof, --heapsnapshot-near-heap-limit) are not implemented in Deno"
-    },
+    "pummel/test-heapdump-shadow-realm.js": {},
     "pummel/test-heapdump-tls.js": {
       "ignore": true,
       "reason": "Node.js snapshot/heap profiling features (--build-snapshot, --heap-prof, --heapsnapshot-near-heap-limit) are not implemented in Deno"
@@ -5396,22 +5408,10 @@
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
     },
-    "sequential/test-debugger-custom-port.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "sequential/test-debugger-debug-brk.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "sequential/test-debugger-invalid-args.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "sequential/test-debugger-launch.mjs": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "sequential/test-debugger-custom-port.js": {},
+    "sequential/test-debugger-debug-brk.js": {},
+    "sequential/test-debugger-invalid-args.js": {},
+    "sequential/test-debugger-launch.mjs": {},
     "sequential/test-debugger-pid.js": {
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
@@ -6831,29 +6831,53 @@
       "darwin": false,
       "reason": "Expected values to be strictly equal"
     },
+    "parallel/test-worker-cleanup-handles.js": {},
+    "parallel/test-worker-cli-options.js": {},
+    "parallel/test-worker-fs-mkstemp-terminate.js": {},
+    "parallel/test-worker-hasref.js": {},
     "parallel/test-worker-init-failure.js": {
       "linux": false,
       "darwin": false,
       "reason": "Expected values to be strictly equal"
     },
+    "parallel/test-worker-message-port-move.js": {},
+    "parallel/test-worker-message-port-transfer-target.js": {},
+    "parallel/test-worker-messageerror-listener-cleanup.js": {},
+    "parallel/test-worker-messageport-hasref.js": {},
+    "parallel/test-worker-messaging-errors-timeout.js": {},
+    "parallel/test-worker-messaging.js": {},
     "parallel/test-worker-no-sab.js": {},
     "parallel/test-worker-onmessage-not-a-function.js": {},
+    "parallel/test-worker-safe-getters.js": {},
+    "parallel/test-worker-type-check.js": {},
+    "parallel/test-zlib-brotli-dictionary.js": {},
+    "parallel/test-zlib-convenience-async-round-trip.js": {},
+    "parallel/test-zlib-decode-strings.js": {},
+    "parallel/test-zlib-reset-incomplete-output.js": {},
+    "parallel/test-zlib-reset-unzip.js": {},
+    "parallel/test-zlib-sync-without-options.js": {},
     "parallel/test-zlib-zip-coverage.js": {},
     "parallel/test-zlib-zip-edgecases.js": {},
     "parallel/test-zlib-zip-encoding.js": {},
     "parallel/test-zlib-zip-experimental-warning.js": {},
     "parallel/test-zlib-zip-file-lifecycle.js": {},
+    "parallel/test-zlib-zip-files.js": {},
     "parallel/test-zlib-zip-fuzz.js": {},
     "parallel/test-zlib-zip-hardening.js": {},
     "parallel/test-zlib-zip-internals.js": {},
+    "parallel/test-zlib-zip-interop.js": {},
     "parallel/test-zlib-zip-metadata.js": {},
     "parallel/test-zlib-zip-property.js": {},
     "parallel/test-zlib-zip-raw-content.js": {},
     "parallel/test-zlib-zip-security-hardening.js": {},
     "parallel/test-zlib-zip-security.js": {},
+    "parallel/test-zlib-zip-sync.js": {},
     "parallel/test-zlib-zip-vfs.js": {},
+    "parallel/test-zlib-zip-writable.js": {},
     "parallel/test-zlib-zip-zip64.js": {},
     "parallel/test-zlib-zip.js": {},
+    "parallel/test-zlib-zstd-compress-single-frame.js": {},
+    "parallel/test-zlib-zstd-reset-incomplete-frame.js": {},
     "pseudo-tty/test-readable-tty-keepalive.js": {
       "windows": false,
       "reason": "not passing"
@@ -6894,6 +6918,7 @@
     },
     "pummel/test-fs-readfile-tostring-fail.js": {},
     "pummel/test-fs-watch-file-slow.js": {},
+    "pummel/test-fs-watch-file.js": {},
     "pummel/test-fs-watch-non-recursive.js": {},
     "pummel/test-heapsnapshot-near-heap-limit-bounded.js": {},
     "pummel/test-http-many-keep-alive-connections.js": {
@@ -7332,6 +7357,7 @@
     "parallel/test-zlib-zstd-reset.js": {},
     "pummel/test-repl-paste-big-data.js": {},
     "pummel/test-zlib-zip-slow.js": {},
+    "sequential/test-debugger-quit-after-exit.js": {},
     "sequential/test-dgram-bind-shared-ports.js": {
       "windows": false,
       "reason": "sending socket handles over IPC is not supported on Windows"
@@ -7341,6 +7367,8 @@
       "windows": false,
       "reason": "Windows returns EINVAL instead of ECONNREFUSED on IPv6-only loopback connect"
     },
+    "sequential/test-net-server-listen-ipv6-link-local.js": {},
+    "sequential/test-util-debug.js": {},
     "sequential/test-zlib-crc32c-fast-api.js": {},
     "test-runner/test-output-junit-classname-hierarchy.mjs": {},
     "trace_events/test-trace-events-async-hooks-worker.js": {},

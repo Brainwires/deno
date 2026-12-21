@@ -468,7 +468,6 @@ const streamReturningOperators = {
   flatMap,
   map,
   take,
-  compose,
 };
 
 export { streamReturningOperators };

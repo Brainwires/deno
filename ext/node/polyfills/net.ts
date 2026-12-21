@@ -36,7 +36,9 @@ const {
   isIPv6,
   kReinitializeHandle,
   kSetKeepAlive,
+  kSetKeepAliveCount,
   kSetKeepAliveInitialDelay,
+  kSetKeepAliveInterval,
   kSetNoDelay,
   normalizedArgsSymbol,
 } = core.loadExtScript("ext:deno_node/internal/net.ts");
@@ -72,6 +74,7 @@ const {
   ERR_SOCKET_CLOSED_BEFORE_CONNECTION,
   ERR_SOCKET_CONNECTION_TIMEOUT,
   ERR_SOCKET_HANDLE_ADOPTED,
+  ERR_WORKER_HANDLE_NOT_TRANSFERABLE,
   errnoException,
   exceptionWithHostPort,
   genericNodeError,
@@ -161,9 +164,30 @@ const {
   validateString,
   validateStringWithoutNullBytes,
 } = core.loadExtScript("ext:deno_node/internal/validators.mjs");
+const {
+  kDeserialize,
+  kTransfer,
+  kTransferList,
+  markTransferMode,
+} = core.loadExtScript("ext:deno_node/internal/worker/js_transferable.js");
+const { parseNodeOptionsEnvVar } = core.loadExtScript(
+  "ext:deno_node/internal/options.ts",
+);
+const {
+  op_message_port_post_message_raw,
+  op_message_port_recv_message_sync,
+} = core.ops;
+const {
+  deserializeMessageData,
+  getMessagePortId,
+  MessageChannel: WebMessageChannel,
+  serializeMessageData,
+} = core.loadExtScript("ext:deno_web/13_message_port.js");
+const lazyPerfHooks = () => core.loadExtScript("ext:deno_node/perf_hooks.js");
 
 const {
   ArrayIsArray,
+  ArrayPrototypeConcat,
   ArrayPrototypeIncludes,
   ArrayPrototypeIndexOf,
   ArrayPrototypePush,
@@ -185,6 +209,8 @@ const {
   ReflectHas,
   SafeArrayIterator,
   StringPrototypeCharCodeAt,
+  StringPrototypeSlice,
+  StringPrototypeStartsWith,
   Symbol,
   SymbolDispose,
   SymbolAsyncDispose,
@@ -223,17 +249,46 @@ function _runInAsyncContext(snapshot: any, run: () => void) {
 const DEFAULT_IPV4_ADDR = "0.0.0.0";
 const DEFAULT_IPV6_ADDR = "::";
 const kEmptyObject = ObjectFreeze(ObjectSetPrototypeOf({}, null));
+const kSetTOS = Symbol("kSetTOS");
+const kPerfHooksNetConnectContext = Symbol("kPerfHooksNetConnectContext");
 const kBoundSocketConsume = Symbol("kBoundSocketConsume");
 const kBoundSocketPath = Symbol("kBoundSocketPath");
+const kBoundSocketDeserialize = Symbol("kBoundSocketDeserialize");
 const kBoundSource = Symbol("kBoundSource");
 const kBoundPath = Symbol("kBoundPath");
 
+function _sendViaOneShotPort(payload: Record<string, unknown>): number {
+  const { port1, port2 } = new WebMessageChannel();
+  const port1Id = getMessagePortId(port1);
+  op_message_port_post_message_raw(port1Id, serializeMessageData(payload));
+  port1.close();
+  return core.getTransferableResource("MessagePort").send(port2);
+}
+
+function _recvViaOneShotPort(rid: number): Record<string, any> {
+  const port = core.getTransferableResource("MessagePort").receive(rid);
+  const portId = getMessagePortId(port);
+  const raw = op_message_port_recv_message_sync(portId);
+  port.close();
+  if (raw === null) {
+    return {};
+  }
+  return deserializeMessageData(raw);
+}
+
 class BoundSocket {
   #handle: any = null;
+  #transferredFd = -1;
   #address: Record<string, unknown> = {};
   #path: string | undefined;
 
   constructor(options: any = kEmptyObject) {
+    markTransferMode(this, false, true);
+
+    if (options === kBoundSocketDeserialize) {
+      return;
+    }
+
     validateObject(options, "options");
 
     if (options.path !== undefined) {
@@ -277,10 +332,12 @@ class BoundSocket {
     const handle = new TCP(TCPConstants.SOCKET);
     let err = addressType === 6
       ? handle.bind6(host, port, flags)
-      // deno-lint-ignore deno-internal/prefer-primordials
-      : handle.bind(host, port, flags);
+      : handle.bindWithFlags(host, port, flags);
     if (err === 0) {
       err = handle.getsockname(this.#address);
+      if (err === 0 && port > 0 && this.#address.port !== port) {
+        err = codeMap.get("EADDRINUSE")!;
+      }
     }
     if (err) {
       handle.close();
@@ -323,8 +380,12 @@ class BoundSocket {
     this.#path = path;
   }
 
+  #hasOwnedHandle() {
+    return this.#handle !== null || this.#transferredFd >= 0;
+  }
+
   address() {
-    if (this.#handle === null) {
+    if (!this.#hasOwnedHandle()) {
       throw new ERR_SOCKET_HANDLE_ADOPTED();
     }
     return this.#path ?? this.#address;
@@ -335,43 +396,218 @@ class BoundSocket {
   }
 
   fd() {
-    if (this.#handle === null) {
+    if (!this.#hasOwnedHandle()) {
       throw new ERR_SOCKET_HANDLE_ADOPTED();
+    }
+    if (this.#transferredFd >= 0) {
+      return this.#transferredFd;
     }
     return this.#handle.fd ?? -1;
   }
 
   close() {
-    if (this.#handle === null) {
+    if (!this.#hasOwnedHandle()) {
       throw new ERR_SOCKET_HANDLE_ADOPTED();
     }
-    this.#handle.close();
-    this.#handle = null;
-  }
-
-  [SymbolDispose]() {
     if (this.#handle !== null) {
       this.#handle.close();
       this.#handle = null;
+    } else if (this.#transferredFd >= 0) {
+      const fd = this.#transferredFd;
+      this.#transferredFd = -1;
+      const tmp = new TCP(TCPConstants.SOCKET);
+      if (tmp.open(fd) === 0) {
+        tmp.close();
+      }
     }
   }
 
-  [kBoundSocketConsume]() {
-    if (this.#handle === null) {
+  [SymbolDispose]() {
+    if (this.#hasOwnedHandle()) {
+      this.close();
+    }
+  }
+
+  [kBoundSocketConsume](isServer = false) {
+    if (!this.#hasOwnedHandle()) {
       throw new ERR_SOCKET_HANDLE_ADOPTED();
     }
-    const handle = this.#handle;
-    this.#handle = null;
+    if (this.#handle !== null) {
+      const handle = this.#handle;
+      this.#handle = null;
+      return handle;
+    }
+    const fd = this.#transferredFd;
+    this.#transferredFd = -1;
+    const handle = new TCP(
+      isServer ? TCPConstants.SERVER : TCPConstants.SOCKET,
+    );
+    const err = handle.open(fd);
+    if (err) {
+      handle.close();
+      throw errnoException(err, "open");
+    }
     return handle;
   }
 
   get isPipe() {
     return this.#path !== undefined;
   }
+
+  #assertTransferable() {
+    if (
+      this.#transferredFd < 0 &&
+      (this.#handle === null ||
+        !ObjectPrototypeIsPrototypeOf(TCP.prototype, this.#handle))
+    ) {
+      throw new ERR_WORKER_HANDLE_NOT_TRANSFERABLE("net.BoundSocket");
+    }
+  }
+
+  [kTransferList]() {
+    this.#assertTransferable();
+    return this.#handle !== null ? [this.#handle] : [];
+  }
+
+  [kTransfer]() {
+    this.#assertTransferable();
+    const handle = this.#handle;
+    this.#handle = null;
+    return {
+      data: { handle },
+      deserializeInfo: "net:_TransferredBoundSocket",
+    };
+  }
+
+  [kDeserialize](data: any) {
+    const handle = data?.handle;
+    if (handle != null && ObjectPrototypeIsPrototypeOf(TCP.prototype, handle)) {
+      const err = handle.getsockname(this.#address);
+      if (err) {
+        handle.close();
+        throw new ERR_WORKER_HANDLE_NOT_TRANSFERABLE("net.BoundSocket");
+      }
+      this.#handle = handle;
+      return;
+    }
+    if (typeof data?.fd === "number" && data.fd >= 0) {
+      this.#transferredFd = data.fd;
+      if (data.address && typeof data.address === "object") {
+        this.#address = data.address;
+      }
+      return;
+    }
+    throw new ERR_WORKER_HANDLE_NOT_TRANSFERABLE("net.BoundSocket");
+  }
+
+  _extractForTransfer() {
+    this.#assertTransferable();
+    let fd: number;
+    if (this.#transferredFd >= 0) {
+      fd = this.#transferredFd;
+      this.#transferredFd = -1;
+    } else {
+      const handle = this.#handle;
+      fd = handle.fdForIpc();
+      if (fd < 0) {
+        throw new ERR_WORKER_HANDLE_NOT_TRANSFERABLE("net.BoundSocket");
+      }
+      handle.close();
+      this.#handle = null;
+    }
+    return { fd, address: { ...this.#address } };
+  }
 }
+
+ObjectDefineProperty(BoundSocket.prototype, core.hostObjectBrand, {
+  __proto__: null,
+  value: "NodeNetBoundSocket",
+  enumerable: false,
+  writable: false,
+  configurable: true,
+});
+
+function _TransferredBoundSocket() {
+  return new BoundSocket(kBoundSocketDeserialize);
+}
+_TransferredBoundSocket.prototype = BoundSocket.prototype;
 
 let autoSelectFamilyDefault = true;
 let autoSelectFamilyAttemptTimeoutDefault = 500;
+let autoSelectFamilyInitialized = false;
+let autoSelectFamilyExplicitlySet = false;
+let autoSelectFamilyTimeoutExplicitlySet = false;
+
+function _initAutoSelectFamilyOptions() {
+  if (autoSelectFamilyInitialized) return;
+  // Defer initialization until runtime (after snapshot warmup).
+  let execArgv: string[] = [];
+  let nodeOptionsStr = "";
+  try {
+    const proc = globalThis.process;
+    if (!proc) return;
+    execArgv = ArrayIsArray(proc.execArgv) ? proc.execArgv : [];
+    nodeOptionsStr = typeof proc.env?.NODE_OPTIONS === "string"
+      ? proc.env.NODE_OPTIONS
+      : "";
+  } catch {
+    return;
+  }
+  autoSelectFamilyInitialized = true;
+  let envArgs: string[] = [];
+  if (nodeOptionsStr) {
+    try {
+      envArgs = parseNodeOptionsEnvVar(nodeOptionsStr);
+    } catch {
+      envArgs = [];
+    }
+  }
+  const allArgs = ArrayPrototypeConcat(envArgs, execArgv);
+  for (let i = 0; i < allArgs.length; i++) {
+    const arg = allArgs[i];
+    if (
+      arg === "--network-family-autoselection" ||
+      arg === "--enable-network-family-autoselection"
+    ) {
+      if (!autoSelectFamilyExplicitlySet) {
+        autoSelectFamilyDefault = true;
+      }
+    } else if (arg === "--no-network-family-autoselection") {
+      if (!autoSelectFamilyExplicitlySet) {
+        autoSelectFamilyDefault = false;
+      }
+    } else if (
+      StringPrototypeStartsWith(
+        arg,
+        "--network-family-autoselection-attempt-timeout=",
+      )
+    ) {
+      if (!autoSelectFamilyTimeoutExplicitlySet) {
+        const val = NumberParseInt(
+          StringPrototypeSlice(
+            arg,
+            "--network-family-autoselection-attempt-timeout=".length,
+          ),
+          10,
+        );
+        if (!NumberIsNaN(val) && val >= 1) {
+          autoSelectFamilyAttemptTimeoutDefault = val < 10 ? 10 : val;
+        }
+      }
+    } else if (
+      arg === "--network-family-autoselection-attempt-timeout" &&
+      i + 1 < allArgs.length
+    ) {
+      i++;
+      if (!autoSelectFamilyTimeoutExplicitlySet) {
+        const val = NumberParseInt(allArgs[i], 10);
+        if (!NumberIsNaN(val) && val >= 1) {
+          autoSelectFamilyAttemptTimeoutDefault = val < 10 ? 10 : val;
+        }
+      }
+    }
+  }
+}
 
 type Handle = TCP | Pipe;
 
@@ -707,7 +943,32 @@ function _afterConnectImpl(
     }
 
     if (socket[kSetKeepAlive] && socket._handle?.setKeepAlive) {
-      socket._handle.setKeepAlive(true, socket[kSetKeepAliveInitialDelay]);
+      socket._handle.setKeepAlive(
+        true,
+        socket[kSetKeepAliveInitialDelay],
+        socket[kSetKeepAliveInterval],
+        socket[kSetKeepAliveCount],
+      );
+    }
+
+    if (socket[kSetTOS] !== undefined && socket._handle?.setTypeOfService) {
+      socket._handle.setTypeOfService(socket[kSetTOS]);
+    }
+
+    if (socket[kPerfHooksNetConnectContext] !== undefined) {
+      const ctx = socket[kPerfHooksNetConnectContext];
+      socket[kPerfHooksNetConnectContext] = undefined;
+      const perfHooks = lazyPerfHooks();
+      perfHooks.enqueueNodePerformanceEntry({
+        name: "connect",
+        entryType: "net",
+        startTime: ctx.startTime,
+        duration: perfHooks.performance.now() - ctx.startTime,
+        detail: {
+          host: ctx.host,
+          port: ctx.port,
+        },
+      });
     }
 
     socket._unrefTimer();
@@ -969,6 +1230,15 @@ function _internalConnect(
 
     const ex = exceptionWithHostPort(err, "connect", address, port, details);
     socket.destroy(ex);
+  } else if (addressType === 6 || addressType === 4) {
+    const perfHooks = lazyPerfHooks();
+    if (perfHooks.hasNodeObserverForType("net")) {
+      socket[kPerfHooksNetConnectContext] = {
+        startTime: perfHooks.performance.now(),
+        host: address,
+        port,
+      };
+    }
   }
 }
 
@@ -1241,12 +1511,24 @@ function _initSocketHandle(socket: Socket) {
 }
 
 function _lookupAndConnect(self: Socket, options: TcpSocketConnectOptions) {
+  _initAutoSelectFamilyOptions();
   const { localAddress, localPort } = options;
   const host = options.host || "localhost";
   let { port, autoSelectFamilyAttemptTimeout, autoSelectFamily } = options;
 
   validateStringWithoutNullBytes(host, "options.host");
   self._host = host;
+
+  if (self[kBoundSource]) {
+    if (localAddress !== undefined || localPort !== undefined) {
+      throw new ERR_INVALID_ARG_VALUE(
+        "options",
+        options,
+        "localAddress and localPort cannot be used with an adopted bound socket",
+      );
+    }
+    autoSelectFamily = false;
+  }
 
   if (localAddress && !isIP(localAddress)) {
     throw new ERR_INVALID_IP_ADDRESS(localAddress);
@@ -1293,6 +1575,19 @@ function _lookupAndConnect(self: Socket, options: TcpSocketConnectOptions) {
   // If host is an IP, skip performing a lookup
   const addressType = isIP(host);
   if (addressType) {
+    if (self[kBoundSource]) {
+      defaultTriggerAsyncIdScope(
+        self[asyncIdSymbol],
+        _internalConnect,
+        self,
+        host,
+        port,
+        addressType,
+        localAddress,
+        localPort,
+      );
+      return;
+    }
     defaultTriggerAsyncIdScope(self[asyncIdSymbol], nextTick, () => {
       if (self.connecting) {
         defaultTriggerAsyncIdScope(
@@ -1410,7 +1705,7 @@ function _lookupAndConnect(self: Socket, options: TcpSocketConnectOptions) {
         // calls net.Socket.connect() on it (that's us). There are no event
         // listeners registered yet so defer the error event to the next tick.
         nextTick(_connectErrorNT, self, err);
-      } else if (!isIP(ip)) {
+      } else if (typeof ip !== "string" || !isIP(ip)) {
         err = new ERR_INVALID_IP_ADDRESS(ip);
 
         nextTick(_connectErrorNT, self, err);
@@ -1501,7 +1796,10 @@ function _lookupAndConnectMultiple(
         if (!self.connecting) {
           return;
         }
-        if (isIP(ip) && (addressType === 4 || addressType === 6)) {
+        if (
+          typeof ip === "string" && isIP(ip) &&
+          (addressType === 4 || addressType === 6)
+        ) {
           destinations ||= addressType === 6 ? { 6: 0, 4: 1 } : { 4: 0, 6: 1 };
 
           const destination = destinations[addressType];
@@ -1518,7 +1816,7 @@ function _lookupAndConnectMultiple(
       if (!validAddresses[0].length && !validAddresses[1].length) {
         const { address: firstIp, family: firstAddressType } = addresses[0];
 
-        if (!isIP(firstIp)) {
+        if (typeof firstIp !== "string" || !isIP(firstIp)) {
           err = new ERR_INVALID_IP_ADDRESS(firstIp);
           nextTick(_connectErrorNT, self, err);
         } else if (firstAddressType !== 4 && firstAddressType !== 6) {
@@ -1658,6 +1956,7 @@ function Socket(options) {
   if (!ObjectPrototypeIsPrototypeOf(Socket.prototype, this)) {
     return new Socket(options);
   }
+  markTransferMode(this, false, true);
 
   if (typeof options === "number") {
     // Legacy interface.
@@ -1687,6 +1986,18 @@ function Socket(options) {
       "is not supported",
     );
   }
+  if (options.keepAliveInitialDelay !== undefined) {
+    validateNumber(
+      options.keepAliveInitialDelay,
+      "options.keepAliveInitialDelay",
+    );
+    if (options.keepAliveInitialDelay < 0) {
+      options.keepAliveInitialDelay = 0;
+    }
+  }
+  if (options.typeOfService !== undefined) {
+    validateInt32(options.typeOfService, "options.typeOfService", 0, 255);
+  }
 
   // Default to *not* allowing half open sockets.
   options.allowHalfOpen = Boolean(options.allowHalfOpen);
@@ -1703,6 +2014,9 @@ function Socket(options) {
   this[kSetNoDelay] = Boolean(options.noDelay);
   this[kSetKeepAlive] = Boolean(options.keepAlive);
   this[kSetKeepAliveInitialDelay] = ~~(options.keepAliveInitialDelay / 1000);
+  this[kSetKeepAliveInterval] = undefined;
+  this[kSetKeepAliveCount] = undefined;
+  this[kSetTOS] = options.typeOfService;
   this[kLastWriteQueueSize] = 0;
   this[kTimeout] = null;
   this[kBuffer] = null;
@@ -1851,6 +2165,8 @@ Socket.prototype.connect = function (...args) {
     this._handle = null;
     this._peername = undefined;
     this._sockname = undefined;
+    this[kBoundPath] = undefined;
+    this[kBoundSource] = false;
   }
 
   const { path } = options;
@@ -1890,13 +2206,20 @@ Socket.prototype.connect = function (...args) {
     );
   } else {
     if (options.keepAlive !== undefined) {
-      this.setKeepAlive(
-        !!options.keepAlive,
+      this[kSetKeepAlive] = Boolean(options.keepAlive);
+    }
+    if (options.keepAliveInitialDelay !== undefined) {
+      validateNumber(
         options.keepAliveInitialDelay,
+        "options.keepAliveInitialDelay",
       );
+      const delayMs = options.keepAliveInitialDelay < 0
+        ? 0
+        : options.keepAliveInitialDelay;
+      this[kSetKeepAliveInitialDelay] = ~~(delayMs / 1000);
     }
     if (options.noDelay !== undefined) {
-      this.setNoDelay(options.noDelay);
+      this[kSetNoDelay] = Boolean(options.noDelay);
     }
     _lookupAndConnect(this, options);
   }
@@ -1952,30 +2275,100 @@ Socket.prototype.setNoDelay = function (noDelay) {
   return this;
 };
 
-Socket.prototype.setKeepAlive = function (enable, initialDelay) {
-  if (!this._handle) {
-    this.once("connect", () => this.setKeepAlive(enable, initialDelay));
+Socket.prototype.setKeepAlive = function (
+  enable,
+  initialDelayMsecs,
+  intervalMsecs,
+  count,
+) {
+  if (enable !== null && typeof enable === "object") {
+    const options = enable;
+    enable = options.enable;
+    initialDelayMsecs = options.initialDelay;
+    intervalMsecs = options.interval;
+    count = options.count;
+  }
+  enable = Boolean(enable);
+  const initialDelay = ~~(initialDelayMsecs / 1000);
+  const interval = intervalMsecs === undefined
+    ? undefined
+    : ~~(intervalMsecs / 1000);
 
+  if (!this._handle) {
+    this[kSetKeepAlive] = enable;
+    this[kSetKeepAliveInitialDelay] = initialDelay;
+    this[kSetKeepAliveInterval] = interval;
+    this[kSetKeepAliveCount] = count;
     return this;
   }
 
-  const newEnable = Boolean(enable);
-  const newDelay = ~~(initialDelay / 1000);
+  if (
+    !ReflectHas(this._handle, "setKeepAlive") || !this._handle.setKeepAlive
+  ) {
+    return this;
+  }
 
   if (
-    newEnable !== this[kSetKeepAlive] ||
-    newDelay !== this[kSetKeepAliveInitialDelay]
+    enable !== this[kSetKeepAlive] ||
+    (enable &&
+      (this[kSetKeepAliveInitialDelay] !== initialDelay ||
+        this[kSetKeepAliveInterval] !== interval ||
+        this[kSetKeepAliveCount] !== count))
   ) {
-    this[kSetKeepAlive] = newEnable;
-    this[kSetKeepAliveInitialDelay] = newDelay;
-    if (
-      ReflectHas(this._handle, "setKeepAlive") && this._handle.setKeepAlive
-    ) {
-      this._handle.setKeepAlive(newEnable, newDelay);
+    this[kSetKeepAlive] = enable;
+    this[kSetKeepAliveInitialDelay] = initialDelay;
+    this[kSetKeepAliveInterval] = interval;
+    this[kSetKeepAliveCount] = count;
+    this._handle.setKeepAlive(enable, initialDelay, interval, count);
+  }
+
+  return this;
+};
+
+Socket.prototype.setTypeOfService = function (tos) {
+  if (NumberIsNaN(tos)) {
+    throw new ERR_INVALID_ARG_TYPE("tos", "number", tos);
+  }
+  validateInt32(tos, "tos", 0, 255);
+
+  if (!this._handle) {
+    this[kSetTOS] = tos;
+    return this;
+  }
+
+  if (!this._handle.setTypeOfService) {
+    this[kSetTOS] = tos;
+    return this;
+  }
+
+  if (tos !== this[kSetTOS]) {
+    this[kSetTOS] = tos;
+    const err = this._handle.setTypeOfService(tos);
+    if (err && !isWindows) {
+      throw errnoException(err, "setTypeOfService");
     }
   }
 
   return this;
+};
+
+Socket.prototype.getTypeOfService = function () {
+  if (!this._handle) {
+    return this[kSetTOS] !== undefined ? this[kSetTOS] : 0;
+  }
+
+  if (!this._handle.getTypeOfService) {
+    return this[kSetTOS] !== undefined ? this[kSetTOS] : 0;
+  }
+
+  const res = this._handle.getTypeOfService();
+  if (typeof res === "number" && res < 0) {
+    if (isWindows) {
+      return this[kSetTOS] !== undefined ? this[kSetTOS] : 0;
+    }
+    throw errnoException(res, "getTypeOfService");
+  }
+  return res;
 };
 
 Socket.prototype.address = function () {
@@ -2105,7 +2498,7 @@ ObjectDefineProperty(Socket.prototype, "bytesWritten", {
 ObjectDefineProperty(Socket.prototype, "localAddress", {
   __proto__: null,
   get: function () {
-    return this._getsockname().address;
+    return this[kBoundPath] ?? this._getsockname().address;
   },
 });
 
@@ -2499,6 +2892,61 @@ Socket.prototype[kReinitializeHandle] = function (handle) {
   _initSocketHandle(this);
 };
 
+function _assertTransferableSocket(socket: any) {
+  const handle = socket._handle;
+  if (
+    handle == null ||
+    !ObjectPrototypeIsPrototypeOf(TCP.prototype, handle) ||
+    socket.destroyed ||
+    socket.connecting ||
+    socket.bytesRead > 0 ||
+    socket.bytesWritten > 0 ||
+    socket.readableLength > 0 ||
+    socket.writableLength > 0 ||
+    socket.readableEncoding != null
+  ) {
+    throw new ERR_WORKER_HANDLE_NOT_TRANSFERABLE("net.Socket");
+  }
+}
+
+Socket.prototype[kTransferList] = function () {
+  _assertTransferableSocket(this);
+  return [this._handle];
+};
+
+Socket.prototype[kTransfer] = function () {
+  _assertTransferableSocket(this);
+  const handle = this._handle;
+  const data = {
+    handle,
+    allowHalfOpen: this.allowHalfOpen,
+  };
+  this._handle = null;
+  this.destroy();
+  return {
+    data,
+    deserializeInfo: "net:Socket",
+  };
+};
+
+Socket.prototype[kDeserialize] = function (data: any) {
+  const handle = data?.handle;
+  if (handle == null || !ObjectPrototypeIsPrototypeOf(TCP.prototype, handle)) {
+    throw new ERR_WORKER_HANDLE_NOT_TRANSFERABLE("net.Socket");
+  }
+  this.allowHalfOpen = Boolean(data.allowHalfOpen);
+  this[kReinitializeHandle](handle);
+  this.readable = this.writable = true;
+};
+
+ObjectDefineProperty(Socket.prototype, core.hostObjectBrand, {
+  __proto__: null,
+  value: "NodeNetSocket",
+  enumerable: false,
+  writable: false,
+  configurable: true,
+});
+
 const Stream = Socket;
 
 // Target API:
@@ -2543,6 +2991,7 @@ const createConnection = connect;
 
 /** https://docs.deno.com/api/node/net/#namespace_getdefaultautoselectfamily */
 function getDefaultAutoSelectFamily() {
+  _initAutoSelectFamilyOptions();
   return autoSelectFamilyDefault;
 }
 
@@ -2550,10 +2999,12 @@ function getDefaultAutoSelectFamily() {
 function setDefaultAutoSelectFamily(value: boolean) {
   validateBoolean(value, "value");
   autoSelectFamilyDefault = value;
+  autoSelectFamilyExplicitlySet = true;
 }
 
 /** https://docs.deno.com/api/node/net/#namespace_getdefaultautoselectfamilyattempttimeout */
 function getDefaultAutoSelectFamilyAttemptTimeout() {
+  _initAutoSelectFamilyOptions();
   return autoSelectFamilyAttemptTimeoutDefault;
 }
 
@@ -2566,6 +3017,7 @@ function setDefaultAutoSelectFamilyAttemptTimeout(value: number) {
   }
 
   autoSelectFamilyAttemptTimeoutDefault = value;
+  autoSelectFamilyTimeoutExplicitlySet = true;
 }
 
 interface ListenOptions extends Abortable {
@@ -2881,7 +3333,29 @@ function _onconnectionImpl(this: any, err: number, clientHandle?: Handle) {
     return;
   }
 
-  if (self.maxConnections && self._connections >= self.maxConnections) {
+  if (self.maxConnections != null && self._connections >= self.maxConnections) {
+    if (
+      clientHandle && (clientHandle.getsockname || clientHandle.getpeername)
+    ) {
+      const data: Record<string, unknown> = { __proto__: null };
+      if (clientHandle.getsockname) {
+        const localInfo: Record<string, unknown> = { __proto__: null };
+        clientHandle.getsockname(localInfo);
+        data.localAddress = localInfo.address;
+        data.localPort = localInfo.port;
+        data.localFamily = localInfo.family;
+      }
+      if (clientHandle.getpeername) {
+        const remoteInfo: Record<string, unknown> = { __proto__: null };
+        clientHandle.getpeername(remoteInfo);
+        data.remoteAddress = remoteInfo.address;
+        data.remotePort = remoteInfo.port;
+        data.remoteFamily = remoteInfo.family;
+      }
+      self.emit("drop", data);
+    } else {
+      self.emit("drop");
+    }
     clientHandle!.close();
 
     return;
@@ -2892,14 +3366,20 @@ function _onconnectionImpl(this: any, err: number, clientHandle?: Handle) {
     clientHandle &&
     typeof clientHandle.getpeername === "function"
   ) {
-    const out = {};
-    if (clientHandle.getpeername(out) === 0) {
-      const { address, family } = out as { address: string; family: string };
-      const type = family === "IPv6" ? "ipv6" : "ipv4";
-      if (self.blockList.check(address, type)) {
-        clientHandle.close();
-        return;
-      }
+    const remoteInfo: Record<string, any> = { __proto__: null };
+    clientHandle.getpeername(remoteInfo);
+    const addressType = typeof remoteInfo.address === "string"
+      ? isIP(remoteInfo.address)
+      : 0;
+    // Fail closed: if a BlockList is configured but the peer address cannot
+    // be obtained (e.g. the connection was reset before getpeername()),
+    // refuse the connection instead of silently bypassing the access control.
+    if (
+      !addressType ||
+      self.blockList.check(remoteInfo.address, `ipv${addressType}`)
+    ) {
+      clientHandle.close();
+      return;
     }
   }
 
@@ -3081,11 +3561,15 @@ function Server(
   }
 
   FunctionPrototypeCall(EventEmitter, this);
+  markTransferMode(this, false, true);
 
   this[asyncIdSymbol] = -1;
   this.allowHalfOpen = false;
   this.pauseOnConnect = false;
   this.noDelay = false;
+  this.keepAlive = false;
+  this.keepAliveInitialDelay = 0;
+  this.highWaterMark = undefined;
   this._handle = null;
   this._connections = 0;
   this._usingWorkers = false;
@@ -3098,11 +3582,36 @@ function Server(
   if (_isConnectionListener(options)) {
     this.on("connection", options);
   } else if (_isServerSocketOptions(options)) {
+    if (options?.keepAliveInitialDelay !== undefined) {
+      validateNumber(
+        options.keepAliveInitialDelay,
+        "options.keepAliveInitialDelay",
+      );
+    }
+    if (options?.highWaterMark !== undefined) {
+      validateNumber(options.highWaterMark, "options.highWaterMark");
+    }
     this.allowHalfOpen = options?.allowHalfOpen || false;
     this.pauseOnConnect = !!options?.pauseOnConnect;
     this.noDelay = Boolean(options?.noDelay);
+    this.keepAlive = Boolean(options?.keepAlive);
+    const keepAliveDelayMs = options?.keepAliveInitialDelay !== undefined &&
+        options.keepAliveInitialDelay >= 0
+      ? options.keepAliveInitialDelay
+      : 0;
+    this.keepAliveInitialDelay = ~~(keepAliveDelayMs / 1000);
+    if (options?.highWaterMark !== undefined && options.highWaterMark >= 0) {
+      this.highWaterMark = options.highWaterMark;
+    }
 
     if (options?.blockList) {
+      if (!BlockList.isBlockList(options.blockList)) {
+        throw new ERR_INVALID_ARG_TYPE(
+          "options.blockList",
+          "net.BlockList",
+          options.blockList,
+        );
+      }
       this.blockList = options.blockList;
     }
 
@@ -3186,7 +3695,7 @@ Server.prototype.listen = function (...args: unknown[]) {
   }
   if (boundSocket !== null) {
     const boundPath = boundSocket[kBoundSocketPath];
-    this._handle = boundSocket[kBoundSocketConsume]();
+    this._handle = boundSocket[kBoundSocketConsume](true);
     if (boundPath !== undefined) {
       this._pipeName = boundPath;
     }
@@ -3553,17 +4062,27 @@ ObjectDefineProperty(Server.prototype, "listening", {
 });
 
 Server.prototype._createSocket = function (clientHandle) {
-  const socket = new Socket({
+  const socketOpts: Record<string, unknown> = {
     handle: clientHandle,
     allowHalfOpen: this.allowHalfOpen,
     pauseOnCreate: this.pauseOnConnect,
     readable: true,
     writable: true,
-  });
+  };
+  if (this.highWaterMark !== undefined) {
+    socketOpts.readableHighWaterMark = this.highWaterMark;
+    socketOpts.writableHighWaterMark = this.highWaterMark;
+  }
+  const socket = new Socket(socketOpts);
 
   if (this.noDelay && clientHandle.setNoDelay) {
     socket[kSetNoDelay] = true;
     clientHandle.setNoDelay(true);
+  }
+  if (this.keepAlive && clientHandle.setKeepAlive) {
+    socket[kSetKeepAlive] = true;
+    socket[kSetKeepAliveInitialDelay] = this.keepAliveInitialDelay;
+    clientHandle.setKeepAlive(true, this.keepAliveInitialDelay);
   }
 
   socket.server = this;
@@ -3573,6 +4092,181 @@ Server.prototype._createSocket = function (clientHandle) {
 
   return socket;
 };
+
+function _assertTransferableServer(server: any) {
+  if (
+    server._handle == null ||
+    !ObjectPrototypeIsPrototypeOf(TCP.prototype, server._handle)
+  ) {
+    throw new ERR_WORKER_HANDLE_NOT_TRANSFERABLE("net.Server");
+  }
+}
+
+Server.prototype[kTransferList] = function () {
+  _assertTransferableServer(this);
+  return [this._handle];
+};
+
+Server.prototype[kTransfer] = function () {
+  _assertTransferableServer(this);
+  const handle = this._handle;
+  const data = {
+    handle,
+    allowHalfOpen: this.allowHalfOpen,
+    pauseOnConnect: this.pauseOnConnect,
+    noDelay: this.noDelay,
+    keepAlive: this.keepAlive,
+    keepAliveInitialDelay: this.keepAliveInitialDelay * 1000,
+    highWaterMark: this.highWaterMark,
+    blockList: this.blockList,
+  };
+  this._handle = null;
+  unregisterActiveHandle(this);
+  return {
+    data,
+    deserializeInfo: "net:Server",
+  };
+};
+
+Server.prototype[kDeserialize] = function (data: any) {
+  const { handle, ...options } = data ?? {};
+  if (handle == null || !ObjectPrototypeIsPrototypeOf(TCP.prototype, handle)) {
+    throw new ERR_WORKER_HANDLE_NOT_TRANSFERABLE("net.Server");
+  }
+  this.allowHalfOpen = Boolean(options.allowHalfOpen);
+  this.pauseOnConnect = Boolean(options.pauseOnConnect);
+  this.noDelay = Boolean(options.noDelay);
+  this.keepAlive = Boolean(options.keepAlive);
+  this.keepAliveInitialDelay = ~~((options.keepAliveInitialDelay ?? 0) / 1000);
+  if (options.highWaterMark !== undefined) {
+    this.highWaterMark = options.highWaterMark;
+  }
+  if (
+    options.blockList &&
+    ObjectPrototypeIsPrototypeOf(BlockList.prototype, options.blockList)
+  ) {
+    this.blockList = options.blockList;
+  }
+  this.listen(handle);
+};
+
+ObjectDefineProperty(Server.prototype, core.hostObjectBrand, {
+  __proto__: null,
+  value: "NodeNetServer",
+  enumerable: false,
+  writable: false,
+  configurable: true,
+});
+
+core.registerTransferableResource(
+  "NodeNetBoundSocket",
+  (bound: any) => {
+    const payload = bound._extractForTransfer();
+    return _sendViaOneShotPort(payload);
+  },
+  (rid: number) => {
+    const payload = _recvViaOneShotPort(rid);
+    const bound = new BoundSocket(kBoundSocketDeserialize);
+    bound[kDeserialize](payload);
+    return bound;
+  },
+);
+
+core.registerTransferableResource(
+  "NodeNetSocket",
+  (socket: any) => {
+    _assertTransferableSocket(socket);
+    const handle = socket._handle;
+    if (handle.reading && typeof handle.readStop === "function") {
+      handle.reading = false;
+      handle.readStop();
+    }
+    const fd = handle.fdForIpc();
+    if (fd < 0) {
+      throw new ERR_WORKER_HANDLE_NOT_TRANSFERABLE("net.Socket");
+    }
+    handle.close();
+    socket._handle = null;
+    const allowHalfOpen = Boolean(socket.allowHalfOpen);
+    socket.destroy();
+    return _sendViaOneShotPort({ fd, allowHalfOpen });
+  },
+  (rid: number) => {
+    const payload = _recvViaOneShotPort(rid);
+    if (typeof payload.fd !== "number" || payload.fd < 0) {
+      throw new ERR_WORKER_HANDLE_NOT_TRANSFERABLE("net.Socket");
+    }
+    const handle = new TCP(TCPConstants.SOCKET);
+    const err = handle.open(payload.fd);
+    if (err) {
+      handle.close();
+      throw new ERR_WORKER_HANDLE_NOT_TRANSFERABLE("net.Socket");
+    }
+    return new Socket({
+      handle,
+      allowHalfOpen: Boolean(payload.allowHalfOpen),
+      readable: true,
+      writable: true,
+      manualStart: true,
+    });
+  },
+);
+
+core.registerTransferableResource(
+  "NodeNetServer",
+  (server: any) => {
+    _assertTransferableServer(server);
+    const handle = server._handle;
+    const fd = handle.fdForIpc();
+    if (fd < 0) {
+      throw new ERR_WORKER_HANDLE_NOT_TRANSFERABLE("net.Server");
+    }
+    handle.close();
+    server._handle = null;
+    unregisterActiveHandle(server);
+    return _sendViaOneShotPort({
+      fd,
+      allowHalfOpen: Boolean(server.allowHalfOpen),
+      pauseOnConnect: Boolean(server.pauseOnConnect),
+      noDelay: Boolean(server.noDelay),
+      keepAlive: Boolean(server.keepAlive),
+      keepAliveInitialDelay: server.keepAliveInitialDelay * 1000,
+      highWaterMark: server.highWaterMark,
+      // deno-lint-ignore deno-internal/prefer-primordials
+      blockListRules: server.blockList ? server.blockList.toJSON() : null,
+    });
+  },
+  (rid: number) => {
+    const payload = _recvViaOneShotPort(rid);
+    if (typeof payload.fd !== "number" || payload.fd < 0) {
+      throw new ERR_WORKER_HANDLE_NOT_TRANSFERABLE("net.Server");
+    }
+    const handle = new TCP(TCPConstants.SERVER);
+    const err = handle.open(payload.fd);
+    if (err) {
+      handle.close();
+      throw new ERR_WORKER_HANDLE_NOT_TRANSFERABLE("net.Server");
+    }
+    const opts: Record<string, unknown> = {
+      allowHalfOpen: Boolean(payload.allowHalfOpen),
+      pauseOnConnect: Boolean(payload.pauseOnConnect),
+      noDelay: Boolean(payload.noDelay),
+      keepAlive: Boolean(payload.keepAlive),
+      keepAliveInitialDelay: payload.keepAliveInitialDelay ?? 0,
+    };
+    if (payload.highWaterMark !== undefined) {
+      opts.highWaterMark = payload.highWaterMark;
+    }
+    if (ArrayIsArray(payload.blockListRules)) {
+      const bl = new BlockList();
+      bl.fromJSON(payload.blockListRules);
+      opts.blockList = bl;
+    }
+    const server = new Server(opts);
+    server.listen(handle);
+    return server;
+  },
+);
 
 Server.prototype._listen2 = _setupListenHandle;
 
@@ -3673,6 +4367,7 @@ function createServer(
 return {
   BlockList,
   BoundSocket,
+  _TransferredBoundSocket,
   isIP,
   isIPv4,
   isIPv6,
@@ -3692,6 +4387,7 @@ return {
   default: {
     _createServerHandle,
     _normalizeArgs,
+    _TransferredBoundSocket,
     BlockList,
     BoundSocket,
     connect,

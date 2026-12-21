@@ -17,6 +17,7 @@ const {
   ArrayPrototypeSlice,
   ArrayPrototypeSome,
   FunctionPrototypeBind,
+  JSONParse,
   JSONStringify,
   NumberIsNaN,
   NumberParseInt,
@@ -29,12 +30,14 @@ const {
   SafeRegExp,
   SafeSet,
   StringPrototypeIncludes,
+  StringPrototypeIndexOf,
   StringPrototypeSlice,
   StringPrototypeStartsWith,
   StringPrototypeTrim,
   Symbol,
 } = primordials;
 
+const { Buffer } = core.loadExtScript("ext:deno_node/internal/buffer.mjs");
 const { clearTimeout, setTimeout } = core.loadExtScript(
   "ext:deno_node/timers.ts",
 );
@@ -68,6 +71,115 @@ const kDenoProbeHelpLine = "Visit chrome://inspect to connect to the debugger.";
 const kDenoProbeWaitingLine = "Deno is waiting for debugger to connect.";
 const kDenoProbeStartedLine = "Debugger session started.";
 const kDenoProbeEndedPrefix = "Debugger session ended";
+const kDenoRuntimeTornDown = "Debugger session ended (runtime was torn down)";
+const kDenoCjsWrapperPrefix =
+  'import { createRequire as __internalCreateRequire, Module as __internalModule } from "node:module";';
+const kTsExtRegex = new SafeRegExp(/\.[cm]?tsx?$/i);
+const kBase64Chars =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function decodeVlqMappings(mappings) {
+  const segments = [];
+  let genLine = 0;
+  let genCol = 0;
+  let origLine = 0;
+  let origCol = 0;
+  let i = 0;
+  const len = mappings.length;
+
+  function nextVlq() {
+    let result = 0;
+    let shift = 0;
+    while (i < len) {
+      const digit = StringPrototypeIndexOf(kBase64Chars, mappings[i++]);
+      if (digit === -1) break;
+      result += (digit & 31) << shift;
+      shift += 5;
+      if ((digit & 32) === 0) break;
+    }
+    return (result & 1) === 1 ? -(result >> 1) : (result >> 1);
+  }
+
+  while (i < len) {
+    const ch = mappings[i];
+    if (ch === ";") {
+      genLine++;
+      genCol = 0;
+      i++;
+      continue;
+    }
+    if (ch === ",") {
+      i++;
+      continue;
+    }
+    genCol += nextVlq();
+    if (i < len && mappings[i] !== "," && mappings[i] !== ";") {
+      nextVlq(); // source index
+      origLine += nextVlq();
+      origCol += nextVlq();
+      if (i < len && mappings[i] !== "," && mappings[i] !== ";") {
+        nextVlq(); // name index
+      }
+      ArrayPrototypePush(segments, { genLine, genCol, origLine, origCol });
+    }
+  }
+  return segments;
+}
+
+function parseInlineSourceMap(sourceMapUrl) {
+  if (typeof sourceMapUrl !== "string") return null;
+  const marker = "base64,";
+  const idx = StringPrototypeIndexOf(sourceMapUrl, marker);
+  if (idx === -1 || !StringPrototypeStartsWith(sourceMapUrl, "data:")) {
+    return null;
+  }
+  try {
+    const raw = Buffer.from(
+      StringPrototypeSlice(sourceMapUrl, idx + marker.length),
+      "base64",
+    ).toString("utf8");
+    const parsed = JSONParse(raw);
+    if (typeof parsed?.mappings !== "string") return null;
+    return decodeVlqMappings(parsed.mappings);
+  } catch {
+    return null;
+  }
+}
+
+function originalToGenerated(segments, origLine, origCol) {
+  let best = null;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (seg.origLine !== origLine) continue;
+    if (origCol === undefined) {
+      return { lineNumber: seg.genLine, columnNumber: undefined };
+    }
+    if (seg.origCol <= origCol) {
+      if (best === null || seg.origCol >= best.origCol) {
+        best = seg;
+      }
+    } else if (best === null) {
+      best = seg;
+    }
+  }
+  if (best === null) return null;
+  return { lineNumber: best.genLine, columnNumber: best.genCol };
+}
+
+function generatedToOriginal(segments, genLine, genCol) {
+  let best = null;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (seg.genLine !== genLine) continue;
+    if (seg.genCol <= genCol) {
+      if (best === null || seg.genCol >= best.genCol) {
+        best = seg;
+      }
+    }
+  }
+  if (best === null) return null;
+  return { line: best.origLine + 1, column: best.origCol + 1 };
+}
 // Thrown by `callCdp` after `recordInspectorFailure` has handled the failure,
 // so callers can short-circuit without recording duplicate events.
 const kInspectorFailedSentinel = Symbol("probe.inspectorFailed");
@@ -550,6 +662,13 @@ class ProbeInspectorSession {
     this.disconnectSentinelBuffer = "";
     this.breakpointDefinitions = new SafeMap();
     this.scriptIdToUrl = new SafeMap();
+    this.scriptIsModule = new SafeMap();
+    this.scriptIsCjsWrapper = new SafeMap();
+    this.scriptSourceMaps = new SafeMap();
+    this.sourceMappedScripts = new SafeSet();
+    this.tsProbeTargets = [];
+    this.runtimeTornDown = false;
+    this.clientCloseTimer = null;
     this.results = [];
     this.timeout = null;
     // The currently-awaited CDP request, or null when no request is in flight.
@@ -594,6 +713,10 @@ class ProbeInspectorSession {
       clearTimeout(this.timeout);
       this.timeout = null;
     }
+    if (this.clientCloseTimer !== null) {
+      clearTimeout(this.clientCloseTimer);
+      this.clientCloseTimer = null;
+    }
     this.resolveCompletion({ exitCode, terminal });
   }
 
@@ -621,6 +744,9 @@ class ProbeInspectorSession {
     debug("child stderr: %j", text);
 
     this.childStderr += text;
+    if (StringPrototypeIncludes(this.childStderr, kDenoRuntimeTornDown)) {
+      this.runtimeTornDown = true;
+    }
 
     const combined = this.disconnectSentinelBuffer + text;
     // Detect the disconnect sentinel.
@@ -689,7 +815,12 @@ class ProbeInspectorSession {
     if (this.finished) return;
 
     if (this.child.exitCode !== null || this.child.signalCode !== null) {
-      this.onChildExit(this.child.exitCode, this.child.signalCode);
+      // Wait for the child's "close" event so all buffered stderr output is
+      // collected before building the terminal report (except when a probe
+      // evaluation is in flight, where exit-during-evaluate is immediate).
+      if (this.inFlight !== null && this.inFlight.probe !== null) {
+        this.onChildExit(this.child.exitCode, this.child.signalCode);
+      }
       return;
     }
     if (!this.started) {
@@ -714,11 +845,29 @@ class ProbeInspectorSession {
       }
       return;
     }
-    this.recordInspectorFailure({
-      reason: "Inspector connection lost",
-      advice: "The target was likely terminated externally. If the failure " +
-        "persists, check the target's process environment.",
-    });
+    // Deno tears down the inspector WebSocket slightly before flushing an
+    // uncaught-exception stderr trace and exiting the child process. If the
+    // child is tearing down, let the child "close" event report probe_target_exit.
+    if (this.runtimeTornDown) {
+      return;
+    }
+    this.clientCloseTimer = setTimeout(() => {
+      this.clientCloseTimer = null;
+      if (
+        this.finished ||
+        this.runtimeTornDown ||
+        this.child.exitCode !== null ||
+        this.child.signalCode !== null
+      ) {
+        return;
+      }
+      this.recordInspectorFailure({
+        reason: "Inspector connection lost",
+        advice: "The target was likely terminated externally. If the failure " +
+          "persists, check the target's process environment.",
+      });
+    }, 250);
+    this.clientCloseTimer.unref();
   }
 
   onPaused(params) {
@@ -738,12 +887,98 @@ class ProbeInspectorSession {
     });
   }
 
+  async isCjsWrapperScript(scriptId) {
+    const cached = this.scriptIsCjsWrapper.get(scriptId);
+    if (cached !== undefined) return cached;
+    const url = this.scriptIdToUrl.get(scriptId);
+    if (
+      !url ||
+      StringPrototypeStartsWith(url, "node:") ||
+      StringPrototypeStartsWith(url, "ext:")
+    ) {
+      this.scriptIsCjsWrapper.set(scriptId, false);
+      return false;
+    }
+    if (this.scriptIsModule.get(scriptId) === false) {
+      this.scriptIsCjsWrapper.set(scriptId, false);
+      return false;
+    }
+    const res = await this.callCdp("Debugger.getScriptSource", { scriptId });
+    const isWrapper = typeof res?.scriptSource === "string" &&
+      StringPrototypeStartsWith(res.scriptSource, kDenoCjsWrapperPrefix);
+    this.scriptIsCjsWrapper.set(scriptId, isWrapper);
+    return isWrapper;
+  }
+
+  async bindSourceMappedScript(scriptId, url, sourceMapURL) {
+    if (this.sourceMappedScripts.has(scriptId)) return;
+    if (
+      !url ||
+      StringPrototypeStartsWith(url, "node:") ||
+      StringPrototypeStartsWith(url, "ext:")
+    ) {
+      return;
+    }
+    const segments = parseInlineSourceMap(sourceMapURL);
+    if (segments === null) return;
+    this.scriptSourceMaps.set(scriptId, segments);
+    this.sourceMappedScripts.add(scriptId);
+
+    for (let i = 0; i < this.tsProbeTargets.length; i++) {
+      const { urlRegExp, target, condition, probeIndices } =
+        this.tsProbeTargets[i];
+      if (RegExpPrototypeExec(urlRegExp, url) === null) continue;
+      const mapped = originalToGenerated(
+        segments,
+        target.line - 1,
+        target.column !== undefined ? target.column - 1 : undefined,
+      );
+      if (mapped === null) continue;
+      const bpParams = {
+        location: {
+          scriptId,
+          lineNumber: mapped.lineNumber,
+        },
+      };
+      if (mapped.columnNumber !== undefined) {
+        bpParams.location.columnNumber = mapped.columnNumber;
+      }
+      if (condition !== undefined) {
+        bpParams.condition = condition;
+      }
+      const res = await this.callCdp("Debugger.setBreakpoint", bpParams);
+      debug(
+        "source-mapped breakpoint set: id=%s scriptId=%s loc=%j",
+        res.breakpointId,
+        scriptId,
+        res.actualLocation,
+      );
+      this.breakpointDefinitions.set(res.breakpointId, {
+        probeIndices,
+        sourceMapped: true,
+      });
+    }
+  }
+
   async handlePaused(params) {
     if (this.finished) return;
     // Ignore pauses that arrive before breakpoint setup is complete. Once
     // startup is marked complete, `Runtime.runIfWaitingForDebugger` may surface
     // the initial --inspect-brk pause, which the normal resume path handles.
     if (!this.started) return;
+
+    if (
+      params.reason === "instrumentation" &&
+      params.data?.scriptId !== undefined
+    ) {
+      await this.bindSourceMappedScript(
+        params.data.scriptId,
+        params.data.url ?? this.scriptIdToUrl.get(params.data.scriptId),
+        params.data.sourceMapURL,
+      );
+      await this.resume();
+      return;
+    }
 
     const hitBreakpoints = params.hitBreakpoints;
     if (hitBreakpoints === undefined || hitBreakpoints.length === 0) {
@@ -759,19 +994,45 @@ class ProbeInspectorSession {
     }
 
     const { scriptId, lineNumber, columnNumber } = topFrame.location;
+    const scriptUrl = this.scriptIdToUrl.get(scriptId);
+    if (
+      scriptUrl !== undefined &&
+      (StringPrototypeStartsWith(scriptUrl, "ext:") ||
+        StringPrototypeStartsWith(scriptUrl, "node:"))
+    ) {
+      await this.resume();
+      return;
+    }
+    if (await this.isCjsWrapperScript(scriptId)) {
+      await this.resume();
+      return;
+    }
+
     // `Debugger.scriptParsed` should always precede a pause for the same script.
     // It should only be undefined if there's a bug (even in that case, just omit it).
+    let line = lineNumber + 1;
+    let column = columnNumber + 1;
+    const segments = this.scriptSourceMaps.get(scriptId);
+    if (segments !== undefined) {
+      const mapped = generatedToOriginal(segments, lineNumber, columnNumber);
+      if (mapped !== null) {
+        line = mapped.line;
+        column = mapped.column;
+      }
+    }
     const location = {
-      url: this.scriptIdToUrl.get(scriptId),
+      url: scriptUrl,
       // CDP locations are 0-based, locations in public report are 1-based.
-      line: lineNumber + 1,
-      column: columnNumber + 1,
+      line,
+      column,
     };
+    const isSourceMappedScript = this.sourceMappedScripts.has(scriptId);
     for (const breakpointId of hitBreakpoints) {
       // The breakpoint ID is stable even for scripts parsed after the initial resolution
       // so we can count on it here.
       const definition = this.breakpointDefinitions.get(breakpointId);
       if (definition === undefined) continue;
+      if (isSourceMappedScript && !definition.sourceMapped) continue;
 
       // Evaluate the expressions in the order they appear on the command line.
       for (const probeIndex of definition.probeIndices) {
@@ -1028,7 +1289,7 @@ class ProbeInspectorSession {
   }
 
   attachListeners() {
-    this.child.on("exit", this.onChildExit);
+    this.child.on("close", this.onChildExit);
     this.client.on("close", this.onClientClose);
     this.client.on("Debugger.paused", this.onPaused);
     this.client.on("Debugger.scriptParsed", this.onScriptParsed);
@@ -1048,6 +1309,7 @@ class ProbeInspectorSession {
       );
     }
     this.scriptIdToUrl.set(params.scriptId, params.url);
+    this.scriptIsModule.set(params.scriptId, params.isModule);
   }
 
   async bindBreakpoints() {
@@ -1078,8 +1340,17 @@ class ProbeInspectorSession {
         normalizedFile,
         "\\$1",
       );
+      const urlRegex = `^(?!(?:ext|node):)(.*[\\/\\\\])?${escapedPath}$`;
+      if (RegExpPrototypeExec(kTsExtRegex, normalizedFile) !== null) {
+        ArrayPrototypePush(this.tsProbeTargets, {
+          urlRegExp: new SafeRegExp(urlRegex),
+          target,
+          condition,
+          probeIndices,
+        });
+      }
       const params = {
-        urlRegex: `^(.*[\\/\\\\])?${escapedPath}$`,
+        urlRegex,
         // CDP locations are 0-based, the probe target from CLI is 1-based.
         lineNumber: target.line - 1,
       };
@@ -1100,6 +1371,12 @@ class ProbeInspectorSession {
         result.locations,
       );
       this.breakpointDefinitions.set(result.breakpointId, { probeIndices });
+    }
+
+    if (this.tsProbeTargets.length > 0) {
+      await this.callCdp("Debugger.setInstrumentationBreakpoint", {
+        instrumentation: "beforeScriptWithSourceMapExecution",
+      });
     }
   }
 
@@ -1142,6 +1419,10 @@ class ProbeInspectorSession {
     if (this.timeout !== null) {
       clearTimeout(this.timeout);
       this.timeout = null;
+    }
+    if (this.clientCloseTimer !== null) {
+      clearTimeout(this.clientCloseTimer);
+      this.clientCloseTimer = null;
     }
 
     this.client.reset();

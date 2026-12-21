@@ -763,18 +763,18 @@ function makeZlibTransform(createHandleFn, processFlag, finishFlag) {
         handle.close();
         // Do not await return(): an async generator queues it behind any
         // outstanding next(), which is allowed to remain pending forever.
-        const returnMethod = iter.return;
-        if (typeof returnMethod === "function") {
-          try {
+        try {
+          const returnMethod = iter.return;
+          if (typeof returnMethod === "function") {
             const returned = FunctionPrototypeCall(returnMethod, iter);
             PromisePrototypeThen(
               PromiseResolve(returned),
               undefined,
               () => {},
             );
-          } catch {
-            // Cleanup errors cannot replace the transform's completion.
           }
+        } catch {
+          // Cleanup errors cannot replace the transform's completion.
         }
       }
     },

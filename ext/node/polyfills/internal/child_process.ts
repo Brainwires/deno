@@ -2070,6 +2070,19 @@ function buildCommand(
       return [file, invalidNodeArgsChild(file, message), false];
     }
     if (
+      typeof env.NODE_OPTIONS === "string" &&
+      RegExpPrototypeTest(
+        new SafeRegExp('(?:^|[\\s"])--vfs[-_]load(?:[=\\s"]|$)'),
+        env.NODE_OPTIONS,
+      )
+    ) {
+      return [
+        file,
+        invalidNodeArgsChild(file, "--vfs-load is not allowed in NODE_OPTIONS"),
+        false,
+      ];
+    }
+    if (
       runsScriptFile(result.denoArgs) &&
       inputTypeOptionSet(translateArgs, env.NODE_OPTIONS)
     ) {

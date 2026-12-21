@@ -177,10 +177,10 @@ const parsePath = (path) => {
 };
 
 let _queryChannel;
-function onQueryTrace(sql) {
+function onQueryTrace(sql, duration, database) {
   _queryChannel ??= lazyDiagnosticsChannel().channel("sqlite.db.query");
   if (_queryChannel.hasSubscribers) {
-    _queryChannel.publish({ sql });
+    _queryChannel.publish({ sql, database, duration });
   }
 }
 

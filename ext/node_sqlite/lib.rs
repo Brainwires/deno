@@ -7,6 +7,7 @@ mod session;
 mod sql_tag_store;
 mod statement;
 mod validators;
+mod virtual_table;
 
 pub use backup::op_node_database_backup;
 pub use backup::op_node_database_backup_finish;

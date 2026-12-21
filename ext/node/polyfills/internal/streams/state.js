@@ -19,6 +19,7 @@ const lazyProcess = core.createLazyLoader("node:process");
 // TODO (fix): For some reason Windows CI fails with bigger hwm.
 let defaultHighWaterMarkBytes;
 let defaultHighWaterMarkObjectMode = 16;
+let defaultHighWaterMarkBytesSet = false;
 
 function ensureDefaults() {
   if (defaultHighWaterMarkBytes === undefined) {
@@ -49,7 +50,12 @@ function setDefaultHighWaterMark(objectMode, value) {
     defaultHighWaterMarkObjectMode = value;
   } else {
     defaultHighWaterMarkBytes = value;
+    defaultHighWaterMarkBytesSet = true;
   }
+}
+
+function getUserDefaultHighWaterMark() {
+  return defaultHighWaterMarkBytesSet ? defaultHighWaterMarkBytes : undefined;
 }
 
 function getHighWaterMark(state, options, duplexKey, isDuplex) {
@@ -69,10 +75,12 @@ function getHighWaterMark(state, options, duplexKey, isDuplex) {
 return {
   getHighWaterMark,
   getDefaultHighWaterMark,
+  getUserDefaultHighWaterMark,
   setDefaultHighWaterMark,
   default: {
     getHighWaterMark,
     getDefaultHighWaterMark,
+    getUserDefaultHighWaterMark,
     setDefaultHighWaterMark,
   },
 };

@@ -190,9 +190,10 @@ impl<'a> FromV8<'a> for DatabaseSyncOptions {
     }
 
     let open_string = OPEN_STRING.v8_string(scope).unwrap();
-    if let Some(open) = obj.get(scope, open_string.into())
-      && !open.is_undefined()
-    {
+    let open = obj
+      .get(scope, open_string.into())
+      .ok_or(Error::V8Exception)?;
+    if !open.is_undefined() {
       options.open = v8::Local::<v8::Boolean>::try_from(open)
         .map_err(|_| {
           Error::InvalidArgType(
@@ -203,9 +204,10 @@ impl<'a> FromV8<'a> for DatabaseSyncOptions {
     }
 
     let read_only_string = READ_ONLY_STRING.v8_string(scope).unwrap();
-    if let Some(read_only) = obj.get(scope, read_only_string.into())
-      && !read_only.is_undefined()
-    {
+    let read_only = obj
+      .get(scope, read_only_string.into())
+      .ok_or(Error::V8Exception)?;
+    if !read_only.is_undefined() {
       options.read_only = v8::Local::<v8::Boolean>::try_from(read_only)
         .map_err(|_| {
           Error::InvalidArgType(
@@ -219,23 +221,24 @@ impl<'a> FromV8<'a> for DatabaseSyncOptions {
       ENABLE_FOREIGN_KEY_CONSTRAINTS_STRING
         .v8_string(scope)
         .unwrap();
-    if let Some(enable_foreign_key_constraints) =
-      obj.get(scope, enable_foreign_key_constraints_string.into())
-      && !enable_foreign_key_constraints.is_undefined()
-    {
+    let enable_foreign_key_constraints = obj
+      .get(scope, enable_foreign_key_constraints_string.into())
+      .ok_or(Error::V8Exception)?;
+    if !enable_foreign_key_constraints.is_undefined() {
       options.enable_foreign_key_constraints =
-          v8::Local::<v8::Boolean>::try_from(enable_foreign_key_constraints)
-            .map_err(|_| {
-              Error::InvalidArgType("The \"options.enableForeignKeyConstraints\" argument must be a boolean.".into())
-            })?
-            .is_true();
+        v8::Local::<v8::Boolean>::try_from(enable_foreign_key_constraints)
+          .map_err(|_| {
+            Error::InvalidArgType("The \"options.enableForeignKeyConstraints\" argument must be a boolean.".into())
+          })?
+          .is_true();
     }
 
     let allow_extension_string =
       ALLOW_EXTENSION_STRING.v8_string(scope).unwrap();
-    if let Some(allow_extension) = obj.get(scope, allow_extension_string.into())
-      && !allow_extension.is_undefined()
-    {
+    let allow_extension = obj
+      .get(scope, allow_extension_string.into())
+      .ok_or(Error::V8Exception)?;
+    if !allow_extension.is_undefined() {
       options.allow_extension =
         v8::Local::<v8::Boolean>::try_from(allow_extension)
           .map_err(|_| {
@@ -251,22 +254,23 @@ impl<'a> FromV8<'a> for DatabaseSyncOptions {
       ENABLE_DOUBLE_QUOTED_STRING_LITERALS_STRING
         .v8_string(scope)
         .unwrap();
-    if let Some(enable_double_quoted_string_literals) =
-      obj.get(scope, enable_double_quoted_string_literals_string.into())
-      && !enable_double_quoted_string_literals.is_undefined()
-    {
+    let enable_double_quoted_string_literals = obj
+      .get(scope, enable_double_quoted_string_literals_string.into())
+      .ok_or(Error::V8Exception)?;
+    if !enable_double_quoted_string_literals.is_undefined() {
       options.enable_double_quoted_string_literals =
-            v8::Local::<v8::Boolean>::try_from(enable_double_quoted_string_literals)
-                .map_err(|_| {
-                Error::InvalidArgType("The \"options.enableDoubleQuotedStringLiterals\" argument must be a boolean.".into())
-                })?
-                .is_true();
+        v8::Local::<v8::Boolean>::try_from(enable_double_quoted_string_literals)
+          .map_err(|_| {
+            Error::InvalidArgType("The \"options.enableDoubleQuotedStringLiterals\" argument must be a boolean.".into())
+          })?
+          .is_true();
     }
 
     let timeout_string = TIMEOUT_STRING.v8_string(scope).unwrap();
-    if let Some(timeout) = obj.get(scope, timeout_string.into())
-      && !timeout.is_undefined()
-    {
+    let timeout = obj
+      .get(scope, timeout_string.into())
+      .ok_or(Error::V8Exception)?;
+    if !timeout.is_undefined() {
       let timeout = v8::Local::<v8::Integer>::try_from(timeout)
         .map_err(|_| {
           Error::InvalidArgType(
@@ -281,9 +285,10 @@ impl<'a> FromV8<'a> for DatabaseSyncOptions {
     }
 
     let read_big_ints_string = READ_BIG_INTS.v8_string(scope).unwrap();
-    if let Some(read_big_ints) = obj.get(scope, read_big_ints_string.into())
-      && !read_big_ints.is_undefined()
-    {
+    let read_big_ints = obj
+      .get(scope, read_big_ints_string.into())
+      .ok_or(Error::V8Exception)?;
+    if !read_big_ints.is_undefined() {
       options.use_big_int_arguments =
         v8::Local::<v8::Boolean>::try_from(read_big_ints)
           .map_err(|_| {
@@ -295,9 +300,10 @@ impl<'a> FromV8<'a> for DatabaseSyncOptions {
     }
 
     let return_arrays_string = RETURN_ARRAYS.v8_string(scope).unwrap();
-    if let Some(return_arrays) = obj.get(scope, return_arrays_string.into())
-      && !return_arrays.is_undefined()
-    {
+    let return_arrays = obj
+      .get(scope, return_arrays_string.into())
+      .ok_or(Error::V8Exception)?;
+    if !return_arrays.is_undefined() {
       options.return_arrays = v8::Local::<v8::Boolean>::try_from(return_arrays)
         .map_err(|_| {
           Error::InvalidArgType(
@@ -309,10 +315,10 @@ impl<'a> FromV8<'a> for DatabaseSyncOptions {
 
     let allow_bare_named_params_string =
       ALLOW_BARE_NAMED_PARAMS.v8_string(scope).unwrap();
-    if let Some(allow_bare_named_params) =
-      obj.get(scope, allow_bare_named_params_string.into())
-      && !allow_bare_named_params.is_undefined()
-    {
+    let allow_bare_named_params = obj
+      .get(scope, allow_bare_named_params_string.into())
+      .ok_or(Error::V8Exception)?;
+    if !allow_bare_named_params.is_undefined() {
       options.allow_bare_named_params =
         v8::Local::<v8::Boolean>::try_from(allow_bare_named_params)
           .map_err(|_| {
@@ -323,10 +329,10 @@ impl<'a> FromV8<'a> for DatabaseSyncOptions {
 
     let allow_unknown_named_params_string =
       ALLOW_UNKNOWN_NAMED_PARAMS.v8_string(scope).unwrap();
-    if let Some(allow_unknown_named_params) =
-      obj.get(scope, allow_unknown_named_params_string.into())
-      && !allow_unknown_named_params.is_undefined()
-    {
+    let allow_unknown_named_params = obj
+      .get(scope, allow_unknown_named_params_string.into())
+      .ok_or(Error::V8Exception)?;
+    if !allow_unknown_named_params.is_undefined() {
       options.allow_unknown_named_params =
         v8::Local::<v8::Boolean>::try_from(allow_unknown_named_params)
           .map_err(|_| {
@@ -336,9 +342,10 @@ impl<'a> FromV8<'a> for DatabaseSyncOptions {
     }
 
     let defensive_string = DEFENSIVE_STRING.v8_string(scope).unwrap();
-    if let Some(is_defensive_mode) = obj.get(scope, defensive_string.into())
-      && !is_defensive_mode.is_undefined()
-    {
+    let is_defensive_mode = obj
+      .get(scope, defensive_string.into())
+      .ok_or(Error::V8Exception)?;
+    if !is_defensive_mode.is_undefined() {
       options.is_defensive_mode =
         v8::Local::<v8::Boolean>::try_from(is_defensive_mode)
           .map_err(|_| {
@@ -350,9 +357,10 @@ impl<'a> FromV8<'a> for DatabaseSyncOptions {
     }
 
     let limits_string = LIMITS_STRING.v8_string(scope).unwrap();
-    if let Some(limits_value) = obj.get(scope, limits_string.into())
-      && !limits_value.is_undefined()
-    {
+    let limits_value = obj
+      .get(scope, limits_string.into())
+      .ok_or(Error::V8Exception)?;
+    if !limits_value.is_undefined() {
       let limits_obj = v8::Local::<v8::Object>::try_from(limits_value)
         .map_err(|_| {
           Error::InvalidArgType(
@@ -365,9 +373,10 @@ impl<'a> FromV8<'a> for DatabaseSyncOptions {
           Error::InvalidArgType("Failed to create limit key string.".into())
         })?;
 
-        if let Some(val) = limits_obj.get(scope, key.into())
-          && !val.is_undefined()
-        {
+        let val = limits_obj
+          .get(scope, key.into())
+          .ok_or(Error::V8Exception)?;
+        if !val.is_undefined() {
           let int_val =
             v8::Local::<v8::Int32>::try_from(val).map_err(|_| {
               Error::InvalidArgType(
@@ -615,9 +624,10 @@ impl<'a> ApplyChangesetOptions<'a> {
     }
 
     let filter_string = FILTER_STRING.v8_string(scope).unwrap();
-    if let Some(filter) = obj.get(scope, filter_string.into())
-      && !filter.is_undefined()
-    {
+    let filter = obj
+      .get(scope, filter_string.into())
+      .ok_or(Error::V8Exception)?;
+    if !filter.is_undefined() {
       if !filter.is_function() {
         return Err(Error::InvalidArgType(
           "The \"options.filter\" argument must be a function.".into(),
@@ -628,9 +638,10 @@ impl<'a> ApplyChangesetOptions<'a> {
     }
 
     let on_conflict_string = ON_CONFLICT_STRING.v8_string(scope).unwrap();
-    if let Some(on_conflict) = obj.get(scope, on_conflict_string.into())
-      && !on_conflict.is_undefined()
-    {
+    let on_conflict = obj
+      .get(scope, on_conflict_string.into())
+      .ok_or(Error::V8Exception)?;
+    if !on_conflict.is_undefined() {
       if !on_conflict.is_function() {
         return Err(Error::InvalidArgType(
           "The \"options.onConflict\" argument must be a function.".into(),
@@ -650,16 +661,19 @@ pub struct DatabaseSync {
   sessions: Rc<RefCell<Vec<InnerSessionPtr>>>,
   options: DatabaseSyncOptions,
   location: String,
-  ignore_next_sqlite_error: Rc<Cell<bool>>,
+  pub(crate) ignore_next_sqlite_error: Rc<Cell<bool>>,
   authorizer_data: Rc<RefCell<Option<*mut AuthorizerData>>>,
   query_trace_data: Rc<RefCell<Option<*mut QueryTraceData>>>,
   suppress_trace: Rc<Cell<bool>>,
+  // True while DatabaseSync or StatementSync is being dropped by GC so virtual
+  // table xClose skips JS iterator cleanup (re-entering V8 during GC is unsafe).
+  pub(crate) in_gc_drop: Rc<Cell<bool>>,
   // Non-zero while a user-defined callback is on the stack; close() refuses
   // to free the connection in that state to avoid a SQLite VDBE use-after-free.
-  callback_depth: Rc<Cell<usize>>,
+  pub(crate) callback_depth: Rc<Cell<usize>>,
   // Non-zero while an authorizer callback is on the stack; SQLite forbids
   // re-entering the connection or stepping statements from an authorizer.
-  authorizer_depth: Rc<Cell<usize>>,
+  pub(crate) authorizer_depth: Rc<Cell<usize>>,
   // Current defensive mode setting, persisted across close() and open().
   defensive: Cell<bool>,
   // Runtime limit overrides set via `db.limits.* = ...`, persisted across close() and open().
@@ -675,6 +689,8 @@ pub struct DatabaseSync {
 
 impl Drop for DatabaseSync {
   fn drop(&mut self) {
+    self.in_gc_drop.set(true);
+    self.suppress_trace.set(true);
     // Clear SQLite callbacks before dropping their user-data structs so
     // SQLite cannot invoke them while the connection tears down.
     if let Some(conn) = self.conn.borrow().as_ref() {
@@ -711,12 +727,12 @@ impl Drop for DatabaseSync {
   }
 }
 
-struct CallbackDepthGuard {
+pub(crate) struct CallbackDepthGuard {
   depth: Rc<Cell<usize>>,
 }
 
 impl CallbackDepthGuard {
-  fn new(depth: &Rc<Cell<usize>>) -> Self {
+  pub(crate) fn new(depth: &Rc<Cell<usize>>) -> Self {
     depth.set(depth.get().saturating_add(1));
     Self {
       depth: Rc::clone(depth),
@@ -961,6 +977,31 @@ fn is_open(
   Ok(())
 }
 
+impl DatabaseSync {
+  fn empty_closed(location: String) -> Self {
+    let options = DatabaseSyncOptions::default();
+    let defensive = options.is_defensive_mode;
+    DatabaseSync {
+      conn: Rc::new(RefCell::new(None)),
+      statements: Rc::new(RefCell::new(Vec::new())),
+      sessions: Rc::new(RefCell::new(Vec::new())),
+      location,
+      ignore_next_sqlite_error: Rc::new(Cell::new(false)),
+      authorizer_data: Rc::new(RefCell::new(None)),
+      query_trace_data: Rc::new(RefCell::new(None)),
+      suppress_trace: Rc::new(Cell::new(false)),
+      in_gc_drop: Rc::new(Cell::new(false)),
+      callback_depth: Rc::new(Cell::new(0)),
+      authorizer_depth: Rc::new(Cell::new(0)),
+      defensive: Cell::new(defensive),
+      runtime_limits: Rc::new(RefCell::new(Vec::new())),
+      disable_attach: Rc::new(Cell::new(false)),
+      load_extension_enabled: Cell::new(false),
+      options,
+    }
+  }
+}
+
 // Represents a single connection to a SQLite database.
 #[op2]
 impl DatabaseSync {
@@ -971,15 +1012,28 @@ impl DatabaseSync {
   // To use an in-memory database, the `location` should be special
   // name ":memory:".
   #[constructor]
+  #[reentrant]
   #[cppgc]
-  fn new(
-    state: &mut OpState,
+  fn new<'a>(
+    state: Rc<RefCell<OpState>>,
+    scope: &mut v8::PinScope<'a, '_>,
     #[string] location: String,
-    #[scoped] options: DatabaseSyncOptions,
+    options: v8::Local<'a, v8::Value>,
   ) -> Result<DatabaseSync, SqliteError> {
+    let options = match DatabaseSyncOptions::from_v8(scope, options) {
+      Ok(opts) => opts,
+      Err(validators::Error::V8Exception) => {
+        // A V8 exception is already pending from an options getter.
+        // Return a closed dummy object without opening the database so #[op2]
+        // does not overwrite the pending exception via throw_op_error.
+        return Ok(DatabaseSync::empty_closed(location));
+      }
+      Err(e) => return Err(e.into()),
+    };
+
     let mut disable_attach = false;
     let db = if options.open {
-      let (db, da) = open_db(state, &location, &options)?;
+      let (db, da) = open_db(&mut state.borrow_mut(), &location, &options)?;
       disable_attach = da;
 
       if options.enable_foreign_key_constraints {
@@ -1013,6 +1067,7 @@ impl DatabaseSync {
       authorizer_data: Rc::new(RefCell::new(None)),
       query_trace_data: Rc::new(RefCell::new(None)),
       suppress_trace: Rc::new(Cell::new(false)),
+      in_gc_drop: Rc::new(Cell::new(false)),
       callback_depth: Rc::new(Cell::new(0)),
       authorizer_depth: Rc::new(Cell::new(0)),
       defensive: Cell::new(defensive),
@@ -1079,7 +1134,7 @@ impl DatabaseSync {
       unsafe {
         libsqlite3_sys::sqlite3_trace_v2(
           db.handle(),
-          libsqlite3_sys::SQLITE_TRACE_STMT,
+          libsqlite3_sys::SQLITE_TRACE_PROFILE,
           Some(query_trace_callback),
           trace_ptr as *mut c_void,
         );
@@ -1107,18 +1162,27 @@ impl DatabaseSync {
       return Err(SqliteError::ActiveCallback);
     }
 
-    // Finalize all prepared statements
-    for stmt in self.statements.borrow_mut().drain(..) {
-      match stmt.get() {
-        None => continue,
-        Some(ptr) => {
+    // Finalize all prepared statements, looping so statements prepared from
+    // virtual table cursor cleanup (`finally`) are finalized too and without
+    // holding a RefCell borrow across `sqlite3_finalize`.
+    loop {
+      let batch = {
+        let mut stmts = self.statements.borrow_mut();
+        if stmts.is_empty() {
+          break;
+        }
+        std::mem::take(&mut *stmts)
+      };
+      for stmt in batch {
+        if let Some(ptr) = stmt.take() {
+          let prev = self.suppress_trace.replace(true);
           // SAFETY: `ptr` is a valid statement handle.
           unsafe {
             libsqlite3_sys::sqlite3_finalize(ptr);
-          };
-          stmt.set(None);
+          }
+          self.suppress_trace.set(prev);
         }
-      };
+      }
     }
 
     // Delete all sessions while their database connection is still valid.
@@ -1189,7 +1253,7 @@ impl DatabaseSync {
 
   // Compiles an SQL statement into a prepared statement.
   //
-  // This method is a wrapper around `sqlite3_prepare_v2()`.
+  // This method is a wrapper around `sqlite3_prepare_v3()`.
   #[reentrant]
   #[validate(is_open)]
   #[cppgc]
@@ -1200,7 +1264,7 @@ impl DatabaseSync {
     #[string]
     sql: &str,
     #[varargs] args: Option<&v8::FunctionCallbackArguments>,
-  ) -> Result<StatementSync, SqliteError> {
+  ) -> Result<Option<StatementSync>, SqliteError> {
     if self.authorizer_depth.get() > 0 {
       return Err(SqliteError::InAuthorizerCallback);
     }
@@ -1210,6 +1274,7 @@ impl DatabaseSync {
     let mut use_big_ints = self.options.use_big_int_arguments;
     let mut return_arrays = self.options.return_arrays;
     let mut allow_bare_named_params = self.options.allow_bare_named_params;
+    let mut persistent = false;
 
     // Parse options object BEFORE borrowing `self.conn` so a getter that calls
     // `db.close()` neither panics on RefCell re-entry nor leaves a dangling
@@ -1231,28 +1296,28 @@ impl DatabaseSync {
             READ_BIG_INTS = "readBigInts",
             RETURN_ARRAYS = "returnArrays",
             ALLOW_BARE = "allowBareNamedParameters",
+            PERSISTENT = "persistent",
           }
 
           macro_rules! parse_bool_opt {
             ($key:expr, $name:expr, $target:ident) => {
               let key = $key.v8_string(scope).unwrap().into();
-              if let Some(val) = options.get(scope, key) {
-                if !val.is_undefined() {
-                  $target = v8::Local::<v8::Boolean>::try_from(val)
-                    .map_err(|_| {
-                      SqliteError::Validation(
-                        validators::Error::InvalidArgType(
-                          concat!(
-                            "The \"",
-                            $name,
-                            "\" argument must be a boolean."
-                          )
-                          .into(),
-                        ),
+              let Some(val) = options.get(scope, key) else {
+                return Ok(None);
+              };
+              if !val.is_undefined() {
+                $target = v8::Local::<v8::Boolean>::try_from(val)
+                  .map_err(|_| {
+                    SqliteError::Validation(validators::Error::InvalidArgType(
+                      concat!(
+                        "The \"",
+                        $name,
+                        "\" argument must be a boolean."
                       )
-                    })?
-                    .is_true();
-                }
+                      .into(),
+                    ))
+                  })?
+                  .is_true();
               }
             };
           }
@@ -1269,6 +1334,7 @@ impl DatabaseSync {
             "options.allowBareNamedParameters",
             allow_bare_named_params
           );
+          parse_bool_opt!(PERSISTENT, "options.persistent", persistent);
         }
       }
     }
@@ -1281,35 +1347,53 @@ impl DatabaseSync {
     let raw_handle = unsafe { db.handle() };
 
     let mut raw_stmt = std::ptr::null_mut();
+    let prep_flags = if persistent {
+      libsqlite3_sys::SQLITE_PREPARE_PERSISTENT
+    } else {
+      0
+    };
 
     // SAFETY: `sql` points to a valid memory location and its length
     // is correct.
     let r = unsafe {
-      libsqlite3_sys::sqlite3_prepare_v2(
+      libsqlite3_sys::sqlite3_prepare_v3(
         raw_handle,
         sql.as_ptr() as *const _,
         sql.len() as i32,
+        prep_flags,
         &mut raw_stmt,
         std::ptr::null_mut(),
       )
     };
     if r != libsqlite3_sys::SQLITE_OK {
       if self.consume_ignore_next_sqlite_error() {
-        return Err(validators::Error::V8Exception.into());
+        return Ok(None);
       }
       check_error_code(r, raw_handle)?;
+    }
+
+    if raw_stmt.is_null() {
+      return Err(
+        validators::Error::InvalidArgValue(
+          "The \"sql\" argument contains no statements.".into(),
+        )
+        .into(),
+      );
     }
 
     let stmt_cell = Rc::new(Cell::new(Some(raw_stmt)));
     self.statements.borrow_mut().push(stmt_cell.clone());
 
-    Ok(StatementSync {
+    Ok(Some(StatementSync {
       inner: stmt_cell,
       db: self.conn.clone(),
       statements: Rc::clone(&self.statements),
       ignore_next_sqlite_error: Rc::clone(&self.ignore_next_sqlite_error),
+      suppress_trace: Rc::clone(&self.suppress_trace),
+      in_gc_drop: Rc::clone(&self.in_gc_drop),
       authorizer_depth: Rc::clone(&self.authorizer_depth),
       is_executing: Cell::new(false),
+      had_js_exception: Cell::new(false),
       return_arrays: Cell::new(return_arrays),
       use_big_ints: Cell::new(use_big_ints),
       allow_bare_named_params: Cell::new(allow_bare_named_params),
@@ -1317,7 +1401,7 @@ impl DatabaseSync {
       is_iter_finished: Cell::new(false),
       iter_generation: Cell::new(0),
       iter_contexts: RefCell::new(Vec::new()),
-    })
+    }))
   }
 
   #[fast]
@@ -1394,9 +1478,9 @@ impl DatabaseSync {
       }
 
       let use_bigint_key = USE_BIG_INT_ARGUMENTS.v8_string(scope).unwrap();
-      let bigint_value = options
-        .get(scope, use_bigint_key.into())
-        .ok_or(validators::Error::V8Exception)?;
+      let Some(bigint_value) = options.get(scope, use_bigint_key.into()) else {
+        return Ok(());
+      };
       if !bigint_value.is_undefined() {
         if !bigint_value.is_boolean() {
           return Err(
@@ -1411,9 +1495,9 @@ impl DatabaseSync {
       }
 
       let varargs_key = VARARGS.v8_string(scope).unwrap();
-      let varargs_value = options
-        .get(scope, varargs_key.into())
-        .ok_or(validators::Error::V8Exception)?;
+      let Some(varargs_value) = options.get(scope, varargs_key.into()) else {
+        return Ok(());
+      };
       if !varargs_value.is_undefined() {
         if !varargs_value.is_boolean() {
           return Err(
@@ -1427,9 +1511,11 @@ impl DatabaseSync {
       }
 
       let deterministic_key = DETERMINISTIC.v8_string(scope).unwrap();
-      let deterministic_value = options
-        .get(scope, deterministic_key.into())
-        .ok_or(validators::Error::V8Exception)?;
+      let Some(deterministic_value) =
+        options.get(scope, deterministic_key.into())
+      else {
+        return Ok(());
+      };
       if !deterministic_value.is_undefined() {
         if !deterministic_value.is_boolean() {
           return Err(
@@ -1444,9 +1530,10 @@ impl DatabaseSync {
       }
 
       let direct_only_key = DIRECT_ONLY.v8_string(scope).unwrap();
-      let direct_only_value = options
-        .get(scope, direct_only_key.into())
-        .ok_or(validators::Error::V8Exception)?;
+      let Some(direct_only_value) = options.get(scope, direct_only_key.into())
+      else {
+        return Ok(());
+      };
       if !direct_only_value.is_undefined() {
         if !direct_only_value.is_boolean() {
           return Err(
@@ -1467,7 +1554,13 @@ impl DatabaseSync {
     let argc = if varargs {
       -1
     } else {
-      validate_function_length(scope, function, "function.length")?
+      match validate_function_length(scope, function, "function.length") {
+        Ok(len) => len,
+        Err(SqliteError::Validation(validators::Error::V8Exception)) => {
+          return Ok(());
+        }
+        Err(e) => return Err(e),
+      }
     };
 
     let db = self.conn.borrow();
@@ -1537,7 +1630,11 @@ impl DatabaseSync {
     if self.authorizer_depth.get() > 0 {
       return Err(SqliteError::InAuthorizerCallback);
     }
-    let options = ApplyChangesetOptions::from_value(scope, options)?;
+    let options = match ApplyChangesetOptions::from_value(scope, options) {
+      Ok(opts) => opts,
+      Err(validators::Error::V8Exception) => return Ok(false),
+      Err(e) => return Err(e.into()),
+    };
 
     struct HandlerCtx<'a, 'b, 'c> {
       scope: &'a mut v8::PinScope<'b, 'c>,
@@ -1831,12 +1928,16 @@ impl DatabaseSync {
     &self,
     scope: &mut v8::PinScope<'a, '_>,
     #[varargs] args: Option<&v8::FunctionCallbackArguments<'a>>,
-  ) -> Result<Session, SqliteError> {
+  ) -> Result<Option<Session>, SqliteError> {
     let options = if let Some(args) = args
       && args.length() > 0
       && !args.get(0).is_undefined()
     {
-      Some(SessionOptions::from_v8(scope, args.get(0))?)
+      match SessionOptions::from_v8(scope, args.get(0)) {
+        Ok(opts) => Some(opts),
+        Err(validators::Error::V8Exception) => return Ok(None),
+        Err(e) => return Err(e.into()),
+      }
     } else {
       None
     };
@@ -1892,7 +1993,7 @@ impl DatabaseSync {
     let session = Rc::new(Cell::new(Some(raw_session)));
     self.sessions.borrow_mut().push(Rc::clone(&session));
 
-    Ok(Session {
+    Ok(Some(Session {
       inner: session,
       db: self.conn.clone(),
       sessions: Rc::clone(&self.sessions),
@@ -1901,7 +2002,7 @@ impl DatabaseSync {
       ignore_next_sqlite_error: Rc::clone(&self.ignore_next_sqlite_error),
       in_use: Cell::new(false),
       _db_object: db_object,
-    })
+    }))
   }
 
   fn location<'a>(
@@ -2110,18 +2211,41 @@ impl DatabaseSync {
       return Err(SqliteError::InAuthorizerCallback);
     }
 
-    let options = AggregateFunctionOption::from_value(scope, options)?;
+    let options = match AggregateFunctionOption::from_value(scope, options) {
+      Ok(opts) => opts,
+      Err(validators::Error::V8Exception) => return Ok(()),
+      Err(e) => return Err(e.into()),
+    };
 
     let mut argc = -1;
     if !options.varargs {
-      let step_fn_length =
-        validate_function_length(scope, options.step, "options.step.length")?;
+      let step_fn_length = match validate_function_length(
+        scope,
+        options.step,
+        "options.step.length",
+      ) {
+        Ok(len) => len,
+        Err(SqliteError::Validation(validators::Error::V8Exception)) => {
+          return Ok(());
+        }
+        Err(e) => return Err(e),
+      };
 
       // Subtract 1 because the first argument is the aggregate value.
       argc = step_fn_length - 1;
 
       let inverse_fn_length = if let Some(inverse_fn) = &options.inverse {
-        validate_function_length(scope, *inverse_fn, "options.inverse.length")?
+        match validate_function_length(
+          scope,
+          *inverse_fn,
+          "options.inverse.length",
+        ) {
+          Ok(len) => len,
+          Err(SqliteError::Validation(validators::Error::V8Exception)) => {
+            return Ok(());
+          }
+          Err(e) => return Err(e),
+        }
       } else {
         0
       };
@@ -2209,12 +2333,26 @@ impl DatabaseSync {
     };
     if r != libsqlite3_sys::SQLITE_OK {
       if self.consume_ignore_next_sqlite_error() {
-        return Err(validators::Error::V8Exception.into());
+        return Ok(());
       }
       check_error_code(r, raw_handle)?;
     }
 
     Ok(())
+  }
+
+  #[fast]
+  #[reentrant]
+  #[rename("createModule")]
+  #[undefined]
+  #[validate(is_open)]
+  fn create_module<'a>(
+    &self,
+    scope: &mut v8::PinScope<'a, '_>,
+    name: v8::Local<'a, v8::Value>,
+    options: v8::Local<'a, v8::Value>,
+  ) -> Result<(), SqliteError> {
+    super::virtual_table::create_module(self, scope, name, options)
   }
 
   #[validate(is_open)]
@@ -2265,6 +2403,8 @@ impl DatabaseSync {
       self.options.use_big_int_arguments,
       v8::Global::new(scope, db_object),
       Rc::clone(&self.authorizer_depth),
+      Rc::clone(&self.ignore_next_sqlite_error),
+      Rc::clone(&self.suppress_trace),
     ))
   }
 
@@ -2395,9 +2535,10 @@ impl DatabaseSync {
       }
 
       let db_name_string = DB_NAME_STRING.v8_string(scope).unwrap();
-      if let Some(name_val) = options_obj.get(scope, db_name_string.into())
-        && !name_val.is_undefined()
-      {
+      let Some(name_val) = options_obj.get(scope, db_name_string.into()) else {
+        return Ok(());
+      };
+      if !name_val.is_undefined() {
         let Ok(name_str) = v8::Local::<v8::String>::try_from(name_val) else {
           return Err(SqliteError::Validation(
             validators::Error::InvalidArgType(
@@ -2409,10 +2550,11 @@ impl DatabaseSync {
       }
 
       let read_only_string = READ_ONLY_STRING.v8_string(scope).unwrap();
-      if let Some(read_only_val) =
-        options_obj.get(scope, read_only_string.into())
-        && !read_only_val.is_undefined()
-      {
+      let Some(read_only_val) = options_obj.get(scope, read_only_string.into())
+      else {
+        return Ok(());
+      };
+      if !read_only_val.is_undefined() {
         let Ok(b) = v8::Local::<v8::Boolean>::try_from(read_only_val) else {
           return Err(SqliteError::Validation(
             validators::Error::InvalidArgType(
@@ -2435,13 +2577,26 @@ impl DatabaseSync {
 
     // Per Node's contract, existing prepared statements are finalized before
     // deserialization is attempted, even if the operation subsequently fails.
-    for stmt in self.statements.borrow_mut().drain(..) {
-      if let Some(ptr) = stmt.get() {
-        // SAFETY: `ptr` is a valid statement handle.
-        unsafe {
-          libsqlite3_sys::sqlite3_finalize(ptr);
+    // Loop without holding the RefCell borrow across `sqlite3_finalize` so
+    // statements prepared from a virtual table cursor's `finally` are also
+    // finalized.
+    loop {
+      let batch = {
+        let mut stmts = self.statements.borrow_mut();
+        if stmts.is_empty() {
+          break;
         }
-        stmt.set(None);
+        std::mem::take(&mut *stmts)
+      };
+      for stmt in batch {
+        if let Some(ptr) = stmt.take() {
+          let prev = self.suppress_trace.replace(true);
+          // SAFETY: `ptr` is a valid statement handle.
+          unsafe {
+            libsqlite3_sys::sqlite3_finalize(ptr);
+          }
+          self.suppress_trace.set(prev);
+        }
       }
     }
 
@@ -2501,12 +2656,10 @@ impl DatabaseSync {
     if r != libsqlite3_sys::SQLITE_OK {
       // sqlite3_deserialize frees `buf` itself on failure when FREEONCLOSE
       // is set.
-      if r != libsqlite3_sys::SQLITE_OK {
-        if self.consume_ignore_next_sqlite_error() {
-          return Err(validators::Error::V8Exception.into());
-        }
-        check_error_code(r, raw_handle)?;
+      if self.consume_ignore_next_sqlite_error() {
+        return Ok(());
       }
+      check_error_code(r, raw_handle)?;
       check_error_code2(r)?;
     }
 
@@ -3029,7 +3182,7 @@ unsafe extern "C" fn custom_function_destroy(data: *mut c_void) {
   }
 }
 
-fn sqlite_value_to_v8<'a>(
+pub(crate) fn sqlite_value_to_v8<'a>(
   scope: &mut v8::PinScope<'a, '_>,
   value: *mut libsqlite3_sys::sqlite3_value,
   use_big_int_arguments: bool,
@@ -3102,7 +3255,7 @@ fn sqlite_value_to_v8<'a>(
   }
 }
 
-fn js_value_to_sqlite(
+pub(crate) fn js_value_to_sqlite(
   scope: &mut v8::PinScope<'_, '_>,
   ctx: *mut libsqlite3_sys::sqlite3_context,
   value: v8::Local<v8::Value>,
@@ -3236,7 +3389,7 @@ fn js_value_to_sqlite(
   }
 }
 
-fn sqlite_result_error(
+pub(crate) fn sqlite_result_error(
   ctx: *mut libsqlite3_sys::sqlite3_context,
   message: &str,
 ) {
@@ -3802,27 +3955,30 @@ struct QueryTraceData {
   isolate: v8::UnsafeRawIsolatePtr,
   callback: v8::Global<v8::Function>,
   context: v8::Global<v8::Context>,
+  db_weak: v8::Weak<v8::Object>,
   callback_depth: Rc<Cell<usize>>,
   suppress_trace: Rc<Cell<bool>>,
+  ignore_next_sqlite_error: Rc<Cell<bool>>,
 }
 
 unsafe extern "C" fn query_trace_callback(
   trace_type: u32,
   user_data: *mut c_void,
-  _p: *mut c_void,
+  p: *mut c_void,
   x: *mut c_void,
 ) -> i32 {
-  if trace_type != libsqlite3_sys::SQLITE_TRACE_STMT
+  if trace_type != libsqlite3_sys::SQLITE_TRACE_PROFILE
     || user_data.is_null()
+    || p.is_null()
     || x.is_null()
   {
     return 0;
   }
   // SAFETY: `user_data` points to `QueryTraceData` owned by `DatabaseSync`,
-  // and `x` is a NUL-terminated SQL C-string provided by SQLite.
+  // `p` is a `sqlite3_stmt*`, and `x` points to an `i64` duration in nanoseconds.
   unsafe {
     let data = &*(user_data as *const QueryTraceData);
-    if data.suppress_trace.get() {
+    if data.suppress_trace.get() || data.ignore_next_sqlite_error.get() {
       return 0;
     }
     let _depth_guard = CallbackDepthGuard::new(&data.callback_depth);
@@ -3832,15 +3988,42 @@ unsafe extern "C" fn query_trace_callback(
     let scope = &mut v8::ContextScope::new(cb_scope, context);
     v8::tc_scope!(let tc_scope, scope);
 
-    let sql_bytes = CStr::from_ptr(x as *const c_char).to_bytes();
-    let Some(sql_str) =
-      v8::String::new_from_utf8(tc_scope, sql_bytes, v8::NewStringType::Normal)
-    else {
+    let Some(db_local) = data.db_weak.to_local(tc_scope) else {
       return 0;
     };
+
+    let stmt = p as *mut libsqlite3_sys::sqlite3_stmt;
+    let expanded = libsqlite3_sys::sqlite3_expanded_sql(stmt);
+    let sql_str = if !expanded.is_null() {
+      let bytes = CStr::from_ptr(expanded).to_bytes();
+      let s =
+        v8::String::new_from_utf8(tc_scope, bytes, v8::NewStringType::Normal);
+      libsqlite3_sys::sqlite3_free(expanded as *mut c_void);
+      s
+    } else {
+      let raw_sql = libsqlite3_sys::sqlite3_sql(stmt);
+      if raw_sql.is_null() {
+        None
+      } else {
+        let bytes = CStr::from_ptr(raw_sql).to_bytes();
+        v8::String::new_from_utf8(tc_scope, bytes, v8::NewStringType::Normal)
+      }
+    };
+    let Some(sql_str) = sql_str else {
+      return 0;
+    };
+
+    let duration_ns = *(x as *const i64);
+    let duration_ms = (duration_ns.max(0) as f64) / 1_000_000.0;
+    let duration_val = v8::Number::new(tc_scope, duration_ms);
+
     let func = v8::Local::new(tc_scope, &data.callback);
     let recv = v8::undefined(tc_scope).into();
-    let _ = func.call(tc_scope, recv, &[sql_str.into()]);
+    let _ = func.call(
+      tc_scope,
+      recv,
+      &[sql_str.into(), duration_val.into(), db_local.into()],
+    );
     if tc_scope.has_caught() {
       tc_scope.rethrow();
     }
@@ -3853,8 +4036,8 @@ unsafe fn free_query_trace_data(data_ptr: *mut QueryTraceData) {
     return;
   }
   // SAFETY: `data_ptr` was created by `Box::into_raw`. Dropping `v8::Global`
-  // resets the persistent handles directly without re-entering V8, so this is
-  // safe during cppgc finalization / GC sweep.
+  // and `v8::Weak` resets the persistent handles directly without re-entering
+  // V8, so this is safe during cppgc finalization / GC sweep.
   unsafe {
     drop(Box::from_raw(data_ptr));
   }
@@ -3863,19 +4046,29 @@ unsafe fn free_query_trace_data(data_ptr: *mut QueryTraceData) {
 #[op2(nofast)]
 pub fn op_node_sqlite_set_query_trace<'a>(
   scope: &mut v8::PinScope<'a, '_>,
-  #[cppgc] db: &DatabaseSync,
+  db_val: v8::Local<'a, v8::Value>,
   callback: v8::Local<'a, v8::Function>,
 ) {
+  let Ok(db_obj) = v8::Local::<v8::Object>::try_from(db_val) else {
+    return;
+  };
+  let Some(db) = cppgc::try_unwrap_cppgc_object::<DatabaseSync>(scope, db_val)
+  else {
+    return;
+  };
   // SAFETY: `scope` is tied to the live V8 isolate for this thread.
   let isolate = unsafe { scope.as_raw_isolate_ptr() };
   let callback_global = v8::Global::new(scope, callback);
   let context_global = v8::Global::new(scope, scope.get_current_context());
+  let db_weak = v8::Weak::new(scope, db_obj);
   let data_ptr = Box::into_raw(Box::new(QueryTraceData {
     isolate,
     callback: callback_global,
     context: context_global,
+    db_weak,
     callback_depth: Rc::clone(&db.callback_depth),
     suppress_trace: Rc::clone(&db.suppress_trace),
+    ignore_next_sqlite_error: Rc::clone(&db.ignore_next_sqlite_error),
   }));
   if let Some(old_ptr) = db.query_trace_data.borrow_mut().replace(data_ptr) {
     // SAFETY: `old_ptr` was previously allocated here.
@@ -3888,7 +4081,7 @@ pub fn op_node_sqlite_set_query_trace<'a>(
     unsafe {
       libsqlite3_sys::sqlite3_trace_v2(
         conn.handle(),
-        libsqlite3_sys::SQLITE_TRACE_STMT,
+        libsqlite3_sys::SQLITE_TRACE_PROFILE,
         Some(query_trace_callback),
         data_ptr as *mut c_void,
       );

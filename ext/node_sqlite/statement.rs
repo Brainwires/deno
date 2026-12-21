@@ -41,8 +41,10 @@ impl<'a> ToV8<'a> for RunStatementResult {
     let last_insert_row_id_str = LAST_INSERT_ROW_ID.v8_string(scope).unwrap();
     let last_insert_row_id = if self.use_big_ints {
       v8::BigInt::new_from_i64(scope, self.last_insert_rowid).into()
-    } else {
+    } else if self.last_insert_rowid.abs() <= MAX_SAFE_JS_INTEGER {
       v8::Number::new(scope, self.last_insert_rowid as f64).into()
+    } else {
+      return Err(SqliteError::NumberTooLarge(self.last_insert_rowid));
     };
 
     // create_data_property defines own data properties directly, avoiding the
@@ -59,8 +61,10 @@ impl<'a> ToV8<'a> for RunStatementResult {
     let changes_str = CHANGES.v8_string(scope).unwrap();
     let changes = if self.use_big_ints {
       v8::BigInt::new_from_u64(scope, self.changes).into()
-    } else {
+    } else if self.changes <= MAX_SAFE_JS_INTEGER as u64 {
       v8::Number::new(scope, self.changes as f64).into()
+    } else {
+      return Err(SqliteError::NumberTooLarge(self.changes as i64));
     };
 
     obj
@@ -333,8 +337,11 @@ pub struct StatementSync {
   pub db: Rc<RefCell<Option<rusqlite::Connection>>>,
   pub statements: Rc<RefCell<Vec<InnerStatementPtr>>>,
   pub ignore_next_sqlite_error: Rc<Cell<bool>>,
+  pub suppress_trace: Rc<Cell<bool>>,
+  pub in_gc_drop: Rc<Cell<bool>>,
   pub authorizer_depth: Rc<Cell<usize>>,
   pub is_executing: Cell<bool>,
+  pub had_js_exception: Cell<bool>,
 
   pub return_arrays: Cell<bool>,
   pub use_big_ints: Cell<bool>,
@@ -385,10 +392,14 @@ impl Drop for StatementSync {
     }
 
     if let Some(ptr) = finalized_stmt {
+      let prev_trace = self.suppress_trace.replace(true);
+      let prev_gc = self.in_gc_drop.replace(true);
       // SAFETY: `ptr` is a valid pointer to a sqlite3_stmt.
       unsafe {
         ffi::sqlite3_finalize(ptr);
       }
+      self.in_gc_drop.set(prev_gc);
+      self.suppress_trace.set(prev_trace);
     }
   }
 }
@@ -487,14 +498,6 @@ impl StatementExecution for StatementSync {
 
   fn step(&self) -> Result<bool, SqliteError> {
     let raw = self.stmt_ptr()?;
-    struct ExecGuard<'a>(&'a Cell<bool>);
-    impl Drop for ExecGuard<'_> {
-      fn drop(&mut self) {
-        self.0.set(false);
-      }
-    }
-    self.is_executing.set(true);
-    let _exec_guard = ExecGuard(&self.is_executing);
     // SAFETY: `raw` is a valid pointer to a sqlite3_stmt
     // as it lives as long as the StatementSync instance.
     unsafe {
@@ -504,10 +507,9 @@ impl StatementExecution for StatementSync {
       }
       if r != ffi::SQLITE_ROW {
         if self.ignore_next_sqlite_error.replace(false) {
-          // A user function or aggregate threw and its exception is pending:
-          // stop here so it propagates. Treating the error as a row made
-          // all() step again, which reran the callback, which threw again:
-          // a hang.
+          // A user function, aggregate, or virtual table callback threw and
+          // its exception is pending: stop here so it propagates.
+          self.had_js_exception.set(true);
           return Ok(true);
         }
         self.check_error_code_impl(r)?;
@@ -709,11 +711,51 @@ impl StatementSync {
   }
 }
 
-struct ResetGuard<'a>(&'a StatementSync);
+struct ExecGuard<'a>(&'a Cell<bool>);
+
+impl<'a> ExecGuard<'a> {
+  fn acquire(flag: &'a Cell<bool>) -> Result<Self, SqliteError> {
+    if flag.get() {
+      return Err(SqliteError::StatementExecuting);
+    }
+    flag.set(true);
+    Ok(Self(flag))
+  }
+}
+
+impl Drop for ExecGuard<'_> {
+  fn drop(&mut self) {
+    self.0.set(false);
+  }
+}
+
+struct ResetGuard<'a> {
+  stmt: &'a StatementSync,
+  suppress_trace: bool,
+}
+
+impl<'a> ResetGuard<'a> {
+  fn new(stmt: &'a StatementSync) -> Self {
+    Self {
+      stmt,
+      suppress_trace: true,
+    }
+  }
+
+  fn finish(mut self) {
+    self.suppress_trace = false;
+  }
+}
 
 impl Drop for ResetGuard<'_> {
   fn drop(&mut self) {
-    let _ = self.0.reset();
+    if self.suppress_trace {
+      let prev = self.stmt.suppress_trace.replace(true);
+      let _ = self.stmt.reset();
+      self.stmt.suppress_trace.set(prev);
+    } else {
+      let _ = self.stmt.reset();
+    }
   }
 }
 
@@ -742,14 +784,25 @@ impl StatementSync {
     if self.authorizer_depth.get() > 0 {
       return Err(SqliteError::InAuthorizerCallback);
     }
+    let _exec_guard = ExecGuard::acquire(&self.is_executing)?;
     self.invalidate_iter();
     self.reset()?;
 
-    self.bind_params(scope, params)?;
+    match self.bind_params(scope, params) {
+      Ok(()) => {}
+      Err(SqliteError::Validation(validators::Error::V8Exception)) => {
+        return Ok(v8::undefined(scope).into());
+      }
+      Err(e) => return Err(e),
+    }
 
-    let _reset = ResetGuard(self);
+    let reset = ResetGuard::new(self);
+    self.had_js_exception.set(false);
 
     let entry = self.read_row(scope)?;
+    if !self.had_js_exception.get() {
+      reset.finish();
+    }
     let result = entry.unwrap_or_else(|| v8::undefined(scope).into());
 
     Ok(result)
@@ -760,31 +813,48 @@ impl StatementSync {
   //
   // Optionally, parameters can be bound to the prepared statement.
   #[reentrant]
-  fn run(
+  fn run<'a>(
     &self,
-    scope: &mut v8::PinScope<'_, '_>,
+    scope: &mut v8::PinScope<'a, '_>,
     #[varargs] params: Option<&v8::FunctionCallbackArguments>,
-  ) -> Result<RunStatementResult, SqliteError> {
+  ) -> Result<v8::Local<'a, v8::Value>, SqliteError> {
     if self.authorizer_depth.get() > 0 {
       return Err(SqliteError::InAuthorizerCallback);
     }
+    if self.db.borrow().is_none() {
+      return Err(SqliteError::AlreadyClosed);
+    }
+    let _exec_guard = ExecGuard::acquire(&self.is_executing)?;
     self.invalidate_iter();
-    let db = self.db.borrow();
-    let db = db.as_ref().ok_or(SqliteError::AlreadyClosed)?;
+    self.reset()?;
 
-    self.bind_params(scope, params)?;
+    match self.bind_params(scope, params) {
+      Ok(()) => {}
+      Err(SqliteError::Validation(validators::Error::V8Exception)) => {
+        return Ok(v8::undefined(scope).into());
+      }
+      Err(e) => return Err(e),
+    }
 
-    let reset = ResetGuard(self);
+    let reset = ResetGuard::new(self);
+    self.had_js_exception.set(false);
 
     self.step()?;
+    if self.had_js_exception.get() {
+      drop(reset);
+      return Ok(v8::undefined(scope).into());
+    }
     // Reset to return correct change metadata.
-    drop(reset);
+    reset.finish();
 
-    Ok(RunStatementResult {
+    let db = self.db.borrow();
+    let db = db.as_ref().ok_or(SqliteError::AlreadyClosed)?;
+    RunStatementResult {
       last_insert_rowid: db.last_insert_rowid(),
       changes: db.changes(),
       use_big_ints: self.use_big_ints.get(),
-    })
+    }
+    .to_v8(scope)
   }
 
   // Executes a prepared statement and returns all results as an array of objects.
@@ -796,38 +866,52 @@ impl StatementSync {
     &self,
     scope: &mut v8::PinScope<'a, '_>,
     #[varargs] params: Option<&v8::FunctionCallbackArguments>,
-  ) -> Result<v8::Local<'a, v8::Array>, SqliteError> {
+  ) -> Result<v8::Local<'a, v8::Value>, SqliteError> {
     if self.authorizer_depth.get() > 0 {
       return Err(SqliteError::InAuthorizerCallback);
     }
+    let _exec_guard = ExecGuard::acquire(&self.is_executing)?;
     self.invalidate_iter();
+    self.reset()?;
 
-    self.bind_params(scope, params)?;
-
-    let _reset = ResetGuard(self);
-
-    // Column names are constant across every row of the result set. Build the
-    // V8 name strings once here and reuse them for all rows, instead of
-    // re-creating them per row (as the generic `read_row` does): this drops a
-    // `sqlite3_column_name` FFI call and a string allocation per column per
-    // row, and gives every row object the same shape (hidden class).
-    let num_cols = self.column_count()?;
-    let return_arrays = self.return_arrays();
-    let mut names = Vec::with_capacity(num_cols as usize);
-    if !return_arrays {
-      for i in 0..num_cols {
-        let name = self.column_name(i)?;
-        names.push(
-          v8::String::new_from_utf8(scope, name, v8::NewStringType::Normal)
-            .ok_or(SqliteError::StringTooLong)?
-            .into(),
-        );
+    match self.bind_params(scope, params) {
+      Ok(()) => {}
+      Err(SqliteError::Validation(validators::Error::V8Exception)) => {
+        return Ok(v8::undefined(scope).into());
       }
+      Err(e) => return Err(e),
     }
+
+    let reset = ResetGuard::new(self);
+
+    // Fetch column count and names lazily AFTER the first `step()` so any
+    // schema change (e.g., ALTER TABLE ADD/DROP COLUMN) triggers SQLite's
+    // automatic re-prepare before column metadata is inspected, while still
+    // reusing the V8 name strings across all rows.
+    let return_arrays = self.return_arrays();
     let null = v8::null(scope).into();
+    let mut num_cols: i32 = 0;
+    let mut names: Vec<v8::Local<v8::Name>> = Vec::new();
+    let mut cols_initialized = false;
 
     let mut arr = vec![];
+    self.had_js_exception.set(false);
     while !self.step()? {
+      if !cols_initialized {
+        num_cols = self.column_count()?;
+        if !return_arrays {
+          names.reserve(num_cols as usize);
+          for i in 0..num_cols {
+            let name = self.column_name(i)?;
+            names.push(
+              v8::String::new_from_utf8(scope, name, v8::NewStringType::Normal)
+                .ok_or(SqliteError::StringTooLong)?
+                .into(),
+            );
+          }
+        }
+        cols_initialized = true;
+      }
       let mut values = Vec::with_capacity(num_cols as usize);
       for i in 0..num_cols {
         values.push(self.column_value(i, scope)?);
@@ -841,8 +925,12 @@ impl StatementSync {
       arr.push(row);
     }
 
+    if !self.had_js_exception.get() {
+      reset.finish();
+    }
+
     let arr = v8::Array::new_with_elements(scope, &arr);
-    Ok(arr)
+    Ok(arr.into())
   }
 
   #[reentrant]
@@ -850,7 +938,7 @@ impl StatementSync {
     &self,
     scope: &mut v8::PinScope<'a, '_>,
     #[varargs] params: Option<&v8::FunctionCallbackArguments>,
-  ) -> Result<v8::Local<'a, v8::Object>, SqliteError> {
+  ) -> Result<v8::Local<'a, v8::Value>, SqliteError> {
     macro_rules! v8_static_strings {
       ($($ident:ident = $str:literal),* $(,)?) => {
         $(
@@ -872,10 +960,17 @@ impl StatementSync {
     if self.authorizer_depth.get() > 0 {
       return Err(SqliteError::InAuthorizerCallback);
     }
+    let _exec_guard = ExecGuard::acquire(&self.is_executing)?;
     self.invalidate_iter();
     self.reset()?;
 
-    self.bind_params(scope, params)?;
+    match self.bind_params(scope, params) {
+      Ok(()) => {}
+      Err(SqliteError::Validation(validators::Error::V8Exception)) => {
+        return Ok(v8::undefined(scope).into());
+      }
+      Err(e) => return Err(e),
+    }
 
     let args = params.expect("StatementSync#iterate expected callback args");
     let statement_ref: v8::Local<v8::Value> = args.this().into();
@@ -947,6 +1042,14 @@ impl StatementSync {
         return;
       }
 
+      if statement.is_executing.get() {
+        deno_core::error::throw_op_error(
+          scope,
+          &SqliteError::StatementExecuting,
+        );
+        return;
+      }
+
       // Check if iterator was invalidated by get/all/run/iterate
       if statement.iter_generation.get() != ctx.expected_generation {
         let msg =
@@ -964,25 +1067,47 @@ impl StatementSync {
         return;
       }
 
-      let Ok(Some(row)) = statement.read_row(scope) else {
-        let _ = statement.reset();
-        statement.is_iter_finished.set(true);
-        ctx.finished.set(true);
+      statement.is_executing.set(true);
+      let _exec_guard = ExecGuard(&statement.is_executing);
+      statement.had_js_exception.set(false);
 
-        let values =
-          &[v8::Boolean::new(scope, true).into(), v8::null(scope).into()];
-        let null = v8::null(scope).into();
-        let result =
-          v8::Object::with_prototype_and_properties(scope, null, names, values);
-        rv.set(result.into());
-        return;
-      };
+      match statement.read_row(scope) {
+        Ok(Some(row)) => {
+          let values = &[v8::Boolean::new(scope, false).into(), row];
+          let null = v8::null(scope).into();
+          let result = v8::Object::with_prototype_and_properties(
+            scope, null, names, values,
+          );
+          rv.set(result.into());
+        }
+        Ok(None) => {
+          if statement.had_js_exception.get() {
+            let prev = statement.suppress_trace.replace(true);
+            let _ = statement.reset();
+            statement.suppress_trace.set(prev);
+          } else {
+            let _ = statement.reset();
+          }
+          statement.is_iter_finished.set(true);
+          ctx.finished.set(true);
 
-      let values = &[v8::Boolean::new(scope, false).into(), row];
-      let null = v8::null(scope).into();
-      let result =
-        v8::Object::with_prototype_and_properties(scope, null, names, values);
-      rv.set(result.into());
+          let values =
+            &[v8::Boolean::new(scope, true).into(), v8::null(scope).into()];
+          let null = v8::null(scope).into();
+          let result = v8::Object::with_prototype_and_properties(
+            scope, null, names, values,
+          );
+          rv.set(result.into());
+        }
+        Err(err) => {
+          let prev = statement.suppress_trace.replace(true);
+          let _ = statement.reset();
+          statement.suppress_trace.set(prev);
+          statement.is_iter_finished.set(true);
+          ctx.finished.set(true);
+          deno_core::error::throw_op_error(scope, &err);
+        }
+      }
     };
 
     let iterate_return = |scope: &mut v8::PinScope<'_, '_>,
@@ -1001,6 +1126,14 @@ impl StatementSync {
       // Note: We do NOT free the IteratorContext here because `next()` may
       // still be called after `return()` (e.g., the JS protocol allows it).
       // It will be freed after both generated callback functions are collected.
+
+      if statement.is_executing.get() {
+        deno_core::error::throw_op_error(
+          scope,
+          &SqliteError::StatementExecuting,
+        );
+        return;
+      }
 
       if ctx.finished.get() {
         let names = &[
@@ -1034,6 +1167,8 @@ impl StatementSync {
         return;
       }
 
+      statement.is_executing.set(true);
+      let _exec_guard = ExecGuard(&statement.is_executing);
       ctx.finished.set(true);
       statement.is_iter_finished.set(true);
       let _ = statement.reset();
@@ -1126,7 +1261,7 @@ impl StatementSync {
 
     self.is_iter_finished.set(false);
 
-    Ok(iterator)
+    Ok(iterator.into())
   }
 
   #[fast]
@@ -1334,6 +1469,64 @@ impl StatementSync {
     }
 
     Ok(v8::Array::new_with_elements(scope, &columns))
+  }
+
+  #[fast]
+  fn stat(
+    &self,
+    scope: &mut v8::PinScope<'_, '_>,
+    counter: v8::Local<v8::Value>,
+  ) -> Result<i32, SqliteError> {
+    if !counter.is_string() {
+      return Err(
+        validators::Error::InvalidArgType(
+          "The \"counter\" argument must be a string.".into(),
+        )
+        .into(),
+      );
+    }
+    let counter_str = counter.to_rust_string_lossy(scope);
+    let op = match counter_str.as_str() {
+      "fullscanStep" => ffi::SQLITE_STMTSTATUS_FULLSCAN_STEP,
+      "sort" => ffi::SQLITE_STMTSTATUS_SORT,
+      "autoindex" => ffi::SQLITE_STMTSTATUS_AUTOINDEX,
+      "vmStep" => ffi::SQLITE_STMTSTATUS_VM_STEP,
+      "reprepare" => ffi::SQLITE_STMTSTATUS_REPREPARE,
+      "run" => ffi::SQLITE_STMTSTATUS_RUN,
+      "filterMiss" => ffi::SQLITE_STMTSTATUS_FILTER_MISS,
+      "filterHit" => ffi::SQLITE_STMTSTATUS_FILTER_HIT,
+      "memused" => ffi::SQLITE_STMTSTATUS_MEMUSED,
+      _ => {
+        return Err(
+          validators::Error::InvalidArgValue(
+            "The \"counter\" argument is not a valid statistic name.".into(),
+          )
+          .into(),
+        );
+      }
+    };
+    let raw = self.stmt_ptr()?;
+    // SAFETY: `raw` is a valid sqlite3_stmt handle.
+    Ok(unsafe { ffi::sqlite3_stmt_status(raw, op, 0) })
+  }
+
+  #[fast]
+  #[rename("resetStats")]
+  #[undefined]
+  fn reset_stats(&self) -> Result<(), SqliteError> {
+    let raw = self.stmt_ptr()?;
+    // SAFETY: `raw` is a valid sqlite3_stmt handle.
+    unsafe {
+      ffi::sqlite3_stmt_status(raw, ffi::SQLITE_STMTSTATUS_FULLSCAN_STEP, 1);
+      ffi::sqlite3_stmt_status(raw, ffi::SQLITE_STMTSTATUS_SORT, 1);
+      ffi::sqlite3_stmt_status(raw, ffi::SQLITE_STMTSTATUS_AUTOINDEX, 1);
+      ffi::sqlite3_stmt_status(raw, ffi::SQLITE_STMTSTATUS_VM_STEP, 1);
+      ffi::sqlite3_stmt_status(raw, ffi::SQLITE_STMTSTATUS_REPREPARE, 1);
+      ffi::sqlite3_stmt_status(raw, ffi::SQLITE_STMTSTATUS_RUN, 1);
+      ffi::sqlite3_stmt_status(raw, ffi::SQLITE_STMTSTATUS_FILTER_MISS, 1);
+      ffi::sqlite3_stmt_status(raw, ffi::SQLITE_STMTSTATUS_FILTER_HIT, 1);
+    }
+    Ok(())
   }
 
   #[fast]

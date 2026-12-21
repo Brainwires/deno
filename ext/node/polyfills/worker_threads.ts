@@ -46,7 +46,9 @@ const {
   ERR_CLOSED_MESSAGE_PORT,
   ERR_CONSTRUCT_CALL_REQUIRED,
   ERR_INVALID_ARG_TYPE,
+  ERR_INVALID_THIS,
   ERR_INVALID_URL_SCHEME,
+  ERR_MISSING_ARGS,
   ERR_OUT_OF_RANGE,
   ERR_WORKER_INVALID_EXEC_ARGV,
   ERR_WORKER_MESSAGING_ERRORED,
@@ -56,6 +58,19 @@ const {
   ERR_WORKER_NOT_RUNNING,
   ERR_WORKER_PATH,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
+const {
+  emitDestroy,
+  emitInit,
+  enabledHooksExist,
+  executionAsyncId,
+  newAsyncId,
+} = core.loadExtScript("ext:deno_node/internal/async_hooks.ts");
+const { customInspectSymbol } = core.loadExtScript(
+  "ext:deno_node/internal/util.mjs",
+);
+const { inspect } = core.loadExtScript(
+  "ext:deno_node/internal/util/inspect.mjs",
+);
 const {
   validateArray,
   validateInteger,
@@ -89,8 +104,10 @@ const {
   ArrayIsArray,
   ArrayPrototypeIndexOf,
   ArrayPrototypePush,
+  ArrayPrototypeShift,
   ArrayPrototypeSlice,
   ArrayPrototypeSplice,
+  encodeURIComponent,
   Error,
   ErrorPrototype,
   EvalError,
@@ -120,6 +137,7 @@ const {
   SafeMapIterator,
   SafeRegExp,
   SafeSet,
+  SafeSetIterator,
   String,
   StringPrototypeIndexOf,
   StringPrototypeSlice,
@@ -678,15 +696,63 @@ interface WorkerOptions {
 }
 
 const privateWorkerRef = Symbol("privateWorkerRef");
+const activeWorkersById = new SafeMap<number, NodeWorker>();
+const kWorkerHasReceivedMessage = Symbol("kWorkerHasReceivedMessage");
+const kWorkerOnline = Symbol("kWorkerOnline");
+
+function isURLInstance(value: unknown): value is URL {
+  return typeof value === "object" && value !== null &&
+    ObjectPrototypeIsPrototypeOf(URL.prototype, value);
+}
+
+const kEsmSyntaxRe = new SafeRegExp(
+  "(?:^|[;\\r\\n])\\s*(?:import\\s+(?:[\\w*{]|['\"])|export\\s+(?:default\\b|const\\b|let\\b|var\\b|function\\b|async\\s+function\\b|class\\b|\\{|\\*))",
+);
+
+function shouldEvalAsEsm(code: string, execArgv?: string[]): boolean {
+  let inputType: string | undefined;
+  let detectModule = true;
+  if (ArrayIsArray(execArgv)) {
+    for (let i = 0; i < execArgv.length; i++) {
+      const arg = String(execArgv[i]);
+      if (StringPrototypeStartsWith(arg, "--input-type=")) {
+        inputType = StringPrototypeSlice(arg, "--input-type=".length);
+      } else if (arg === "--input-type" && i + 1 < execArgv.length) {
+        inputType = String(execArgv[++i]);
+      } else if (arg === "--no-experimental-detect-module") {
+        detectModule = false;
+      } else if (arg === "--experimental-detect-module") {
+        detectModule = true;
+      }
+    }
+  }
+  if (inputType === "module" || inputType === "module-typescript") {
+    return true;
+  }
+  if (inputType === "commonjs" || inputType === "commonjs-typescript") {
+    return false;
+  }
+  if (!detectModule) {
+    return false;
+  }
+  return RegExpPrototypeTest(kEsmSyntaxRe, code);
+}
+
 class NodeWorker extends EventEmitter {
   #id = 0;
   #name = "";
   #refed = true;
+  #portRefed = false;
+  #workerAsyncId = -1;
+  #portAsyncId = -1;
+  #workerResourceClosed = false;
+  #portResourceClosed = false;
   #messagePromise = undefined;
   #controlPromise = undefined;
   #messageLoopPromise = undefined;
   #workerOnline = false;
   #exited = false;
+  [kWorkerHasReceivedMessage] = false;
   // "RUNNING" | "CLOSED" | "TERMINATED"
   // "TERMINATED" means that any controls or messages received will be
   // discarded. "CLOSED" means that we have received a control
@@ -763,27 +829,24 @@ class NodeWorker extends EventEmitter {
         let hasInvalid = false;
         const inheritsParentNodeOptions =
           nodeOptions === lazyProcess().default.env.NODE_OPTIONS;
-        for (let i = 0; i < parts.length; i++) {
-          const part = parts[i];
-          if (StringPrototypeStartsWith(part, "-")) {
-            const eqIdx = StringPrototypeIndexOf(part, "=");
-            const partName = eqIdx === -1
-              ? part
-              : StringPrototypeSlice(part, 0, eqIdx);
-            if (workerSilentlyIgnoredFlags.has(partName)) {
-              continue;
-            }
-            // As in node_worker.cc: a NODE_OPTIONS equal to the parent's
-            // may carry the per-process options the parent was started with
-            // (`{ env: process.env }` passes them down); any other must hold
-            // only options a worker can take.
-            if (
-              !lazyProcess().default.allowedNodeEnvironmentFlags.has(part) ||
-              (!inheritsParentNodeOptions &&
-                workerDisallowedFlags.has(partName))
-            ) {
-              hasInvalid = true;
-              break;
+        if (!inheritsParentNodeOptions) {
+          for (let i = 0; i < parts.length; i++) {
+            const part = parts[i];
+            if (StringPrototypeStartsWith(part, "-")) {
+              const eqIdx = StringPrototypeIndexOf(part, "=");
+              const partName = eqIdx === -1
+                ? part
+                : StringPrototypeSlice(part, 0, eqIdx);
+              if (workerSilentlyIgnoredFlags.has(partName)) {
+                continue;
+              }
+              if (
+                !lazyProcess().default.allowedNodeEnvironmentFlags.has(part) ||
+                workerDisallowedFlags.has(partName)
+              ) {
+                hasInvalid = true;
+                break;
+              }
             }
           }
         }
@@ -794,6 +857,14 @@ class NodeWorker extends EventEmitter {
           );
         }
       }
+    }
+
+    if (typeof specifier !== "string" && !isURLInstance(specifier)) {
+      throw new ERR_INVALID_ARG_TYPE(
+        "filename",
+        ["string", "instance of URL"],
+        specifier,
+      );
     }
 
     if (typeof specifier === "object") {
@@ -926,21 +997,25 @@ class NodeWorker extends EventEmitter {
         );
       }
       const code = specifier;
-      // Node.js runs eval workers as CJS (sloppy mode).
-      // Pass as source code for execute_script (sloppy mode).
-      // `require` is already available from the Node worker bootstrap.
-      // See: https://github.com/denoland/deno/issues/26739
-      sourceCode = `var __filename = ${
-        // deno-lint-ignore deno-internal/prefer-primordials
-        JSON.stringify(lazyProcess().default.cwd() + "/[worker eval]")};\n` +
-        `var __dirname = ${
+      if (shouldEvalAsEsm(code, options?.execArgv)) {
+        hasSourceCode = false;
+        specifier = `data:text/javascript,${encodeURIComponent(code)}`;
+      } else {
+        // Node.js runs CJS eval workers in sloppy mode. Attach __filename,
+        // __dirname, module, exports on globalThis rather than `var` bindings
+        // so eval code declaring `const __filename = ...` does not collide.
+        sourceCode = `globalThis.__filename = ${
           // deno-lint-ignore deno-internal/prefer-primordials
-          JSON.stringify(lazyProcess().default.cwd())};\n` +
-        `var module = { exports: {} };\n` +
-        `var exports = module.exports;\n` +
-        code;
-      hasSourceCode = true;
-      specifier = `data:text/javascript,`;
+          JSON.stringify(lazyProcess().default.cwd() + "/[worker eval]")};\n` +
+          `globalThis.__dirname = ${
+            // deno-lint-ignore deno-internal/prefer-primordials
+            JSON.stringify(lazyProcess().default.cwd())};\n` +
+          `globalThis.module = { exports: {} };\n` +
+          `globalThis.exports = globalThis.module.exports;\n` +
+          code;
+        hasSourceCode = true;
+        specifier = `data:text/javascript,`;
+      }
     } else if (
       !(typeof specifier === "object" && specifier.protocol === "data:")
     ) {
@@ -976,6 +1051,25 @@ class NodeWorker extends EventEmitter {
     );
     this.#id = id;
     this.threadId = id;
+    activeWorkersById.set(id, this);
+
+    // Emit async_hooks init for WORKER and its internal MESSAGEPORT handle
+    // so tools like `why-is-node-running` and `test-worker-hasref` /
+    // `test-worker-messageport-hasref` observe ref/unref and destruction.
+    if (enabledHooksExist()) {
+      const triggerAsyncId = executionAsyncId();
+      this.#workerAsyncId = newAsyncId();
+      const workerHandle = {
+        hasRef: () => (this.#workerResourceClosed ? undefined : this.#refed),
+      };
+      emitInit(this.#workerAsyncId, "WORKER", triggerAsyncId, workerHandle);
+
+      this.#portAsyncId = newAsyncId();
+      const portHandle = {
+        hasRef: () => (this.#portResourceClosed ? undefined : this.#portRefed),
+      };
+      emitInit(this.#portAsyncId, "MESSAGEPORT", triggerAsyncId, portHandle);
+    }
 
     if (resourceLimits_) {
       this.resourceLimits = { ...resourceLimits_ };
@@ -1021,6 +1115,7 @@ class NodeWorker extends EventEmitter {
   }
 
   [privateWorkerRef](ref) {
+    this.#portRefed = ref;
     if (ref === this.#refed) {
       return;
     }
@@ -1162,6 +1257,29 @@ class NodeWorker extends EventEmitter {
     }
   }
 
+  #finishExit(exitCode: number) {
+    activeWorkersById.delete(this.#id);
+    this.resourceLimits = {};
+    if (this.#portAsyncId > 0 && !this.#portResourceClosed) {
+      this.#portResourceClosed = true;
+      emitDestroy(this.#portAsyncId);
+    }
+    if (!this.#exited) {
+      this.#exited = true;
+      this.threadId = -1;
+      this.removeAllListeners("message");
+      this.removeAllListeners("messageerror");
+      this.emit("exit", exitCode);
+      if (this.#workerAsyncId > 0 && !this.#workerResourceClosed) {
+        const asyncId = this.#workerAsyncId;
+        queueMicrotask(() => {
+          this.#workerResourceClosed = true;
+          emitDestroy(asyncId);
+        });
+      }
+    }
+  }
+
   #pollControl = async () => {
     while (this.#status === "RUNNING") {
       this.#controlPromise = op_host_recv_ctrl(this.#id);
@@ -1205,11 +1323,7 @@ class NodeWorker extends EventEmitter {
           await this.#messageLoopPromise;
           this.#closeStdio();
           this.#failPendingControls();
-          this.resourceLimits = {};
-          if (!this.#exited) {
-            this.#exited = true;
-            this.emit("exit", data.exitCode ?? 1);
-          }
+          this.#finishExit(data.exitCode ?? 1);
           return;
         }
         case 2: { // Error
@@ -1227,11 +1341,7 @@ class NodeWorker extends EventEmitter {
           await this.#messageLoopPromise;
           this.#closeStdio();
           this.#failPendingControls();
-          this.resourceLimits = {};
-          if (!this.#exited) {
-            this.#exited = true;
-            this.emit("exit", data ?? 0);
-          }
+          this.#finishExit(data ?? 0);
           return;
         }
         default: {
@@ -1258,6 +1368,7 @@ class NodeWorker extends EventEmitter {
       !this.#workerOnline && isWorkerOnlineMsg(message)
     ) {
       this.#workerOnline = true;
+      this[kWorkerOnline] = true;
       this.emit("online");
     } else if (isWorkerControlMsg(message, kWorkerControlReply)) {
       this.#onControlReply(message);
@@ -1274,6 +1385,8 @@ class NodeWorker extends EventEmitter {
         message.data,
       );
     } else {
+      this[kWorkerHasReceivedMessage] = true;
+      patchMessagePortIfFound(message);
       this.emit("message", message);
     }
     return true;
@@ -1375,8 +1488,7 @@ class NodeWorker extends EventEmitter {
     this.#failPendingControls();
 
     if (!this.#exited) {
-      this.#exited = true;
-      this.emit("exit", 1);
+      this.#finishExit(1);
       return PromiseResolve(1);
     }
 
@@ -1676,7 +1788,7 @@ internals.__initWorkerThreads = (
       // defaults for unspecified fields), matching Node.js behavior.
       const resolvedLimits = op_worker_get_resource_limits();
       if (resolvedLimits) {
-        resourceLimits = resolvedLimits;
+        resourceLimits = ObjectAssign({}, resolvedLimits);
       } else {
         resourceLimits = {};
       }
@@ -1730,33 +1842,65 @@ internals.__initWorkerThreads = (
               if (limit > 0) {
                 lazyV8().setHeapSnapshotNearHeapLimit(limit);
               }
+            } else if (StringPrototypeStartsWith(arg, "--vfs-load=")) {
+              const vfsSource = StringPrototypeSlice(arg, "--vfs-load=".length);
+              if (vfsSource.length > 0) {
+                const vfsMod = core.loadExtScript("ext:deno_node/vfs.js");
+                vfsMod[SymbolFor("denext.vfsLoadWorker")](vfsSource);
+              }
+            } else if (
+              arg === "--vfs-load" && i + 1 < metadata.execArgv.length
+            ) {
+              const vfsSource = String(metadata.execArgv[++i]);
+              if (vfsSource.length > 0) {
+                const vfsMod = core.loadExtScript("ext:deno_node/vfs.js");
+                vfsMod[SymbolFor("denext.vfsLoadWorker")](vfsSource);
+              }
             }
           }
         }
 
         // Replace lazyProcess().default.stdin with a Readable that receives
-        // data from the parent via WORKER_STDIN messages.
+        // data from the parent via WORKER_STDIN messages. Messages are
+        // intercepted by the worker control hook (not a global "message"
+        // listener) so workers that never read stdin can exit cleanly; reading
+        // from stdin lazily attaches a keep-alive listener until stdin ends.
+        let handleStdinControl: ((msg: unknown) => boolean) | null = null;
         if (metadata.hasStdin) {
-          const workerStdin = new (lazyStream().Readable)({ read() {} });
+          let stdinEnded = false;
+          let stdinKeepAliveAttached = false;
+          const stdinKeepAlive = () => {};
+          const detachStdinKeepAlive = () => {
+            if (stdinKeepAliveAttached) {
+              stdinKeepAliveAttached = false;
+              nativeRemoveEventListener("message", stdinKeepAlive);
+            }
+          };
+          const workerStdin = new (lazyStream().Readable)({
+            read() {
+              if (!stdinEnded && !stdinKeepAliveAttached) {
+                stdinKeepAliveAttached = true;
+                nativeAddEventListener("message", stdinKeepAlive);
+              }
+            },
+          });
           lazyProcess().default.stdin = workerStdin;
 
-          // Register an early listener to intercept stdin messages
-          // before any user-registered handlers. Remove the listener
-          // once stdin ends so the worker can exit cleanly.
-          const stdinHandler = (ev) => {
-            const msg = ev.data;
+          handleStdinControl = (msg: unknown): boolean => {
             if (isWorkerStdinMsg(msg)) {
               // deno-lint-ignore deno-internal/prefer-primordials
               workerStdin.push(msg.data);
-              ev.stopImmediatePropagation();
-            } else if (isWorkerStdinEndMsg(msg)) {
+              return true;
+            }
+            if (isWorkerStdinEndMsg(msg)) {
+              stdinEnded = true;
+              detachStdinKeepAlive();
               // deno-lint-ignore deno-internal/prefer-primordials
               workerStdin.push(null);
-              parentPort.removeEventListener("message", stdinHandler);
-              ev.stopImmediatePropagation();
+              return true;
             }
+            return false;
           };
-          parentPort.addEventListener("message", stdinHandler);
         }
 
         // Forward stdout writes to the parent so worker.stdout
@@ -1827,6 +1971,32 @@ internals.__initWorkerThreads = (
             !!metadata.pipeStderr,
           );
         }
+
+        // denext: answer the Worker object's requests (see `kWorkerControl`)
+        // and piped WORKER_STDIN messages without adding a global "message"
+        // listener that would keep an idle worker alive.
+        internals.setWorkerControlHook?.((message) => {
+          if (handleStdinControl && handleStdinControl(message)) {
+            return true;
+          }
+          if (!isWorkerControlMsg(message, kWorkerControl)) return false;
+          let reply;
+          try {
+            reply = {
+              type: kWorkerControlReply,
+              id: message.id,
+              result: runWorkerControl(message.op, message.args),
+            };
+          } catch (err) {
+            reply = {
+              type: kWorkerControlReply,
+              id: message.id,
+              error: { message: err?.message ?? String(err), code: err?.code },
+            };
+          }
+          parentPort.postMessage(reply);
+          return true;
+        });
       }
     }
     patchMessagePortIfFound(workerData);
@@ -1980,26 +2150,6 @@ internals.__initWorkerThreads = (
     };
 
     if (isWorkerThread) {
-      // denext: answer the Worker object's requests (see `kWorkerControl`).
-      internals.setWorkerControlHook?.((message) => {
-        if (!isWorkerControlMsg(message, kWorkerControl)) return false;
-        let reply;
-        try {
-          reply = {
-            type: kWorkerControlReply,
-            id: message.id,
-            result: runWorkerControl(message.op, message.args),
-          };
-        } catch (err) {
-          reply = {
-            type: kWorkerControlReply,
-            id: message.id,
-            error: { message: err?.message ?? String(err), code: err?.code },
-          };
-        }
-        parentPort.postMessage(reply);
-        return true;
-      });
       // Notify the host that the worker is online
       parentPort.postMessage(
         {
@@ -2104,6 +2254,7 @@ const pendingThreadMessages = new SafeMap<
     resolve: (v: void) => void;
     reject: (err: unknown) => void;
     timer: number | undefined;
+    cleanup?: () => void;
   }
 >();
 
@@ -2129,6 +2280,7 @@ function deliverThreadMessageAck(
   if (pending === undefined) return;
   pendingThreadMessages.delete(id);
   if (pending.timer !== undefined) clearTimeout(pending.timer);
+  pending.cleanup?.();
   if (status === kAckStatusOk) {
     pending.resolve(undefined);
   } else {
@@ -2184,6 +2336,7 @@ async function pollCrossThreadMessages() {
     }
     // kMessageKindData - surface to user code as a `workerMessage` event
     // on `process`, then ack with whatever the listeners produced.
+    patchMessagePortIfFound(envelope.payload);
     let status = kAckStatusOk;
     try {
       lazyProcess().default.emit(
@@ -2323,31 +2476,108 @@ function postMessageToThread(
   let timer: number | undefined;
   if (timeout !== undefined && timeout > 0) {
     timer = setTimeout(() => {
-      if (pendingThreadMessages.has(id)) {
+      const entry = pendingThreadMessages.get(id);
+      if (entry !== undefined) {
         pendingThreadMessages.delete(id);
+        entry.cleanup?.();
         pendingReject(new ERR_WORKER_MESSAGING_TIMEOUT());
       }
     }, timeout);
   }
-  pendingThreadMessages.set(id, {
+  const pendingEntry: {
+    resolve: (v: void) => void;
+    reject: (err: unknown) => void;
+    timer: number | undefined;
+    cleanup?: () => void;
+  } = {
     resolve: pendingResolve,
     reject: pendingReject,
     timer,
-  });
+  };
+  pendingThreadMessages.set(id, pendingEntry);
+
+  const tryPost = (): number => {
+    return op_node_worker_thread_post_message(targetThreadId, data, false);
+  };
 
   let result;
   try {
-    result = op_node_worker_thread_post_message(targetThreadId, data, false);
+    result = tryPost();
   } catch (err) {
     pendingThreadMessages.delete(id);
     if (timer !== undefined) clearTimeout(timer);
     return PromiseReject(err);
   }
   // 0 = no such thread, 1 = destination has no `workerMessage` listener.
+  // If the destination is a live worker that hasn't finished booting yet (or
+  // has an explicit timeout while blocked, e.g. Atomics.wait), retry until
+  // it registers a listener, exits, or times out.
   if (result === 0 || result === 1) {
-    pendingThreadMessages.delete(id);
-    if (timer !== undefined) clearTimeout(timer);
-    return PromiseReject(new ERR_WORKER_MESSAGING_FAILED());
+    const targetWorker = activeWorkersById.get(targetThreadId);
+    const shouldRetry = targetWorker !== undefined && (
+      (result === 0 && !targetWorker[kWorkerOnline]) ||
+      (timeout !== undefined && timeout > 0)
+    );
+    if (!shouldRetry) {
+      pendingThreadMessages.delete(id);
+      if (timer !== undefined) clearTimeout(timer);
+      return PromiseReject(new ERR_WORKER_MESSAGING_FAILED());
+    }
+
+    let retryTimer: number | undefined;
+    const stopRetry = () => {
+      if (retryTimer !== undefined) {
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+      }
+      targetWorker.off("exit", onTargetExit);
+    };
+    const onTargetExit = () => {
+      stopRetry();
+      const entry = pendingThreadMessages.get(id);
+      if (entry !== undefined) {
+        pendingThreadMessages.delete(id);
+        if (entry.timer !== undefined) clearTimeout(entry.timer);
+        pendingReject(new ERR_WORKER_MESSAGING_FAILED());
+      }
+    };
+    pendingEntry.cleanup = stopRetry;
+    targetWorker.once("exit", onTargetExit);
+
+    const retryLoop = () => {
+      retryTimer = undefined;
+      if (!pendingThreadMessages.has(id)) {
+        stopRetry();
+        return;
+      }
+      if (!activeWorkersById.has(targetThreadId)) {
+        onTargetExit();
+        return;
+      }
+      let nextResult: number;
+      try {
+        nextResult = tryPost();
+      } catch (err) {
+        stopRetry();
+        pendingThreadMessages.delete(id);
+        if (timer !== undefined) clearTimeout(timer);
+        pendingReject(err);
+        return;
+      }
+      if (nextResult === 2) {
+        stopRetry();
+        return;
+      }
+      if (
+        !(timeout !== undefined && timeout > 0) &&
+        targetWorker[kWorkerOnline]
+      ) {
+        onTargetExit();
+        return;
+      }
+      retryTimer = setTimeout(retryLoop, 5);
+    };
+    retryTimer = setTimeout(retryLoop, 5);
   }
 
   return promise;
@@ -2424,37 +2654,88 @@ function moveMessagePortToContext(
   // longer be used from this context.
   setMessagePortId(port, null);
 
-  // Allocate the wrapper inside the target context so its prototype chain
-  // is the target realm's (i.e., `wrapper instanceof Object` in the caller
-  // realm is false, matching Node).
-  const wrapper = vm.runInContext("({})", context);
-  wrapper.onmessage = null;
-  wrapper.onmessageerror = null;
+  // Create the port wrapper and its methods inside the target vm.Context so
+  // its prototype chain, methods (`instanceof Function`), event objects, and
+  // thrown DOMExceptions all belong to the target realm, matching Node.
+  const createTargetPort = vm.runInContext(
+    `(function(startHost, closeHost, postHost) {
+      class DOMException extends Error {
+        constructor(message, name) {
+          super(message);
+          this.name = name || 'Error';
+        }
+      }
+      const port = {
+        start() { startHost(); },
+        close() { closeHost(); },
+        postMessage(msg, transfer) {
+          try {
+            postHost(msg, transfer);
+          } catch (e) {
+            throw new DOMException(
+              e && e.message ? String(e.message) : 'Could not clone object',
+              e && e.name ? String(e.name) : 'DataCloneError',
+            );
+          }
+        },
+      };
+      return {
+        port,
+        makeObject() { return {}; },
+        makeArray() { return []; },
+        makeEvent(data, ports) { return { data, ports }; },
+        makeTargetContextError(msg) {
+          const err = new Error(msg);
+          err.code = 'ERR_MESSAGE_TARGET_CONTEXT_UNAVAILABLE';
+          return err;
+        },
+      };
+    })`,
+    context,
+  );
 
   let enabled = false;
   let closed = false;
 
-  const dispatchMessageError = (err: object) => {
-    if (typeof wrapper.onmessageerror === "function") {
-      try {
-        wrapper.onmessageerror({ data: err });
-      } catch {
-        // Silently ignore - user handler errors must not break the loop.
-      }
+  const convertToContext = (
+    // deno-lint-ignore no-explicit-any
+    val: any,
+    // deno-lint-ignore no-explicit-any
+    seen: SafeMap<any, any>,
+    // deno-lint-ignore no-explicit-any
+    helpers: any,
+    // deno-lint-ignore no-explicit-any
+  ): any => {
+    if (val === null || typeof val !== "object") {
+      return val;
     }
+    if (seen.has(val)) {
+      return seen.get(val);
+    }
+    if (ObjectPrototypeIsPrototypeOf(MessagePortPrototype, val)) {
+      const moved = moveMessagePortToContext(val, context);
+      seen.set(val, moved);
+      return moved;
+    }
+    if (ArrayIsArray(val)) {
+      const arr = helpers.makeArray();
+      seen.set(val, arr);
+      for (let i = 0; i < val.length; i++) {
+        arr[i] = convertToContext(val[i], seen, helpers);
+      }
+      return arr;
+    }
+    const out = helpers.makeObject();
+    seen.set(val, out);
+    const keys = ObjectKeys(val);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      out[k] = convertToContext(val[k], seen, helpers);
+    }
+    return out;
   };
 
-  const dispatchMessage = (msg: unknown) => {
-    if (typeof wrapper.onmessage === "function") {
-      try {
-        wrapper.onmessage({ data: msg });
-      } catch {
-        // Silently ignore - user handler errors must not break the loop.
-      }
-    }
-  };
-
-  wrapper.start = () => {
+  const startHost = () => {
     if (enabled || closed) return;
     enabled = true;
     (async () => {
@@ -2466,29 +2747,61 @@ function moveMessagePortToContext(
           break;
         }
         if (data === null) break;
-        // Intentionally deserialize without the host-object deserializers
-        // registry. Any host object marker in the stream throws, which we
-        // surface as `messageerror` per Node semantics.
         let message;
+        // deno-lint-ignore no-explicit-any
+        let transferredPorts: any[] = [];
+        const hasTransferables = !ArrayBufferIsView(data) &&
+          ArrayIsArray(data.transferables) &&
+          data.transferables.length > 0;
         try {
-          // `data` is either the raw serialized buffer (no transferables) or a
-          // `{ data, transferables }` object. Deserialize without the
-          // host-object deserializers registry either way.
-          message = deserializeMessageData(
-            ArrayBufferIsView(data) ? data : data.data,
-            false,
-          );
+          if (hasTransferables) {
+            const { 0: rawMsg, 1: rawTransferables } = deserializeJsMessageData(
+              data,
+            );
+            const seen = new SafeMap();
+            message = convertToContext(rawMsg, seen, helpers);
+            const ctxPorts = helpers.makeArray();
+            for (let i = 0; i < rawTransferables.length; i++) {
+              const t = rawTransferables[i];
+              if (ObjectPrototypeIsPrototypeOf(MessagePortPrototype, t)) {
+                ctxPorts[ctxPorts.length] = convertToContext(t, seen, helpers);
+              }
+            }
+            transferredPorts = ctxPorts;
+          } else {
+            // Intentionally deserialize without the host-object deserializers
+            // registry. Any host object marker in the stream throws, which we
+            // surface as `messageerror` per Node semantics.
+            const rawMsg = deserializeMessageData(
+              ArrayBufferIsView(data) ? data : data.data,
+              false,
+            );
+            message = convertToContext(rawMsg, new SafeMap(), helpers);
+            transferredPorts = helpers.makeArray();
+          }
         } catch {
-          const err = new Error(
+          const err = helpers.makeTargetContextError(
             "Message could not be deserialized in the target context",
           );
-          // deno-lint-ignore no-explicit-any
-          (err as any).code = "ERR_MESSAGE_TARGET_CONTEXT_UNAVAILABLE";
-          dispatchMessageError(err);
+          if (typeof wrapper.onmessageerror === "function") {
+            try {
+              wrapper.onmessageerror(
+                helpers.makeEvent(err, helpers.makeArray()),
+              );
+            } catch {
+              // Silently ignore - user handler errors must not break the loop.
+            }
+          }
           await op_void_async_deferred();
           continue;
         }
-        dispatchMessage(message);
+        if (typeof wrapper.onmessage === "function") {
+          try {
+            wrapper.onmessage(helpers.makeEvent(message, transferredPorts));
+          } catch {
+            // Silently ignore - user handler errors must not break the loop.
+          }
+        }
         // One task per message, as MessagePort.start() in 13_message_port.js:
         // the recv op resolves at once when a message is already queued.
         await op_void_async_deferred();
@@ -2496,7 +2809,7 @@ function moveMessagePortToContext(
     })();
   };
 
-  wrapper.close = () => {
+  const closeHost = () => {
     if (closed) return;
     closed = true;
     try {
@@ -2506,19 +2819,38 @@ function moveMessagePortToContext(
     }
   };
 
-  wrapper.postMessage = (msg: unknown) => {
+  const postHost = (msg: unknown, transfer?: unknown) => {
     if (closed) return;
-    op_message_port_post_message_raw(portId, serializeMessageData(msg));
+    if (msg === context) {
+      throw new DOMException(
+        "Cannot clone global object",
+        "DataCloneError",
+      );
+    }
+    if (transfer !== undefined) {
+      const serialized = serializeJsMessageData(
+        msg,
+        ArrayIsArray(transfer) ? transfer : [],
+      );
+      op_message_port_post_message_raw(portId, serialized.data);
+    } else {
+      op_message_port_post_message_raw(portId, serializeMessageData(msg));
+    }
   };
 
+  const helpers = createTargetPort(startHost, closeHost, postHost);
+  const wrapper = helpers.port;
   return wrapper;
 }
 
 /**
- * @param { MessagePort } port
+ * @param { MessagePort | BroadcastChannel } port
  * @returns {object | undefined}
  */
 function receiveMessageOnPort(port: MessagePort): object | undefined {
+  if (ObjectPrototypeIsPrototypeOf(BroadcastChannel.prototype, port)) {
+    return (port as unknown as BroadcastChannel)[kReceiveSyncBroadcast]();
+  }
   if (!(ObjectPrototypeIsPrototypeOf(MessagePortPrototype, port))) {
     const err = new TypeError(
       'The "port" argument must be a MessagePort instance',
@@ -2575,6 +2907,12 @@ function NodeMessageChannel(this: any) {
     // listener was attached.
     const origClose1 = FunctionPrototypeBind(port1.close, port1);
     const origClose2 = FunctionPrototypeBind(port2.close, port2);
+    // Track entangled peer so posting the target port to itself emits Node's
+    // warning and closes the lost channel instead of hanging the event loop.
+    // deno-lint-ignore no-explicit-any
+    (port1 as any)[kPeerPort] = port2;
+    // deno-lint-ignore no-explicit-any
+    (port2 as any)[kPeerPort] = port1;
 
     port1.close = (cb) => {
       origClose1(cb);
@@ -2597,6 +2935,7 @@ function NodeMessageChannel(this: any) {
 }
 
 const nodePortListenersSymbol = Symbol("nodePortListeners");
+const kPeerPort = Symbol("kPeerPort");
 // Reuse the web MessageChannel's prototype so `instanceof MessageChannel`
 // still works regardless of whether the user got the global MessageChannel
 // (NodeMessageChannel) or the web one. Port1/port2 own properties on each
@@ -2861,6 +3200,30 @@ function webMessagePortToNodeMessagePort(port: MessagePort) {
       }
     }
 
+    // Check if the target (peer) port is being posted to itself: Node detaches
+    // any transferables, closes the now-unreachable channel, and emits a
+    // warning instead of leaving the port open forever.
+    // deno-lint-ignore no-explicit-any
+    const peerPort = (port as any)[kPeerPort];
+    if (peerPort !== undefined && normalized != null) {
+      const list = ArrayIsArray(normalized)
+        ? normalized
+        : (typeof normalized === "object" && ArrayIsArray(normalized.transfer)
+          ? normalized.transfer
+          : null);
+      if (list !== null && ArrayPrototypeIndexOf(list, peerPort) !== -1) {
+        // Perform serialization first so already-detached/closed ports or
+        // uncloneable values throw DataCloneError without detaching earlier
+        // transferables or emitting a spurious self-transfer warning.
+        serializeJsMessageData(message, list);
+        lazyProcess().default.emitWarning(
+          "The target port was posted to itself, and the communication channel was lost",
+        );
+        port.close();
+        return;
+      }
+    }
+
     return FunctionPrototypeCall(
       webPostMessage,
       port,
@@ -2939,15 +3302,144 @@ function patchMessagePortIfFound(data: any, seen = new SafeSet<any>()) {
   }
 }
 
+const kReceiveSyncBroadcast = Symbol("kReceiveSyncBroadcast");
+const kBroadcastClosed = Symbol("kBroadcastClosed");
+const kBroadcastSyncQueue = Symbol("kBroadcastSyncQueue");
+const kBroadcastSkipAsync = Symbol("kBroadcastSkipAsync");
+const localBroadcastChannels = new SafeSet<BroadcastChannel>();
+
 class BroadcastChannel extends WebBroadcastChannel {
+  [kBroadcastClosed] = false;
+  [kBroadcastSyncQueue]: unknown[] = [];
+  [kBroadcastSkipAsync] = 0;
+
+  constructor(name?: unknown) {
+    if (arguments.length === 0) {
+      throw new ERR_MISSING_ARGS("name");
+    }
+    const strName = `${name}`;
+    super(strName);
+    localBroadcastChannels.add(this);
+  }
+
+  override get name(): string {
+    if (!ObjectPrototypeIsPrototypeOf(BroadcastChannel.prototype, this)) {
+      throw new ERR_INVALID_THIS("BroadcastChannel");
+    }
+    return super.name;
+  }
+
+  override postMessage(message?: unknown) {
+    if (!ObjectPrototypeIsPrototypeOf(BroadcastChannel.prototype, this)) {
+      throw new ERR_INVALID_THIS("BroadcastChannel");
+    }
+    if (arguments.length === 0) {
+      throw new ERR_MISSING_ARGS("message");
+    }
+    if (this[kBroadcastClosed]) {
+      throw new DOMException("BroadcastChannel is closed", "InvalidStateError");
+    }
+    if (typeof message === "symbol") {
+      throw new DOMException(
+        "Symbol() could not be cloned.",
+        "DataCloneError",
+      );
+    }
+    if (
+      message !== null &&
+      typeof message === "object" &&
+      (ObjectPrototypeIsPrototypeOf(MessageChannel.prototype, message) ||
+        ObjectPrototypeIsPrototypeOf(MessagePortPrototype, message))
+    ) {
+      throw new DOMException(
+        "Object that needs transfer was found in message but not listed in transferList",
+        "DataCloneError",
+      );
+    }
+
+    const channelName = super.name;
+    // Queue a copy for synchronous `receiveMessageOnPort(bc)` on other open
+    // local BroadcastChannel instances sharing this name.
+    for (const ch of new SafeSetIterator(localBroadcastChannels)) {
+      if (
+        ch !== this &&
+        !ch[kBroadcastClosed] &&
+        ch.name === channelName
+      ) {
+        try {
+          const cloned = deserializeMessageData(serializeMessageData(message));
+          ArrayPrototypePush(ch[kBroadcastSyncQueue], cloned);
+        } catch {
+          // Let super.postMessage surface the clone error.
+        }
+      }
+    }
+
+    super.postMessage(message);
+  }
+
+  override dispatchEvent(event: Event): boolean {
+    if (event.type === "message") {
+      if (this[kBroadcastSkipAsync] > 0) {
+        this[kBroadcastSkipAsync]--;
+        return true;
+      }
+      if (this[kBroadcastSyncQueue].length > 0) {
+        ArrayPrototypeShift(this[kBroadcastSyncQueue]);
+      }
+    }
+    return super.dispatchEvent(event);
+  }
+
+  [kReceiveSyncBroadcast]() {
+    if (this[kBroadcastSyncQueue].length === 0) {
+      return undefined;
+    }
+    const message = ArrayPrototypeShift(this[kBroadcastSyncQueue]);
+    this[kBroadcastSkipAsync]++;
+    return { message };
+  }
+
+  override close() {
+    if (!ObjectPrototypeIsPrototypeOf(BroadcastChannel.prototype, this)) {
+      throw new ERR_INVALID_THIS("BroadcastChannel");
+    }
+    this[kBroadcastClosed] = true;
+    localBroadcastChannels.delete(this);
+    this[kBroadcastSyncQueue] = [];
+    super.close();
+  }
+
   ref() {
+    if (!ObjectPrototypeIsPrototypeOf(BroadcastChannel.prototype, this)) {
+      throw new ERR_INVALID_THIS("BroadcastChannel");
+    }
     this[refBroadcastChannel](true);
     return this;
   }
 
   unref() {
+    if (!ObjectPrototypeIsPrototypeOf(BroadcastChannel.prototype, this)) {
+      throw new ERR_INVALID_THIS("BroadcastChannel");
+    }
     this[refBroadcastChannel](false);
     return this;
+  }
+
+  [customInspectSymbol](depth: number, options: Record<string, unknown>) {
+    if (depth < 0) {
+      return this;
+    }
+    const opts = {
+      ...options,
+      depth: options.depth == null ? null : (options.depth as number) - 1,
+    };
+    return `BroadcastChannel ${
+      inspect({
+        name: this.name,
+        active: !this[kBroadcastClosed],
+      }, opts)
+    }`;
   }
 }
 

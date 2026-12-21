@@ -45,9 +45,10 @@ const {
   createEBUSY,
   createEISDIR,
 } = core.loadExtScript("ext:deno_node/internal/vfs/errors.js");
-const { encodeRealpathResult, getOptions } = core.createLazyLoader(
-  "ext:deno_node/internal/fs/utils.mjs",
-)();
+const { assertEncoding, encodeRealpathResult, getOptions } = core
+  .createLazyLoader(
+    "ext:deno_node/internal/fs/utils.mjs",
+  )();
 const { VirtualReadStream, VirtualWriteStream } = core.loadExtScript(
   "ext:deno_node/internal/vfs/streams.js",
 );
@@ -390,6 +391,8 @@ class VirtualFileSystem {
    * @returns {string[]|Dirent[]}
    */
   readdirSync(dirPath, options) {
+    const enc = typeof options === "string" ? options : options?.encoding;
+    if (enc && enc !== "buffer") assertEncoding(enc);
     const providerPath = this.#toProviderPath(dirPath);
     const result = this[kProvider].readdirSync(providerPath, options);
     return this.#toMountedDirents(dirPath, result, options);
@@ -1280,6 +1283,8 @@ class VirtualFileSystem {
       },
 
       async readdir(dirPath, options) {
+        const enc = typeof options === "string" ? options : options?.encoding;
+        if (enc && enc !== "buffer") assertEncoding(enc);
         const providerPath = toProviderPath(dirPath);
         const result = await provider.readdir(providerPath, options);
         return toMountedDirents(dirPath, result, options);

@@ -45,10 +45,41 @@ const { fs } = core.loadExtScript(
   "ext:deno_node/internal_binding/constants.ts",
 );
 
-const { FunctionPrototypeCall, MapPrototypeGet } = primordials;
+const {
+  FunctionPrototypeCall,
+  MapPrototypeGet,
+  ObjectDefineProperty,
+  ObjectHasOwn,
+  Symbol,
+} = primordials;
 
 // Mark PipeWrap as a StreamBase handle, matching Node's StreamBase::AddMethods.
 PipeWrap.prototype.isStreamBase = true;
+
+// PipeWrap in Rust exposes `#[getter] fn fd`; install a fallback only if absent.
+if (!ObjectHasOwn(PipeWrap.prototype, "fd")) {
+  const kCachedFd = Symbol("kCachedFd");
+  const nativeClose = PipeWrap.prototype.close;
+  PipeWrap.prototype.close = function (cb?: () => void) {
+    this[kCachedFd] = -1;
+    return FunctionPrototypeCall(nativeClose, this, cb);
+  };
+  ObjectDefineProperty(PipeWrap.prototype, "fd", {
+    __proto__: null,
+    get: function () {
+      if (typeof this[kCachedFd] === "number" && this[kCachedFd] >= 0) {
+        return this[kCachedFd];
+      }
+      const fd = typeof this.fdForIpc === "function" ? this.fdForIpc() : -1;
+      if (fd >= 0) {
+        this[kCachedFd] = fd;
+      }
+      return fd;
+    },
+    configurable: true,
+    enumerable: false,
+  });
+}
 
 /** The type of pipe socket. */
 enum socketType {
@@ -113,46 +144,46 @@ PipeWrap.prototype.listen = function (backlog: number): number {
   return FunctionPrototypeCall(nativeListen, this, ceilPowOf2(backlog + 1));
 };
 
+// Transparent `onconnection` accessor on PipeWrap.prototype, matching TCPWrap.
+const kOnConnectionWrapped = Symbol("kOnConnectionWrapped");
+ObjectDefineProperty(PipeWrap.prototype, "onconnection", {
+  __proto__: null,
+  get: function () {
+    return this[kOnConnectionWrapped];
+  },
+  set: function (fn: unknown) {
+    if (typeof fn !== "function") {
+      this[kOnConnectionWrapped] = fn;
+      return;
+    }
+    this[kOnConnectionWrapped] = function (
+      this: InstanceType<typeof PipeWrap>,
+      status: number,
+      clientHandle?: unknown,
+    ) {
+      if (arguments.length >= 2) {
+        return FunctionPrototypeCall(fn, this, status, clientHandle);
+      }
+      if (status !== 0) {
+        return FunctionPrototypeCall(fn, this, status, undefined);
+      }
+      const accepted = new PipeWrap(socketType.SOCKET);
+      const acceptErr = this.accept(accepted);
+      if (acceptErr !== 0) {
+        return FunctionPrototypeCall(fn, this, acceptErr, undefined);
+      }
+      return FunctionPrototypeCall(fn, this, 0, accepted);
+    };
+  },
+  configurable: true,
+  enumerable: true,
+});
+
 /**
- * Wrap the native PipeWrap.listen() to handle connection acceptance.
- * The Rust server_connection_cb fires onconnection(status), and this
- * wrapper creates client handles and calls uv_accept before forwarding
- * to the user's onconnection(status, clientHandle).
+ * Retained as a no-op for compatibility; `PipeWrap.prototype.onconnection`
+ * handles client handle creation and `accept()` transparently.
  */
-function setupListenWrap(serverHandle: InstanceType<typeof PipeWrap>) {
-  const userOnConnection = serverHandle.onconnection;
-  serverHandle.onconnection = function (status: number) {
-    if (status !== 0) {
-      if (userOnConnection) {
-        FunctionPrototypeCall(
-          userOnConnection,
-          serverHandle,
-          status,
-          undefined,
-        );
-      }
-      return;
-    }
-
-    const clientHandle = new PipeWrap(socketType.SOCKET);
-    const acceptErr = serverHandle.accept(clientHandle);
-    if (acceptErr !== 0) {
-      if (userOnConnection) {
-        FunctionPrototypeCall(
-          userOnConnection,
-          serverHandle,
-          acceptErr,
-          undefined,
-        );
-      }
-      return;
-    }
-
-    if (userOnConnection) {
-      FunctionPrototypeCall(userOnConnection, serverHandle, 0, clientHandle);
-    }
-  };
-}
+function setupListenWrap(_serverHandle: InstanceType<typeof PipeWrap>) {}
 
 // Re-export the Rust PipeWrap as Pipe.
 

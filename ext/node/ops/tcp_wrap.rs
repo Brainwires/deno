@@ -901,6 +901,23 @@ impl TCPWrap {
       0
     }
   }
+
+  #[getter]
+  fn fd(&self) -> i32 {
+    #[cfg(unix)]
+    {
+      let tcp = self.tcp_ptr();
+      if tcp.is_null() {
+        return -1;
+      }
+      // SAFETY: tcp is valid (null-checked above).
+      unsafe { uv_compat::uv_tcp_fd(tcp) }
+    }
+    #[cfg(not(unix))]
+    {
+      -1
+    }
+  }
 }
 
 // -- helpers --

@@ -1637,6 +1637,7 @@ fn compact_stat_info(
 
 struct CpCheckPathsSyncResult {
   is_dest_exists: bool,
+  is_dest_directory: bool,
   is_src_directory: bool,
   is_src_file: bool,
   is_src_char_device: bool,
@@ -1667,6 +1668,7 @@ struct CpOptions {
   preserve_timestamps: bool,
   verbatim_symlinks: bool,
   mode: u32,
+  skip_special_in_tree: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1755,6 +1757,7 @@ fn cp_sync_copy_dir<'a>(
       &src_item,
       &dest_item,
       opts.options.dereference,
+      opts.options.skip_special_in_tree,
     )?;
 
     match cp_sync_dispatch(
@@ -1765,6 +1768,7 @@ fn cp_sync_copy_dir<'a>(
       &src_item,
       &dest_item,
       opts,
+      true,
     )? {
       CpSyncRunStatus::Completed => {}
       CpSyncRunStatus::JsException => return Ok(CpSyncRunStatus::JsException),
@@ -1802,7 +1806,18 @@ fn cp_sync_mkdir_and_copy<'a>(
     return Ok(result);
   }
 
-  set_dest_mode(fs, &dest_path.as_checked_path(), src_mode)?;
+  if opts.options.preserve_timestamps {
+    let src_path =
+      check_cp_path_with_permissions(permissions, src, OpenAccessKind::Read)?;
+    set_dest_timestamps_and_mode(
+      fs,
+      &src_path.as_checked_path(),
+      &dest_path.as_checked_path(),
+      src_mode,
+    )?;
+  } else {
+    set_dest_mode(fs, &dest_path.as_checked_path(), src_mode)?;
+  }
   Ok(CpSyncRunStatus::Completed)
 }
 
@@ -1815,7 +1830,7 @@ fn cp_sync_on_dir<'a>(
   dest: &str,
   opts: CpSyncOptions<'a>,
 ) -> Result<CpSyncRunStatus, FsError> {
-  if !stat_info.is_dest_exists {
+  if !stat_info.is_dest_exists || !stat_info.is_dest_directory {
     return cp_sync_mkdir_and_copy(
       permissions,
       fs,
@@ -1827,7 +1842,33 @@ fn cp_sync_on_dir<'a>(
     );
   }
 
-  cp_sync_copy_dir(permissions, fs, scope, src, dest, opts)
+  if opts.options.error_on_exist && !opts.options.force {
+    return Err(
+      CpError::EExist {
+        message: format!("{} already exists", dest),
+        path: dest.to_string(),
+      }
+      .into(),
+    );
+  }
+
+  let result = cp_sync_copy_dir(permissions, fs, scope, src, dest, opts)?;
+  if let CpSyncRunStatus::JsException = result {
+    return Ok(result);
+  }
+  if opts.options.preserve_timestamps {
+    let src_path =
+      check_cp_path_with_permissions(permissions, src, OpenAccessKind::Read)?;
+    let dest_path =
+      check_cp_path_with_permissions(permissions, dest, OpenAccessKind::Write)?;
+    set_dest_timestamps_and_mode(
+      fs,
+      &src_path.as_checked_path(),
+      &dest_path.as_checked_path(),
+      0,
+    )?;
+  }
+  Ok(CpSyncRunStatus::Completed)
 }
 
 fn cp_sync_dispatch<'a>(
@@ -1838,6 +1879,7 @@ fn cp_sync_dispatch<'a>(
   src: &str,
   dest: &str,
   opts: CpSyncOptions<'a>,
+  in_tree: bool,
 ) -> Result<CpSyncRunStatus, FsError> {
   if stat_info.is_src_directory && opts.options.recursive {
     return cp_sync_on_dir(permissions, fs, scope, stat_info, src, dest, opts);
@@ -1873,6 +1915,9 @@ fn cp_sync_dispatch<'a>(
     )?;
     return Ok(CpSyncRunStatus::Completed);
   } else if stat_info.is_src_socket {
+    if in_tree && opts.options.skip_special_in_tree {
+      return Ok(CpSyncRunStatus::Completed);
+    }
     return Err(
       CpError::Socket {
         message: format!("cannot copy a socket file: {}", dest),
@@ -1881,6 +1926,9 @@ fn cp_sync_dispatch<'a>(
       .into(),
     );
   } else if stat_info.is_src_fifo {
+    if in_tree && opts.options.skip_special_in_tree {
+      return Ok(CpSyncRunStatus::Completed);
+    }
     return Err(
       CpError::Fifo {
         message: format!("cannot copy a FIFO pipe: {}", dest),
@@ -1940,6 +1988,7 @@ fn cp_sync_copy_dir_no_filter(
       &src_item,
       &dest_item,
       opts.dereference,
+      opts.skip_special_in_tree,
     )?;
 
     cp_sync_dispatch_no_filter(
@@ -1949,6 +1998,7 @@ fn cp_sync_copy_dir_no_filter(
       &src_item,
       &dest_item,
       opts,
+      true,
     )?;
   }
 
@@ -1978,7 +2028,18 @@ fn cp_sync_mkdir_and_copy_no_filter(
     })?;
 
   cp_sync_copy_dir_no_filter(permissions, fs, src, dest, opts)?;
-  set_dest_mode(fs, &dest_path.as_checked_path(), src_mode)?;
+  if opts.preserve_timestamps {
+    let src_path =
+      check_cp_path_with_permissions(permissions, src, OpenAccessKind::Read)?;
+    set_dest_timestamps_and_mode(
+      fs,
+      &src_path.as_checked_path(),
+      &dest_path.as_checked_path(),
+      src_mode,
+    )?;
+  } else {
+    set_dest_mode(fs, &dest_path.as_checked_path(), src_mode)?;
+  }
   Ok(())
 }
 
@@ -1990,8 +2051,10 @@ fn cp_sync_on_dir_no_filter(
   dest: &str,
   opts: CpOptions,
 ) -> Result<(), FsError> {
-  if !stat_info.is_dest_exists {
-    if try_clone_dir_no_filter(permissions, fs, src, dest, opts)? {
+  if !stat_info.is_dest_exists || !stat_info.is_dest_directory {
+    if !stat_info.is_dest_exists
+      && try_clone_dir_no_filter(permissions, fs, src, dest, opts)?
+    {
       return Ok(());
     }
     return cp_sync_mkdir_and_copy_no_filter(
@@ -2004,7 +2067,30 @@ fn cp_sync_on_dir_no_filter(
     );
   }
 
-  cp_sync_copy_dir_no_filter(permissions, fs, src, dest, opts)
+  if opts.error_on_exist && !opts.force {
+    return Err(
+      CpError::EExist {
+        message: format!("{} already exists", dest),
+        path: dest.to_string(),
+      }
+      .into(),
+    );
+  }
+
+  cp_sync_copy_dir_no_filter(permissions, fs, src, dest, opts)?;
+  if opts.preserve_timestamps {
+    let src_path =
+      check_cp_path_with_permissions(permissions, src, OpenAccessKind::Read)?;
+    let dest_path =
+      check_cp_path_with_permissions(permissions, dest, OpenAccessKind::Write)?;
+    set_dest_timestamps_and_mode(
+      fs,
+      &src_path.as_checked_path(),
+      &dest_path.as_checked_path(),
+      0,
+    )?;
+  }
+  Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -2118,8 +2204,14 @@ fn cp_tree_only_regular_files_and_dirs(
       .to_string_lossy()
       .to_string();
 
-    let stat_info =
-      check_paths_impl_sync(permissions, fs, &src_item, &dest_item, false)?;
+    let stat_info = check_paths_impl_sync(
+      permissions,
+      fs,
+      &src_item,
+      &dest_item,
+      false,
+      false,
+    )?;
     if stat_info.is_src_directory {
       if !cp_tree_only_regular_files_and_dirs(
         permissions,
@@ -2179,6 +2271,7 @@ fn cp_sync_dispatch_no_filter(
   src: &str,
   dest: &str,
   opts: CpOptions,
+  in_tree: bool,
 ) -> Result<(), FsError> {
   if stat_info.is_src_directory && opts.recursive {
     return cp_sync_on_dir_no_filter(
@@ -2214,6 +2307,9 @@ fn cp_sync_dispatch_no_filter(
     )?;
     return Ok(());
   } else if stat_info.is_src_socket {
+    if in_tree && opts.skip_special_in_tree {
+      return Ok(());
+    }
     return Err(
       CpError::Socket {
         message: format!("cannot copy a socket file: {}", dest),
@@ -2222,6 +2318,9 @@ fn cp_sync_dispatch_no_filter(
       .into(),
     );
   } else if stat_info.is_src_fifo {
+    if in_tree && opts.skip_special_in_tree {
+      return Ok(());
+    }
     return Err(
       CpError::Fifo {
         message: format!("cannot copy a FIFO pipe: {}", dest),
@@ -2401,6 +2500,7 @@ fn check_paths_impl_sync(
   src: &str,
   dest: &str,
   dereference: bool,
+  skip_type_mismatch: bool,
 ) -> Result<CpCheckPathsSyncResult, FsError> {
   let (src_stat_result, dest_result, syscall) = if dereference {
     let src_path =
@@ -2469,7 +2569,7 @@ fn check_paths_impl_sync(
         .into(),
       );
     }
-    if src_stat.is_directory && !dest_stat.is_directory {
+    if !skip_type_mismatch && src_stat.is_directory && !dest_stat.is_directory {
       return Err(
         CpError::DirToNonDir {
           message: format!(
@@ -2481,7 +2581,7 @@ fn check_paths_impl_sync(
         .into(),
       );
     }
-    if !src_stat.is_directory && dest_stat.is_directory {
+    if !skip_type_mismatch && !src_stat.is_directory && dest_stat.is_directory {
       return Err(
         CpError::NonDirToDir {
           message: format!(
@@ -2513,6 +2613,7 @@ fn check_paths_impl_sync(
     src_ino,
     src_mode: src_stat.mode,
     is_dest_exists: dest_stat.is_some(),
+    is_dest_directory: dest_stat.as_ref().is_some_and(|s| s.is_directory),
     is_src_directory: src_stat.is_directory,
     is_src_file: src_stat.is_file,
     is_src_char_device: src_stat.is_char_device,
@@ -2712,7 +2813,7 @@ fn op_node_cp_validate_and_prepare_sync(
   dereference: bool,
 ) -> Result<CpCheckPathsSyncResult, FsError> {
   let check_result =
-    check_paths_impl_sync(permissions, fs, src, dest, dereference)?;
+    check_paths_impl_sync(permissions, fs, src, dest, dereference, false)?;
 
   check_parent_paths_impl_sync(
     permissions,
@@ -2769,6 +2870,7 @@ pub fn op_node_cp_sync<'a>(
     preserve_timestamps,
     verbatim_symlinks,
     mode,
+    skip_special_in_tree: true,
   };
 
   if filter.is_none() {
@@ -2779,14 +2881,23 @@ pub fn op_node_cp_sync<'a>(
       src,
       dest,
       options,
+      false,
     )?;
     return Ok(());
   }
 
   let opts = CpSyncOptions { options, filter };
 
-  match cp_sync_dispatch(&permissions, &fs, scope, &stat_info, src, dest, opts)?
-  {
+  match cp_sync_dispatch(
+    &permissions,
+    &fs,
+    scope,
+    &stat_info,
+    src,
+    dest,
+    opts,
+    false,
+  )? {
     // Treat JsException as success here so the pending V8 exception can propagate
     // naturally, preserving the original JS stack instead of rethrowing from Rust.
     CpSyncRunStatus::Completed | CpSyncRunStatus::JsException => Ok(()),
@@ -2820,6 +2931,7 @@ pub async fn op_node_cp_fast(
     preserve_timestamps: false,
     verbatim_symlinks: false,
     mode: 0,
+    skip_special_in_tree: false,
   };
 
   maybe_spawn_blocking!(move || -> Result<(), FsError> {
@@ -2830,7 +2942,15 @@ pub async fn op_node_cp_fast(
       &dest,
       opts.dereference,
     )?;
-    cp_sync_dispatch_no_filter(&permissions, &fs, &stat_info, &src, &dest, opts)
+    cp_sync_dispatch_no_filter(
+      &permissions,
+      &fs,
+      &stat_info,
+      &src,
+      &dest,
+      opts,
+      false,
+    )
   })
 }
 
@@ -3330,7 +3450,13 @@ fn op_node_cp_on_file_sync(
         dest,
         OpenAccessKind::Write,
       )?;
-      fs.remove_sync(&dest_path.as_checked_path(), false)
+      if stat_info.is_dest_directory {
+        permissions
+          .check_write(Cow::Borrowed(Path::new(dest)), "node:fs.cp")?;
+        permissions
+          .check_write_resolved(&dest_path.as_checked_path(), "node:fs.cp")?;
+      }
+      fs.remove_sync(&dest_path.as_checked_path(), stat_info.is_dest_directory)
         .map_err(|err| {
           map_fs_error_to_node_fs_error(
             err,

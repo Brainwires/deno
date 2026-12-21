@@ -773,6 +773,19 @@ fn parse_flags(source: &str) -> TestFlags {
           "--expose-internals" | "--expose_internals" => {
             node_options.push("--expose-internals".to_string());
           }
+          "--experimental-vfs" | "--no-experimental-vfs" => {
+            node_options.push(flag.to_string());
+          }
+          "--network-family-autoselection"
+          | "--no-network-family-autoselection"
+          | "--enable-network-family-autoselection" => {
+            node_options.push(flag.to_string());
+          }
+          n if n
+            .starts_with("--network-family-autoselection-attempt-timeout=") =>
+          {
+            node_options.push(flag.to_string());
+          }
           "--tls-min-v1.0"
           | "--tls-min-v1.1"
           | "--tls-min-v1.2"
@@ -799,6 +812,9 @@ fn parse_flags(source: &str) -> TestFlags {
           }
           "--allow-natives-syntax" => {
             v8_flags.push("--allow-natives-syntax".to_string());
+          }
+          "--experimental-shadow-realm" => {
+            v8_flags.push("--harmony-shadow-realm".to_string());
           }
           n if n.starts_with("--title=") => {
             node_options.push(flag.to_string());

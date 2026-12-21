@@ -33,9 +33,7 @@ const {
   Symbol,
 } = primordials;
 
-const { Readable } = core.loadExtScript(
-  "ext:deno_node/internal/streams/readable.js",
-);
+const { Readable } = core.createLazyLoader("node:stream")();
 const { deserializeError, serializeError } = core.loadExtScript(
   "ext:deno_node/internal/bench_runner/error_serdes.js",
 );
