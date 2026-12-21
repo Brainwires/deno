@@ -355,35 +355,57 @@ enum WriteCompletion {
 unsafe fn do_emit_read_through_user_buffer(
   ctx: &EmitCtx,
   inner_ptr: *mut TLSWrapInner,
-  onread: Option<&v8::Global<v8::Function>>,
   state: Option<&v8::Global<v8::Int32Array>>,
   data: &[u8],
-) {
+) -> usize {
   let mut offset = 0;
   while offset < data.len() {
-    // Re-read the user buffer pointer/length each iteration so a
-    // `bufGen`-driven rotation during the previous callback is honored.
-    let user_buf =
-      unsafe { (*inner_ptr).user_buffer.as_ref().map(|ub| (ub.ptr, ub.len)) };
+    // SAFETY: caller upholds that `inner_ptr` is live on entry; re-check
+    // `alive` after each JS callback in case the callback closed the wrap.
+    let (alive, onread_cur, user_buf) = unsafe {
+      let inner = &*inner_ptr;
+      (
+        inner.alive.get(),
+        inner.onread.clone(),
+        inner.user_buffer.as_ref().map(|ub| (ub.ptr, ub.len)),
+      )
+    };
+    if !alive {
+      return offset;
+    }
+    let Some(onread_cur) = onread_cur else {
+      // Consumer called readStop() (backpressure): let caller preserve
+      // `data[offset..]` in `pending_clear_out`.
+      return offset;
+    };
     let Some((ptr, len)) = user_buf else {
       // User buffer was cleared mid-emit — fall back to the
-      // ArrayBuffer-allocating path for the remaining bytes so they
-      // still reach the consumer.
-      let remaining = &data[offset..];
-      unsafe {
-        do_emit_read(
-          ctx,
-          onread,
-          state,
-          remaining.len() as isize,
-          Some(remaining),
-        );
+      // ArrayBuffer-allocating path chunk-by-chunk while respecting readStop.
+      while offset < data.len() {
+        let (alive, onread_fallback) =
+          unsafe { ((*inner_ptr).alive.get(), (*inner_ptr).onread.clone()) };
+        if !alive || onread_fallback.is_none() {
+          return offset;
+        }
+        let end = (offset + MAX_SEND_FRAGMENT_DEFAULT).min(data.len());
+        // SAFETY: `ctx` is valid while `alive` is true and no TLSWrapInner
+        // borrow is held across the JS callback.
+        unsafe {
+          do_emit_read(
+            ctx,
+            onread_fallback.as_ref(),
+            state,
+            (end - offset) as isize,
+            Some(&data[offset..end]),
+          );
+        }
+        offset = end;
       }
-      return;
+      return offset;
     };
     if len == 0 {
       // Zero-length buffer can't make progress; stop to avoid spinning.
-      return;
+      return offset;
     }
     let chunk_len = std::cmp::min(data.len() - offset, len);
     // SAFETY: `ptr` references at least `len >= chunk_len` writable
@@ -401,9 +423,15 @@ unsafe fn do_emit_read_through_user_buffer(
     // SAFETY: caller upholds the EmitCtx invariants; we hand off to a
     // free function that does not borrow TLSWrapInner.
     unsafe {
-      do_emit_read_undefined_arg(ctx, onread, state, chunk_len as isize);
+      do_emit_read_undefined_arg(
+        ctx,
+        Some(&onread_cur),
+        state,
+        chunk_len as isize,
+      );
     }
   }
+  offset
 }
 
 /// Variant of `do_emit_read` that signals the callback by passing
@@ -1225,11 +1253,19 @@ struct TLSWrapInner {
   /// more buffered plaintext. Cleared when clear_out returns no data.
   has_buffered_cleartext: bool,
   /// Decrypted cleartext that could not be delivered because readStop was
-  /// active (onread was None). Flushed on the next readStart cycle.
+  /// active (onread was None) or earlier buffered cleartext had not yet been
+  /// flushed in FIFO order. Flushed on the next readStart cycle.
   pending_clear_out: Vec<u8>,
   /// True when the TLS peer closed but the EOF could not be delivered
-  /// because readStop was active. Delivered on the next readStart cycle.
+  /// because readStop was active or pending_clear_out was non-empty.
   pending_eof: bool,
+  /// True while a chunk-delivery loop is actively emitting plaintext to JS;
+  /// any re-entrant decrypts must append to `pending_clear_out` rather than
+  /// jumping ahead of bytes currently being delivered.
+  flushing_pending: bool,
+  /// True when an event-loop task to drain `pending_clear_out` / `pending_eof`
+  /// is already queued, preventing duplicate concurrent drain tasks.
+  pending_flush_scheduled: bool,
   in_dowrite: bool,
   write_callback_scheduled: bool,
   /// Number of outstanding uv_write requests for encrypted output.
@@ -1512,6 +1548,8 @@ impl TLSWrapInner {
       has_buffered_cleartext: false,
       pending_clear_out: Vec::new(),
       pending_eof: false,
+      flushing_pending: false,
+      pending_flush_scheduled: false,
       in_dowrite: false,
       write_callback_scheduled: false,
       enc_writes_in_flight: 0,
@@ -1983,6 +2021,168 @@ impl TLSWrapInner {
   ///
   /// # Safety
   /// `ptr` must be a valid, non-null pointer to a live TLSWrapInner.
+  /// Prepend unread bytes strictly in front of any bytes that arrived in
+  /// `pending_clear_out` while emitting earlier chunks, preserving FIFO order.
+  ///
+  /// # Safety
+  /// `ptr` must point to a live `TLSWrapInner`.
+  unsafe fn prepend_pending_clear_out(ptr: *mut TLSWrapInner, tail: &[u8]) {
+    if tail.is_empty() {
+      return;
+    }
+    // SAFETY: caller guarantees `ptr` is valid and live.
+    unsafe {
+      if (*ptr).pending_clear_out.is_empty() {
+        (*ptr).pending_clear_out.extend_from_slice(tail);
+      } else {
+        let mut combined =
+          Vec::with_capacity(tail.len() + (*ptr).pending_clear_out.len());
+        combined.extend_from_slice(tail);
+        combined.extend_from_slice(&(*ptr).pending_clear_out);
+        (*ptr).pending_clear_out = combined;
+      }
+      (*ptr).has_buffered_cleartext = true;
+    }
+  }
+
+  /// Emit a decrypted plaintext slice in FIFO order in 16 KiB chunks (or via
+  /// the registered user buffer), preserving any unread tail in
+  /// `pending_clear_out` if the consumer calls `readStop()` mid-batch.
+  ///
+  /// # Safety
+  /// `ptr` must point to a live `TLSWrapInner` with no Rust borrow held.
+  unsafe fn emit_plaintext_chunked(ptr: *mut TLSWrapInner, data: &[u8]) {
+    if data.is_empty() {
+      return;
+    }
+    // SAFETY: caller guarantees `ptr` is valid and live.
+    unsafe {
+      let Some(ctx) = extract_emit_ctx(ptr) else {
+        return;
+      };
+      let alive = (*ptr).alive.clone();
+      let state = (*ptr).stream_base_state.clone();
+      if (*ptr).user_buffer.is_some() {
+        let written =
+          do_emit_read_through_user_buffer(&ctx, ptr, state.as_ref(), data);
+        if alive.get() && written < data.len() {
+          TLSWrapInner::prepend_pending_clear_out(ptr, &data[written..]);
+        }
+        return;
+      }
+      let mut offset = 0usize;
+      while offset < data.len() {
+        if !alive.get() {
+          return;
+        }
+        let onread = (*ptr).onread.clone();
+        if onread.is_none() {
+          TLSWrapInner::prepend_pending_clear_out(ptr, &data[offset..]);
+          return;
+        }
+        let end = (offset + MAX_SEND_FRAGMENT_DEFAULT).min(data.len());
+        do_emit_read(
+          &ctx,
+          onread.as_ref(),
+          state.as_ref(),
+          (end - offset) as isize,
+          Some(&data[offset..end]),
+        );
+        offset = end;
+        if !alive.get() || (*ptr).tls_conn.is_none() {
+          return;
+        }
+      }
+    }
+  }
+
+  /// Schedule a single deferred event-loop task to drain `pending_clear_out`,
+  /// `pending_eof`, and any remaining encrypted/buffered TLS state in strict
+  /// FIFO order.
+  ///
+  /// # Safety
+  /// `ptr` must point to a live `TLSWrapInner`.
+  unsafe fn schedule_pending_flush(ptr: *mut TLSWrapInner) {
+    // SAFETY: caller guarantees `ptr` is valid and live.
+    let (spawner, inner_ptr_usize, alive) = unsafe {
+      if (*ptr).pending_flush_scheduled
+        || (*ptr).flushing_pending
+        || (*ptr).onread.is_none()
+        || (*ptr).closing
+      {
+        return;
+      }
+      let Some(spawner) = (*ptr).task_spawner.clone() else {
+        return;
+      };
+      (*ptr).pending_flush_scheduled = true;
+      (spawner, ptr as usize, (*ptr).alive.clone())
+    };
+    spawner.spawn(move |_scope| {
+      if !alive.get() {
+        return;
+      }
+      let inner_ptr = inner_ptr_usize as *mut TLSWrapInner;
+      // SAFETY: `alive` is still true so `inner_ptr` has not been freed.
+      unsafe {
+        (*inner_ptr).pending_flush_scheduled = false;
+        if (*inner_ptr).onread.is_none()
+          || (*inner_ptr).closing
+          || (*inner_ptr).flushing_pending
+        {
+          return;
+        }
+        (*inner_ptr).flushing_pending = true;
+        while alive.get()
+          && (*inner_ptr).onread.is_some()
+          && !(*inner_ptr).closing
+          && !(*inner_ptr).pending_clear_out.is_empty()
+        {
+          let pending_data =
+            std::mem::take(&mut (*inner_ptr).pending_clear_out);
+          TLSWrapInner::emit_plaintext_chunked(inner_ptr, &pending_data);
+        }
+        if !alive.get() {
+          return;
+        }
+        if (*inner_ptr).pending_eof
+          && (*inner_ptr).onread.is_some()
+          && (*inner_ptr).pending_clear_out.is_empty()
+        {
+          (*inner_ptr).pending_eof = false;
+          if let Some(ctx) = extract_emit_ctx(inner_ptr) {
+            let onread_clone = (*inner_ptr).onread.clone();
+            let state = (*inner_ptr).stream_base_state.clone();
+            do_emit_read(
+              &ctx,
+              onread_clone.as_ref(),
+              state.as_ref(),
+              UV_EOF as isize,
+              None,
+            );
+          }
+        }
+        if !alive.get() {
+          return;
+        }
+        (*inner_ptr).flushing_pending = false;
+        if (*inner_ptr).onread.is_some() && !(*inner_ptr).closing {
+          if !(*inner_ptr).pending_clear_out.is_empty()
+            || (*inner_ptr).pending_eof
+          {
+            TLSWrapInner::schedule_pending_flush(inner_ptr);
+          } else if (*inner_ptr).underlying.is_attached()
+            && (*inner_ptr).started
+            && (!(*inner_ptr).enc_in.is_empty()
+              || (*inner_ptr).has_buffered_cleartext)
+          {
+            TLSWrapInner::cycle(inner_ptr);
+          }
+        }
+      }
+    });
+  }
+
   unsafe fn dispatch_clear_out_callbacks(
     ptr: *mut TLSWrapInner,
     result: &ClearOutResult,
@@ -2009,40 +2209,26 @@ impl TLSWrapInner {
 
       if let Some((ref error_msg, ref error_code)) = result.tls_error {
         // Deliver any plaintext decrypted from earlier valid records in the
-        // same read batch before emitting the TLS error.
+        // same read batch before emitting the TLS error, without jumping ahead
+        // of any previously buffered `pending_clear_out`.
         if !result.data.is_empty() {
-          if (*ptr).onread.is_none() {
+          if (*ptr).onread.is_none()
+            || (*ptr).flushing_pending
+            || !(*ptr).pending_clear_out.is_empty()
+          {
             (*ptr).pending_clear_out.extend_from_slice(&result.data);
             (*ptr).has_buffered_cleartext = true;
-          } else if let Some(ctx) = extract_emit_ctx(ptr) {
-            let onread = (*ptr).onread.clone();
-            let state = (*ptr).stream_base_state.clone();
-            if (*ptr).user_buffer.is_some() {
-              do_emit_read_through_user_buffer(
-                &ctx,
-                ptr,
-                onread.as_ref(),
-                state.as_ref(),
-                &result.data,
-              );
-            } else {
-              for chunk in result.data.chunks(MAX_SEND_FRAGMENT_DEFAULT) {
-                let onread = (*ptr).onread.clone();
-                if onread.is_none() {
-                  break;
-                }
-                do_emit_read(
-                  &ctx,
-                  onread.as_ref(),
-                  state.as_ref(),
-                  chunk.len() as isize,
-                  Some(chunk),
-                );
-                if !(*ptr).alive.get() {
-                  return;
-                }
-              }
+            if (*ptr).onread.is_some() {
+              TLSWrapInner::schedule_pending_flush(ptr);
             }
+          } else {
+            let alive = (*ptr).alive.clone();
+            (*ptr).flushing_pending = true;
+            TLSWrapInner::emit_plaintext_chunked(ptr, &result.data);
+            if !alive.get() {
+              return;
+            }
+            (*ptr).flushing_pending = false;
           }
         }
         if !(*ptr).alive.get() {
@@ -2124,60 +2310,47 @@ impl TLSWrapInner {
       }
 
       if !result.data.is_empty() {
-        if (*ptr).onread.is_none() {
-          // readStop is active -- buffer the data for later delivery
+        if (*ptr).onread.is_none()
+          || (*ptr).flushing_pending
+          || !(*ptr).pending_clear_out.is_empty()
+        {
+          // Either readStop is active or earlier cleartext is already queued
+          // for deferred FIFO delivery: append here so newer bytes never jump
+          // ahead of `pending_clear_out`.
           (*ptr).pending_clear_out.extend_from_slice(&result.data);
           (*ptr).has_buffered_cleartext = true;
-        } else if let Some(ctx) = extract_emit_ctx(ptr) {
-          let onread = (*ptr).onread.clone();
-          let state = (*ptr).stream_base_state.clone();
-          if (*ptr).user_buffer.is_some() {
-            do_emit_read_through_user_buffer(
-              &ctx,
-              ptr,
-              onread.as_ref(),
-              state.as_ref(),
-              &result.data,
-            );
-          } else {
-            // Cap each emitted chunk to 16 KiB (matching Node's TLS read chunk
-            // size in test-tls-coalesce-records.js), buffering any remainder if
-            // the consumer calls readStop() mid-batch.
-            let mut offset = 0usize;
-            while offset < result.data.len() {
-              let onread = (*ptr).onread.clone();
-              if onread.is_none() {
-                (*ptr)
-                  .pending_clear_out
-                  .extend_from_slice(&result.data[offset..]);
-                (*ptr).has_buffered_cleartext = true;
-                break;
-              }
-              let end =
-                (offset + MAX_SEND_FRAGMENT_DEFAULT).min(result.data.len());
-              do_emit_read(
-                &ctx,
-                onread.as_ref(),
-                state.as_ref(),
-                (end - offset) as isize,
-                Some(&result.data[offset..end]),
-              );
-              offset = end;
-              if !(*ptr).alive.get() || (*ptr).tls_conn.is_none() {
-                return;
-              }
-            }
+          if (*ptr).onread.is_some() {
+            TLSWrapInner::schedule_pending_flush(ptr);
+          }
+        } else {
+          let alive = (*ptr).alive.clone();
+          (*ptr).flushing_pending = true;
+          TLSWrapInner::emit_plaintext_chunked(ptr, &result.data);
+          if !alive.get() {
+            return;
+          }
+          (*ptr).flushing_pending = false;
+          if (*ptr).onread.is_some()
+            && (!(*ptr).pending_clear_out.is_empty() || (*ptr).pending_eof)
+          {
+            TLSWrapInner::schedule_pending_flush(ptr);
           }
         }
-        if (*ptr).tls_conn.is_none() {
+        if !(*ptr).alive.get() || (*ptr).tls_conn.is_none() {
           return;
         }
       }
       if result.got_eof {
-        if (*ptr).onread.is_none() {
-          // readStop is active -- defer EOF delivery
+        if (*ptr).onread.is_none()
+          || (*ptr).flushing_pending
+          || !(*ptr).pending_clear_out.is_empty()
+        {
+          // Defer EOF until readStart and until all buffered cleartext drains.
           (*ptr).pending_eof = true;
           (*ptr).has_buffered_cleartext = true;
+          if (*ptr).onread.is_some() {
+            TLSWrapInner::schedule_pending_flush(ptr);
+          }
         } else if let Some(ctx) = extract_emit_ctx(ptr) {
           let onread = (*ptr).onread.clone();
           let state = (*ptr).stream_base_state.clone();
@@ -2394,31 +2567,42 @@ unsafe fn tls_read_interceptor_cb(
       if nread == UV_EOF as isize {
         (*ptr).eof = true;
       }
-      // Emit read callbacks without holding a reference
-      if !result.data.is_empty()
-        && let Some(ctx) = extract_emit_ctx(ptr)
-      {
-        let onread = (*ptr).onread.clone();
-        let state = (*ptr).stream_base_state.clone();
-        if (*ptr).user_buffer.is_some() {
-          do_emit_read_through_user_buffer(
-            &ctx,
-            ptr,
-            onread.as_ref(),
-            state.as_ref(),
-            &result.data,
-          );
+      // Emit remaining cleartext in strict FIFO order without overtaking
+      // `pending_clear_out`.
+      if !result.data.is_empty() {
+        if (*ptr).onread.is_none()
+          || (*ptr).flushing_pending
+          || !(*ptr).pending_clear_out.is_empty()
+        {
+          (*ptr).pending_clear_out.extend_from_slice(&result.data);
+          (*ptr).has_buffered_cleartext = true;
+          if (*ptr).onread.is_some() {
+            TLSWrapInner::schedule_pending_flush(ptr);
+          }
         } else {
-          do_emit_read(
-            &ctx,
-            onread.as_ref(),
-            state.as_ref(),
-            result.data.len() as isize,
-            Some(&result.data),
-          );
+          let alive = (*ptr).alive.clone();
+          (*ptr).flushing_pending = true;
+          TLSWrapInner::emit_plaintext_chunked(ptr, &result.data);
+          if !alive.get() {
+            return;
+          }
+          (*ptr).flushing_pending = false;
         }
       }
-      if let Some(ctx) = extract_emit_ctx(ptr) {
+      if !(*ptr).alive.get() {
+        return;
+      }
+      if nread == UV_EOF as isize
+        && ((*ptr).onread.is_none()
+          || (*ptr).flushing_pending
+          || !(*ptr).pending_clear_out.is_empty())
+      {
+        (*ptr).pending_eof = true;
+        (*ptr).has_buffered_cleartext = true;
+        if (*ptr).onread.is_some() {
+          TLSWrapInner::schedule_pending_flush(ptr);
+        }
+      } else if let Some(ctx) = extract_emit_ctx(ptr) {
         let onread = (*ptr).onread.clone();
         let state = (*ptr).stream_base_state.clone();
         do_emit_read(&ctx, onread.as_ref(), state.as_ref(), nread, None);
@@ -2994,99 +3178,9 @@ impl TLSWrap {
     // `state.reading = true` and prevents Node's `'readable'` event from
     // firing again on paused/readable-mode consumers.
     if has_pending || should_cycle {
-      let inner_ptr_usize = inner as *mut TLSWrapInner as usize;
-      let alive = inner.alive.clone();
-      if let Some(spawner) = inner.task_spawner.clone() {
-        spawner.spawn(move |_scope| {
-          if !alive.get() {
-            return;
-          }
-          let inner_ptr = inner_ptr_usize as *mut TLSWrapInner;
-          unsafe {
-            if (*inner_ptr).onread.is_none() || (*inner_ptr).closing {
-              return;
-            }
-            let pending_data =
-              std::mem::take(&mut (*inner_ptr).pending_clear_out);
-            let pending_eof = (*inner_ptr).pending_eof;
-            (*inner_ptr).pending_eof = false;
-            if (!pending_data.is_empty() || pending_eof)
-              && let Some(ctx) = extract_emit_ctx(inner_ptr)
-            {
-              if !pending_data.is_empty() {
-                let state = (*inner_ptr).stream_base_state.clone();
-                if (*inner_ptr).user_buffer.is_some() {
-                  let onread_clone = (*inner_ptr).onread.clone();
-                  do_emit_read_through_user_buffer(
-                    &ctx,
-                    inner_ptr,
-                    onread_clone.as_ref(),
-                    state.as_ref(),
-                    &pending_data,
-                  );
-                } else {
-                  let mut offset = 0usize;
-                  while offset < pending_data.len() {
-                    if !alive.get() {
-                      return;
-                    }
-                    let onread_clone = (*inner_ptr).onread.clone();
-                    if onread_clone.is_none() {
-                      // Consumer called readStop() (backpressure): keep the
-                      // unread tail for the next readStart().
-                      let mut tail = pending_data[offset..].to_vec();
-                      tail.extend_from_slice(&(*inner_ptr).pending_clear_out);
-                      (*inner_ptr).pending_clear_out = tail;
-                      (*inner_ptr).has_buffered_cleartext = true;
-                      break;
-                    }
-                    let end = (offset + MAX_SEND_FRAGMENT_DEFAULT)
-                      .min(pending_data.len());
-                    do_emit_read(
-                      &ctx,
-                      onread_clone.as_ref(),
-                      state.as_ref(),
-                      (end - offset) as isize,
-                      Some(&pending_data[offset..end]),
-                    );
-                    offset = end;
-                  }
-                }
-              }
-              if !alive.get() {
-                return;
-              }
-              if pending_eof {
-                let onread_clone = (*inner_ptr).onread.clone();
-                if onread_clone.is_none()
-                  || !(*inner_ptr).pending_clear_out.is_empty()
-                {
-                  (*inner_ptr).pending_eof = true;
-                  (*inner_ptr).has_buffered_cleartext = true;
-                } else {
-                  let state = (*inner_ptr).stream_base_state.clone();
-                  do_emit_read(
-                    &ctx,
-                    onread_clone.as_ref(),
-                    state.as_ref(),
-                    UV_EOF as isize,
-                    None,
-                  );
-                }
-              }
-            }
-            if alive.get()
-              && (*inner_ptr).onread.is_some()
-              && !(*inner_ptr).closing
-              && (*inner_ptr).underlying.is_attached()
-              && (*inner_ptr).started
-              && (!(*inner_ptr).enc_in.is_empty()
-                || (*inner_ptr).has_buffered_cleartext)
-            {
-              TLSWrapInner::cycle(inner_ptr);
-            }
-          }
-        });
+      // SAFETY: `inner` is live for the duration of this op call.
+      unsafe {
+        TLSWrapInner::schedule_pending_flush(inner as *mut TLSWrapInner);
       }
     }
 
@@ -4080,10 +4174,16 @@ impl TLSWrap {
     let inner_ptr = inner as *mut TLSWrapInner;
     unsafe {
       TLSWrapInner::dispatch_clear_out_callbacks(inner_ptr, &result);
-      if (*inner_ptr).onread.is_none() {
-        // readStop is active -- defer EOF
+      if (*inner_ptr).onread.is_none()
+        || (*inner_ptr).flushing_pending
+        || !(*inner_ptr).pending_clear_out.is_empty()
+      {
+        // readStop is active or buffered cleartext has not drained yet -- defer EOF
         (*inner_ptr).pending_eof = true;
         (*inner_ptr).has_buffered_cleartext = true;
+        if (*inner_ptr).onread.is_some() {
+          TLSWrapInner::schedule_pending_flush(inner_ptr);
+        }
       } else if let Some(ctx) = extract_emit_ctx(inner_ptr) {
         let onread = (*inner_ptr).onread.clone();
         let state = (*inner_ptr).stream_base_state.clone();

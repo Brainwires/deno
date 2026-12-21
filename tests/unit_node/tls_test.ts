@@ -2512,3 +2512,98 @@ Deno.test("tls ciphers option selects rustls suites", async () => {
     await closeServer(server);
   }
 });
+
+Deno.test("tls backpressure pause/resume preserves strict FIFO byte order", async () => {
+  const totalChunks = 128; // 128 * 64 KiB = 8 MiB
+  const chunkSize = 65536;
+  const server = tls.createServer({ cert, key }, (sock) => {
+    sock.on("error", () => {});
+    let i = 0;
+    function writeMore() {
+      while (i < totalChunks) {
+        const buf = Buffer.allocUnsafe(chunkSize);
+        const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+        const base = i * (chunkSize / 4);
+        for (let j = 0; j < chunkSize / 4; j++) {
+          dv.setUint32(j * 4, base + j, true);
+        }
+        i++;
+        if (!sock.write(buf)) {
+          sock.once("drain", writeMore);
+          return;
+        }
+      }
+      sock.end();
+    }
+    writeMore();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = server.address() as net.AddressInfo;
+    await new Promise<void>((resolve, reject) => {
+      const sock = tls.connect({
+        host: "127.0.0.1",
+        port,
+        rejectUnauthorized: false,
+      });
+      let expectedOffset = 0;
+      let rem: Uint8Array = Buffer.alloc(0);
+      let chunks = 0;
+      let resumeTimer: ReturnType<typeof setTimeout> | undefined;
+      const clearTimer = () => {
+        if (resumeTimer !== undefined) {
+          clearTimeout(resumeTimer);
+          resumeTimer = undefined;
+        }
+      };
+
+      sock.on("data", (chunk: Buffer) => {
+        chunks++;
+        if (chunks % 3 === 0) {
+          sock.pause();
+          clearTimer();
+          resumeTimer = setTimeout(() => {
+            resumeTimer = undefined;
+            if (!sock.destroyed) sock.resume();
+          }, 1);
+        }
+        const data = rem.length > 0 ? Buffer.concat([rem, chunk]) : chunk;
+        const usable = data.length - (data.length % 4);
+        const dv = new DataView(data.buffer, data.byteOffset, usable);
+        for (let o = 0; o < usable; o += 4) {
+          const got = dv.getUint32(o, true);
+          const exp = (expectedOffset + o) / 4;
+          if (got !== exp) {
+            clearTimer();
+            sock.destroy();
+            reject(
+              new Error(
+                `TLS FIFO mismatch at byte ${
+                  expectedOffset + o
+                }: got ${got}, expected ${exp}`,
+              ),
+            );
+            return;
+          }
+        }
+        expectedOffset += usable;
+        rem = data.subarray(usable);
+      });
+      sock.on("end", () => {
+        clearTimer();
+        assertEquals(expectedOffset + rem.length, totalChunks * chunkSize);
+      });
+      sock.on("close", () => {
+        clearTimer();
+        resolve();
+      });
+      sock.on("error", (err) => {
+        clearTimer();
+        reject(err);
+      });
+    });
+  } finally {
+    await closeServer(server);
+  }
+});
