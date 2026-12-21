@@ -12,9 +12,16 @@ const { core, primordials } = __bootstrap;
 // memoized; repeat calls are cheap.
 core.createLazyLoader("node:process")();
 const { Buffer } = core.loadExtScript("ext:deno_node/internal/buffer.mjs");
-const { notImplemented } = core.loadExtScript("ext:deno_node/_utils.ts");
-const { kEmptyObject } = core.loadExtScript(
-  "ext:deno_node/internal/util.mjs",
+const {
+  customInspectSymbol,
+  emitExperimentalWarning,
+  kEmptyObject,
+} = core.loadExtScript("ext:deno_node/internal/util.mjs");
+const { isModuleNamespaceObject } = core.loadExtScript(
+  "ext:deno_node/internal/util/types.ts",
+);
+const { inspect } = core.loadExtScript(
+  "ext:deno_node/internal/util/inspect.mjs",
 );
 const {
   op_vm_compile_function,
@@ -23,6 +30,8 @@ const {
   op_vm_create_script,
   op_vm_dynamic_import_dispatcher_register,
   op_vm_is_context,
+  op_vm_measure_memory,
+  op_vm_module_create_cached_data,
   op_vm_module_create_source_text_module,
   op_vm_module_create_synthetic_module,
   op_vm_module_evaluate,
@@ -31,6 +40,8 @@ const {
   op_vm_module_get_module_requests,
   op_vm_module_get_namespace,
   op_vm_module_get_status,
+  op_vm_module_has_async_graph,
+  op_vm_module_has_top_level_await,
   op_vm_module_instantiate,
   op_vm_module_link,
   op_vm_module_set_synthetic_export,
@@ -52,10 +63,13 @@ const {
 const {
   ERR_INVALID_ARG_TYPE,
   ERR_INVALID_ARG_VALUE,
+  ERR_INVALID_THIS,
   ERR_MODULE_LINK_MISMATCH,
   ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING,
   ERR_VM_MODULE_ALREADY_LINKED,
+  ERR_VM_MODULE_CANNOT_CREATE_CACHED_DATA,
   ERR_VM_MODULE_DIFFERENT_CONTEXT,
+  ERR_VM_MODULE_LINK_FAILURE,
   ERR_VM_MODULE_NOT_MODULE,
   ERR_VM_MODULE_STATUS,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
@@ -68,19 +82,32 @@ const {
   ArrayPrototypePush,
   ArrayPrototypeSome,
   JSONStringify,
+  MathFloor,
+  MathMax,
   ObjectAssign,
+  ObjectDefineProperty,
   ObjectFreeze,
+  ObjectGetOwnPropertyDescriptor,
+  ObjectGetPrototypeOf,
   ObjectPrototypeHasOwnProperty,
+  ObjectSetPrototypeOf,
   PromisePrototypeThen,
   PromiseReject,
   PromiseResolve,
   SafeMap,
   SafePromiseAll,
   SafeSet,
+  SafeSetIterator,
   SafeWeakMap,
+  SafeWeakRef,
+  SetPrototypeAdd,
+  SetPrototypeDelete,
   Symbol,
+  SymbolToStringTag,
+  TypeError,
   WeakMapPrototypeGet,
   WeakMapPrototypeSet,
+  WeakRefPrototypeDeref,
 } = primordials;
 
 const kParsingContext = Symbol("script parsing context");
@@ -94,12 +121,18 @@ const importModuleDynamicallyMap = new SafeWeakMap();
 // referrer, are collected with the code.
 const dynamicImportCallbacks = new SafeWeakMap();
 let dynamicImportDispatcherRegistered = false;
-function dispatchDynamicImport(key, specifier, attributes) {
+function dispatchDynamicImport(
+  key,
+  specifier,
+  attributes,
+  phase = "evaluation",
+) {
   const callback = WeakMapPrototypeGet(dynamicImportCallbacks, key);
   if (callback === undefined) {
     throw new ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING();
   }
-  return callback(specifier, attributes);
+  const nullProtoAttributes = ObjectAssign({ __proto__: null }, attributes);
+  return callback(specifier, nullProtoAttributes, phase);
 }
 
 const USE_MAIN_CONTEXT_DEFAULT_LOADER = Symbol(
@@ -221,10 +254,16 @@ class Script {
 }
 
 function finishDynamicImportResult(result) {
-  if (isModule(result)) {
-    return PromisePrototypeThen(result.evaluate(), () => result.namespace);
+  if (isModuleNamespaceObject(result)) {
+    return result;
   }
-  return result;
+  if (!isModule(result)) {
+    throw new ERR_VM_MODULE_NOT_MODULE();
+  }
+  if (result.status === "errored") {
+    throw result.error;
+  }
+  return PromisePrototypeThen(result.evaluate(), () => result.namespace);
 }
 
 function validateImportModuleDynamically(value, name) {
@@ -257,9 +296,11 @@ function getImportModuleDynamicallyId(value, name, getReferrer) {
   WeakMapPrototypeSet(
     dynamicImportCallbacks,
     key,
-    (specifier, importAttributes) => {
+    (specifier, importAttributes, phase) => {
       return PromisePrototypeThen(
-        PromiseResolve(value(specifier, getReferrer(), importAttributes)),
+        PromiseResolve(
+          value(specifier, getReferrer(), importAttributes, phase),
+        ),
         finishDynamicImportResult,
       );
     },
@@ -314,6 +355,11 @@ function getContextOptions(options) {
 }
 
 let defaultContextNameIndex = 1;
+const liveContextRefs = new SafeSet();
+function trackLiveContext(ctx) {
+  SetPrototypeAdd(liveContextRefs, new SafeWeakRef(ctx));
+}
+
 function createContext(
   // deno-lint-ignore deno-internal/prefer-primordials
   contextObject = {},
@@ -366,6 +412,7 @@ function createContext(
       context,
       importModuleDynamically,
     );
+    trackLiveContext(context);
     return context;
   }
 
@@ -422,6 +469,7 @@ function createContext(
     contextObject,
     importModuleDynamically,
   );
+  trackLiveContext(contextObject);
   return contextObject;
 }
 
@@ -544,8 +592,60 @@ function compileFunction(code, params, options = kEmptyObject) {
   return result.value;
 }
 
-function measureMemory(_options) {
-  notImplemented("measureMemory");
+function countLiveOtherContexts() {
+  let count = 0;
+  for (const ref of new SafeSetIterator(liveContextRefs)) {
+    if (WeakRefPrototypeDeref(ref) === undefined) {
+      SetPrototypeDelete(liveContextRefs, ref);
+    } else {
+      count++;
+    }
+  }
+  return count;
+}
+
+function buildMemoryMeasurement(totalBytes, detailed) {
+  const estimate = MathMax(0, MathFloor(totalBytes));
+  const total = {
+    jsMemoryEstimate: estimate,
+    jsMemoryRange: [estimate, estimate],
+  };
+  if (!detailed) {
+    return { total };
+  }
+  const otherCount = countLiveOtherContexts();
+  const other = [];
+  let perOther = 0;
+  if (otherCount > 0) {
+    perOther = MathFloor(estimate / (otherCount + 1));
+    for (let i = 0; i < otherCount; i++) {
+      ArrayPrototypePush(other, {
+        jsMemoryEstimate: perOther,
+        jsMemoryRange: [perOther, perOther],
+      });
+    }
+  }
+  const currentEstimate = MathMax(0, estimate - perOther * otherCount);
+  const current = {
+    jsMemoryEstimate: currentEstimate,
+    jsMemoryRange: [currentEstimate, currentEstimate],
+  };
+  return { total, current, other };
+}
+
+function measureMemory(options = kEmptyObject) {
+  emitExperimentalWarning("vm.measureMemory");
+  validateObject(options, "options");
+  const { mode = "summary", execution = "default" } = options;
+  validateOneOf(mode, "options.mode", ["summary", "detailed"]);
+  validateOneOf(execution, "options.execution", ["default", "eager"]);
+
+  const detailed = mode === "detailed";
+  const eager = execution === "eager";
+  return PromisePrototypeThen(PromiseResolve(), () => {
+    const usedBytes = op_vm_measure_memory(eager);
+    return buildMemoryMeasurement(usedBytes, detailed);
+  });
 }
 
 const constants = {
@@ -575,9 +675,47 @@ const kContext = Symbol("kContext");
 const kLink = Symbol("kLink");
 const kLinkGraph = Symbol("kLinkGraph");
 const kLinkingStatus = Symbol("kLinkingStatus");
+const kError = Symbol("kError");
+const kNoError = Symbol("kNoError");
 const kModuleRequests = Symbol("kModuleRequests");
 const kDependencySpecifiers = Symbol("kDependencySpecifiers");
 let defaultModuleIdIndex = 0;
+const perContextModuleIds = new SafeWeakMap();
+
+function getDefaultModuleIdentifier(context) {
+  if (context === undefined) {
+    return `vm:module(${defaultModuleIdIndex++})`;
+  }
+  const curId = WeakMapPrototypeGet(perContextModuleIds, context) ?? 0;
+  WeakMapPrototypeSet(perContextModuleIds, context, curId + 1);
+  return `vm:module(${curId})`;
+}
+
+function validateModuleThis(self, className) {
+  if (
+    typeof self !== "object" ||
+    self === null ||
+    !ObjectPrototypeHasOwnProperty(self, kWrap)
+  ) {
+    throw new ERR_INVALID_THIS(className);
+  }
+}
+
+function getConstructorOf(obj) {
+  let cur = obj;
+  while (cur) {
+    const descriptor = ObjectGetOwnPropertyDescriptor(cur, "constructor");
+    if (
+      descriptor !== undefined &&
+      typeof descriptor.value === "function" &&
+      descriptor.value.name !== ""
+    ) {
+      return descriptor.value;
+    }
+    cur = ObjectGetPrototypeOf(cur);
+  }
+  return null;
+}
 
 function isModule(object) {
   return typeof object === "object" && object !== null &&
@@ -606,24 +744,24 @@ function buildModuleRequests(wrap) {
 class Module {
   constructor() {
     if (new.target === Module) {
-      throw new ERR_INVALID_ARG_TYPE(
-        "this",
-        "vm.SourceTextModule | vm.SyntheticModule",
-        this,
-      );
+      throw new TypeError("Module is not a constructor");
     }
     this[kLinkingStatus] = null;
+    this[kError] = kNoError;
   }
 
   get identifier() {
+    validateModuleThis(this, "Module");
     return op_vm_module_get_identifier(this[kWrap]);
   }
 
   get context() {
+    validateModuleThis(this, "Module");
     return this[kContext];
   }
 
   get namespace() {
+    validateModuleThis(this, "Module");
     const status = op_vm_module_get_status(this[kWrap]);
     if (status < 2) {
       throw new ERR_VM_MODULE_STATUS("must not be unlinked or linking");
@@ -632,6 +770,10 @@ class Module {
   }
 
   get status() {
+    validateModuleThis(this, "Module");
+    if (this[kError] !== kNoError) {
+      return "errored";
+    }
     if (this[kLinkingStatus] !== null) {
       return this[kLinkingStatus];
     }
@@ -639,27 +781,36 @@ class Module {
   }
 
   get error() {
+    validateModuleThis(this, "Module");
+    if (this[kError] !== kNoError) {
+      return this[kError];
+    }
     if (this.status !== "errored") {
       throw new ERR_VM_MODULE_STATUS("must be errored");
     }
     return op_vm_module_get_exception(this[kWrap]);
   }
 
-  link(linker) {
+  async link(linker) {
+    validateModuleThis(this, "Module");
     if (typeof linker !== "function") {
       throw new ERR_INVALID_ARG_TYPE("linker", "function", linker);
     }
-    if (this.status !== "unlinked") {
+    if (this.status === "linked") {
       throw new ERR_VM_MODULE_ALREADY_LINKED();
     }
+    if (this.status !== "unlinked") {
+      throw new ERR_VM_MODULE_STATUS("must be unlinked");
+    }
     this[kLinkingStatus] = "linking";
-    return PromisePrototypeThen(this[kLink](linker), (v) => {
-      this[kLinkingStatus] = null;
-      return v;
-    }, (e) => {
-      this[kLinkingStatus] = null;
+    try {
+      await this[kLink](linker);
+    } catch (e) {
+      this[kError] = e;
       throw e;
-    });
+    } finally {
+      this[kLinkingStatus] = null;
+    }
   }
 
   // Two-phase linking so cyclic imports are supported. First walk the whole
@@ -710,6 +861,12 @@ class Module {
       if (m.context !== this[kContext]) {
         throw new ERR_VM_MODULE_DIFFERENT_CONTEXT();
       }
+      if (m.status === "errored") {
+        throw new ERR_VM_MODULE_LINK_FAILURE(
+          `request for '${specifiers[i]}' resolved to an errored module`,
+          m.error,
+        );
+      }
       ArrayPrototypePush(wraps, m[kWrap]);
     }
 
@@ -724,7 +881,16 @@ class Module {
 
   evaluate(options = kEmptyObject) {
     try {
+      validateModuleThis(this, "Module");
       validateObject(options, "options");
+      let timeout = options.timeout;
+      if (timeout === undefined) {
+        timeout = -1;
+      } else {
+        validateUint32(timeout, "options.timeout", true);
+      }
+      const { breakOnSigint = false } = options;
+      validateBoolean(breakOnSigint, "options.breakOnSigint");
       const status = op_vm_module_get_status(this[kWrap]);
       // Allow evaluate from linked (2), evaluated (4), errored (5);
       // reject unlinked (0), linking (1), and currently evaluating (3).
@@ -736,10 +902,33 @@ class Module {
       // Return the V8 Promise directly so that synthetic modules with sync
       // evaluation steps produce a synchronously-resolved Promise (matching
       // Node's behavior).
-      return op_vm_module_evaluate(this[kWrap]);
+      return op_vm_module_evaluate(this[kWrap], timeout, breakOnSigint);
     } catch (e) {
       return PromiseReject(e);
     }
+  }
+
+  [customInspectSymbol](depth, options) {
+    validateModuleThis(this, "Module");
+    const ctor = getConstructorOf(this) || Module;
+    if (typeof depth === "number" && depth < 0) {
+      const label = `[${ctor.name}]`;
+      return options?.stylize ? options.stylize(label, "special") : label;
+    }
+
+    const o = { __proto__: { constructor: ctor } };
+    o.status = this.status;
+    o.identifier = this.identifier;
+    o.context = this.context;
+
+    ObjectSetPrototypeOf(o, ObjectGetPrototypeOf(this));
+    ObjectDefineProperty(o, SymbolToStringTag, {
+      __proto__: null,
+      value: ctor.name,
+      configurable: true,
+    });
+
+    return inspect(o, { ...options, customInspect: false });
   }
 }
 
@@ -751,19 +940,25 @@ class SourceTextModule extends Module {
     }
     validateObject(options, "options");
     const {
-      identifier = `vm:module(${defaultModuleIdIndex++})`,
       context,
       lineOffset = 0,
       columnOffset = 0,
+      cachedData,
       importModuleDynamically,
       initializeImportMeta,
     } = options;
     if (context !== undefined) {
       validateContext(context);
     }
+    const identifier = options.identifier !== undefined
+      ? options.identifier
+      : getDefaultModuleIdentifier(context);
     validateString(identifier, "options.identifier");
     validateInt32(lineOffset, "options.lineOffset");
     validateInt32(columnOffset, "options.columnOffset");
+    if (cachedData !== undefined) {
+      validateBuffer(cachedData, "options.cachedData");
+    }
     if (
       initializeImportMeta !== undefined &&
       typeof initializeImportMeta !== "function"
@@ -785,6 +980,9 @@ class SourceTextModule extends Module {
       "options.importModuleDynamically",
       () => referrer.value,
     );
+    const wrappedInitializeImportMeta = initializeImportMeta !== undefined
+      ? (meta) => initializeImportMeta(meta, referrer.value)
+      : undefined;
 
     this[kContext] = context;
     this[kWrap] = op_vm_module_create_source_text_module(
@@ -794,7 +992,8 @@ class SourceTextModule extends Module {
       columnOffset,
       context,
       importModuleDynamicallyId,
-      initializeImportMeta,
+      wrappedInitializeImportMeta,
+      cachedData,
     );
     referrer.value = this;
     this[kModuleRequests] = buildModuleRequests(this[kWrap]);
@@ -802,10 +1001,12 @@ class SourceTextModule extends Module {
   }
 
   get moduleRequests() {
+    validateModuleThis(this, "SourceTextModule");
     return this[kModuleRequests];
   }
 
   get dependencySpecifiers() {
+    validateModuleThis(this, "SourceTextModule");
     if (this[kDependencySpecifiers] === undefined) {
       this[kDependencySpecifiers] = ObjectFreeze(
         ArrayPrototypeMap(this[kModuleRequests], (r) => r.specifier),
@@ -815,6 +1016,7 @@ class SourceTextModule extends Module {
   }
 
   linkRequests(modules) {
+    validateModuleThis(this, "SourceTextModule");
     if (this.status !== "unlinked") {
       throw new ERR_VM_MODULE_STATUS("must be unlinked");
     }
@@ -860,7 +1062,37 @@ class SourceTextModule extends Module {
   }
 
   instantiate() {
+    validateModuleThis(this, "SourceTextModule");
+    if (this.status !== "unlinked") {
+      throw new ERR_VM_MODULE_STATUS("must be unlinked");
+    }
     op_vm_module_instantiate(this[kWrap]);
+  }
+
+  hasAsyncGraph() {
+    validateModuleThis(this, "SourceTextModule");
+    if (op_vm_module_get_status(this[kWrap]) < 2) {
+      throw new ERR_VM_MODULE_STATUS("must be instantiated");
+    }
+    return op_vm_module_has_async_graph(this[kWrap]);
+  }
+
+  hasTopLevelAwait() {
+    validateModuleThis(this, "SourceTextModule");
+    return op_vm_module_has_top_level_await(this[kWrap]);
+  }
+
+  createCachedData() {
+    validateModuleThis(this, "SourceTextModule");
+    const status = this.status;
+    if (
+      status === "evaluating" ||
+      status === "evaluated" ||
+      status === "errored"
+    ) {
+      throw new ERR_VM_MODULE_CANNOT_CREATE_CACHED_DATA();
+    }
+    return Buffer.from(op_vm_module_create_cached_data(this[kWrap]));
   }
 }
 
@@ -894,13 +1126,13 @@ class SyntheticModule extends Module {
       );
     }
     validateObject(options, "options");
-    const {
-      identifier = `vm:module(${defaultModuleIdIndex++})`,
-      context,
-    } = options;
+    const { context } = options;
     if (context !== undefined) {
       validateContext(context);
     }
+    const identifier = options.identifier !== undefined
+      ? options.identifier
+      : getDefaultModuleIdentifier(context);
     validateString(identifier, "options.identifier");
 
     this[kContext] = context;
@@ -917,12 +1149,14 @@ class SyntheticModule extends Module {
   }
 
   link() {
+    validateModuleThis(this, "SyntheticModule");
     // No-op for synthetic modules. The base `Module.link` would otherwise
     // throw ERR_VM_MODULE_ALREADY_LINKED because the constructor already
     // instantiated us.
   }
 
   setExport(name, value) {
+    validateModuleThis(this, "SyntheticModule");
     validateString(name, "name");
     const status = op_vm_module_get_status(this[kWrap]);
     if (status < 2) {

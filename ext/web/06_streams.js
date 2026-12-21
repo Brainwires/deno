@@ -74,6 +74,7 @@ const {
   Symbol,
   SymbolAsyncIterator,
   SymbolFor,
+  SymbolToStringTag,
   TypeError,
   TypedArrayPrototypeGetBuffer,
   TypedArrayPrototypeGetByteLength,
@@ -3476,6 +3477,22 @@ function readableStreamPipeTo(
     setPromiseIsHandledToTrue(currentWrite);
   }
 
+  const pipeAsyncContext = core.getAsyncContext();
+  /** @param {() => void} fn */
+  function runInPipeContext(fn) {
+    const prev = core.getAsyncContext();
+    if (prev === pipeAsyncContext) {
+      fn();
+      return;
+    }
+    core.setAsyncContext(pipeAsyncContext);
+    try {
+      fn();
+    } finally {
+      core.setAsyncContext(prev);
+    }
+  }
+
   /** @type {ReadRequest} */
   const readRequest = {
     chunkSteps(chunk) {
@@ -3483,7 +3500,7 @@ function readableStreamPipeTo(
       if (pumping) {
         syncAdvance = true;
       } else {
-        pump();
+        runInPipeContext(pump);
       }
     },
     // Source close/error is finalized by the isOrBecomes{Closed,Errored}
@@ -3491,6 +3508,10 @@ function readableStreamPipeTo(
     closeSteps: noopHandler,
     errorSteps: noopHandler,
   };
+
+  function resumePump() {
+    runInPipeContext(pump);
+  }
 
   function pump() {
     pumping = true;
@@ -3531,7 +3552,7 @@ function readableStreamPipeTo(
       if (bypassActive === false && dest[_backpressure] === true) {
         // Writable backpressure: wait for the writer-ready promise, then
         // resume. Rejection (dest errored) is left to the shutdown handlers.
-        uponPromise(writer[_readyPromise].promise, pump, noopHandler);
+        uponPromise(writer[_readyPromise].promise, resumePump, noopHandler);
         break;
       }
 
@@ -3549,7 +3570,7 @@ function readableStreamPipeTo(
     // (the sink write algorithm performs them without a backpressure
     // re-check), freeing all occupied writable-side slots at once.
     bypassPendingWrites = 0;
-    pump();
+    runInPipeContext(pump);
   }
 
   isOrBecomesErrored(
@@ -5942,12 +5963,27 @@ function readableStreamAsyncIteratorNextSteps(reader) {
   return PromisePrototypeThen(promise.promise);
 }
 
+// Private internal slots for ReadableStream async iterators so that
+// Reflect.ownKeys(iterator) is empty and receiver brand checks fail with
+// ERR_INVALID_THIS.
+const readableStreamAsyncIteratorState = new SafeWeakMap();
+
 /** @type {AsyncIterator<unknown>} */
 const readableStreamAsyncIteratorPrototype = ObjectSetPrototypeOf({
   /** @returns {Promise<IteratorResult<unknown>>} */
   next() {
+    const state = this !== null && typeof this === "object"
+      ? WeakMapPrototypeGet(readableStreamAsyncIteratorState, this)
+      : undefined;
+    if (state === undefined) {
+      const err = new TypeError(
+        'Value of "this" must be of type ReadableStream AsyncIterator',
+      );
+      err.code = "ERR_INVALID_THIS";
+      return PromiseReject(err);
+    }
     /** @type {ReadableStreamDefaultReader} */
-    const reader = this[_reader];
+    const reader = state.reader;
 
     // A prior next() is still in flight: chain after it so iteration results are
     // delivered in call order (per the WebIDL default async iterator).
@@ -5991,8 +6027,19 @@ const readableStreamAsyncIteratorPrototype = ObjectSetPrototypeOf({
    * @returns {Promise<IteratorResult<unknown>>}
    */
   return(arg) {
+    const state = this !== null && typeof this === "object"
+      ? WeakMapPrototypeGet(readableStreamAsyncIteratorState, this)
+      : undefined;
+    if (state === undefined) {
+      const err = new TypeError(
+        'Value of "this" must be of type ReadableStream AsyncIterator',
+      );
+      err.code = "ERR_INVALID_THIS";
+      return PromiseReject(err);
+    }
     /** @type {ReadableStreamDefaultReader} */
-    const reader = this[_reader];
+    const reader = state.reader;
+    const preventCancel = state.preventCancel;
     const returnSteps = () => {
       if (reader[_iteratorFinished]) {
         return PromiseResolve({ value: arg, done: true });
@@ -6003,7 +6050,7 @@ const readableStreamAsyncIteratorPrototype = ObjectSetPrototypeOf({
         return PromiseResolve({ value: undefined, done: true });
       }
       assert(reader[_readRequests].size === 0);
-      if (this[_preventCancel] === false) {
+      if (preventCancel === false) {
         const result = readableStreamReaderGenericCancel(reader, arg);
         readableStreamDefaultReaderRelease(reader);
         return result;
@@ -6021,6 +6068,14 @@ const readableStreamAsyncIteratorPrototype = ObjectSetPrototypeOf({
     );
   },
 }, asyncIteratorPrototype);
+
+ObjectDefineProperty(readableStreamAsyncIteratorPrototype, SymbolToStringTag, {
+  __proto__: null,
+  value: "ReadableStream AsyncIterator",
+  writable: false,
+  enumerable: false,
+  configurable: true,
+});
 
 class ByteLengthQueuingStrategy {
   /** @param {{ highWaterMark: number }} init */
@@ -6424,8 +6479,10 @@ class ReadableStream {
     /** @type {AsyncIterableIterator<R>} */
     const iterator = ObjectCreate(readableStreamAsyncIteratorPrototype);
     const reader = acquireReadableStreamDefaultReader(this);
-    iterator[_reader] = reader;
-    iterator[_preventCancel] = preventCancel;
+    WeakMapPrototypeSet(readableStreamAsyncIteratorState, iterator, {
+      reader,
+      preventCancel,
+    });
     return iterator;
   }
 
@@ -6676,15 +6733,36 @@ class ReadableStreamBYOBReader {
    *  @returns {Promise<ReadableStreamBYOBReadResult>}
    */
   read(view, options = undefined) {
+    let min = 1;
     try {
       webidl.assertBranded(this, ReadableStreamBYOBReaderPrototype);
       const prefix = "Failed to execute 'read' on 'ReadableStreamBYOBReader'";
       view = webidl.converters.ArrayBufferView(view, prefix, "Argument 1");
-      options = webidl.converters.ReadableStreamBYOBReaderReadOptions(
-        options,
-        prefix,
-        "Argument 2",
-      );
+      if (options !== undefined && options !== null) {
+        if (typeof options !== "object" && typeof options !== "function") {
+          const err = new TypeError(`${prefix}: Argument 2 is not an object.`);
+          err.code = "ERR_INVALID_ARG_TYPE";
+          throw err;
+        }
+        const rawMin = options.min;
+        if (rawMin !== undefined && rawMin !== null) {
+          if (typeof rawMin !== "number") {
+            const err = new TypeError(
+              `${prefix}: 'options.min' must be a number.`,
+            );
+            err.code = "ERR_INVALID_ARG_TYPE";
+            throw err;
+          }
+          if (!NumberIsInteger(rawMin) || rawMin <= 0) {
+            const err = new TypeError(
+              `${prefix}: 'options.min' must be a positive integer.`,
+            );
+            err.code = "ERR_INVALID_ARG_VALUE";
+            throw err;
+          }
+          min = rawMin;
+        }
+      }
     } catch (err) {
       return PromiseReject(err);
     }
@@ -6719,20 +6797,26 @@ class ReadableStreamBYOBReader {
       );
     }
 
-    if (options.min === 0) {
-      return PromiseReject(new TypeError("options.min must be non-zero"));
+    if (min === 0) {
+      const err = new TypeError("options.min must be non-zero");
+      err.code = "ERR_INVALID_ARG_VALUE";
+      return PromiseReject(err);
     }
     if (isTypedArray(view)) {
-      if (options.min > TypedArrayPrototypeGetLength(view)) {
-        return PromiseReject(
-          new RangeError("options.min must be smaller or equal to view's size"),
+      if (min > TypedArrayPrototypeGetLength(view)) {
+        const err = new RangeError(
+          "options.min must be smaller or equal to view's size",
         );
+        err.code = "ERR_OUT_OF_RANGE";
+        return PromiseReject(err);
       }
     } else {
-      if (options.min > DataViewPrototypeGetByteLength(view)) {
-        return PromiseReject(
-          new RangeError("options.min must be smaller or equal to view's size"),
+      if (min > DataViewPrototypeGetByteLength(view)) {
+        const err = new RangeError(
+          "options.min must be smaller or equal to view's size",
         );
+        err.code = "ERR_OUT_OF_RANGE";
+        return PromiseReject(err);
       }
     }
 
@@ -6746,7 +6830,7 @@ class ReadableStreamBYOBReader {
     readableStreamBYOBReaderRead(
       this,
       view,
-      options.min,
+      min,
       new ReadableStreamBYOBReadIntoRequest(promise),
     );
     return promise.promise;
@@ -8147,19 +8231,30 @@ webidl.converters.ReadableStreamType = webidl.createEnumConverter(
   ["bytes"],
 );
 
+function taggedFunctionConverter(V, prefix, context, opts) {
+  try {
+    return webidl.converters.Function(V, prefix, context, opts);
+  } catch (err) {
+    if (err && typeof err === "object" && err.code === undefined) {
+      err.code = "ERR_INVALID_ARG_TYPE";
+    }
+    throw err;
+  }
+}
+
 webidl.converters.UnderlyingSource = webidl
   .createDictionaryConverter("UnderlyingSource", [
     {
       key: "start",
-      converter: webidl.converters.Function,
+      converter: taggedFunctionConverter,
     },
     {
       key: "pull",
-      converter: webidl.converters.Function,
+      converter: taggedFunctionConverter,
     },
     {
       key: "cancel",
-      converter: webidl.converters.Function,
+      converter: taggedFunctionConverter,
     },
     {
       key: "type",
@@ -8178,19 +8273,19 @@ webidl.converters.UnderlyingSink = webidl
   .createDictionaryConverter("UnderlyingSink", [
     {
       key: "start",
-      converter: webidl.converters.Function,
+      converter: taggedFunctionConverter,
     },
     {
       key: "write",
-      converter: webidl.converters.Function,
+      converter: taggedFunctionConverter,
     },
     {
       key: "close",
-      converter: webidl.converters.Function,
+      converter: taggedFunctionConverter,
     },
     {
       key: "abort",
-      converter: webidl.converters.Function,
+      converter: taggedFunctionConverter,
     },
     {
       key: "type",
@@ -8201,19 +8296,19 @@ webidl.converters.Transformer = webidl
   .createDictionaryConverter("Transformer", [
     {
       key: "start",
-      converter: webidl.converters.Function,
+      converter: taggedFunctionConverter,
     },
     {
       key: "transform",
-      converter: webidl.converters.Function,
+      converter: taggedFunctionConverter,
     },
     {
       key: "flush",
-      converter: webidl.converters.Function,
+      converter: taggedFunctionConverter,
     },
     {
       key: "cancel",
-      converter: webidl.converters.Function,
+      converter: taggedFunctionConverter,
     },
     {
       key: "readableType",

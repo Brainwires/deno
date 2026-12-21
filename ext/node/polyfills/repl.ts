@@ -40,10 +40,13 @@ const {
   SafeArrayIterator,
   SafeRegExp,
   SafeSet,
+  SafeSetIterator,
   SetPrototypeAdd,
+  SetPrototypeDelete,
   SetPrototypeHas,
   String,
   StringPrototypeCharAt,
+  StringPrototypeCharCodeAt,
   StringPrototypeEndsWith,
   StringPrototypeIncludes,
   StringPrototypeIndexOf,
@@ -69,8 +72,12 @@ const { inspect } = core.loadExtScript(
 const {
   ERR_INVALID_REPL_EVAL_CONFIG,
   ERR_INVALID_REPL_INPUT,
+  ERR_INVALID_STATE,
   ERR_MISSING_ARGS,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
+const { isProxy } = core.loadExtScript(
+  "ext:deno_node/internal/util/types.ts",
+);
 const { validateFunction } = core.loadExtScript(
   "ext:deno_node/internal/validators.mjs",
 );
@@ -78,12 +85,12 @@ const { shouldColorize } = core.loadExtScript(
   "ext:deno_node/internal/util.mjs",
 );
 const vm = core.loadExtScript("ext:deno_node/vm.js").default;
+import domain from "node:domain";
 import process from "node:process";
 import path from "node:path";
 import fs from "node:fs";
 import { Console } from "node:console";
 import Module from "node:module";
-const { EventEmitter } = core.loadExtScript("ext:deno_node/_events.mjs");
 
 export const REPL_MODE_SLOPPY = Symbol("repl-sloppy");
 export const REPL_MODE_STRICT = Symbol("repl-strict");
@@ -103,83 +110,19 @@ function getREPLResourceName(): string {
   return `REPL${nextREPLResourceNumber++}`;
 }
 
-// REPLs that are "active" route async (uncaught) errors through their
-// `_handleError`. We use `process.setUncaughtExceptionCaptureCallback` so
-// user code inspecting `process.listenerCount('uncaughtException')` sees 0
-// (matching Node, which uses `domain` and never installs a process
-// listener). The capture callback is a single slot - we save the previous
-// value when adding the first REPL hook and restore it when the last
-// REPL exits.
-const _activeREPLs: REPLServer[] = [];
-let _captureHookInstalled = false;
-let _prevCaptureCallback: any = null;
-function _replCaptureCallback(err: any) {
-  const repl = _activeREPLs[_activeREPLs.length - 1];
-  if (repl) {
-    // Always print the error via the REPL output. Node's REPL installs a
-    // default `_domain.on('error', e => repl._handleError(e))` listener so
-    // that domain-routed errors still surface in the REPL.
-    try {
-      repl._handleError(err);
-    } catch {
-      // ignore inspect failures
-    }
-    // Mirror Node's domain integration: also emit on `_domain` so user
-    // listeners (e.g. test-repl-tab-complete-nested-repls's
-    // `_domain.on('error', err => { throw err; })`) run. If a listener
-    // re-throws, the throw escapes from emit so callers like
-    // `child_process.spawn` see a non-zero exit code.
-    const dom = (repl as any)._domain;
-    if (
-      dom && typeof dom.listenerCount === "function" &&
-      dom.listenerCount("error") > 0
-    ) {
-      dom.emit("error", err);
-    }
-    return;
-  }
-  if (typeof _prevCaptureCallback === "function") {
-    _prevCaptureCallback(err);
-  } else {
-    // Re-throw so deno_core's default uncaught handler runs.
-    throw err;
-  }
-}
-function _installCaptureHook() {
-  if (_captureHookInstalled) return;
-  _captureHookInstalled = true;
-  const p = process as any;
-  if (
-    typeof p.hasUncaughtExceptionCaptureCallback === "function" &&
-    p.hasUncaughtExceptionCaptureCallback()
-  ) {
-    _prevCaptureCallback = (p as any)._uncaughtExceptionCaptureFn ?? null;
-    // Clear before re-setting (the API throws if already set).
-    p.setUncaughtExceptionCaptureCallback(null);
-  }
-  p.setUncaughtExceptionCaptureCallback(_replCaptureCallback);
-}
-function _uninstallCaptureHookIfIdle() {
-  if (_activeREPLs.length !== 0 || !_captureHookInstalled) return;
-  _captureHookInstalled = false;
-  const p = process as any;
-  p.setUncaughtExceptionCaptureCallback(null);
-  if (typeof _prevCaptureCallback === "function") {
-    p.setUncaughtExceptionCaptureCallback(_prevCaptureCallback);
-  }
-  _prevCaptureCallback = null;
-}
+// Track domains created by non-standalone REPL instances so the
+// `newListener` guard only rejects `process.on('uncaughtException', ...)`
+// when called from inside a REPL evaluation context.
+const _replDomains = new SafeSet<any>();
 
-// Node's REPL refuses user-installed `uncaughtException` listeners so the
-// REPL's own handler isn't shadowed. Mirror that with a counted
-// `newListener` guard installed once and removed when the last non-
-// standalone REPL exits. The REPL's own handler is named
-// `_replUncaughtHandler`, matching the only allowed function name.
 let _newListenerGuardCount = 0;
 function _newListenerGuard(event: string, listener: any) {
   if (
     event === "uncaughtException" &&
-    listener && listener.name !== "_replUncaughtHandler"
+    listener &&
+    listener.name !== "_replUncaughtHandler" &&
+    listener.name !== "domainUncaughtExceptionClear" &&
+    SetPrototypeHas(_replDomains, (process as any).domain)
   ) {
     throw new ERR_INVALID_REPL_INPUT(
       "Listeners for `uncaughtException` cannot be used in the REPL",
@@ -192,7 +135,7 @@ function _addNewListenerGuard() {
   }
 }
 function _removeNewListenerGuard() {
-  if (--_newListenerGuardCount === 0) {
+  if (_newListenerGuardCount > 0 && --_newListenerGuardCount === 0) {
     process.removeListener("newListener", _newListenerGuard);
   }
 }
@@ -323,7 +266,46 @@ export class Recoverable extends SyntaxError {
 function isObjectLiteral(code: string): boolean {
   const trimmed = StringPrototypeTrim(code);
   return StringPrototypeStartsWith(trimmed, "{") &&
-    !StringPrototypeStartsWith(trimmed, "{\\");
+    !StringPrototypeStartsWith(trimmed, "{\\") &&
+    !RegExpPrototypeTest(reTrailingSemicolon, trimmed);
+}
+
+function isValidWrappedObjectLiteral(code: string): boolean {
+  const trimmed = StringPrototypeTrim(code);
+  // Make sure the opening `{` matches a closing `}` at the very end, so
+  // expressions like `{}),({}` are not mistakenly wrapped into `({}),({})`.
+  if (!StringPrototypeEndsWith(trimmed, "}")) return false;
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const c = trimmed[i];
+    if (inSingle) {
+      if (c === "\\") i++;
+      else if (c === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (c === "\\") i++;
+      else if (c === '"') inDouble = false;
+      continue;
+    }
+    if (inTemplate) {
+      if (c === "\\") i++;
+      else if (c === "`") inTemplate = false;
+      continue;
+    }
+    if (c === "'") inSingle = true;
+    else if (c === '"') inDouble = true;
+    else if (c === "`") inTemplate = true;
+    else if (c === "{") depth++;
+    else if (c === "}") {
+      depth--;
+      if (depth === 0 && i < trimmed.length - 1) return false;
+    }
+  }
+  return depth === 0;
 }
 
 interface PreviewSession {
@@ -369,6 +351,326 @@ const reErrorBraces = new SafeRegExp(/^\[(.*)\](?: (\{[\s\S]*\}))?$/);
 const reLineSplit = new SafeRegExp(/(?<=\n)/);
 const reErrorName = new SafeRegExp(/^\[?([A-Z][a-z0-9_]*)*Error/);
 
+const reIdentChar = new SafeRegExp(/^[\w$]$/);
+const reIdentStart = new SafeRegExp(/^[a-zA-Z_$]$/);
+const reTopLevelLexical = new SafeRegExp(
+  /^\s*(?:let|const|class)\s+([a-zA-Z_$][\w$]*)/,
+);
+
+function _isIdentChar(ch: string): boolean {
+  return ch.length === 1 && RegExpPrototypeTest(reIdentChar, ch);
+}
+
+function _isIdentStart(ch: string): boolean {
+  return ch.length === 1 && RegExpPrototypeTest(reIdentStart, ch);
+}
+
+function _recordTopLevelLexicals(code: string, target: Set<string>) {
+  // Scan top-level statements (brace/paren/bracket depth 0) for `let`,
+  // `const`, and `class` declarations so tab completion can surface them.
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let stmtStart = 0;
+  const checkSlice = (slice: string) => {
+    const m = RegExpPrototypeExec(reTopLevelLexical, slice);
+    if (m) {
+      SetPrototypeAdd(target, m[1]);
+    }
+  };
+  for (let i = 0; i < code.length; i++) {
+    const c = code[i];
+    if (inSingle) {
+      if (c === "\\") i++;
+      else if (c === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (c === "\\") i++;
+      else if (c === '"') inDouble = false;
+      continue;
+    }
+    if (inTemplate) {
+      if (c === "\\") i++;
+      else if (c === "`") inTemplate = false;
+      continue;
+    }
+    if (c === "'") inSingle = true;
+    else if (c === '"') inDouble = true;
+    else if (c === "`") inTemplate = true;
+    else if (c === "{" || c === "(" || c === "[") depth++;
+    else if (c === "}" || c === ")" || c === "]") {
+      if (depth > 0) depth--;
+    } else if (depth === 0 && (c === ";" || c === "\n")) {
+      checkSlice(StringPrototypeSlice(code, stmtStart, i));
+      stmtStart = i + 1;
+    }
+  }
+  if (depth === 0 && stmtStart < code.length) {
+    checkSlice(StringPrototypeSlice(code, stmtStart));
+  }
+}
+
+type MemberStep =
+  | { kind: "prop"; name: string }
+  | { kind: "computed"; expr: string };
+
+interface ParsedCompletion {
+  completeOn: string;
+  expr: string;
+  filter: string;
+  root: string;
+  steps: MemberStep[];
+}
+
+function _findMatchingOpen(
+  str: string,
+  closeIdx: number,
+  openCh: string,
+  closeCh: string,
+): number {
+  let depth = 0;
+  let inQuote = "";
+  for (let i = closeIdx; i >= 0; i--) {
+    const c = str[i];
+    if (inQuote) {
+      if (c === inQuote) {
+        let bs = 0;
+        let k = i - 1;
+        while (k >= 0 && str[k] === "\\") {
+          bs++;
+          k--;
+        }
+        if (bs % 2 === 0) inQuote = "";
+      }
+      continue;
+    }
+    if (c === "'" || c === '"' || c === "`") {
+      inQuote = c;
+      continue;
+    }
+    if (c === closeCh) depth++;
+    else if (c === openCh) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function _findMatchingQuote(str: string, closeIdx: number, q: string): number {
+  for (let i = closeIdx - 1; i >= 0; i--) {
+    if (str[i] === q) {
+      let bs = 0;
+      let k = i - 1;
+      while (k >= 0 && str[k] === "\\") {
+        bs++;
+        k--;
+      }
+      if (bs % 2 === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function _isExprBoundaryBefore(str: string, idx: number): boolean {
+  if (idx < 0) return true;
+  const c = str[idx];
+  return !_isIdentChar(c) && c !== "." && c !== "]" && c !== ")" && c !== "}";
+}
+
+function parseCompletionExpression(line: string): ParsedCompletion | null {
+  if (line.length === 0) {
+    return { completeOn: "", expr: "", filter: "", root: "", steps: [] };
+  }
+
+  // Read trailing identifier (the partial member/global name being completed).
+  let pos = line.length;
+  while (pos > 0 && _isIdentChar(line[pos - 1])) {
+    pos--;
+  }
+  const trailing = StringPrototypeSlice(line, pos);
+  if (trailing.length > 0 && !_isIdentStart(trailing[0])) {
+    // Trailing token starts with a digit unless it follows a dot (e.g. obj.1a).
+    if (pos === 0 || line[pos - 1] !== ".") {
+      return null;
+    }
+  }
+
+  // If there is no dot immediately before the trailing identifier, this is a
+  // simple global identifier completion.
+  if (pos === 0 || line[pos - 1] !== ".") {
+    if (trailing.length === 0) return null;
+    if (!_isExprBoundaryBefore(line, pos - 1)) return null;
+    return {
+      completeOn: trailing,
+      expr: "",
+      filter: trailing,
+      root: "",
+      steps: [],
+    };
+  }
+
+  // Member expression ending with `.` (or `?.`) + optional `trailing` filter.
+  const filter = trailing;
+  const dotPos = pos - 1; // points to '.'
+  const exprEnd = dotPos;
+  // Support optional chaining `?.` at the final dot.
+  let scan = dotPos - 1;
+  if (scan >= 0 && line[scan] === "?") {
+    scan--;
+  }
+  if (scan < 0) return null;
+
+  // Walk backwards through member segments (`[expr]`, `.ident`, `?.ident`)
+  // until we reach the root expression.
+  const revSteps: MemberStep[] = [];
+  let root = "";
+  let chainStart = 0;
+
+  while (scan >= 0) {
+    const ch = line[scan];
+    if (ch === "]") {
+      const openIdx = _findMatchingOpen(line, scan, "[", "]");
+      if (openIdx === -1) return null;
+      const inner = StringPrototypeTrim(
+        StringPrototypeSlice(line, openIdx + 1, scan),
+      );
+      // Could be an array literal root like `[].a` if nothing precedes `[`.
+      if (openIdx === 0 || _isExprBoundaryBefore(line, openIdx - 1)) {
+        if (inner.length === 0) {
+          root = "[]";
+          chainStart = openIdx;
+          break;
+        }
+        return null;
+      }
+      // Reject malformed `foo.["bar"]` (dot directly before `[`).
+      if (line[openIdx - 1] === ".") return null;
+      if (inner.length === 0) return null;
+      ArrayPrototypePush(revSteps, { kind: "computed", expr: inner });
+      scan = openIdx - 1;
+      continue;
+    }
+
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const openIdx = _findMatchingQuote(line, scan, ch);
+      if (openIdx === -1) return null;
+      if (!_isExprBoundaryBefore(line, openIdx - 1)) return null;
+      root = StringPrototypeSlice(line, openIdx, scan + 1);
+      chainStart = openIdx;
+      break;
+    }
+
+    if (ch === ")") {
+      const openIdx = _findMatchingOpen(line, scan, "(", ")");
+      if (openIdx === -1) return null;
+      // Reject function calls like `a().b.`!
+      if (!_isExprBoundaryBefore(line, openIdx - 1)) return null;
+      const inner = StringPrototypeTrim(
+        StringPrototypeSlice(line, openIdx + 1, scan),
+      );
+      // Only allow simple parenthesized string/template/array literals.
+      if (
+        (StringPrototypeStartsWith(inner, '"') &&
+          StringPrototypeEndsWith(inner, '"')) ||
+        (StringPrototypeStartsWith(inner, "'") &&
+          StringPrototypeEndsWith(inner, "'")) ||
+        (StringPrototypeStartsWith(inner, "`") &&
+          StringPrototypeEndsWith(inner, "`")) ||
+        inner === "[]"
+      ) {
+        root = StringPrototypeSlice(line, openIdx, scan + 1);
+        chainStart = openIdx;
+        break;
+      }
+      return null;
+    }
+
+    if (ch === "}") {
+      // Do not complete on object literals like `{}.a`.
+      return null;
+    }
+
+    if (_isIdentChar(ch)) {
+      let idStart = scan;
+      while (idStart > 0 && _isIdentChar(line[idStart - 1])) {
+        idStart--;
+      }
+      const ident = StringPrototypeSlice(line, idStart, scan + 1);
+      if (!_isIdentStart(ident[0])) return null;
+
+      if (idStart > 0 && line[idStart - 1] === ".") {
+        ArrayPrototypePush(revSteps, { kind: "prop", name: ident });
+        scan = idStart - 2;
+        if (scan >= 0 && line[scan] === "?") {
+          scan--;
+        }
+        continue;
+      }
+      if (!_isExprBoundaryBefore(line, idStart - 1)) return null;
+      root = ident;
+      chainStart = idStart;
+      break;
+    }
+
+    return null;
+  }
+
+  if (!root) return null;
+
+  const steps: MemberStep[] = [];
+  for (let i = revSteps.length - 1; i >= 0; i--) {
+    ArrayPrototypePush(steps, revSteps[i]);
+  }
+  const completeOn = StringPrototypeSlice(line, chainStart);
+  const expr = StringPrototypeSlice(line, chainStart, exprEnd);
+  return { completeOn, expr, filter, root, steps };
+}
+
+function _safeGetPropertyValue(
+  obj: any,
+  key: string,
+  allowedLazyGetters?: Set<string>,
+): { ok: boolean; value: any } {
+  if (obj === null || obj === undefined) {
+    return { ok: false, value: undefined };
+  }
+  if (isProxy(obj)) {
+    return { ok: false, value: undefined };
+  }
+  let cur: any = typeof obj === "object" || typeof obj === "function"
+    ? obj
+    : ObjectGetPrototypeOf(obj);
+  let depth = 0;
+  while (cur !== null && cur !== undefined && depth++ < 16) {
+    if (isProxy(cur)) {
+      return { ok: false, value: undefined };
+    }
+    const desc = ObjectGetOwnPropertyDescriptor(cur, key);
+    if (desc !== undefined) {
+      if (typeof desc.get === "function" || desc.get !== undefined) {
+        if (
+          depth === 1 &&
+          allowedLazyGetters !== undefined &&
+          SetPrototypeHas(allowedLazyGetters, key)
+        ) {
+          try {
+            return { ok: true, value: cur[key] };
+          } catch {
+            return { ok: false, value: undefined };
+          }
+        }
+        return { ok: false, value: undefined };
+      }
+      return { ok: true, value: desc.value };
+    }
+    cur = ObjectGetPrototypeOf(cur);
+  }
+  return { ok: false, value: undefined };
+}
+
 /**
  * Check if a syntax error is recoverable (i.e., the user might continue typing).
  */
@@ -377,6 +679,27 @@ function isRecoverableError(e: unknown, code: string): boolean {
     return false;
   }
   const message = (e as Error).message;
+
+  // Match Node's behavior for inputs starting with `{` (e.g. `{}),({}` or
+  // `{ "a": `): test whether prefixing `(` yields an end-of-input syntax error.
+  const trimmed = StringPrototypeTrim(code);
+  if (StringPrototypeStartsWith(trimmed, "{")) {
+    try {
+      new vm.Script(`(${code}`, { filename: "repl" });
+    } catch (wrappedErr) {
+      if (
+        wrappedErr &&
+        typeof wrappedErr === "object" &&
+        (wrappedErr as Error).name === "SyntaxError" &&
+        RegExpPrototypeTest(
+          reUnexpectedEndOfInput,
+          (wrappedErr as Error).message,
+        )
+      ) {
+        return true;
+      }
+    }
+  }
 
   // Check for common recoverable patterns
   if (RegExpPrototypeTest(reUnexpectedEndOfInput, message)) return true;
@@ -658,9 +981,29 @@ export class REPLServer extends (Interface as any) {
       prompt,
     });
 
-    // Create a fake domain for compatibility. Node uses domains for error
-    // handling, but we use a simpler EventEmitter-based approach.
-    this._domain = new EventEmitter();
+    if (options.handleError !== undefined) {
+      validateFunction(options.handleError, "options.handleError");
+    }
+    this._userErrorHandler = options.handleError;
+    this._lexicalNames = new SafeSet<string>();
+    this._lazyBuiltinNames = new SafeSet<string>();
+
+    // Use a real Node domain so async errors scheduled inside REPL eval
+    // (such as `setImmediate(() => { throw ... })`) are routed back to this
+    // REPL even after input has ended, and nested user `domain.create()`
+    // calls coexist cleanly without colliding on
+    // `process.setUncaughtExceptionCaptureCallback`.
+    this._domain = domain.create();
+    this._domain.on("error", (err: any) => {
+      const result = this._handleError(err);
+      if (result === "unhandled") {
+        if (process.listenerCount("uncaughtException") > 0) {
+          process.emit("uncaughtException", err);
+        } else {
+          throw err;
+        }
+      }
+    });
 
     // Deprecated inputStream/outputStream properties (DEP0141)
     ObjectDefineProperty(this, "inputStream", {
@@ -708,25 +1051,15 @@ export class REPLServer extends (Interface as any) {
     if ((options as Record<symbol, unknown>)[kStandaloneREPL]) {
       _module.exports.repl = this;
     } else {
-      // Non-standalone REPLs install the user-listener guard and route
-      // async errors via `process._fatalException`. The fatal-exception
-      // hook is global; the guard is refcounted so multiple concurrent
-      // REPLs co-exist and the process is left clean once the last exits.
-      // We use `_fatalException` (rather than process.on) so user code
-      // inspecting `process.listenerCount('uncaughtException')` sees 0,
-      // matching Node's domain-based REPL.
-      _installCaptureHook();
+      SetPrototypeAdd(_replDomains, this._domain);
       _addNewListenerGuard();
-      ArrayPrototypePush(_activeREPLs, this);
       this._processListenersAttached = true;
       this.once("exit", () => {
-        const idx = ArrayPrototypeIndexOf(_activeREPLs, this);
-        if (idx !== -1) ArrayPrototypeSplice(_activeREPLs, idx, 1);
+        SetPrototypeDelete(_replDomains, this._domain);
         if (this._processListenersAttached) {
           this._processListenersAttached = false;
           _removeNewListenerGuard();
         }
-        _uninstallCaptureHookIfIdle();
       });
     }
 
@@ -785,52 +1118,38 @@ export class REPLServer extends (Interface as any) {
       // Empty input
       if (code === "\n") return cb(null);
 
-      // If it looks like an object literal (starts with { and no trailing ;),
-      // try wrapping in parens first to treat as expression.
-      // This matches Node.js behavior: wrap first, fallback to unwrapped.
-      if (
-        isObjectLiteral(code) &&
-        !RegExpPrototypeTest(reTrailingSemicolon, StringPrototypeTrim(code))
-      ) {
+      // If it looks like a single object literal (starts with { and ends with }
+      // without premature closing), wrap in parens to evaluate as an expression.
+      if (isObjectLiteral(code) && isValidWrappedObjectLiteral(code)) {
         code = `(${StringPrototypeTrim(code)})\n`;
         wrappedCmd = true;
       }
 
       if (err === null) {
-        let wrappedErr: Error | undefined;
+        let script: any;
         while (true) {
           try {
+            let compileCode = code;
             if (
               self.replMode === REPL_MODE_STRICT &&
-              !RegExpPrototypeTest(reBlankString, code)
+              !RegExpPrototypeTest(reBlankString, compileCode)
             ) {
-              code = `'use strict'; void 0;\n${code}`;
+              compileCode = `'use strict'; void 0;\n${compileCode}`;
             }
-            const script = new vm.Script(code, { filename: _file });
-            if (self.useGlobal) {
-              result = script.runInThisContext({ displayErrors: false });
-            } else {
-              result = script.runInContext(context, {
-                displayErrors: false,
-              });
-            }
+            script = new vm.Script(compileCode, { filename: _file });
           } catch (e) {
             if (wrappedCmd) {
               // Wrapped version failed, try original
               wrappedCmd = false;
               code = input;
-              wrappedErr = e as Error;
               continue;
             }
-            // Use the unwrapped error unless it's a SyntaxError and the
-            // wrapped version also had a SyntaxError (in which case we
-            // prefer the unwrapped SyntaxError for better messaging).
             const error = e as Error;
             if (isRecoverableError(error, code)) {
               err = new Recoverable(error);
             } else {
-              // Attach source context for SyntaxErrors so _handleError
-              // can display source lines like Node.js does.
+              // Attach source context for compile-time SyntaxErrors so
+              // _handleError can display source lines like Node.js does.
               if (
                 error != null && typeof error === "object" &&
                 error.name === "SyntaxError"
@@ -845,6 +1164,24 @@ export class REPLServer extends (Interface as any) {
             }
           }
           break;
+        }
+
+        if (err === null && script !== undefined) {
+          try {
+            if (self.useGlobal) {
+              result = script.runInThisContext({ displayErrors: false });
+            } else {
+              result = script.runInContext(context, {
+                displayErrors: false,
+              });
+            }
+            _recordTopLevelLexicals(input, self._lexicalNames);
+          } catch (e) {
+            // Runtime errors (including runtime SyntaxErrors from eval() or
+            // JSON.parse()) are never recoverable and do not get source caret
+            // preambles.
+            err = e as Error;
+          }
         }
       }
 
@@ -956,97 +1293,157 @@ export class REPLServer extends (Interface as any) {
         return;
       }
 
-      // Match identifier chains: foo, foo.bar, foo.bar.baz, etc.
-      const exprMatch = RegExpPrototypeExec(reExprChain, line);
-
-      let expr = "";
-
-      if (exprMatch) {
-        const matchStr = exprMatch[1];
-        completeOn = matchStr;
-
-        if (StringPrototypeEndsWith(matchStr, ".")) {
-          expr = StringPrototypeSlice(matchStr, 0, -1);
-          filter = "";
-        } else if (StringPrototypeIncludes(matchStr, ".")) {
-          const bits = StringPrototypeSplit(matchStr, ".");
-          filter = ArrayPrototypePop(bits)!;
-          expr = ArrayPrototypeJoin(bits, ".");
-        } else {
-          filter = matchStr;
-        }
-      } else if (line.length === 0) {
-        completeOn = "";
-        filter = "";
-      } else {
+      // Parse member chains (including computed properties & literals) or
+      // simple global identifier completions.
+      const parsed = parseCompletionExpression(line);
+      if (parsed === null) {
         callback(null, [[], line]);
         return;
       }
+      completeOn = parsed.completeOn;
+      filter = parsed.filter;
+      const expr = parsed.expr;
 
       if (expr) {
-        // Member expression completion
+        // Member expression completion (getter-safe and proxy-safe).
         const chaining = ".";
-        let evalExpr = expr;
-        if (StringPrototypeEndsWith(expr, "?")) {
-          // `expr` already contains the trailing `?`; strip it for eval
-          // and keep the chaining as a plain `.` so we render
-          // `console?.log` rather than `console??.log`.
-          evalExpr = StringPrototypeSlice(expr, 0, -1);
-        }
+        const rootExpr = parsed.root;
+        const steps = parsed.steps;
 
-        const wrappedExpr = `try { ${evalExpr} } catch {}`;
-        self.eval(
-          wrappedExpr,
-          self.context,
-          "repl",
-          (_e: any, obj: any) => {
-            if (obj != null) {
-              const memberGroups: string[][] = [];
-              try {
-                let p;
-                if (
-                  (typeof obj === "object" && obj !== null) ||
-                  typeof obj === "function"
-                ) {
-                  ArrayPrototypePush(memberGroups, _getPropertyNames(obj));
-                  p = ObjectGetPrototypeOf(obj);
-                } else {
-                  p = obj.constructor ? obj.constructor.prototype : null;
-                }
-                let sentinel = 5;
-                while (p !== null && sentinel-- > 0) {
-                  ArrayPrototypePush(memberGroups, _getPropertyNames(p));
-                  p = ObjectGetPrototypeOf(p);
-                }
-              } catch {
-                // Proxy without getOwnPropertyNames
-              }
+        const evalSafeInContext = (
+          src: string,
+        ): { ok: boolean; value: any } => {
+          try {
+            const script = new vm.Script(`(${src})`, { filename: "repl" });
+            const val = self.useGlobal
+              ? script.runInThisContext({ displayErrors: false })
+              : script.runInContext(self.context, { displayErrors: false });
+            return { ok: true, value: val };
+          } catch {
+            return { ok: false, value: undefined };
+          }
+        };
 
-              if (memberGroups.length) {
-                const prefix = expr + chaining;
-                for (const group of new SafeArrayIterator(memberGroups)) {
-                  ArrayPrototypePush(
-                    completionGroups,
-                    ArrayPrototypeMap(group, (m: string) => `${prefix}${m}`),
-                  );
-                }
-                if (filter) {
-                  filter = `${prefix}${filter}`;
-                }
-              }
+        const resolveObjectChain = (
+          root: string,
+          chainSteps: MemberStep[],
+        ): { ok: boolean; value: any } => {
+          // If the root is a simple identifier, verify it is not a user-defined
+          // getter on self.context before evaluating it.
+          if (RegExpPrototypeTest(reIdentifier, root)) {
+            const ctxDesc = ObjectGetOwnPropertyDescriptor(self.context, root);
+            if (
+              ctxDesc !== undefined &&
+              typeof ctxDesc.get === "function" &&
+              !SetPrototypeHas(self._lazyBuiltinNames, root)
+            ) {
+              return { ok: false, value: undefined };
             }
-            completionGroupsLoaded();
-          },
-        );
+          }
+          const rootRes = evalSafeInContext(root);
+          if (!rootRes.ok) return { ok: false, value: undefined };
+          let cur = rootRes.value;
+          for (const step of new SafeArrayIterator(chainSteps)) {
+            if (cur === null || cur === undefined || isProxy(cur)) {
+              return { ok: false, value: undefined };
+            }
+            let propName: string;
+            if (step.kind === "prop") {
+              propName = step.name;
+            } else {
+              // If the computed key expression itself looks like a member
+              // access (e.g. `keys['foo key']`), resolve it getter-safely too.
+              const nestedKey = parseCompletionExpression(`${step.expr}.`);
+              let keyRes: { ok: boolean; value: any };
+              if (nestedKey !== null && nestedKey.expr) {
+                keyRes = resolveObjectChain(nestedKey.root, nestedKey.steps);
+              } else {
+                keyRes = evalSafeInContext(step.expr);
+              }
+              if (!keyRes.ok) return { ok: false, value: undefined };
+              propName = String(keyRes.value);
+            }
+            const next = _safeGetPropertyValue(cur, propName);
+            if (!next.ok) return { ok: false, value: undefined };
+            cur = next.value;
+          }
+          if (cur !== null && cur !== undefined && isProxy(cur)) {
+            return { ok: false, value: undefined };
+          }
+          return { ok: true, value: cur };
+        };
+
+        const resolved = resolveObjectChain(rootExpr, steps);
+        const obj = resolved.ok ? resolved.value : null;
+        if (obj != null && !isProxy(obj)) {
+          const memberGroups: string[][] = [];
+          try {
+            let p;
+            if (
+              (typeof obj === "object" && obj !== null) ||
+              typeof obj === "function"
+            ) {
+              ArrayPrototypePush(memberGroups, _getPropertyNames(obj));
+              p = ObjectGetPrototypeOf(obj);
+            } else {
+              p = obj.constructor ? obj.constructor.prototype : null;
+            }
+            let sentinel = 5;
+            while (p !== null && !isProxy(p) && sentinel-- > 0) {
+              ArrayPrototypePush(memberGroups, _getPropertyNames(p));
+              p = ObjectGetPrototypeOf(p);
+            }
+          } catch {
+            // Proxy without getOwnPropertyNames
+          }
+
+          if (memberGroups.length) {
+            const prefix = expr + chaining;
+            for (const group of new SafeArrayIterator(memberGroups)) {
+              ArrayPrototypePush(
+                completionGroups,
+                ArrayPrototypeMap(group, (m: string) => `${prefix}${m}`),
+              );
+            }
+            if (filter) {
+              filter = `${prefix}${filter}`;
+            }
+          }
+        }
+        completionGroupsLoaded();
       } else {
-        // Global completion - walk context prototype chain
+        // Global completion: keep prototype chain entries in the lowest-priority
+        // group (pushed first -> appears last after unshift), then own context +
+        // VM global intrinsics + lexical bindings in one unified group, then JS
+        // keywords on top.
+        const protoGroups: string[][] = [];
+        const ownGlobalSet = new SafeSet<string>();
+        const ownGlobals: string[] = [];
+        const addOwn = (name: string) => {
+          if (
+            !SetPrototypeHas(ownGlobalSet, name) &&
+            !SetPrototypeHas(_replHiddenProtoNames, name) &&
+            RegExpPrototypeTest(reIdentifier, name)
+          ) {
+            SetPrototypeAdd(ownGlobalSet, name);
+            ArrayPrototypePush(ownGlobals, name);
+          }
+        };
+
         if (self.context) {
           try {
-            let obj = self.context;
+            for (
+              const name of new SafeArrayIterator(
+                _getPropertyNames(self.context),
+              )
+            ) {
+              addOwn(name);
+            }
+            let obj = ObjectGetPrototypeOf(self.context);
             let sentinel = 5;
             while (obj !== null && sentinel-- > 0) {
               try {
-                ArrayPrototypePush(completionGroups, _getPropertyNames(obj));
+                ArrayPrototypePush(protoGroups, _getPropertyNames(obj));
               } catch {
                 // ignore
               }
@@ -1056,16 +1453,32 @@ export class REPLServer extends (Interface as any) {
             // ignore
           }
         }
-        // Also include the JS-level globals (Object, Array, Uint8Array,
-        // ...). When `useGlobal` is false, our `vm.createContext()` returns
-        // an object whose prototype doesn't expose the built-in
-        // constructors as own properties, so completion misses them.
-        if (!self.useGlobal) {
+        if (!self.useGlobal && self.context) {
           try {
-            ArrayPrototypePush(completionGroups, _getPropertyNames(globalThis));
+            const vmGlobals = vm.runInContext(
+              "Object.getOwnPropertyNames(globalThis)",
+              self.context,
+              { displayErrors: false },
+            );
+            if (ArrayIsArray(vmGlobals)) {
+              for (const name of new SafeArrayIterator(vmGlobals)) {
+                if (typeof name === "string") addOwn(name);
+              }
+            }
           } catch {
             // ignore
           }
+        }
+        for (const name of new SafeSetIterator(self._lexicalNames)) {
+          addOwn(name);
+        }
+
+        // Push prototype groups FIRST (so unshift places them AFTER own globals).
+        for (let i = protoGroups.length - 1; i >= 0; i--) {
+          ArrayPrototypePush(completionGroups, protoGroups[i]);
+        }
+        if (ownGlobals.length > 0) {
+          ArrayPrototypePush(completionGroups, ownGlobals);
         }
 
         // JS keywords
@@ -1520,7 +1933,28 @@ export class REPLServer extends (Interface as any) {
 
       const evalCmd = self[kBufferedCommandSymbol] + cmd + "\n";
 
-      self.eval(evalCmd, self.context, self._resourceName, finish);
+      let syncFinished = false;
+      let syncFinishArgs: any[] | null = null;
+      let inSyncEval = true;
+      self._domain.run(() => {
+        self.eval(
+          evalCmd,
+          self.context,
+          self._resourceName,
+          function (...args: any[]) {
+            if (inSyncEval) {
+              syncFinished = true;
+              syncFinishArgs = args;
+            } else {
+              ReflectApply(finish, undefined, args);
+            }
+          },
+        );
+      });
+      inSyncEval = false;
+      if (syncFinished && syncFinishArgs !== null) {
+        ReflectApply(finish, undefined, syncFinishArgs);
+      }
 
       function finish(e: Error | null, ret?: any) {
         FunctionPrototypeCall(_memory, self, cmd);
@@ -1674,6 +2108,34 @@ export class REPLServer extends (Interface as any) {
   }
 
   _handleError(e: Error) {
+    if (typeof this._userErrorHandler === "function") {
+      const action = this._userErrorHandler(e);
+      if (action === "ignore") {
+        if (!this.underscoreErrAssigned) {
+          this.lastError = e;
+        }
+        this.clearBufferedCommand();
+        this.lines.level = [];
+        if (!this.closed) {
+          this.displayPrompt();
+        }
+        return "ignore";
+      }
+      if (action === "unhandled") {
+        this.clearBufferedCommand();
+        this.lines.level = [];
+        if (!this.closed) {
+          this.displayPrompt();
+        }
+        return "unhandled";
+      }
+      if (action !== "print") {
+        throw new ERR_INVALID_STATE(
+          `Invalid return value from handleError: ${String(action)}`,
+        );
+      }
+    }
+
     let errStack = "";
 
     if (typeof e === "object" && e !== null) {
@@ -1871,34 +2333,46 @@ export class REPLServer extends (Interface as any) {
       });
     }
 
-    // Set up module and require in the context
+    // Set up module and require in the context matching Node's `<repl>`
+    // module so relative requires do not search `node_modules` and
+    // `err.requireStack` reports `['<repl>']`.
+    const replModule = new (Module as any)("<repl>");
     try {
-      // `path` is the node:path module, not an Array; `path.join` is the
-      // path joiner.
-      // deno-lint-ignore deno-internal/prefer-primordials
-      const replPath = path.join(process.cwd(), "repl");
-      const replRequire = Module.createRequire(replPath);
-      ObjectDefineProperty(context, "require", {
-        __proto__: null,
-        configurable: true,
-        writable: true,
-        value: replRequire,
-      });
+      replModule.paths = (Module as any)._nodeModulePaths(process.cwd());
     } catch {
-      // createRequire may fail in some environments
+      replModule.paths = [];
     }
+    const replRequire: any = FunctionPrototypeBind(
+      replModule.require,
+      replModule,
+    );
+    replRequire.resolve = (request: string, options?: any) =>
+      (Module as any)._resolveFilename(request, replModule, false, options);
+    replRequire.resolve.paths = (request: string) =>
+      (Module as any)._resolveLookupPaths(request, replModule);
+    replRequire.main = (process as any).mainModule;
+    replRequire.extensions = (Module as any)._extensions;
+    replRequire.cache = (Module as any)._cache;
+
+    ObjectDefineProperty(context, "require", {
+      __proto__: null,
+      configurable: true,
+      writable: true,
+      value: replRequire,
+    });
 
     ObjectDefineProperty(context, "module", {
       __proto__: null,
       configurable: true,
       writable: true,
-      value: { exports: {} },
+      value: replModule,
     });
 
     // Mirror Node's addBuiltinLibsToObject: expose each non-underscored,
     // non-slashed builtin module as a lazy getter on the REPL context. This
     // is what makes `util.inspect(...)` work in the REPL without requiring
     // an explicit `require('util')`.
+    this._lazyBuiltinNames = new SafeSet<string>();
     const ctxRequire = (context as any).require;
     if (typeof ctxRequire === "function") {
       for (const name of new SafeArrayIterator(builtinModules)) {
@@ -1909,6 +2383,7 @@ export class REPLServer extends (Interface as any) {
           continue;
         }
         const setReal = (val: unknown) => {
+          SetPrototypeDelete(this._lazyBuiltinNames, name);
           delete (context as any)[name];
           (context as any)[name] = val;
         };
@@ -1918,6 +2393,7 @@ export class REPLServer extends (Interface as any) {
             get: () => {
               try {
                 const mod = ctxRequire(name);
+                SetPrototypeDelete(this._lazyBuiltinNames, name);
                 ObjectDefineProperty(context, name, {
                   __proto__: null,
                   configurable: true,
@@ -1933,6 +2409,7 @@ export class REPLServer extends (Interface as any) {
             configurable: true,
             enumerable: false,
           });
+          SetPrototypeAdd(this._lazyBuiltinNames, name);
         } catch {
           // Property may already be non-configurable; skip silently.
         }
@@ -1943,6 +2420,7 @@ export class REPLServer extends (Interface as any) {
   }
 
   resetContext() {
+    this._lexicalNames = new SafeSet<string>();
     this.context = this.createContext();
     this.underscoreAssigned = false;
     this.underscoreErrAssigned = false;

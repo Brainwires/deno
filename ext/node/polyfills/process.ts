@@ -40,6 +40,7 @@ import {
   op_node_process_setuid,
   op_process_abort,
   op_query_permission,
+  op_revoke_permission,
   op_stream_base_register_state,
 } from "ext:core/ops";
 
@@ -86,8 +87,11 @@ const {
 const { getOptionValue } = core.loadExtScript(
   "ext:deno_node/internal/options.ts",
 );
+const { resetOptionsCache, setOptionValue } = core.loadExtScript(
+  "ext:deno_node/internal_binding/node_options.ts",
+);
 const { default: assert } = core.loadExtScript("ext:deno_node/assert.ts");
-import { join } from "node:path";
+import { join, resolve as pathResolve } from "node:path";
 const { pathFromURL } = core.loadExtScript("ext:deno_web/00_infra.js");
 const {
   arch: arch_,
@@ -166,6 +170,10 @@ const lazyLoadFsUtils = core.createLazyLoader<typeof fsUtils>(
 const lazyLoadUtil = core.createLazyLoader<typeof utilModule>(
   "node:util",
 );
+const lazyDiagnosticsChannel = core.createLazyLoader(
+  "node:diagnostics_channel",
+);
+const lazyUrl = core.createLazyLoader("node:url");
 
 const {
   ArrayIsArray,
@@ -173,6 +181,7 @@ const {
   ArrayPrototypeFilter,
   ArrayPrototypeFind,
   ArrayPrototypeIndexOf,
+  ArrayPrototypeJoin,
   ArrayPrototypePush,
   ArrayPrototypeSlice,
   ArrayPrototypeSplice,
@@ -205,16 +214,22 @@ const {
   ReflectGetPrototypeOf,
   ReflectHas,
   ReflectOwnKeys,
+  RegExpPrototypeTest,
   SafeArrayIterator,
   SafeFinalizationRegistry,
   SafeMap,
+  SafeRegExp,
   SafeWeakMap,
   SafeWeakRef,
   SafeWeakSet,
   String,
+  StringPrototypeEndsWith,
   StringPrototypeIncludes,
   StringPrototypeIndexOf,
+  StringPrototypeReplace,
+  StringPrototypeReplaceAll,
   StringPrototypeSlice,
+  StringPrototypeSplit,
   StringPrototypeStartsWith,
   SymbolFor,
   SymbolToStringTag,
@@ -784,7 +799,15 @@ function wrapIdSetter(
     try {
       fn(id);
     } catch (err) {
-      throw denoErrorToNodeError(err as Error, { syscall });
+      const nodeErr = denoErrorToNodeError(err as Error, { syscall });
+      if (
+        nodeErr && typeof nodeErr === "object" &&
+        // deno-lint-ignore no-explicit-any
+        (nodeErr as any).code === "EPERM"
+      ) {
+        nodeErr.message = "EPERM, Operation not permitted";
+      }
+      throw nodeErr;
     }
   };
 }
@@ -1746,22 +1769,77 @@ process.hasUncaughtExceptionCaptureCallback = function () {
 // deno-lint-ignore no-explicit-any
 process._fatalException = function (err: any, fromPromise?: boolean) {
   const origin = fromPromise ? "unhandledRejection" : "uncaughtException";
-  process.emit("uncaughtExceptionMonitor", err, origin);
-  if (_uncaughtExceptionCaptureFn !== null) {
-    _uncaughtExceptionCaptureFn(err);
-    core.loadExtScript("ext:deno_node/internal/async_hooks.ts")
-      .afterUncaughtException();
-    return true;
+  let handlerThrew = false;
+  // deno-lint-ignore no-explicit-any
+  let handlerErr: any;
+  try {
+    process.emit("uncaughtExceptionMonitor", err, origin);
+  } catch (e) {
+    handlerThrew = true;
+    handlerErr = e;
   }
-  if (process.listenerCount("uncaughtException") > 0) {
-    process.emit("uncaughtException", err, origin);
-    core.loadExtScript("ext:deno_node/internal/async_hooks.ts")
-      .afterUncaughtException();
-    return true;
+  if (!handlerThrew && _uncaughtExceptionCaptureFn !== null) {
+    try {
+      _uncaughtExceptionCaptureFn(err);
+    } catch (e) {
+      handlerThrew = true;
+      handlerErr = e;
+    }
+    if (!handlerThrew) {
+      core.loadExtScript("ext:deno_node/internal/async_hooks.ts")
+        .afterUncaughtException();
+      return true;
+    }
+  }
+  if (!handlerThrew && process.listenerCount("uncaughtException") > 0) {
+    try {
+      process.emit("uncaughtException", err, origin);
+    } catch (e) {
+      handlerThrew = true;
+      handlerErr = e;
+    }
+    if (!handlerThrew) {
+      core.loadExtScript("ext:deno_node/internal/async_hooks.ts")
+        .afterUncaughtException();
+      return true;
+    }
+  }
+  if (handlerThrew) {
+    // Node exit code 7 (kExceptionInFatalExceptionHandler) on main thread,
+    // 1 in worker threads.
+    if (!internals.__isWorkerThread) {
+      const text = (handlerErr && typeof handlerErr === "object" &&
+          typeof handlerErr.stack === "string")
+        ? handlerErr.stack
+        : format(handlerErr);
+      core.print(`${text}\n`, true);
+      writeCoverageAtExit();
+      process.reallyExit(7);
+    }
+    throw handlerErr;
   }
   // denext: `--report-uncaught-exception` writes a report for an exception
   // nothing handled, as Node's `TriggerUncaughtException` does.
   reportUncaughtException(err);
+  // Node emits 'exit' with exitCode=1 on an unhandled exception on the main
+  // thread, allowing an 'exit' listener to observe code===1 and override
+  // process.exitCode (test-process-exit-code.js cases 3, 7, 8).
+  if (
+    !internals.__isWorkerThread &&
+    !process._exiting &&
+    process.listenerCount("exit") > 0
+  ) {
+    process.exitCode = 1;
+    const text =
+      (err && typeof err === "object" && typeof err.stack === "string")
+        ? err.stack
+        : format(err);
+    core.print(`${text}\n`, true);
+    process._exiting = true;
+    process.emit("exit", 1);
+    writeCoverageAtExit();
+    process.reallyExit(denoOs.getExitCode());
+  }
   // The exception ends the process without an 'exit' event; Node still
   // writes `NODE_V8_COVERAGE`'s coverage.
   writeCoverageAtExit();
@@ -1995,7 +2073,7 @@ export function loadEnvFile(path = ".env") {
         `Contents of '${path}' should be a valid string.`,
       );
     }
-    throw denoErrorToNodeError(err as Error, { syscall: "open", path });
+    throw accessDeniedOrError(err as Error, { syscall: "open", path });
   }
 }
 
@@ -2049,7 +2127,24 @@ const features = {
   // deno-lint-ignore camelcase
   cached_builtins: true,
   // deno-lint-ignore camelcase
-  require_module: true,
+  get require_module() {
+    if (getOptionValue("--no-experimental-require-module")) {
+      return false;
+    }
+    const execArgv = process.execArgv;
+    if (ArrayIsArray(execArgv)) {
+      let enabled = true;
+      for (let i = 0; i < execArgv.length; i++) {
+        if (execArgv[i] === "--no-experimental-require-module") {
+          enabled = false;
+        } else if (execArgv[i] === "--experimental-require-module") {
+          enabled = true;
+        }
+      }
+      return enabled;
+    }
+    return true;
+  },
   get typescript() {
     if (Deno.build.standalone) {
       return false;
@@ -2087,76 +2182,581 @@ ObjectDefineProperty(process, SymbolToStringTag, {
   value: "process",
 });
 
-// denext: `process.permission` under Node's `--permission`. The node shim
-// maps Node's `--allow-fs-read` / `--allow-fs-write` / `--allow-child-process`
-// / `--allow-net` / `--allow-addons` onto Deno's flags, so `has()` asks Deno's
-// own permission state (the op behind `Deno.permissions.querySync`). Deno has
-// no separate worker, WASI or inspector permission: those answer what the
-// command line granted (the shim passes the flags in NODE_OPTIONS).
-function permissionGranted(desc: Record<string, string>): boolean {
+// denext: Node 26.15.1 `process.permission` (`has` and `drop`) under
+// `--permission` / `--experimental-permission` / `--permission-audit`.
+const kRegexMetaChars = new SafeRegExp(/[.+?^${}()|[\]\\]/g);
+const kStarRegex = new SafeRegExp(/\*/g);
+
+interface FsGrantEntry {
+  exactKey: string;
+  regex: RegExp | null;
+}
+
+interface FsScopeState {
+  all: boolean;
+  entries: FsGrantEntry[];
+}
+
+const kPathSep = isWindows ? "\\" : "/";
+
+function stripTrailingSep(p: string): string {
+  if (p.length <= 1) return p;
+  if (isWindows) {
+    // Keep drive root like C:\
+    if (p.length === 3 && p[1] === ":" && (p[2] === "\\" || p[2] === "/")) {
+      return p;
+    }
+    let end = p.length;
+    while (end > 1 && (p[end - 1] === "\\" || p[end - 1] === "/")) {
+      if (end === 3 && p[1] === ":") break;
+      end--;
+    }
+    return StringPrototypeSlice(p, 0, end);
+  }
+  let end = p.length;
+  while (end > 1 && p[end - 1] === "/") {
+    end--;
+  }
+  return StringPrototypeSlice(p, 0, end);
+}
+
+function resolveFsGrantPath(raw: string): string {
+  // Pure-JS path resolution during process bootstrap so we do not trigger a
+  // circular load of `node:path` -> `process.cwd()` before `node:process`
+  // finishes exporting `default`.
+  let full = raw;
+  if (isWindows) {
+    full = StringPrototypeReplaceAll(full, "/", "\\");
+    const isAbs = (full.length >= 2 && full[1] === ":") ||
+      StringPrototypeStartsWith(full, "\\\\");
+    if (!isAbs) {
+      const base = cwd();
+      full = StringPrototypeEndsWith(base, "\\")
+        ? `${base}${full}`
+        : `${base}\\${full}`;
+    }
+    const parts = StringPrototypeSplit(full, "\\");
+    const stack: string[] = [];
+    const prefix = parts[0] ?? "";
+    for (let i = 1; i < parts.length; i++) {
+      const seg = parts[i];
+      if (seg === "" || seg === ".") continue;
+      if (seg === "..") {
+        if (stack.length > 0) stack.length--;
+      } else {
+        ArrayPrototypePush(stack, seg);
+      }
+    }
+    return `${prefix}\\${ArrayPrototypeJoin(stack, "\\")}`;
+  }
+  if (!StringPrototypeStartsWith(full, "/")) {
+    const base = cwd();
+    full = StringPrototypeEndsWith(base, "/")
+      ? `${base}${full}`
+      : `${base}/${full}`;
+  }
+  const parts = StringPrototypeSplit(full, "/");
+  const stack: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const seg = parts[i];
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.length > 0) stack.length--;
+    } else {
+      ArrayPrototypePush(stack, seg);
+    }
+  }
+  return `/${ArrayPrototypeJoin(stack, "/")}`;
+}
+
+function buildFsScopeState(rawList: unknown): FsScopeState {
+  const state: FsScopeState = { all: false, entries: [] };
+  if (!ArrayIsArray(rawList)) return state;
+  for (let i = 0; i < rawList.length; i++) {
+    const raw = rawList[i];
+    if (typeof raw !== "string" || raw.length === 0) continue;
+    if (raw === "*") {
+      state.all = true;
+      continue;
+    }
+    if (
+      StringPrototypeEndsWith(raw, "/*") ||
+      (isWindows && StringPrototypeEndsWith(raw, "\\*"))
+    ) {
+      const base = StringPrototypeSlice(raw, 0, -2) || kPathSep;
+      const resolved = stripTrailingSep(resolveFsGrantPath(base));
+      ArrayPrototypePush(state.entries, { exactKey: resolved, regex: null });
+    } else if (StringPrototypeIncludes(raw, "*")) {
+      const resolved = stripTrailingSep(resolveFsGrantPath(raw));
+      const escaped = StringPrototypeReplace(resolved, kRegexMetaChars, "\\$&");
+      const pattern = StringPrototypeReplace(escaped, kStarRegex, ".*");
+      ArrayPrototypePush(state.entries, {
+        exactKey: resolved,
+        regex: new SafeRegExp(`^${pattern}$`),
+      });
+    } else {
+      const resolved = stripTrailingSep(resolveFsGrantPath(raw));
+      ArrayPrototypePush(state.entries, { exactKey: resolved, regex: null });
+    }
+  }
+  return state;
+}
+
+function fsEntryMatches(entry: FsGrantEntry, target: string): boolean {
+  if (entry.regex !== null) {
+    return RegExpPrototypeTest(entry.regex, target);
+  }
+  if (target === entry.exactKey) return true;
+  if (entry.exactKey === kPathSep) return true;
+  if (
+    isWindows && entry.exactKey.length === 3 && entry.exactKey[1] === ":" &&
+    (entry.exactKey[2] === "\\" || entry.exactKey[2] === "/")
+  ) {
+    return StringPrototypeStartsWith(target, entry.exactKey);
+  }
+  return StringPrototypeStartsWith(target, entry.exactKey + kPathSep);
+}
+
+function matchesFsEntries(entries: FsGrantEntry[], target: string): boolean {
+  for (let i = 0; i < entries.length; i++) {
+    if (fsEntryMatches(entries[i], target)) return true;
+  }
+  return false;
+}
+
+let permAuditMode = false;
+let permFsRead: FsScopeState = { all: false, entries: [] };
+let permFsWrite: FsScopeState = { all: false, entries: [] };
+const permBoolState: Record<string, boolean> = {
+  __proto__: null as unknown as boolean,
+  child: false,
+  net: false,
+  addon: false,
+  ffi: false,
+  worker: false,
+  wasi: false,
+  inspector: false,
+  "fs.vfs": false,
+  "openssl.store": false,
+};
+let pendingPermissionWarnings: Array<[string, string, string | undefined]> = [];
+
+const kScopeToDcChannel: Record<string, string> = {
+  __proto__: null as unknown as string,
+  fs: "node:permission-model:fs",
+  "fs.read": "node:permission-model:fs",
+  "fs.write": "node:permission-model:fs",
+  "fs.vfs": "node:permission-model:fs",
+  child: "node:permission-model:child",
+  worker: "node:permission-model:worker",
+  wasi: "node:permission-model:wasi",
+  inspector: "node:permission-model:inspector",
+  addon: "node:permission-model:addon",
+  ffi: "node:permission-model:ffi",
+  net: "node:permission-model:net",
+  "openssl.store": "node:permission-model:openssl-store",
+};
+
+const kScopeToPermissionName: Record<string, string> = {
+  __proto__: null as unknown as string,
+  fs: "FileSystem",
+  "fs.read": "FileSystemRead",
+  "fs.write": "FileSystemWrite",
+  "fs.vfs": "FileSystemVFS",
+  child: "ChildProcess",
+  worker: "WorkerThreads",
+  wasi: "WASI",
+  inspector: "Inspector",
+  addon: "Addon",
+  ffi: "FFI",
+  net: "Net",
+  "openssl.store": "OpenSSLStore",
+};
+
+const kBoolScopeToFlag: Record<string, string> = {
+  __proto__: null as unknown as string,
+  child: "--allow-child-process",
+  net: "--allow-net",
+  addon: "--allow-addons",
+  ffi: "--allow-ffi",
+  worker: "--allow-worker",
+  wasi: "--allow-wasi",
+  inspector: "--allow-inspector",
+  "fs.vfs": "--allow-fs-vfs",
+  "openssl.store": "--allow-openssl-store",
+};
+
+function publishPermissionEvent(
+  scope: string,
+  permissionName: string,
+  resource: string | undefined,
+  isDrop: boolean,
+) {
+  const channelName = kScopeToDcChannel[scope];
+  if (!channelName) return;
   try {
-    return op_query_permission(desc)?.state === "granted";
+    const dc = lazyDiagnosticsChannel();
+    if (!dc.hasSubscribers(channelName)) return;
+    const ch = dc.channel(channelName);
+    const payload: Record<string, unknown> = {
+      permission: permissionName,
+      resource: resource ?? "",
+    };
+    if (isDrop) {
+      payload.drop = true;
+    }
+    ch.publish(payload);
+  } catch {
+    // Ignore diagnostics channel errors during early bootstrap.
+  }
+}
+
+function permissionIsFullyGranted(name: string): boolean {
+  try {
+    const st = op_query_permission({ name });
+    return st?.state === "granted" && !st.partial;
   } catch {
     return false;
   }
 }
 
-function fsPermissionGranted(name: string, path: string | undefined) {
-  return permissionGranted(path === undefined ? { name } : { name, path });
+function revokeDenoPermission(desc: Record<string, string>) {
+  try {
+    op_revoke_permission(desc);
+  } catch {
+    // Ignore if already revoked or unavailable.
+  }
+}
+
+function normalizePermissionReference(
+  scope: string,
+  reference: unknown,
+): string | undefined {
+  if (reference == null) {
+    return undefined;
+  }
+  if (
+    typeof reference === "object" &&
+    ObjectPrototypeIsPrototypeOf(URL.prototype, reference)
+  ) {
+    if (StringPrototypeStartsWith(scope, "fs")) {
+      return lazyUrl().fileURLToPath(reference as URL);
+    }
+    return (reference as URL).href;
+  }
+  if (
+    TypedArrayPrototypeGetSymbolToStringTag(reference) === "Uint8Array"
+  ) {
+    return core.decode(reference as Uint8Array);
+  }
+  validateString(reference, "reference");
+  return reference as string;
+}
+
+function fsScopeHas(state: FsScopeState, ref: string | undefined): boolean {
+  if (ref === undefined) {
+    return state.all;
+  }
+  if (state.all) return true;
+  const target = stripTrailingSep(pathResolve(ref));
+  return matchesFsEntries(state.entries, target);
 }
 
 function permissionHas(scope: string, reference?: unknown): boolean {
   validateString(scope, "scope");
-  let ref: string | undefined;
-  if (reference != null) {
-    if (
-      TypedArrayPrototypeGetSymbolToStringTag(reference) === "Uint8Array"
-    ) {
-      ref = core.decode(reference as Uint8Array);
-    } else {
-      validateString(reference, "reference");
-      ref = reference as string;
-    }
-  }
+  const ref = normalizePermissionReference(scope, reference);
   switch (scope) {
-    case "fs":
-      return fsPermissionGranted("read", ref) &&
-        fsPermissionGranted("write", ref);
-    case "fs.read":
-      return fsPermissionGranted("read", ref);
-    case "fs.write":
-      return fsPermissionGranted("write", ref);
+    case "fs": {
+      const hasRead = fsScopeHas(permFsRead, ref);
+      if (!hasRead) {
+        publishPermissionEvent("fs.read", "FileSystemRead", ref, false);
+        return false;
+      }
+      const hasWrite = fsScopeHas(permFsWrite, ref);
+      if (!hasWrite) {
+        publishPermissionEvent("fs.write", "FileSystemWrite", ref, false);
+        return false;
+      }
+      return true;
+    }
+    case "fs.read": {
+      const ok = fsScopeHas(permFsRead, ref);
+      if (!ok) {
+        publishPermissionEvent("fs.read", "FileSystemRead", ref, false);
+      }
+      return ok;
+    }
+    case "fs.write": {
+      const ok = fsScopeHas(permFsWrite, ref);
+      if (!ok) {
+        publishPermissionEvent("fs.write", "FileSystemWrite", ref, false);
+      }
+      return ok;
+    }
     case "child":
-      return permissionGranted({ name: "run" });
     case "net":
-      return permissionGranted({ name: "net" });
     case "addon":
-      return permissionGranted({ name: "ffi" });
+    case "ffi":
     case "worker":
-      return !!getOptionValue("--allow-worker");
     case "wasi":
-      return !!getOptionValue("--allow-wasi");
     case "inspector":
-      return !!getOptionValue("--allow-inspector");
+    case "fs.vfs":
+    case "openssl.store": {
+      const ok = !!permBoolState[scope];
+      if (!ok) {
+        publishPermissionEvent(
+          scope,
+          kScopeToPermissionName[scope],
+          ref,
+          false,
+        );
+      }
+      return ok;
+    }
     default:
       return false;
   }
 }
 
-function setupProcessPermission() {
-  if (
-    !getOptionValue("--permission") &&
-    !getOptionValue("--experimental-permission")
-  ) {
+function dropFsScope(
+  scopeName: "fs.read" | "fs.write",
+  denoName: "read" | "write",
+  state: FsScopeState,
+  ref: string | undefined,
+) {
+  publishPermissionEvent(
+    scopeName,
+    kScopeToPermissionName[scopeName],
+    ref,
+    true,
+  );
+  if (ref === undefined) {
+    state.all = false;
+    state.entries = [];
+    if (!permAuditMode) {
+      revokeDenoPermission({ name: denoName });
+    }
     return;
   }
+  // Dropping a specific path when `*` was granted is a no-op.
+  if (state.all) return;
+  const dropKey = stripTrailingSep(pathResolve(ref));
+  const prevLen = state.entries.length;
+  state.entries = ArrayPrototypeFilter(
+    state.entries,
+    (entry) => entry.exactKey !== dropKey,
+  );
+  if (state.entries.length !== prevLen && !permAuditMode) {
+    if (!matchesFsEntries(state.entries, dropKey)) {
+      revokeDenoPermission({ name: denoName, path: dropKey });
+    }
+  }
+}
+
+function permissionDrop(scope: string, reference?: unknown): void {
+  validateString(scope, "scope");
+  const ref = normalizePermissionReference(scope, reference);
+  if (ref !== undefined && ref.length === 0) {
+    throw new ERR_INVALID_ARG_VALUE(
+      "reference",
+      reference,
+      "must not be empty",
+    );
+  }
+  switch (scope) {
+    case "fs":
+      dropFsScope("fs.read", "read", permFsRead, ref);
+      dropFsScope("fs.write", "write", permFsWrite, ref);
+      return;
+    case "fs.read":
+      dropFsScope("fs.read", "read", permFsRead, ref);
+      return;
+    case "fs.write":
+      dropFsScope("fs.write", "write", permFsWrite, ref);
+      return;
+    case "child":
+    case "net":
+    case "addon":
+    case "ffi":
+    case "worker":
+    case "wasi":
+    case "inspector":
+    case "fs.vfs":
+    case "openssl.store":
+      permBoolState[scope] = false;
+      setOptionValue(kBoolScopeToFlag[scope], false);
+      publishPermissionEvent(
+        scope,
+        kScopeToPermissionName[scope],
+        ref,
+        true,
+      );
+      if (!permAuditMode) {
+        if (scope === "child") {
+          revokeDenoPermission({ name: "run" });
+        } else if (scope === "net") {
+          revokeDenoPermission({ name: "net" });
+          revokeDenoPermission({ name: "net-connect" });
+          revokeDenoPermission({ name: "net-listen" });
+        } else if (
+          (scope === "addon" || scope === "ffi") &&
+          !permBoolState.addon &&
+          !permBoolState.ffi
+        ) {
+          revokeDenoPermission({ name: "ffi" });
+        }
+      }
+      return;
+    default:
+      // Unknown scopes are silently ignored, matching Node.js.
+      return;
+  }
+}
+
+function flushPermissionWarnings() {
+  if (pendingPermissionWarnings.length === 0) return;
+  const list = pendingPermissionWarnings;
+  pendingPermissionWarnings = [];
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i];
+    if (entry[2] !== undefined) {
+      process.emitWarning(entry[0], entry[1], entry[2]);
+    } else {
+      process.emitWarning(entry[0], entry[1]);
+    }
+  }
+}
+
+function setupProcessPermission() {
+  const hasPermission = !!getOptionValue("--permission") ||
+    !!getOptionValue("--experimental-permission");
+  const hasAudit = !!getOptionValue("--permission-audit");
+  if (!hasPermission && !hasAudit) {
+    return;
+  }
+  permAuditMode = hasAudit && !hasPermission;
+
+  const rawFsRead = getOptionValue("--allow-fs-read");
+  const rawFsWrite = getOptionValue("--allow-fs-write");
+  permFsRead = buildFsScopeState(rawFsRead);
+  permFsWrite = buildFsScopeState(rawFsWrite);
+
+  permBoolState.child = !!getOptionValue("--allow-child-process");
+  permBoolState.net = !!getOptionValue("--allow-net");
+  permBoolState.addon = !!getOptionValue("--allow-addons");
+  permBoolState.ffi = !!getOptionValue("--allow-ffi");
+  permBoolState.worker = !!getOptionValue("--allow-worker");
+  permBoolState.wasi = !!getOptionValue("--allow-wasi");
+  permBoolState.inspector = !!getOptionValue("--allow-inspector");
+  permBoolState["fs.vfs"] = !!getOptionValue("--allow-fs-vfs");
+  permBoolState["openssl.store"] = !!getOptionValue("--allow-openssl-store");
+
+  // When --permission arrived solely via NODE_OPTIONS (e.g. from --env-file),
+  // Deno may still hold full -A grants. Revoke any ungranted global Deno
+  // permissions so enforcement matches the Node permission model.
+  if (!permAuditMode) {
+    if (
+      !permFsRead.all && permFsRead.entries.length === 0 &&
+      permissionIsFullyGranted("read")
+    ) {
+      revokeDenoPermission({ name: "read" });
+    }
+    if (
+      !permFsWrite.all && permFsWrite.entries.length === 0 &&
+      permissionIsFullyGranted("write")
+    ) {
+      revokeDenoPermission({ name: "write" });
+    }
+    if (!permBoolState.child && permissionIsFullyGranted("run")) {
+      revokeDenoPermission({ name: "run" });
+    }
+    if (!permBoolState.net && permissionIsFullyGranted("net")) {
+      revokeDenoPermission({ name: "net" });
+      revokeDenoPermission({ name: "net-connect" });
+      revokeDenoPermission({ name: "net-listen" });
+    }
+    if (
+      !permBoolState.addon && !permBoolState.ffi &&
+      permissionIsFullyGranted("ffi")
+    ) {
+      revokeDenoPermission({ name: "ffi" });
+    }
+  }
+
   ObjectDefineProperty(process, "permission", {
     __proto__: null,
     configurable: true,
     enumerable: true,
     writable: false,
-    value: ObjectFreeze({ __proto__: null, has: permissionHas }),
+    value: ObjectFreeze({
+      __proto__: null,
+      has: permissionHas,
+      drop: permissionDrop,
+    }),
   });
+
+  // Queue Node 26.15.1 permission startup warnings so they fire after the
+  // main module registers any process.on('warning') listeners.
+  pendingPermissionWarnings = [];
+  const securityFlags: Array<[boolean, string, string]> = [
+    [permBoolState.addon, "--allow-addons", "PERM0001"],
+    [permBoolState.child, "--allow-child-process", "PERM0002"],
+    [permBoolState.inspector, "--allow-inspector", "PERM0003"],
+    [permBoolState.wasi, "--allow-wasi", "PERM0004"],
+    [permBoolState.worker, "--allow-worker", "PERM0005"],
+    [permBoolState.ffi, "--allow-ffi", "PERM0006"],
+    [permBoolState["openssl.store"], "--allow-openssl-store", "PERM0007"],
+  ];
+  for (let i = 0; i < securityFlags.length; i++) {
+    const item = securityFlags[i];
+    if (item[0]) {
+      ArrayPrototypePush(pendingPermissionWarnings, [
+        `The flag ${item[1]} must be used with extreme caution. ` +
+        "It could invalidate the permission model.",
+        "SecurityWarning",
+        item[2],
+      ]);
+    }
+  }
+  if (permBoolState.net) {
+    ArrayPrototypePush(pendingPermissionWarnings, [
+      "The flag --allow-net is under experimental phase.",
+      "ExperimentalWarning",
+      undefined,
+    ]);
+  }
+  if (ArrayIsArray(rawFsRead)) {
+    for (let i = 0; i < rawFsRead.length; i++) {
+      if (
+        typeof rawFsRead[i] === "string" &&
+        StringPrototypeIncludes(rawFsRead[i], ",")
+      ) {
+        ArrayPrototypePush(pendingPermissionWarnings, [
+          "The --allow-fs-read CLI flag has changed. Passing comma-separated " +
+          "paths is no longer supported. Use multiple --allow-fs-read flags instead.",
+          "Warning",
+          undefined,
+        ]);
+        break;
+      }
+    }
+  }
+  if (ArrayIsArray(rawFsWrite)) {
+    for (let i = 0; i < rawFsWrite.length; i++) {
+      if (
+        typeof rawFsWrite[i] === "string" &&
+        StringPrototypeIncludes(rawFsWrite[i], ",")
+      ) {
+        ArrayPrototypePush(pendingPermissionWarnings, [
+          "The --allow-fs-write CLI flag has changed. Passing comma-separated " +
+          "paths is no longer supported. Use multiple --allow-fs-write flags instead.",
+          "Warning",
+          undefined,
+        ]);
+        break;
+      }
+    }
+  }
 }
 
 addReadOnlyProcessAlias("noDeprecation", "--no-deprecation");
@@ -2281,6 +2881,10 @@ function synchronizeListeners() {
   ) {
     internals.nodeProcessUnhandledRejectionCallback = (event) => {
       if (process.listenerCount("unhandledRejection") === 0) {
+        if (getOptionValue("--unhandled-rejections") === "none") {
+          event.preventDefault();
+          return;
+        }
         // The Node.js default behavior is to raise an uncaught exception if
         // an unhandled rejection occurs and there are no unhandledRejection
         // listeners.
@@ -2331,6 +2935,10 @@ function synchronizeListeners() {
 
       event.preventDefault();
       process.emit("unhandledRejection", event.reason, event.promise);
+    };
+  } else if (getOptionValue("--unhandled-rejections") === "none") {
+    internals.nodeProcessUnhandledRejectionCallback = (event) => {
+      event.preventDefault();
     };
   } else {
     internals.nodeProcessUnhandledRejectionCallback = undefined;
@@ -2426,6 +3034,7 @@ internals.__bootstrapNodeProcess = function (
       0,
       ...new SafeArrayIterator(op_bootstrap_exec_argv()),
     );
+    resetOptionsCache();
     // denext: the Node major the project chose (`"node"` in deno.json).
     const nodeVersion = op_bootstrap_node_version();
     if (nodeVersion.length > 0) {
@@ -2532,10 +3141,17 @@ internals.__bootstrapNodeProcess = function (
     if (title) {
       process.title = title;
     }
+    addReadOnlyProcessAlias("noDeprecation", "--no-deprecation");
+    addReadOnlyProcessAlias("throwDeprecation", "--throw-deprecation");
+    addReadOnlyProcessAlias("traceDeprecation", "--trace-deprecation");
+    addReadOnlyProcessAlias("traceProcessWarnings", "--trace-warnings");
     setupProcessPermission();
 
     if (getOptionValue("--warnings")) {
       process.on("warning", onWarning);
+    }
+    if (getOptionValue("--unhandled-rejections") === "none") {
+      synchronizeListeners();
     }
 
     // denext: `--heapsnapshot-signal`: the signal writes a heap snapshot to
@@ -2698,6 +3314,7 @@ internals.__bootstrapNodeProcess = function (
       if (internals.__nodeTimingMarks.loopStart === -1) {
         internals.__nodeTimingMarks.loopStart = performance.now();
       }
+      flushPermissionWarnings();
     };
     if (runningOnMainThread) {
       // A deferred bootstrap (the first `node:` use) may come after the main

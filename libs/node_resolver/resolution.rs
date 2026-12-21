@@ -1042,18 +1042,21 @@ impl<
       .map(|p| deno_path_util::normalize_path(Cow::Owned(p)))
       .find(|p| self.sys.is_file(Cow::Borrowed(p.as_ref())))
       .and_then(|suggested_file_path| {
-        let pkg_json = self
+        if let Some(pkg_json) = self
           .pkg_json_resolver
           .get_closest_package_jsons(&suggested_file_path)
           .filter_map(|pkg_json| pkg_json.ok())
-          .find(|p| p.name.is_some())?;
-        let pkg_name = pkg_json.name.as_ref()?;
-        let sub_path = suggested_file_path
-          .strip_prefix(pkg_json.dir_path())
-          .ok()?
-          .to_string_lossy()
-          .replace("\\", "/");
-        Some(format!("{}/{}", pkg_name, sub_path))
+          .find(|p| p.name.is_some())
+          && let Some(pkg_name) = pkg_json.name.as_ref()
+          && let Ok(sub_path) =
+            suggested_file_path.strip_prefix(pkg_json.dir_path())
+        {
+          let sub_path = sub_path.to_string_lossy().replace("\\", "/");
+          return Some(format!("{}/{}", pkg_name, sub_path));
+        }
+        deno_path_util::url_from_file_path(&suggested_file_path)
+          .ok()
+          .map(|u| u.to_string())
       })
   }
 

@@ -18,57 +18,137 @@ const {
   ArrayPrototypePush,
   ArrayPrototypeSlice,
   ArrayPrototypeSplice,
+  ErrorPrototype,
   FunctionPrototypeCall,
-  FunctionPrototypeApply,
   ObjectDefineProperty,
   ObjectPrototypeIsPrototypeOf,
+  PromisePrototype,
   ReflectApply,
   SafeMap,
+  SafeSet,
+  SafeWeakMap,
+  SafeWeakRef,
+  SetPrototypeAdd,
+  SetPrototypeDelete,
+  StringPrototypeEndsWith,
+  Symbol,
+  WeakMapPrototypeSet,
+  WeakRefPrototypeDeref,
 } = primordials;
 const { EventEmitter } = core.loadExtScript("ext:deno_node/_events.mjs");
-
-function emitError(e) {
-  this.emit("error", e);
+const lazyProcess = core.createLazyLoader("node:process");
+function getProcess() {
+  return lazyProcess().default;
 }
 
-let stack = [];
-let _stack = stack;
+const kWeak = Symbol("kWeak");
+
+class WeakDomainRef {
+  #weak;
+  #strong = null;
+  #refCount = 0;
+
+  constructor(domain) {
+    this.#weak = new SafeWeakRef(domain);
+  }
+
+  get() {
+    return this.#strong ?? WeakRefPrototypeDeref(this.#weak);
+  }
+
+  incRef() {
+    if (this.#refCount === 0) {
+      this.#strong = WeakRefPrototypeDeref(this.#weak) ?? null;
+    }
+    this.#refCount++;
+  }
+
+  decRef() {
+    if (this.#refCount > 0) {
+      this.#refCount--;
+      if (this.#refCount === 0) {
+        this.#strong = null;
+      }
+    }
+  }
+}
+
+const stack = [];
 let active = null;
 
-// Map asyncId -> domain for tracking async operations
+// Map asyncId -> WeakDomainRef for tracking async operations without leaking
+// domains when destroy hooks do not run.
 const pairing = new SafeMap();
+const pinnedIds = new SafeSet();
+const vmPromises = new SafeWeakMap();
 
 // Async hook to track domain associations across async operations
 const asyncHook = new AsyncHook({
-  init(asyncId, _type, _triggerAsyncId, resource) {
-    if (process.domain !== null && process.domain !== undefined) {
+  init(asyncId, type, _triggerAsyncId, resource) {
+    const proc = getProcess();
+    if (proc.domain !== null && proc.domain !== undefined) {
       // Record which domain this async operation belongs to
-      pairing.set(asyncId, process.domain);
-      // Attach domain to resource
+      const ref = proc.domain[kWeak];
+      pairing.set(asyncId, ref);
+      // One-shot native request wraps (crypto *REQUEST, FSREQCALLBACK) pass a
+      // transient resource object and always fire destroy; pin the domain ref
+      // until destroy so GC does not drop it before the callback runs.
+      const pinUntilDestroy = typeof resource !== "object" ||
+        resource === null ||
+        type === "FSREQCALLBACK" ||
+        (typeof type === "string" && StringPrototypeEndsWith(type, "REQUEST"));
+      if (pinUntilDestroy) {
+        ref.incRef();
+        SetPrototypeAdd(pinnedIds, asyncId);
+      }
+      // Promises from other realms (e.g. vm) must not get a .domain property
+      // (it would expose host objects to the sandbox); hold the domain alive
+      // via vmPromises instead.
       if (typeof resource === "object" && resource !== null) {
-        ObjectDefineProperty(resource, "domain", {
-          __proto__: null,
-          configurable: true,
-          enumerable: false,
-          value: process.domain,
-          writable: true,
-        });
+        if (
+          type !== "PROMISE" ||
+          ObjectPrototypeIsPrototypeOf(PromisePrototype, resource)
+        ) {
+          ObjectDefineProperty(resource, "domain", {
+            __proto__: null,
+            configurable: true,
+            enumerable: false,
+            value: proc.domain,
+            writable: true,
+          });
+        } else {
+          WeakMapPrototypeSet(vmPromises, resource, proc.domain);
+        }
       }
     }
   },
   before(asyncId) {
-    const domain = pairing.get(asyncId);
-    if (domain !== undefined) {
-      domain.enter();
+    const current = pairing.get(asyncId);
+    if (current !== undefined) {
+      current.incRef();
+      const domain = current.get();
+      if (domain !== undefined && domain !== null) {
+        domain.enter();
+      }
     }
   },
   after(asyncId) {
-    const domain = pairing.get(asyncId);
-    if (domain !== undefined) {
-      domain.exit();
+    const current = pairing.get(asyncId);
+    if (current !== undefined) {
+      const domain = current.get();
+      current.decRef();
+      if (domain !== undefined && domain !== null) {
+        domain.exit();
+      }
     }
   },
   destroy(asyncId) {
+    if (SetPrototypeDelete(pinnedIds, asyncId)) {
+      const ref = pairing.get(asyncId);
+      if (ref !== undefined) {
+        ref.decRef();
+      }
+    }
     pairing.delete(asyncId);
   },
 });
@@ -86,6 +166,7 @@ class Domain extends EventEmitter {
 
   constructor() {
     super();
+    this[kWeak] = new WeakDomainRef(this);
     patchEventEmitter();
     asyncHook.enable();
 
@@ -129,100 +210,53 @@ class Domain extends EventEmitter {
   bind(fn) {
     // deno-lint-ignore no-this-alias
     const self = this;
-    return function () {
+    function runBound() {
       self.enter();
-      try {
-        const ret = FunctionPrototypeApply(
-          fn,
-          this,
-          ArrayPrototypeSlice(arguments),
-        );
-        self.exit();
-        return ret;
-      } catch (e) {
-        self.exit();
-        if (typeof e === "object" && e !== null) {
-          e.domainBound = fn;
-          e.domainThrown = false;
-          ObjectDefineProperty(e, "domain", {
-            __proto__: null,
-            configurable: true,
-            enumerable: false,
-            value: self,
-            writable: true,
-          });
-        }
-        FunctionPrototypeCall(emitError, self, e);
-      }
-    };
+      const ret = ReflectApply(fn, this, arguments);
+      self.exit();
+      return ret;
+    }
+    ObjectDefineProperty(runBound, "domain", {
+      __proto__: null,
+      configurable: true,
+      enumerable: false,
+      value: this,
+      writable: true,
+    });
+    return runBound;
   }
 
   intercept(fn) {
     // deno-lint-ignore no-this-alias
     const self = this;
-    return function (e) {
-      if (e) {
-        if (typeof e === "object" && e !== null) {
-          e.domainBound = fn;
-          e.domainThrown = false;
-          ObjectDefineProperty(e, "domain", {
-            __proto__: null,
-            configurable: true,
-            enumerable: false,
-            value: self,
-            writable: true,
-          });
-        }
-        FunctionPrototypeCall(emitError, self, e);
-      } else {
-        self.enter();
-        try {
-          const ret = FunctionPrototypeApply(
-            fn,
-            this,
-            ArrayPrototypeSlice(arguments, 1),
-          );
-          self.exit();
-          return ret;
-        } catch (e) {
-          self.exit();
-          if (typeof e === "object" && e !== null) {
-            e.domainBound = fn;
-            e.domainThrown = false;
-            ObjectDefineProperty(e, "domain", {
-              __proto__: null,
-              configurable: true,
-              enumerable: false,
-              value: self,
-              writable: true,
-            });
-          }
-          FunctionPrototypeCall(emitError, self, e);
-        }
+    function runIntercepted() {
+      const first = arguments[0];
+      if (first && ObjectPrototypeIsPrototypeOf(ErrorPrototype, first)) {
+        first.domainBound = fn;
+        first.domainThrown = false;
+        ObjectDefineProperty(first, "domain", {
+          __proto__: null,
+          configurable: true,
+          enumerable: false,
+          value: self,
+          writable: true,
+        });
+        self.emit("error", first);
+        return;
       }
-    };
+      self.enter();
+      const ret = ReflectApply(fn, this, ArrayPrototypeSlice(arguments, 1));
+      self.exit();
+      return ret;
+    }
+    return runIntercepted;
   }
 
   run(fn, ...args) {
     this.enter();
-    try {
-      const ret = FunctionPrototypeApply(fn, this, args);
-      this.exit();
-      return ret;
-    } catch (e) {
-      this.exit();
-      if (typeof e === "object" && e !== null) {
-        e.domainThrown = true;
-        ObjectDefineProperty(e, "domain", {
-          __proto__: null,
-          configurable: true,
-          enumerable: false,
-          value: this,
-          writable: true,
-        });
-      }
-      FunctionPrototypeCall(emitError, this, e);
-    }
+    const ret = ReflectApply(fn, this, args);
+    this.exit();
+    return ret;
   }
 
   dispose() {
@@ -232,88 +266,99 @@ class Domain extends EventEmitter {
   }
 
   enter() {
-    active = process.domain = this;
+    active = getProcess().domain = this;
     ArrayPrototypePush(stack, this);
     updateExceptionCapture();
     return this;
   }
 
   exit() {
-    // Use lastIndexOf (most recent occurrence) and remove everything from that
-    // position onwards. This matches Node.js behavior: exiting a domain also
-    // exits all domains that were entered after its most recent entry.
+    // Don't do anything if this domain is not on the stack.
     const index = ArrayPrototypeLastIndexOf(stack, this);
-    if (index !== -1) {
-      ArrayPrototypeSplice(stack, index);
-    }
-    active = stack.length === 0 ? null : stack[stack.length - 1];
-    process.domain = active;
+    if (index === -1) return this;
+    // Exit all domains until this one.
+    ArrayPrototypeSplice(stack, index);
+    active = stack.length === 0 ? undefined : stack[stack.length - 1];
+    getProcess().domain = active;
     updateExceptionCapture();
     return this;
+  }
+
+  _errorHandler(er) {
+    return domainUncaughtExceptionHandler(er, this);
   }
 }
 
 let exceptionCaptureActive = false;
 
 function updateExceptionCapture() {
+  const proc = getProcess();
   const shouldCapture = !ArrayPrototypeEvery(
     stack,
     (domain) => domain.listenerCount("error") === 0,
   );
 
-  if (shouldCapture && !exceptionCaptureActive) {
-    exceptionCaptureActive = true;
-    process.setUncaughtExceptionCaptureCallback(
-      domainUncaughtExceptionHandler,
-    );
-  } else if (!shouldCapture && exceptionCaptureActive) {
+  if (shouldCapture) {
+    if (!exceptionCaptureActive) {
+      exceptionCaptureActive = true;
+      proc.setUncaughtExceptionCaptureCallback(null);
+      proc.setUncaughtExceptionCaptureCallback(
+        domainUncaughtExceptionHandler,
+      );
+    }
+  } else if (exceptionCaptureActive) {
     exceptionCaptureActive = false;
-    process.setUncaughtExceptionCaptureCallback(null);
+    proc.setUncaughtExceptionCaptureCallback(null);
   }
 }
 
-process.on("newListener", (name, listener) => {
+getProcess().on("newListener", (name, listener) => {
   if (
     name === "uncaughtException" &&
     listener !== domainUncaughtExceptionClear
   ) {
     // The first uncaughtException listener must clear the domain stack before
     // user code runs.
-    process.removeListener(name, domainUncaughtExceptionClear);
-    process.prependListener(name, domainUncaughtExceptionClear);
+    const proc = getProcess();
+    proc.removeListener(name, domainUncaughtExceptionClear);
+    proc.prependListener(name, domainUncaughtExceptionClear);
   }
 });
 
-process.on("removeListener", (name, listener) => {
+getProcess().on("removeListener", (name, listener) => {
   if (
     name === "uncaughtException" &&
     listener !== domainUncaughtExceptionClear
   ) {
-    const listeners = process.listeners("uncaughtException");
+    const proc = getProcess();
+    const listeners = proc.listeners("uncaughtException");
     if (
       listeners.length === 1 &&
       listeners[0] === domainUncaughtExceptionClear
     ) {
-      process.removeListener(name, domainUncaughtExceptionClear);
+      proc.removeListener(name, domainUncaughtExceptionClear);
     }
   }
 });
 
 function domainUncaughtExceptionClear() {
   stack.length = 0;
-  active = process.domain = null;
+  active = getProcess().domain = null;
   updateExceptionCapture();
 }
 
-function domainUncaughtExceptionHandler(er) {
+function domainUncaughtExceptionHandler(er, targetDomain) {
+  const proc = getProcess();
   let caught = false;
-  const curDomain = process.domain;
+  const curDomain = targetDomain ?? proc.domain;
   if (!curDomain || curDomain._disposed) {
     // No active domain or domain has been disposed, re-throw
     throw er;
   }
 
-  if (typeof er === "object" && er !== null) {
+  if (
+    (typeof er === "object" && er !== null) || typeof er === "function"
+  ) {
     ObjectDefineProperty(er, "domain", {
       __proto__: null,
       configurable: true,
@@ -335,7 +380,8 @@ function domainUncaughtExceptionHandler(er) {
     // Without a domain error listener, leave the error for the process-level
     // uncaughtException handler instead of emitting an error event that throws.
     if (curDomain.listenerCount("error") > 0) {
-      process.setUncaughtExceptionCaptureCallback(null);
+      exceptionCaptureActive = false;
+      proc.setUncaughtExceptionCaptureCallback(null);
       try {
         caught = curDomain.emit("error", er);
       } finally {
@@ -350,8 +396,8 @@ function domainUncaughtExceptionHandler(er) {
       // If there is no parent, pass the error on to the process-level handler.
       updateExceptionCapture();
       if (stack.length > 0) {
-        active = process.domain = stack[stack.length - 1];
-        caught = domainUncaughtExceptionHandler(handlerError);
+        active = proc.domain = stack[stack.length - 1];
+        caught = domainUncaughtExceptionHandler(handlerError, active);
       } else {
         throw handlerError;
       }
@@ -394,26 +440,22 @@ function patchEventEmitter() {
 
   const eventEmit = EventEmitter.prototype.emit;
   EventEmitter.prototype.emit = function emit(...args) {
+    const proc = getProcess();
     const domain = this.domain;
 
     const type = args[0];
     const shouldEmitError = type === "error" &&
       this.listenerCount(type) > 0;
 
-    // No domain on this emitter or this is process - just call original emit
-    if (domain === null || domain === undefined || this === process) {
+    // Just call original emit if current EE instance has an error listener,
+    // there's no active domain, `.domain` is not a Domain instance, or this
+    // is process.
+    if (
+      shouldEmitError || domain === null || domain === undefined ||
+      !ObjectPrototypeIsPrototypeOf(Domain.prototype, domain) ||
+      this === proc
+    ) {
       return ReflectApply(eventEmit, this, args);
-    }
-
-    // If the emitter has an error handler and a domain, wrap with
-    // domain.enter()/exit() to preserve domain context in the handler.
-    // Only exit on success - on error, the domainUncaughtExceptionHandler
-    // handles cleanup (same pattern as timer async hooks).
-    if (shouldEmitError) {
-      domain.enter();
-      const ret = ReflectApply(eventEmit, this, args);
-      domain.exit();
-      return ret;
     }
 
     if (type === "error") {
@@ -439,12 +481,12 @@ function patchEventEmitter() {
       // created or any exception thrown in that error handler from recursively
       // executing that error handler.
       const origDomainsStack = ArrayPrototypeSlice(stack);
-      const origActiveDomain = process.domain;
+      const origActiveDomain = proc.domain;
 
       // Travel the domains stack from top to bottom to find the first domain
       // instance that is not a duplicate of the current active domain.
       let idx = stack.length - 1;
-      while (idx > -1 && process.domain === stack[idx]) {
+      while (idx > -1 && proc.domain === stack[idx]) {
         --idx;
       }
 
@@ -458,9 +500,9 @@ function patchEventEmitter() {
 
       // Change the current active domain
       if (stack.length > 0) {
-        active = process.domain = stack[stack.length - 1];
+        active = proc.domain = stack[stack.length - 1];
       } else {
-        active = process.domain = null;
+        active = proc.domain = null;
       }
 
       updateExceptionCapture();
@@ -468,9 +510,12 @@ function patchEventEmitter() {
       domain.emit("error", er);
 
       // Now that the domain's error handler has completed, restore the domains
-      // stack and the active domain to their original values.
-      _stack = stack = origDomainsStack;
-      active = process.domain = origActiveDomain;
+      // stack in place and the active domain to their original values.
+      stack.length = 0;
+      for (let i = 0; i < origDomainsStack.length; i++) {
+        ArrayPrototypePush(stack, origDomainsStack[i]);
+      }
+      active = proc.domain = origActiveDomain;
       updateExceptionCapture();
 
       return false;
@@ -484,17 +529,38 @@ function patchEventEmitter() {
   };
 }
 
-return {
-  default: {
-    _stack,
-    create,
-    active,
-    createDomain,
-    Domain,
+patchEventEmitter();
+
+const defaultExport = {
+  get _stack() {
+    return stack;
   },
-  _stack,
+  set _stack(v) {
+    stack.length = 0;
+    if (v) {
+      for (let i = 0; i < v.length; i++) {
+        ArrayPrototypePush(stack, v[i]);
+      }
+    }
+  },
+  get active() {
+    return active;
+  },
+  set active(v) {
+    active = v;
+  },
   create,
-  active,
+  createDomain,
+  Domain,
+};
+
+return {
+  default: defaultExport,
+  _stack: stack,
+  create,
+  get active() {
+    return active;
+  },
   createDomain,
   Domain,
 };

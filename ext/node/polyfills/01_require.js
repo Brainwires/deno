@@ -61,6 +61,7 @@ const {
   ArrayPrototypeSplice,
   Error,
   JSONParse,
+  JSONStringify,
   MapPrototypeForEach,
   MathFloor,
   MathRandom,
@@ -79,8 +80,10 @@ const {
   ReflectSet,
   RegExp,
   RegExpPrototypeExec,
+  RegExpPrototypeSymbolSplit,
   RegExpPrototypeTest,
   SafeArrayIterator,
+  SafeFinalizationRegistry,
   SafeMap,
   SafeSet,
   SafeWeakMap,
@@ -100,6 +103,7 @@ const {
   StringPrototypeSplit,
   StringPrototypeStartsWith,
   StringPrototypeToLowerCase,
+  SymbolDispose,
   SymbolFor,
   SyntaxError,
   TypeError,
@@ -357,6 +361,15 @@ const lazyNodeModules = {
   "vm": () => core.loadExtScript("ext:deno_node/vm.js").default,
   "internal/assert/myers_diff": () =>
     core.loadExtScript("ext:deno_node/internal/assert/myers_diff.js").default,
+  "internal/async_context_frame": () =>
+    core.loadExtScript("ext:deno_node/internal/async_context_frame.ts"),
+  "internal/histogram": () => core.loadExtScript("ext:deno_node/perf_hooks.js"),
+  "internal/perf/observe": () => {
+    const ph = core.loadExtScript("ext:deno_node/perf_hooks.js");
+    return {
+      hasObserver: (type) => ph.hasNodeObserverForType(type),
+    };
+  },
   "internal/crypto/argon2": () =>
     core.loadExtScript("ext:deno_node/internal/crypto/argon2.ts").default,
   "internal/crypto/certificate": () =>
@@ -411,23 +424,54 @@ const lazyNodeModules = {
     core.loadExtScript("ext:deno_node/internal/socketaddress.js"),
   "internal/test/binding": () =>
     core.loadExtScript("ext:deno_node/internal/test/binding.ts"),
+  "internal/test_runner/utils": () =>
+    core.loadExtScript("ext:deno_node/internal/test_runner/utils.ts").default,
+  "internal/test_runner/tag_filter": () =>
+    core.loadExtScript("ext:deno_node/internal/test_runner/tag_filter.ts")
+      .default,
+  "internal/test_runner/runner": () =>
+    core.loadExtScript("ext:deno_node/internal/test_runner/runner.ts").default,
+  "internal/test_runner/reporter/v8-serializer": () =>
+    core.loadExtScript(
+      "ext:deno_node/internal/test_runner/reporter/v8-serializer.ts",
+    ).default,
   "internal/timers": () =>
     core.loadExtScript("ext:deno_node/internal/timers.mjs"),
   "internal/trace_events": () => {
-    const { getCategoryEnabledBuffer } = core.loadExtScript(
-      "ext:deno_node/trace_events.ts",
-    );
+    const {
+      getCategoryEnabledBuffer,
+      trace,
+      kAsyncBegin,
+      kAsyncEnd,
+    } = core.loadExtScript("ext:deno_node/trace_events.ts");
     return {
       categoryEnabledChecker(category) {
         const buffer = getCategoryEnabledBuffer(category);
         return () => buffer[0] > 0;
       },
+      trace,
+      kAsyncBegin,
+      kAsyncEnd,
     };
   },
   "internal/url": () => core.loadExtScript("ext:deno_node/internal/url.ts"),
   "internal/modules/helpers": () => createInternalModulesHelpers(),
   "internal/modules/package_json_reader": () =>
     createInternalPackageJsonReader(),
+  "internal/modules/esm/assert": () => createInternalModulesEsmAssert(),
+  "internal/modules/esm/get_format": () => createInternalModulesEsmGetFormat(),
+  "internal/modules/esm/resolve": () => createInternalModulesEsmResolve(),
+  "internal/source_map/source_map": () => ({
+    SourceMap,
+    kFirstEntry: kSourceMapFirstEntry,
+    kScopes: kSourceMapScopes,
+  }),
+  "internal/source_map/source_map_cache": () => ({
+    findSourceMap,
+    getSourceLine,
+    getSourceMapsSupport,
+    setSourceMapsSupport,
+  }),
   "internal/vfs/dir": () =>
     core.loadExtScript("ext:deno_node/internal/vfs/dir.js"),
   "internal/vfs/errors": () =>
@@ -683,6 +727,9 @@ function setupBuiltinModules() {
     if (StringPrototypeStartsWith(name, "internal/")) {
       return;
     }
+    if (name === "bench" || name === "bench/reporters") {
+      return;
+    }
     if (SetPrototypeHas(schemelessBlockList, name)) {
       ArrayPrototypePush(builtinModules, `node:${name}`);
     } else {
@@ -875,12 +922,16 @@ function executeResolveHookChain(specifier, context, parent, isMain, options) {
 }
 
 function executeLoadHookChain(fileUrl, context) {
-  // Collect load hooks from hookEntries in LIFO order
+  // Collect load hooks from hookEntries in LIFO order; sync hooks always run
+  // before async hooks registered via module.register().
   const loadHooks = [];
   for (let i = hookEntries.length - 1; i >= 0; i--) {
     if (hookEntries[i].load !== null) {
       ArrayPrototypePush(loadHooks, hookEntries[i].load);
     }
+  }
+  if (loadHooks.length > 0 && asyncHooksEntry?.load) {
+    ArrayPrototypePush(loadHooks, asyncHooksEntry.load);
   }
   if (loadHooks.length === 0) return null;
 
@@ -1090,28 +1141,36 @@ function esmResolveWithConditions(specifier, parentURL, conditions) {
   }
 }
 
+const esmResolveHookFormats = new SafeMap();
+
 function esmResolveHookCallback(specifier, referrer, importAttributes) {
   const attrs = { __proto__: null };
   if (importAttributes !== null && typeof importAttributes === "object") {
-    for (const key in importAttributes) {
+    const keys = ObjectKeys(importAttributes);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
       attrs[key] = importAttributes[key];
     }
   }
   const context = {
-    parentURL: referrer || undefined,
     conditions: ["node", "import", "module-sync", "node-addons"],
     importAttributes: attrs,
+    parentURL: referrer || undefined,
   };
   try {
     const result = executeEsmResolveHookChain(specifier, context);
-    const url = result?.url ?? null;
+    const resolvedUrl = result?.url ?? null;
+    if (resolvedUrl !== null && result?.format !== undefined) {
+      esmResolveHookFormats.set(resolvedUrl, result.format);
+    }
     // denext: a hook's `node:` URL names a builtin, or fails as Node's does.
     if (
-      url !== null && StringPrototypeStartsWith(url, "node:") && !isBuiltin(url)
+      resolvedUrl !== null && StringPrototypeStartsWith(resolvedUrl, "node:") &&
+      !isBuiltin(resolvedUrl)
     ) {
-      throw new internalErrors.ERR_UNKNOWN_BUILTIN_MODULE(url);
+      throw new internalErrors.ERR_UNKNOWN_BUILTIN_MODULE(resolvedUrl);
     }
-    return url;
+    return resolvedUrl;
   } catch (e) {
     // A Node error keeps its class and `code` through the import's rejection
     // (`ERR_PACKAGE_PATH_NOT_EXPORTED`, `ERR_INVALID_ARG_VALUE`, ...).
@@ -1141,7 +1200,7 @@ function executeEsmLoadHookChain(fileUrl, context) {
       ArrayPrototypePush(loadHooks, hookEntries[i].load);
     }
   }
-  if (asyncHooksEntry?.load) {
+  if (loadHooks.length > 0 && asyncHooksEntry?.load) {
     ArrayPrototypePush(loadHooks, asyncHooksEntry.load);
   }
   if (loadHooks.length === 0 && !vfsEsmHooksActive) return null;
@@ -1252,13 +1311,18 @@ function _startEsmLoadLoop() {
       const [id, fileUrl, format, rawAttributes] = req;
       const importAttributes = { __proto__: null };
       if (rawAttributes !== null && typeof rawAttributes === "object") {
-        for (const key in rawAttributes) {
+        const keys = ObjectKeys(rawAttributes);
+        for (let i = 0; i < keys.length; i++) {
+          const key = keys[i];
           importAttributes[key] = rawAttributes[key];
         }
       }
+      const resolveFormat = esmResolveHookFormats.get(fileUrl);
+      if (resolveFormat !== undefined) {
+        esmResolveHookFormats.delete(fileUrl);
+      }
       const context = {
-        format,
-        conditions: ["node", "import", "module-sync", "node-addons"],
+        format: resolveFormat !== undefined ? resolveFormat : format,
         importAttributes,
       };
       try {
@@ -1371,7 +1435,20 @@ function readPackageScope(packageJsonPath, isESM = false, base, specifier) {
       };
     }
   }
-  return op_require_read_package_scope(packageJsonPath);
+  const pkg = op_require_read_package_scope(packageJsonPath);
+  if (pkg === null && stat(packageJsonPath) === 0) {
+    try {
+      const content = op_require_read_file(packageJsonPath);
+      JSONParse(content);
+    } catch (e) {
+      const err = new Error(
+        `Invalid package config ${packageJsonPath}: ${e?.message ?? e}`,
+      );
+      err.code = "ERR_INVALID_PACKAGE_CONFIG";
+      throw err;
+    }
+  }
+  return pkg;
 }
 
 function readModuleFile(filename) {
@@ -1431,9 +1508,87 @@ function findPackageRootFromNodeModules(filepath) {
   return StringPrototypeSlice(filepath, 0, afterNm) + parts[0];
 }
 
-function tryFile(requestPath, _isMain) {
+function getNodeCliFlags() {
+  const args = [];
+  const nodeOptions = compileCacheGetenv("NODE_OPTIONS");
+  if (nodeOptions) {
+    try {
+      const parsed = internalOptions.parseNodeOptionsEnvVar(nodeOptions);
+      for (let i = 0; i < parsed.length; i++) {
+        ArrayPrototypePush(args, parsed[i]);
+      }
+    } catch {
+      // Ignore malformed NODE_OPTIONS here.
+    }
+  }
+  const execArgv = process?.execArgv;
+  if (ArrayIsArray(execArgv)) {
+    for (let i = 0; i < execArgv.length; i++) {
+      ArrayPrototypePush(args, execArgv[i]);
+    }
+  }
+  return args;
+}
+
+function isPreserveSymlinks() {
+  if (compileCacheGetenv("NODE_PRESERVE_SYMLINKS") === "1") {
+    return true;
+  }
+  const args = getNodeCliFlags();
+  let preserve = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--preserve-symlinks") preserve = true;
+    else if (arg === "--no-preserve-symlinks") preserve = false;
+  }
+  return preserve;
+}
+
+function isPreserveSymlinksMain() {
+  if (compileCacheGetenv("NODE_PRESERVE_SYMLINKS_MAIN") === "1") {
+    return true;
+  }
+  const args = getNodeCliFlags();
+  let preserve = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--preserve-symlinks-main") preserve = true;
+    else if (arg === "--no-preserve-symlinks-main") preserve = false;
+  }
+  return preserve;
+}
+
+function isRequireModuleEnabled() {
+  const args = getNodeCliFlags();
+  let enabled = true;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--no-experimental-require-module") enabled = false;
+    else if (arg === "--experimental-require-module") enabled = true;
+  }
+  return enabled;
+}
+
+function getTraceRequireModuleMode() {
+  const args = getNodeCliFlags();
+  let mode = "";
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (StringPrototypeStartsWith(arg, "--trace-require-module=")) {
+      mode = StringPrototypeSlice(arg, "--trace-require-module=".length);
+    } else if (arg === "--trace-require-module" && i + 1 < args.length) {
+      mode = args[++i];
+    }
+  }
+  return mode;
+}
+
+function tryFile(requestPath, isMain) {
   const rc = stat(requestPath);
   if (rc !== 0) return;
+  if (isMain ? isPreserveSymlinksMain() : isPreserveSymlinks()) {
+    return pathResolve(requestPath);
+  }
   return toRealPath(requestPath);
 }
 
@@ -1669,7 +1824,23 @@ ObjectDefineProperty(Module.prototype, "parent", {
   },
 });
 
-Module.builtinModules = builtinModules;
+ObjectDefineProperty(Module, "builtinModules", {
+  __proto__: null,
+  enumerable: true,
+  configurable: true,
+  get() {
+    if (getOptionValue("--experimental-bench")) {
+      if (!ArrayPrototypeIncludes(builtinModules, "node:bench")) {
+        ArrayPrototypePush(
+          builtinModules,
+          "node:bench",
+          "node:bench/reporters",
+        );
+      }
+    }
+    return builtinModules;
+  },
+});
 
 Module._extensions = ObjectCreate(null);
 Module._cache = ObjectCreate(null);
@@ -1938,7 +2109,9 @@ Module._load = function (request, parent, isMain) {
     const id = StringPrototypeSlice(request, 5);
     if (
       !(id in nativeModuleExports) ||
-      StringPrototypeStartsWith(id, "internal/")
+      (StringPrototypeStartsWith(id, "internal/") &&
+        !internalOptions.getOptionValue("--expose-internals") &&
+        !ArrayPrototypeIncludes(getNodeCliFlags(), "--expose-internals"))
     ) {
       throw new internalErrors.ERR_UNKNOWN_BUILTIN_MODULE(request);
     }
@@ -2492,15 +2665,23 @@ Module.prototype.load = function (filename) {
   // When load hooks are active, the file may not exist on disk (virtual
   // modules), so we fall back to the original filename.
   let hasLoadHooks = false;
-  if (hookEntries.length > 0 && !insideLoadHook) {
+  if (!insideLoadHook) {
     for (let i = 0; i < hookEntries.length; i++) {
       if (hookEntries[i].load !== null) {
         hasLoadHooks = true;
         break;
       }
     }
+    if (!hasLoadHooks && asyncHooksEntry?.load) {
+      hasLoadHooks = true;
+    }
   }
-  if (hasLoadHooks) {
+  const preserveSymlink = this === mainModule
+    ? isPreserveSymlinksMain()
+    : isPreserveSymlinks();
+  if (preserveSymlink) {
+    this.filename = filename;
+  } else if (hasLoadHooks) {
     try {
       this.filename = toRealPath(filename);
     } catch {
@@ -2731,6 +2912,7 @@ const compileCache = {
   // The directory with the version tag; "" while the cache is off.
   dir: "",
   portable: false,
+  readOnly: false,
   normalizedDir: "",
   entries: new SafeMap(),
   exitHookInstalled: false,
@@ -2816,30 +2998,71 @@ function compileCacheVersionTag(portable) {
   return tag;
 }
 
-function compileCacheHandlerEnable(dir, portable) {
+function compileCacheHandlerEnable(dir, portable, readOnly = false) {
   const tag = compileCacheVersionTag(portable);
   const base = path.resolve(dir);
   const dirWithTag = base + path.sep + tag;
   compileCacheDebug(
     `[compile cache] resolved path ${dir} + ${tag} -> ${dirWithTag}\n`,
   );
-  let error;
-  try {
-    compileCacheFs().mkdirSync(dirWithTag, { recursive: true, mode: 0o700 });
-  } catch (err) {
-    error = err;
+  if (process.permission) {
+    if (!readOnly && !process.permission.has("fs.write", dirWithTag)) {
+      return {
+        status: kCompileCacheFailed,
+        message:
+          `Skipping compile cache because write permission for ${dirWithTag} is not granted`,
+        directory: "",
+      };
+    }
+    if (!process.permission.has("fs.read", dirWithTag)) {
+      return {
+        status: kCompileCacheFailed,
+        message:
+          `Skipping compile cache because read permission for ${dirWithTag} is not granted`,
+        directory: "",
+      };
+    }
   }
-  compileCacheDebug(
-    `[compile cache] creating cache directory ${dirWithTag}...${
-      error === undefined ? "success" : compileCacheStrerror(error)
-    }\n`,
-  );
-  if (error !== undefined) {
-    return {
-      status: kCompileCacheFailed,
-      message: `Cannot create cache directory: ${compileCacheStrerror(error)}`,
-      directory: "",
-    };
+  if (readOnly) {
+    let dirExists = false;
+    try {
+      dirExists = compileCacheFs().statSync(dirWithTag).isDirectory();
+    } catch {
+      dirExists = false;
+    }
+    compileCacheDebug(
+      `[compile cache] read-only cache directory ${dirWithTag}...${
+        dirExists ? "found" : "not found"
+      }\n`,
+    );
+    if (!dirExists) {
+      return {
+        status: kCompileCacheFailed,
+        message: `Read-only cache directory does not exist: ${dirWithTag}`,
+        directory: "",
+      };
+    }
+  } else {
+    let error;
+    try {
+      compileCacheFs().mkdirSync(dirWithTag, { recursive: true, mode: 0o700 });
+    } catch (err) {
+      error = err;
+    }
+    compileCacheDebug(
+      `[compile cache] creating cache directory ${dirWithTag}...${
+        error === undefined ? "success" : compileCacheStrerror(error)
+      }\n`,
+    );
+    if (error !== undefined) {
+      return {
+        status: kCompileCacheFailed,
+        message: `Cannot create cache directory: ${
+          compileCacheStrerror(error)
+        }`,
+        directory: "",
+      };
+    }
   }
   // denext: V8 runs whatever code cache it is given once the source length
   // and flags match, so only a directory nobody but the current user (or
@@ -2869,6 +3092,7 @@ function compileCacheHandlerEnable(dir, portable) {
   }
   compileCache.dir = dirWithTag;
   compileCache.portable = portable;
+  compileCache.readOnly = readOnly;
   if (portable) {
     compileCache.normalizedDir = path.normalize(dirWithTag);
   }
@@ -2876,13 +3100,18 @@ function compileCacheHandlerEnable(dir, portable) {
 }
 
 // `Environment::EnableCompileCache`.
-function compileCacheEnable(dir, portable) {
+function compileCacheEnable(dir, portable, readOnly = false) {
   // denext: a compiled program (`deno compile`, a Deno Desktop app) never
   // loads or writes the cache, whoever asks: its code must be the code it
   // was built and signed with, not bytecode from a directory its user (or
   // anyone setting NODE_COMPILE_CACHE) can write.
   if (Deno.build.standalone) {
     const message = "Disabled in a compiled program";
+    compileCacheDebug(`[compile cache] ${message}.\n`);
+    return { status: kCompileCacheDisabled, message, directory: "" };
+  }
+  if (compileCacheGetenv("NODE_V8_COVERAGE")) {
+    const message = "Disabled because V8 coverage is being collected";
     compileCacheDebug(`[compile cache] ${message}.\n`);
     return { status: kCompileCacheDisabled, message, directory: "" };
   }
@@ -2898,7 +3127,7 @@ function compileCacheEnable(dir, portable) {
       directory: compileCache.dir,
     };
   }
-  const result = compileCacheHandlerEnable(dir, portable);
+  const result = compileCacheHandlerEnable(dir, portable, readOnly);
   if (
     result.status === kCompileCacheEnabled && !compileCache.exitHookInstalled
   ) {
@@ -2921,10 +3150,11 @@ function compileCacheInitialize() {
   const dir = compileCacheGetenv("NODE_COMPILE_CACHE");
   if (!dir) return;
   const portable = compileCacheGetenv("NODE_COMPILE_CACHE_PORTABLE") === "1";
+  const readOnly = compileCacheGetenv("NODE_COMPILE_CACHE_READONLY") === "1";
   if (portable) {
     compileCacheDebug("[compile cache] using relative path\n");
   }
-  compileCacheEnable(dir, portable);
+  compileCacheEnable(dir, portable, readOnly);
 }
 
 function useCompileCache() {
@@ -3077,6 +3307,10 @@ function compileCacheMaybeSave(entry, fn, rejected) {
     compileCacheDebug("keeping the in-memory entry\n");
     return;
   }
+  if (compileCache.readOnly) {
+    compileCacheDebug("skipping because cache is read-only\n");
+    return;
+  }
   compileCacheDebug(
     `${
       entry.cache === null ? "initializing" : "refreshing"
@@ -3202,6 +3436,11 @@ function compileCachePersistEntry(entry) {
 }
 
 function compileCachePersist() {
+  if (compileCache.readOnly) {
+    compileCacheDebug("[compile cache] read-only, skipping persistence.\n");
+    compileCache.entries.clear();
+    return;
+  }
   compileCache.entries.forEach(compileCachePersistEntry);
   compileCacheDebug("[compile cache] Clear deserialized cache.\n");
   compileCache.entries.clear();
@@ -3214,14 +3453,15 @@ function compileCacheFlush() {
 
 /**
  * `module.enableCompileCache([options])`.
- * @param {string | { directory?: string, portable?: boolean } | undefined} options
+ * @param {string | { directory?: string, portable?: boolean, readOnly?: boolean } | undefined} options
  * @returns {{ status: number, message?: string, directory?: string }}
  */
 export function enableCompileCache(options) {
   let portable;
+  let readOnly;
   let directory;
   if (typeof options === "object" && options !== null) {
-    ({ directory, portable } = options);
+    ({ directory, portable, readOnly } = options);
   } else {
     directory = options;
   }
@@ -3244,6 +3484,9 @@ export function enableCompileCache(options) {
   if (portable === undefined) {
     portable = compileCacheGetenv("NODE_COMPILE_CACHE_PORTABLE") === "1";
   }
+  if (readOnly === undefined) {
+    readOnly = compileCacheGetenv("NODE_COMPILE_CACHE_READONLY") === "1";
+  }
   if (typeof directory !== "string") {
     throw new internalErrors.ERR_INVALID_ARG_TYPE(
       "cacheDir",
@@ -3252,7 +3495,11 @@ export function enableCompileCache(options) {
     );
   }
   compileCacheInitialize();
-  const native = compileCacheEnable(directory, portable === true);
+  const native = compileCacheEnable(
+    directory,
+    portable === true,
+    readOnly === true,
+  );
   const result = { status: native.status };
   if (native.message) result.message = native.message;
   if (native.directory) result.directory = native.directory;
@@ -3383,6 +3630,7 @@ Module.prototype._compile = function (
     compiledWrapper = wrapSafe(filename, content, this, format);
   } catch (err) {
     if (
+      isRequireModuleEnabled() &&
       format !== "commonjs" && err instanceof SyntaxError &&
       (op_require_can_parse_as_esm(content) || isEsmSyntaxError(err))
     ) {
@@ -3404,6 +3652,8 @@ Module.prototype._compile = function (
     }
     throw err;
   }
+
+  trackCjsModuleForSourceMap(this, filename);
 
   const dirname = pathDirname(filename);
   const require = makeRequireFunction(this);
@@ -3846,7 +4096,172 @@ function nearestPackageJsonPathWithType(filename, type) {
   }
 }
 
+const kHookedCjsExportsSym = SymbolFor("denext.hookedCjsExports");
+const kJsIdentifierRegex = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+function isUnderNodeModules(filepath) {
+  if (typeof filepath !== "string") return false;
+  return StringPrototypeIncludes(filepath, "/node_modules/") ||
+    StringPrototypeIncludes(filepath, "\\node_modules\\");
+}
+
+let requireModuleWarningEmitted = false;
+function maybeEmitRequireModuleWarning(module, filename) {
+  if (requireModuleWarningEmitted) return;
+  const mode = getTraceRequireModuleMode();
+  if (!mode) return;
+  const parent = module ? moduleParentCache.get(module) : undefined;
+  let shouldEmit = false;
+  if (mode === "no-node-modules") {
+    if (parent) {
+      shouldEmit = !isUnderNodeModules(parent.filename);
+    } else {
+      shouldEmit = !isUnderNodeModules(filename);
+    }
+  } else if (mode === "all") {
+    shouldEmit = true;
+  }
+  if (!shouldEmit) return;
+  requireModuleWarningEmitted = true;
+  let prefix = "";
+  if (parent) {
+    let from = parent.filename || parent.id;
+    const to = module?.id || filename;
+    if (from === "internal/preload") {
+      from = "--require";
+    } else if (from === "<repl>") {
+      from = "The REPL";
+    } else if (from === ".") {
+      from = "The entry point";
+    } else if (from) {
+      from = `CommonJS module ${from}`;
+    }
+    if (from && to) {
+      prefix = `${from} is loading ES Module ${to} using require().\n`;
+    }
+  }
+  process.emitWarning(
+    `${prefix}Support for loading ES Module in require() is an experimental feature and might change at any time`,
+    "ExperimentalWarning",
+  );
+}
+
+function preloadHookedEsmDeps(parentUrl, source, seen) {
+  const re = new RegExp(kStaticImportSpecRegex.source, "g");
+  let m;
+  while ((m = RegExpPrototypeExec(re, source)) !== null) {
+    const depSpec = m[2];
+    let resolvedUrl;
+    try {
+      const res = executeEsmResolveHookChain(depSpec, {
+        conditions: ["node", "import", "module-sync", "node-addons"],
+        importAttributes: { __proto__: null },
+        parentURL: parentUrl,
+      });
+      resolvedUrl = res?.url ?? null;
+    } catch {
+      resolvedUrl = null;
+    }
+    if (!resolvedUrl) {
+      try {
+        resolvedUrl = op_module_default_resolve(depSpec, parentUrl);
+      } catch {
+        continue;
+      }
+    }
+    if (
+      StringPrototypeStartsWith(resolvedUrl, "node:") ||
+      SetPrototypeHas(seen, resolvedUrl)
+    ) {
+      continue;
+    }
+    SetPrototypeAdd(seen, resolvedUrl);
+    let depPath = null;
+    if (StringPrototypeStartsWith(resolvedUrl, "file://")) {
+      try {
+        depPath = url.fileURLToPath(resolvedUrl);
+      } catch {
+        depPath = null;
+      }
+    }
+    const defaultFormat = depPath !== null
+      ? getLoadHookFormat(depPath)
+      : undefined;
+    let loadRes = null;
+    try {
+      const chainRes = executeEsmLoadHookChain(resolvedUrl, {
+        format: defaultFormat,
+        importAttributes: { __proto__: null },
+      });
+      loadRes = chainRes?.result ?? null;
+    } catch {
+      loadRes = null;
+    }
+    const depFormat = loadRes?.format ?? defaultFormat;
+    let depSource = loadRes?.source != null
+      ? loadHookSourceToString(loadRes.source)
+      : undefined;
+    if (depSource === undefined && depPath !== null) {
+      try {
+        depSource = op_require_read_file(depPath);
+      } catch {
+        continue;
+      }
+    }
+    if (depSource === undefined) continue;
+    if (
+      depFormat === "commonjs" ||
+      (depFormat === undefined && depPath !== null &&
+        StringPrototypeEndsWith(depPath, ".cjs"))
+    ) {
+      const modId = depPath ?? resolvedUrl;
+      let mod = Module._cache[modId];
+      if (!mod) {
+        mod = new Module(modId, null);
+        mod.filename = modId;
+        mod.paths = depPath !== null
+          ? Module._nodeModulePaths(pathDirname(depPath))
+          : [];
+        Module._cache[modId] = mod;
+        mod._compile(depSource, modId, "commonjs", false);
+        mod.loaded = true;
+      }
+      const store = globalThis[kHookedCjsExportsSym] ??
+        (globalThis[kHookedCjsExportsSym] = ObjectCreate(null));
+      store[resolvedUrl] = mod.exports;
+      let wrapper =
+        `const __e = globalThis[Symbol.for("denext.hookedCjsExports")][${
+          JSONStringify(resolvedUrl)
+        }];\nexport default __e;\n`;
+      if (mod.exports !== null && typeof mod.exports === "object") {
+        const keys = ObjectKeys(mod.exports);
+        for (let i = 0; i < keys.length; i++) {
+          const k = keys[i];
+          if (k !== "default" && RegExpPrototypeTest(kJsIdentifierRegex, k)) {
+            wrapper += `export const ${k} = __e[${JSONStringify(k)}];\n`;
+          }
+        }
+      }
+      op_import_sync_with_source(resolvedUrl, wrapper);
+    } else {
+      preloadHookedEsmDeps(resolvedUrl, depSource, seen);
+      op_import_sync_with_source(resolvedUrl, depSource);
+    }
+  }
+}
+
 function loadESMFromCJS(module, filename, code, sourceFromHook = false) {
+  if (!isRequireModuleEnabled() && !sourceFromHook) {
+    const err = new Error(
+      `require() of ES Module ${filename} not supported.\n` +
+        `Instead change the require of ${
+          op_require_path_basename(filename)
+        } to a dynamic import() which is available in all CommonJS modules.`,
+    );
+    err.code = "ERR_REQUIRE_ESM";
+    throw err;
+  }
+  maybeEmitRequireModuleWarning(module, filename);
   const specifier = url.pathToFileURL(filename).toString();
   if (vfsHandlers !== null && vfsHandlers.isVfsPath(filename)) {
     if (code === undefined) {
@@ -3854,6 +4269,12 @@ function loadESMFromCJS(module, filename, code, sourceFromHook = false) {
     }
     sourceFromHook = true;
     preloadVfsEsmDeps(vfsHandlers, specifier, code, new SafeSet([specifier]));
+  } else if (
+    sourceFromHook && code !== undefined &&
+    (hookEntries.length > 0 || asyncHooksEntry?.resolve ||
+      asyncHooksEntry?.load)
+  ) {
+    preloadHookedEsmDeps(specifier, code, new SafeSet([specifier]));
   }
   let namespace;
   try {
@@ -3923,16 +4344,29 @@ Module._extensions[".node"] = function (module, filename) {
   if (filename.endsWith("cpufeatures.node")) {
     throw new Error("Using cpu-features module is currently not supported");
   }
-  module.exports = op_napi_open(
-    filename,
-    globalThis,
-    buffer.Buffer.from,
-    reportError,
-    napiAsyncHooksEmitInit,
-    napiAsyncHooksEmitBefore,
-    napiAsyncHooksEmitAfter,
-    napiAsyncHooksEmitDestroy,
-  );
+  try {
+    module.exports = op_napi_open(
+      filename,
+      globalThis,
+      buffer.Buffer.from,
+      reportError,
+      napiAsyncHooksEmitInit,
+      napiAsyncHooksEmitBefore,
+      napiAsyncHooksEmitAfter,
+      napiAsyncHooksEmitDestroy,
+    );
+  } catch (err) {
+    if (
+      err instanceof TypeError &&
+      typeof err.message === "string" &&
+      StringPrototypeStartsWith(err.message, "dlopen(")
+    ) {
+      const dlopenErr = new Error(err.message);
+      dlopenErr.code = "ERR_DLOPEN_FAILED";
+      throw dlopenErr;
+    }
+    throw err;
+  }
 };
 
 function createRequireFromPath(filename, sourceURL) {
@@ -4042,6 +4476,15 @@ function isBuiltin(moduleName) {
     // These are only builtins with the "node:" scheme
     // see https://github.com/nodejs/node/blob/73025c4dec042e344eeea7912ed39f7b7c4a3991/test/parallel/test-module-isBuiltin.js#L14
     return false;
+  }
+
+  if (moduleName === "bench" || moduleName === "bench/reporters") {
+    const { getOptionValue } = core.loadExtScript(
+      "ext:deno_node/internal/options.ts",
+    );
+    if (!getOptionValue("--experimental-bench")) {
+      return false;
+    }
   }
 
   return moduleName in nativeModuleExports &&
@@ -4184,15 +4627,31 @@ function resolveSpecifierForPackageJSON(specifier, base) {
     if (base instanceof URL) {
       parentURL = base.href;
     } else if (typeof base === "string") {
-      parentURL = base;
+      parentURL = StringPrototypeStartsWith(base, "file:")
+        ? base
+        : url.pathToFileURL(pathResolve(base)).href;
     } else {
       throw new internalErrors.ERR_INVALID_ARG_TYPE("base", "string", base);
     }
   }
-  return op_module_default_resolve(specifier, parentURL);
+  if (
+    specifier === "." || specifier === ".." ||
+    StringPrototypeStartsWith(specifier, "./") ||
+    StringPrototypeStartsWith(specifier, "../")
+  ) {
+    return new url.URL(specifier, parentURL).href;
+  }
+  try {
+    return op_module_default_resolve(specifier, parentURL);
+  } catch {
+    return new url.URL(specifier, parentURL).href;
+  }
 }
 
 function findPackageJSON(specifier, base = undefined) {
+  if (specifier === undefined) {
+    throw new internalErrors.ERR_MISSING_ARGS("specifier");
+  }
   const specifierString = specifier instanceof URL
     ? specifier.href
     : String(specifier);
@@ -4212,7 +4671,33 @@ function findPackageJSON(specifier, base = undefined) {
 Module.findPackageJSON = findPackageJSON;
 
 Module._initPaths = function () {
-  const paths = op_require_init_paths();
+  const isWindows = process.platform === "win32";
+  const nodePath = process.env?.NODE_PATH ?? compileCacheGetenv("NODE_PATH");
+  const paths = [];
+  if (nodePath) {
+    const delimiter = isWindows ? ";" : ":";
+    const parts = StringPrototypeSplit(nodePath, delimiter);
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i]) {
+        ArrayPrototypePush(paths, parts[i]);
+      }
+    }
+  }
+  const initPaths = op_require_init_paths();
+  for (let i = 0; i < initPaths.length; i++) {
+    if (initPaths[i] && !ArrayPrototypeIncludes(paths, initPaths[i])) {
+      ArrayPrototypePush(paths, initPaths[i]);
+    }
+  }
+  const homeDir = isWindows
+    ? (process.env?.USERPROFILE ?? compileCacheGetenv("USERPROFILE"))
+    : (process.env?.HOME ?? compileCacheGetenv("HOME"));
+  if (homeDir) {
+    const nm = path.resolve(homeDir, ".node_modules");
+    const nl = path.resolve(homeDir, ".node_libraries");
+    if (!ArrayPrototypeIncludes(paths, nm)) ArrayPrototypePush(paths, nm);
+    if (!ArrayPrototypeIncludes(paths, nl)) ArrayPrototypePush(paths, nl);
+  }
   modulePaths = paths;
   Module.globalPaths = ArrayPrototypeSlice(modulePaths);
 };
@@ -4368,16 +4853,20 @@ function decodeVLQ(str, iter) {
   return -result | (1 << 31);
 }
 
+const kSourceMapFirstEntry = Symbol("kFirstEntry");
+const kSourceMapScopes = Symbol("kScopes");
+
 /**
  * Parse VLQ-encoded source map mappings string into an array of mapping entries.
  * @param {string} mappings
  * @param {string[]} sources
+ * @param {string[]} names
  * @param {string} sourceRoot
- * @returns {Array<{generatedLine: number, generatedColumn: number, originalSource: string, originalLine: number, originalColumn: number, name?: string}>}
+ * @returns {Array<{generatedLine: number, generatedColumn: number, originalSource: string | undefined, originalLine: number | undefined, originalColumn: number | undefined, name: string | undefined}>}
  */
 function parseMappings(mappings, sources, names, sourceRoot) {
   const entries = [];
-  if (!mappings) return entries;
+  if (!mappings || typeof mappings !== "string") return entries;
 
   let generatedLine = 0;
   let previousGeneratedColumn = 0;
@@ -4405,53 +4894,66 @@ function parseMappings(mappings, sources, names, sourceRoot) {
     previousGeneratedColumn = generatedColumn;
 
     // Check if there are more fields (source mapping)
-    if (iter.pos < mappings.length) {
-      const next = mappings[iter.pos];
-      if (next !== "," && next !== ";") {
-        const sourceIndex = previousSource + decodeVLQ(mappings, iter);
-        previousSource = sourceIndex;
+    if (
+      iter.pos < mappings.length &&
+      mappings[iter.pos] !== "," &&
+      mappings[iter.pos] !== ";"
+    ) {
+      const sourceIndex = previousSource + decodeVLQ(mappings, iter);
+      previousSource = sourceIndex;
 
-        const originalLine = previousOriginalLine +
-          decodeVLQ(mappings, iter);
-        previousOriginalLine = originalLine;
+      const originalLine = previousOriginalLine +
+        decodeVLQ(mappings, iter);
+      previousOriginalLine = originalLine;
 
-        const originalColumn = previousOriginalColumn +
-          decodeVLQ(mappings, iter);
-        previousOriginalColumn = originalColumn;
+      const originalColumn = previousOriginalColumn +
+        decodeVLQ(mappings, iter);
+      previousOriginalColumn = originalColumn;
 
-        let source = sources[sourceIndex] || "";
-        if (
-          sourceRoot && !StringPrototypeStartsWith(source, "/") &&
-          !RegExpPrototypeTest(/^\w+:\/\//, source)
-        ) {
-          source = sourceRoot + source;
-        }
-
-        let name;
-        // Check for optional name index
-        if (
-          iter.pos < mappings.length &&
-          mappings[iter.pos] !== "," &&
-          mappings[iter.pos] !== ";"
-        ) {
-          const nameIndex = previousName + decodeVLQ(mappings, iter);
-          previousName = nameIndex;
-          name = names ? names[nameIndex] : undefined;
-        }
-
-        ArrayPrototypePush(entries, {
-          generatedLine,
-          generatedColumn,
-          originalSource: source,
-          originalLine,
-          originalColumn,
-          name,
-        });
+      let source = sourceIndex >= 0 && sourceIndex < sources.length
+        ? sources[sourceIndex]
+        : undefined;
+      if (
+        typeof source === "string" &&
+        sourceRoot && !StringPrototypeStartsWith(source, "/") &&
+        !RegExpPrototypeTest(/^\w+:\/\//, source)
+      ) {
+        source = sourceRoot + source;
       }
-    }
 
-    // Segments with only generated column (no source mapping) are skipped,
-    // matching Node.js behavior - only full mapping entries are included.
+      let name = undefined;
+      // Check for optional name index
+      if (
+        iter.pos < mappings.length &&
+        mappings[iter.pos] !== "," &&
+        mappings[iter.pos] !== ";"
+      ) {
+        const nameIndex = previousName + decodeVLQ(mappings, iter);
+        previousName = nameIndex;
+        if (names && nameIndex >= 0 && nameIndex < names.length) {
+          name = names[nameIndex];
+        }
+      }
+
+      ArrayPrototypePush(entries, {
+        generatedLine,
+        generatedColumn,
+        originalSource: source,
+        originalLine,
+        originalColumn,
+        name,
+      });
+    } else {
+      // Unmapped segment (only generatedColumn): marks code after it unmapped.
+      ArrayPrototypePush(entries, {
+        generatedLine,
+        generatedColumn,
+        originalSource: undefined,
+        originalLine: undefined,
+        originalColumn: undefined,
+        name: undefined,
+      });
+    }
   }
 
   return entries;
@@ -4468,51 +4970,51 @@ function compareEntries(a, b) {
 }
 
 /**
- * Binary search for the entry that contains the given generated position.
+ * Binary search for the entry that contains the given generated position,
+ * matching Node.js's SourceMap.prototype.findEntry semantics.
  */
 function findEntryInMappings(entries, line, column) {
-  let low = 0;
-  let high = entries.length - 1;
-  let best = -1;
-
-  while (low <= high) {
-    const mid = (low + high) >> 1;
-    const entry = entries[mid];
-    const cmp = entry.generatedLine - line ||
-      entry.generatedColumn - column;
-
-    if (cmp === 0) {
-      return entry;
-    } else if (cmp < 0) {
-      best = mid;
-      low = mid + 1;
+  let first = 0;
+  let count = entries.length;
+  if (count === 0) {
+    return null;
+  }
+  while (count > 1) {
+    const step = count >> 1;
+    const middle = first + step;
+    const entry = entries[middle];
+    if (
+      line < entry.generatedLine ||
+      (line === entry.generatedLine && column < entry.generatedColumn)
+    ) {
+      count = step;
     } else {
-      high = mid - 1;
+      first = middle;
+      count -= step;
     }
   }
-
-  if (best >= 0) {
-    const entry = entries[best];
-    if (entry.generatedLine === line) {
-      return entry;
-    }
+  if (
+    first === 0 &&
+    (line < entries[0].generatedLine ||
+      (line === entries[0].generatedLine &&
+        column < entries[0].generatedColumn))
+  ) {
+    return null;
   }
-
-  return null;
+  return entries[first];
 }
 
-/**
- * Deep clone an object (simple JSON-safe objects).
- */
-function deepClone(obj) {
-  if (obj === null || typeof obj !== "object") return obj;
-  if (ArrayIsArray(obj)) return ArrayPrototypeMap(obj, deepClone);
-  const clone = {};
-  const keys = ObjectKeys(obj);
+function cloneSourceMapV3(payload) {
+  internalValidators.validateObject(payload, "payload");
+  const cloned = { ...payload };
+  const keys = ObjectKeys(cloned);
   for (let i = 0; i < keys.length; i++) {
-    clone[keys[i]] = deepClone(obj[keys[i]]);
+    const key = keys[i];
+    if (ArrayIsArray(cloned[key])) {
+      cloned[key] = ArrayPrototypeSlice(cloned[key]);
+    }
   }
-  return clone;
+  return cloned;
 }
 
 /**
@@ -4529,40 +5031,14 @@ class SourceMap {
    * @param {{ lineLengths?: number[] }} [options]
    */
   constructor(payload, options) {
-    if (
-      typeof payload !== "object" || payload === null ||
-      ArrayIsArray(payload)
-    ) {
-      let received;
-      if (payload === null) {
-        received = " Received null";
-      } else if (typeof payload === "object") {
-        const proto = ObjectGetPrototypeOf(payload);
-        const name = proto?.constructor?.name;
-        received = name
-          ? ` Received an instance of ${name}`
-          : ` Received ${typeof payload}`;
-      } else {
-        let inspected = String(payload);
-        if (inspected.length > 28) {
-          inspected = StringPrototypeSlice(inspected, 0, 25) + "...";
-        }
-        received = ` Received type ${typeof payload} (${inspected})`;
-      }
-      const err = new TypeError(
-        `The "payload" argument must be of type object.${received}`,
-      );
-      err.code = "ERR_INVALID_ARG_TYPE";
-      throw err;
-    }
-
-    this.#payload = deepClone(payload);
-    this.#lineLengths = options?.lineLengths
-      ? ArrayPrototypeSlice(options.lineLengths)
+    this.#payload = cloneSourceMapV3(payload);
+    const lineLengths = options?.lineLengths;
+    this.#lineLengths = ArrayIsArray(lineLengths) && lineLengths.length
+      ? ArrayPrototypeSlice(lineLengths)
       : undefined;
 
     // Parse mappings - handle both regular and index source maps
-    this.#mappings = this.#parseMap(payload);
+    this.#mappings = this.#parseMap(this.#payload);
     // Sort entries by generated position
     ArrayPrototypeSort(this.#mappings, compareEntries);
   }
@@ -4578,7 +5054,13 @@ class SourceMap {
       const sections = payload.sections;
       for (let i = 0; i < sections.length; i++) {
         const section = sections[i];
-        const offset = section.offset || { line: 0, column: 0 };
+        const offset = section.offset;
+        internalValidators.validateInt32(offset.line, "section.offset.line", 0);
+        internalValidators.validateInt32(
+          offset.column,
+          "section.offset.column",
+          0,
+        );
         const map = section.map;
         const sectionEntries = parseMappings(
           map.mappings,
@@ -4596,13 +5078,6 @@ class SourceMap {
           ArrayPrototypePush(entries, entry);
         }
       }
-      // For index maps, flatten the sources and mappings into the payload clone
-      if (!this.#payload.sources) {
-        this.#payload.sources = [];
-      }
-      if (!this.#payload.mappings) {
-        this.#payload.mappings = payload.mappings || undefined;
-      }
       return entries;
     }
 
@@ -4619,14 +5094,29 @@ class SourceMap {
    * Returns a clone of the original payload.
    */
   get payload() {
-    return this.#payload;
+    return cloneSourceMapV3(this.#payload);
+  }
+
+  get [kSourceMapFirstEntry]() {
+    if (this.#mappings.length === 0) return {};
+    const entry = this.#mappings[0];
+    return {
+      generatedLine: entry.generatedLine,
+      generatedColumn: entry.generatedColumn,
+      originalSource: entry.originalSource,
+      originalLine: entry.originalLine,
+      originalColumn: entry.originalColumn,
+      name: entry.name,
+    };
   }
 
   /**
    * Getter for line lengths, if provided in the constructor options.
    */
   get lineLengths() {
-    return this.#lineLengths;
+    return this.#lineLengths
+      ? ArrayPrototypeSlice(this.#lineLengths)
+      : undefined;
   }
 
   /**
@@ -4636,7 +5126,7 @@ class SourceMap {
    *
    * @param {number} lineOffset - Zero-indexed line number in generated source
    * @param {number} columnOffset - Zero-indexed column number in generated source
-   * @returns {{ generatedLine: number, generatedColumn: number, originalSource: string, originalLine: number, originalColumn: number } | {}}
+   * @returns {{ generatedLine: number, generatedColumn: number, originalSource: string | undefined, originalLine: number | undefined, originalColumn: number | undefined, name: string | undefined } | {}}
    */
   findEntry(lineOffset, columnOffset) {
     if (this.#mappings.length === 0) return {};
@@ -4648,6 +5138,7 @@ class SourceMap {
       originalSource: entry.originalSource,
       originalLine: entry.originalLine,
       originalColumn: entry.originalColumn,
+      name: entry.name,
     };
   }
 
@@ -4672,20 +5163,76 @@ class SourceMap {
     }
     const lineOffset = lineNumber - entry.generatedLine;
     const columnOffset = columnNumber - entry.generatedColumn;
-    const result = {
+    return {
+      name: entry.name,
       fileName: entry.originalSource,
       lineNumber: entry.originalLine + lineOffset,
       columnNumber: entry.originalColumn + columnOffset,
     };
-    if (entry.name !== undefined) {
-      result.name = entry.name;
-    }
-    return result;
   }
 }
 
 // Cache for findSourceMap: path -> SourceMap | null (null means checked but not found)
 const sourceMapCache = new SafeMap();
+const cjsSourceMapTokens = new SafeMap();
+const reclaimedCjsSourceMaps = new SafeSet();
+const cjsSourceMapRegistry = new SafeFinalizationRegistry(({ path, token }) => {
+  if (cjsSourceMapTokens.get(path) === token) {
+    cjsSourceMapTokens.delete(path);
+    sourceMapCache.delete(path);
+    SetPrototypeAdd(reclaimedCjsSourceMaps, path);
+  }
+});
+
+function trackCjsModuleForSourceMap(mod, filename) {
+  if (typeof filename !== "string" || filename.length === 0) return;
+  let resolvedPath;
+  try {
+    resolvedPath = op_require_path_resolve([filename]);
+  } catch {
+    return;
+  }
+  SetPrototypeDelete(reclaimedCjsSourceMaps, resolvedPath);
+  const token = ObjectCreate(null);
+  cjsSourceMapTokens.set(resolvedPath, token);
+  cjsSourceMapRegistry.register(mod, { path: resolvedPath, token });
+}
+
+function getOriginalSourceFromPayload(payload, originalSourcePath) {
+  if (!payload || typeof payload !== "object") return undefined;
+  if (ArrayIsArray(payload.sources) && ArrayIsArray(payload.sourcesContent)) {
+    const idx = ArrayPrototypeIndexOf(payload.sources, originalSourcePath);
+    if (idx !== -1) {
+      return payload.sourcesContent[idx];
+    }
+  }
+  if (ArrayIsArray(payload.sections)) {
+    for (let i = 0; i < payload.sections.length; i++) {
+      const found = getOriginalSourceFromPayload(
+        payload.sections[i]?.map,
+        originalSourcePath,
+      );
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
+}
+
+function getSourceLine(sourceMap, originalSourcePath, originalLine) {
+  const source = getOriginalSourceFromPayload(
+    sourceMap.payload,
+    originalSourcePath,
+  );
+  if (typeof source !== "string") {
+    return undefined;
+  }
+  const lines = RegExpPrototypeSymbolSplit(
+    /\r?\n|[\u2028\u2029]/,
+    source,
+    originalLine + 1,
+  );
+  return lines[originalLine];
+}
 
 // Regex to match //# sourceMappingURL=<url> or //@ sourceMappingURL=<url>
 const SOURCE_MAP_URL_RE =
@@ -4760,6 +5307,13 @@ export function findSourceMap(path) {
   // Normalize the path to avoid duplicate cache entries for equivalent paths
   // (e.g. "/foo/bar.js" vs "/foo/./bar.js")
   path = op_require_path_resolve([path]);
+
+  if (
+    SetPrototypeHas(reclaimedCjsSourceMaps, path) &&
+    Module._cache[path] === undefined
+  ) {
+    return undefined;
+  }
 
   if (sourceMapCache.has(path)) {
     const cached = sourceMapCache.get(path);
@@ -4995,9 +5549,58 @@ function makeError(Ctor, code, message) {
 }
 function callNext(id, kind, arg, context) {
   const s = ++seq;
+  port.ref?.();
   return new Promise((resolve, reject) => {
     pending.set(s, { resolve, reject });
-    send({ type: "next", id, seq: s, kind, arg, context });
+    const plainCtx = kind === "resolve"
+      ? {
+        conditions: context.conditions,
+        importAttributes: context.importAttributes,
+        parentURL: context.parentURL,
+      }
+      : {
+        format: context.format,
+        importAttributes: context.importAttributes,
+      };
+    send({ type: "next", id, seq: s, kind, arg, context: plainCtx });
+  });
+}
+let importAssertionAlreadyWarned = false;
+function emitImportAssertionWarning() {
+  if (!importAssertionAlreadyWarned) {
+    importAssertionAlreadyWarned = true;
+    process.emitWarning(
+      "Use \`importAttributes\` instead of \`importAssertions\`",
+      "ExperimentalWarning",
+    );
+  }
+}
+function defineImportAssertionAlias(ctx) {
+  Object.defineProperty(ctx, "importAssertions", {
+    __proto__: null,
+    configurable: true,
+    get() {
+      emitImportAssertionWarning();
+      return this.importAttributes;
+    },
+    set(value) {
+      emitImportAssertionWarning();
+      return (this.importAttributes = value);
+    },
+  });
+  return ctx;
+}
+function makeHookContext(kind, raw) {
+  if (kind === "resolve") {
+    return defineImportAssertionAlias({
+      conditions: raw?.conditions,
+      importAttributes: raw?.importAttributes ?? { __proto__: null },
+      parentURL: raw?.parentURL,
+    });
+  }
+  return defineImportAssertionAlias({
+    format: raw?.format,
+    importAttributes: raw?.importAttributes ?? { __proto__: null },
   });
 }
 function validateResult(entry, kind, result, nextCalled) {
@@ -5008,6 +5611,9 @@ function validateResult(entry, kind, result, nextCalled) {
       "ERR_INVALID_RETURN_VALUE",
       "Expected an object to be returned from the " + hookName + " hook",
     );
+  }
+  if (!("importAttributes" in result) && ("importAssertions" in result)) {
+    emitImportAssertionWarning();
   }
   if (!nextCalled && result.shortCircuit !== true) {
     throw makeError(
@@ -5055,11 +5661,11 @@ function runChain(id, kind, arg, context) {
   for (let i = chain.length - 1; i >= 0; i--) {
     if (typeof chain[i][kind] === "function") hooks.push(chain[i]);
   }
-  let current = context;
+  let current = makeHookContext(kind, context);
   let index = 0;
   const next = async (nextArg, nextContext) => {
     if (nextContext !== undefined && nextContext !== null) {
-      current = { ...current, ...nextContext };
+      current = defineImportAssertionAlias({ ...current, ...nextContext });
     }
     if (index >= hooks.length) {
       return await callNext(id, kind, nextArg, current);
@@ -5074,8 +5680,17 @@ function runChain(id, kind, arg, context) {
     validateResult(entry, kind, result, nextCalled);
     return result;
   };
-  return next(arg, context);
+  return next(arg, undefined);
 }
+let activeRequest = null;
+process.on("beforeExit", () => {
+  if (activeRequest !== null) {
+    const req = activeRequest;
+    activeRequest = null;
+    port.ref?.();
+    send({ type: "never-settled", id: req.id, kind: req.kind });
+  }
+});
 process.on("exit", (code) => {
   try {
     send({ type: "exit", code });
@@ -5087,15 +5702,22 @@ port.on("message", async (msg) => {
   if (msg.type === "next-result") {
     const waiter = pending.get(msg.seq);
     pending.delete(msg.seq);
+    if (pending.size === 0 && activeRequest !== null) {
+      port.unref?.();
+    }
     if (waiter === undefined) return;
     if (msg.ok) waiter.resolve(msg.value);
     else waiter.reject(msg.error);
     return;
   }
+  activeRequest = { id: msg.id, kind: msg.type };
+  port.unref?.();
   try {
     let value;
     if (msg.type === "register") {
       const ns = await import(msg.url);
+      const hasGlobalPreload = typeof ns.globalPreload === "function" &&
+        typeof ns.initialize !== "function";
       const entry = { url: msg.url, resolve: ns.resolve, load: ns.load };
       let initResult;
       if (typeof ns.initialize === "function") {
@@ -5108,13 +5730,17 @@ port.on("message", async (msg) => {
         if (typeof e.resolve === "function") hasResolve = true;
         if (typeof e.load === "function") hasLoad = true;
       }
-      value = { result: initResult, hasResolve, hasLoad };
+      value = { result: initResult, hasResolve, hasLoad, hasGlobalPreload };
     } else {
       const result = await runChain(msg.id, msg.type, msg.arg, msg.context);
       value = { ...result };
     }
+    if (activeRequest?.id === msg.id) activeRequest = null;
+    port.ref?.();
     send({ type: "done", id: msg.id, ok: true, value });
   } catch (e) {
+    if (activeRequest?.id === msg.id) activeRequest = null;
+    port.ref?.();
     send({ type: "done", id: msg.id, ok: false, error: serializeError(e) });
   }
 });
@@ -5170,6 +5796,13 @@ function asyncHooksRequest(msg, transferList, onNext) {
     const reply = received.message;
     if (reply.type === "exit") {
       process.exit(reply.code);
+    }
+    if (reply.type === "never-settled" && reply.id === id) {
+      const err = new Error(
+        `Asynchronous loader ${reply.kind} hook never settled`,
+      );
+      err.code = "ERR_ASYNC_LOADER_REQUEST_NEVER_SETTLED";
+      throw err;
     }
     if (reply.type === "next") {
       let response;
@@ -5279,6 +5912,8 @@ function resolveRegisterSpecifier(specifier, parentURL) {
  * @param {{ parentURL?: string | URL, data?: any, transferList?: any[] }} [options]
  * @returns {any} The value the hooks module's `initialize` returned.
  */
+let globalPreloadWarningEmitted = false;
+
 export function register(specifier, parentURL = undefined, options) {
   if (
     parentURL !== null && typeof parentURL === "object" &&
@@ -5286,6 +5921,23 @@ export function register(specifier, parentURL = undefined, options) {
   ) {
     options = parentURL;
     parentURL = options.parentURL;
+  }
+  if (process.permission && !process.permission.has("worker")) {
+    const err = new Error(
+      "Access to this API has been restricted. Use --allow-worker to manage permissions.",
+    );
+    err.code = "ERR_ACCESS_DENIED";
+    err.permission = "WorkerThread";
+    if (
+      options?.[SymbolFor("denext.experimentalLoader")] === true &&
+      ArrayPrototypeIncludes(
+        op_bootstrap_unstable_args(),
+        "--unstable-node-errors",
+      )
+    ) {
+      core.reportUnhandledException(err);
+    }
+    throw err;
   }
   if (typeof specifier !== "string" && !(specifier instanceof url.URL)) {
     throw new internalErrors.ERR_INVALID_ARG_TYPE(
@@ -5327,6 +5979,13 @@ export function register(specifier, parentURL = undefined, options) {
       core.reportUnhandledException(err);
     }
     throw err;
+  }
+  if (reply.hasGlobalPreload && !globalPreloadWarningEmitted) {
+    globalPreloadWarningEmitted = true;
+    process.emitWarning(
+      "`globalPreload` has been removed; use `initialize` instead.",
+      "Warning",
+    );
   }
   asyncHooksEntry.resolve = reply.hasResolve ? asyncResolveHook : null;
   asyncHooksEntry.load = reply.hasLoad ? asyncLoadHook : null;
@@ -5370,6 +6029,9 @@ export function registerHooks(hooks) {
       }
       // Update Rust-side active flags
       _activateEsmHooks();
+    },
+    [SymbolDispose]() {
+      this.deregister();
     },
   };
 }
@@ -6127,6 +6789,172 @@ function createInternalPackageJsonReader() {
     },
     purgePackageJSONCacheForPrefix() {},
   };
+}
+
+function createInternalModulesEsmGetFormat() {
+  const SLASH_CODE = 47; // '/'
+  const DOT_CODE = 46; // '.'
+  function extname(urlObj) {
+    const { pathname } = urlObj;
+    for (let i = pathname.length - 1; i > 0; i--) {
+      const code = StringPrototypeCharCodeAt(pathname, i);
+      if (code === SLASH_CODE) {
+        return "";
+      }
+      if (code === DOT_CODE) {
+        return StringPrototypeCharCodeAt(pathname, i - 1) === SLASH_CODE
+          ? ""
+          : StringPrototypeSlice(pathname, i);
+      }
+    }
+    return "";
+  }
+  return { extname };
+}
+
+function createInternalModulesEsmAssert() {
+  function isImportTextEnabled() {
+    const args = getNodeCliFlags();
+    let enabled = false;
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === "--experimental-import-text") enabled = true;
+      else if (args[i] === "--no-experimental-import-text") enabled = false;
+    }
+    return enabled;
+  }
+
+  function makeAttrError(Ctor, code, message) {
+    const err = new Ctor(message);
+    err.code = code;
+    return err;
+  }
+
+  function validateAttributes(urlStr, format, importAttributes) {
+    const textEnabled = isImportTextEnabled();
+    const attrs = importAttributes ?? { __proto__: null };
+    const keys = ObjectKeys(attrs);
+    let type;
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (key !== "type") {
+        throw makeAttrError(
+          TypeError,
+          "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED",
+          `Import attribute "${key}" with value "${
+            attrs[key]
+          }" is not supported`,
+        );
+      }
+      type = attrs[key];
+      if (typeof type !== "string") {
+        throw new internalErrors.ERR_INVALID_ARG_TYPE(
+          "importAttributes.type",
+          "string",
+          type,
+        );
+      }
+      if (type !== "json" && !(textEnabled && type === "text")) {
+        throw makeAttrError(
+          TypeError,
+          "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED",
+          `Import attribute "type" with value "${type}" is not supported`,
+        );
+      }
+    }
+    const formatNeedsType = format === "json"
+      ? "json"
+      : (textEnabled && format === "text" ? "text" : undefined);
+    if (formatNeedsType !== undefined) {
+      if (type === undefined) {
+        throw makeAttrError(
+          TypeError,
+          "ERR_IMPORT_ATTRIBUTE_MISSING",
+          `Module "${urlStr}" needs an import attribute of "type: ${formatNeedsType}"`,
+        );
+      }
+      if (type !== formatNeedsType) {
+        throw makeAttrError(
+          TypeError,
+          "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE",
+          `Module "${urlStr}" is not of type "${type}"`,
+        );
+      }
+    } else if (type !== undefined) {
+      throw makeAttrError(
+        TypeError,
+        "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE",
+        `Module "${urlStr}" is not of type "${type}"`,
+      );
+    }
+    return true;
+  }
+
+  return { validateAttributes };
+}
+
+function createInternalModulesEsmResolve() {
+  function legacyMainResolve(packageJSONUrl, packageConfig, base) {
+    if (!(packageJSONUrl instanceof url.URL)) {
+      const err = new Error("packageJSONUrl must be an instance of URL");
+      err.code = "ERR_INTERNAL_ASSERTION";
+      throw err;
+    }
+    if (typeof base !== "string" && !(base instanceof url.URL)) {
+      throw new internalErrors.ERR_INVALID_ARG_TYPE("base", "string", base);
+    }
+    const pkgPath = url.fileURLToPath(new url.URL(".", packageJSONUrl));
+    const main = packageConfig?.main;
+    const candidates = [];
+    if (typeof main === "string" && main.length > 0) {
+      ArrayPrototypePush(
+        candidates,
+        main,
+        `${main}.js`,
+        `${main}.json`,
+        `${main}.node`,
+        `${main}/index.js`,
+        `${main}/index.json`,
+        `${main}/index.node`,
+      );
+    }
+    ArrayPrototypePush(
+      candidates,
+      "./index.js",
+      "./index.json",
+      "./index.node",
+    );
+    for (let i = 0; i < candidates.length; i++) {
+      const candidatePath = path.resolve(pkgPath, candidates[i]);
+      if (
+        process.permission && !process.permission.has("fs.read", candidatePath)
+      ) {
+        const err = new Error(
+          `Access to this API has been restricted. Use --allow-fs-read to manage permissions.`,
+        );
+        err.code = "ERR_ACCESS_DENIED";
+        err.permission = "FileSystemRead";
+        err.resource = path.toNamespacedPath(candidatePath);
+        throw err;
+      }
+      if (stat(candidatePath) === 0) {
+        return url.pathToFileURL(candidatePath);
+      }
+    }
+    const baseStr = base instanceof url.URL ? base.href : base;
+    if (baseStr === "") {
+      throw new internalErrors.ERR_INVALID_URL("");
+    }
+    const missingPath = path.resolve(
+      pkgPath,
+      typeof main === "string" && main.length > 0 ? main : "index.js",
+    );
+    const err = new Error(
+      `Cannot find module '${missingPath}' imported from ${baseStr}`,
+    );
+    err.code = "ERR_MODULE_NOT_FOUND";
+    throw err;
+  }
+  return { legacyMainResolve };
 }
 
 function createInternalModulesHelpers() {

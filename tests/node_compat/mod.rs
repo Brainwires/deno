@@ -688,6 +688,7 @@ const NODE_PERMISSION_FLAGS: &[&str] = &[
   "--permission-audit",
   "--allow-fs-read",
   "--allow-fs-write",
+  "--allow-fs-vfs",
   "--allow-child-process",
   "--allow-worker",
   "--allow-wasi",
@@ -695,6 +696,7 @@ const NODE_PERMISSION_FLAGS: &[&str] = &[
   "--allow-net",
   "--allow-inspector",
   "--allow-ffi",
+  "--allow-openssl-store",
 ];
 
 fn is_node_permission_flag(flag: &str) -> bool {
@@ -724,12 +726,26 @@ fn parse_flags(source: &str) -> TestFlags {
     if let Some(captures) = re.captures(line) {
       let flags_str = captures.get(1).unwrap().as_str();
       let mut loader_next = false;
+      let mut condition_next = false;
       for flag in flags_str.split_whitespace() {
         // denext: `--experimental-loader <module>` goes in NODE_OPTIONS, which
         // the runtime reads whatever the subcommand.
         if loader_next {
           loader_next = false;
           node_options.push(format!("--experimental-loader={flag}"));
+          continue;
+        }
+        if condition_next {
+          condition_next = false;
+          deno_args.push(format!("--conditions={flag}"));
+          continue;
+        }
+        if flag == "-C" || flag == "--conditions" {
+          condition_next = true;
+          continue;
+        }
+        if flag.starts_with("--conditions=") {
+          deno_args.push(flag.to_string());
           continue;
         }
         if flag == "--experimental-loader" || flag == "--loader" {
@@ -773,7 +789,21 @@ fn parse_flags(source: &str) -> TestFlags {
           "--expose-internals" | "--expose_internals" => {
             node_options.push("--expose-internals".to_string());
           }
-          "--experimental-vfs" | "--no-experimental-vfs" => {
+          "--experimental-vfs"
+          | "--no-experimental-vfs"
+          | "--experimental-bench"
+          | "--no-experimental-bench" => {
+            node_options.push(flag.to_string());
+          }
+          "--preserve-symlinks"
+          | "--preserve-symlinks-main"
+          | "--no-experimental-require-module"
+          | "--experimental-require-module"
+          | "--experimental-import-text"
+          | "--no-experimental-import-text" => {
+            node_options.push(flag.to_string());
+          }
+          n if n.starts_with("--trace-require-module=") => {
             node_options.push(flag.to_string());
           }
           "--network-family-autoselection"

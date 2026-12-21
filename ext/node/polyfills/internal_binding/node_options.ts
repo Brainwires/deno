@@ -1,17 +1,21 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 (function () {
-const { primordials } = __bootstrap;
+const { core, primordials } = __bootstrap;
+const { op_get_env_no_permission_check } = core.ops;
 const {
   SafeMap,
   ArrayIsArray,
-  ArrayPrototypeForEach,
   ArrayPrototypePush,
   ArrayPrototypeConcat,
   ArrayPrototypeSlice,
+  SafeRegExp,
   StringPrototypeIndexOf,
+  StringPrototypeReplace,
   StringPrototypeSlice,
   StringPrototypeStartsWith,
 } = primordials;
+
+const kUnderscoreRegex = new SafeRegExp(/_/g);
 
 // This module ports:
 // - https://github.com/nodejs/node/blob/master/src/node_options-inl.h
@@ -73,15 +77,86 @@ function setOptionSourceExecArgv(execArgv: string[]) {
 }
 
 function createDefaultOptions() {
-  return new SafeMap([
+  return new SafeMap<string, OptionValue>([
     ["--warnings", { value: true }],
+    ["--deprecation", { value: true }],
+    ["--throw-deprecation", { value: false }],
+    ["--trace-deprecation", { value: false }],
+    ["--trace-warnings", { value: false }],
     ["--pending-deprecation", { value: false }],
     ["--expose-internals", { value: false }],
     ["--title", { value: "" }],
+    ["--redirect-warnings", { value: "" }],
+    ["--disable-warning", { value: [] }],
+    ["--allow-fs-read", { value: [] }],
+    ["--allow-fs-write", { value: [] }],
+    ["--allow-fs-vfs", { value: false }],
+    ["--allow-openssl-store", { value: false }],
+    ["--allow-ffi", { value: false }],
+    ["--permission-audit", { value: false }],
+    ["--input-type", { value: "" }],
+    ["--unhandled-rejections", { value: "" }],
   ]);
 }
 
-function parseOption(options: Map<string, OptionValue>, arg: string) {
+function normalizeFlagToken(arg: string): string {
+  if (!StringPrototypeStartsWith(arg, "--")) return arg;
+  const eq = StringPrototypeIndexOf(arg, "=");
+  if (eq === -1) {
+    return StringPrototypeReplace(arg, kUnderscoreRegex, "-");
+  }
+  const head = StringPrototypeSlice(arg, 0, eq);
+  return StringPrototypeReplace(head, kUnderscoreRegex, "-") +
+    StringPrototypeSlice(arg, eq);
+}
+
+function isValueFlag(name: string): boolean {
+  switch (name) {
+    case "--title":
+    case "--tls-cipher-list":
+    case "--tls-keylog":
+    case "--max-http-header-size":
+    case "--redirect-warnings":
+    case "--disable-warning":
+    case "--allow-fs-read":
+    case "--allow-fs-write":
+    case "--report-dir":
+    case "--report-directory":
+    case "--report-filename":
+    case "--report-signal":
+    case "--heapsnapshot-signal":
+    case "--heapsnapshot-near-heap-limit":
+    case "--trace-event-file-pattern":
+    case "--diagnostic-dir":
+    case "--dns-result-order":
+    case "--bench-isolation":
+    case "--bench-name-pattern":
+    case "--bench-samples":
+    case "--bench-warmup":
+    case "--bench-reporter":
+    case "--bench-reporter-destination":
+    case "--import":
+    case "--input-type":
+    case "--unhandled-rejections":
+      return true;
+    default:
+      return false;
+  }
+}
+
+function pushListOption(
+  options: Map<string, OptionValue>,
+  key: string,
+  val: string,
+) {
+  const existing = options.get(key);
+  const arr = (existing && ArrayIsArray(existing.value)) ? existing.value : [];
+  ArrayPrototypePush(arr, val);
+  options.set(key, { value: arr });
+}
+
+function parseOption(options: Map<string, OptionValue>, rawArg: string) {
+  const arg = normalizeFlagToken(rawArg);
   if (StringPrototypeStartsWith(arg, "--title=")) {
     options.set("--title", { value: StringPrototypeSlice(arg, 8) });
     return;
@@ -104,6 +179,48 @@ function parseOption(options: Map<string, OptionValue>, arg: string) {
     });
     return;
   }
+  if (StringPrototypeStartsWith(arg, "--redirect-warnings=")) {
+    options.set("--redirect-warnings", {
+      value: StringPrototypeSlice(arg, "--redirect-warnings=".length),
+    });
+    return;
+  }
+  if (StringPrototypeStartsWith(arg, "--disable-warning=")) {
+    pushListOption(
+      options,
+      "--disable-warning",
+      StringPrototypeSlice(arg, "--disable-warning=".length),
+    );
+    return;
+  }
+  if (StringPrototypeStartsWith(arg, "--allow-fs-read=")) {
+    pushListOption(
+      options,
+      "--allow-fs-read",
+      StringPrototypeSlice(arg, "--allow-fs-read=".length),
+    );
+    return;
+  }
+  if (StringPrototypeStartsWith(arg, "--allow-fs-write=")) {
+    pushListOption(
+      options,
+      "--allow-fs-write",
+      StringPrototypeSlice(arg, "--allow-fs-write=".length),
+    );
+    return;
+  }
+  if (StringPrototypeStartsWith(arg, "--input-type=")) {
+    options.set("--input-type", {
+      value: StringPrototypeSlice(arg, "--input-type=".length),
+    });
+    return;
+  }
+  if (StringPrototypeStartsWith(arg, "--unhandled-rejections=")) {
+    options.set("--unhandled-rejections", {
+      value: StringPrototypeSlice(arg, "--unhandled-rejections=".length),
+    });
+    return;
+  }
   switch (arg) {
     case "--insecure-http-parser":
       options.set("--insecure-http-parser", { value: true });
@@ -111,20 +228,89 @@ function parseOption(options: Map<string, OptionValue>, arg: string) {
     case "--no-insecure-http-parser":
       options.set("--insecure-http-parser", { value: false });
       break;
+    case "--warnings":
+      options.set("--warnings", { value: true });
+      break;
     case "--no-warnings":
       options.set("--warnings", { value: false });
+      break;
+    case "--deprecation":
+      options.set("--deprecation", { value: true });
+      break;
+    case "--no-deprecation":
+      options.set("--deprecation", { value: false });
+      break;
+    case "--throw-deprecation":
+      options.set("--throw-deprecation", { value: true });
+      break;
+    case "--no-throw-deprecation":
+      options.set("--throw-deprecation", { value: false });
+      break;
+    case "--trace-deprecation":
+      options.set("--trace-deprecation", { value: true });
+      break;
+    case "--no-trace-deprecation":
+      options.set("--trace-deprecation", { value: false });
+      break;
+    case "--trace-warnings":
+      options.set("--trace-warnings", { value: true });
+      break;
+    case "--no-trace-warnings":
+      options.set("--trace-warnings", { value: false });
       break;
     // denext: Node's permission model. The node shim maps the grants onto
     // Deno's flags and passes these along for `process.permission`.
     case "--permission":
     case "--experimental-permission":
+    case "--permission-audit":
     case "--allow-worker":
     case "--allow-wasi":
     case "--allow-inspector":
     case "--allow-child-process":
     case "--allow-addons":
     case "--allow-net":
+    case "--allow-ffi":
+    case "--allow-fs-vfs":
+    case "--allow-openssl-store":
+    case "--experimental-ffi":
       options.set(arg, { value: true });
+      break;
+    case "--no-permission":
+      options.set("--permission", { value: false });
+      options.set("--experimental-permission", { value: false });
+      break;
+    case "--no-permission-audit":
+      options.set("--permission-audit", { value: false });
+      break;
+    case "--no-allow-worker":
+      options.set("--allow-worker", { value: false });
+      break;
+    case "--no-allow-wasi":
+      options.set("--allow-wasi", { value: false });
+      break;
+    case "--no-allow-inspector":
+      options.set("--allow-inspector", { value: false });
+      break;
+    case "--no-allow-child-process":
+      options.set("--allow-child-process", { value: false });
+      break;
+    case "--no-allow-addons":
+      options.set("--allow-addons", { value: false });
+      break;
+    case "--no-allow-net":
+      options.set("--allow-net", { value: false });
+      break;
+    case "--no-allow-ffi":
+      options.set("--allow-ffi", { value: false });
+      break;
+    case "--no-allow-fs-vfs":
+      options.set("--allow-fs-vfs", { value: false });
+      break;
+    case "--no-allow-openssl-store":
+      options.set("--allow-openssl-store", { value: false });
+      break;
+    case "--no-experimental-ffi":
+      options.set("--experimental-ffi", { value: false });
       break;
     case "--experimental-bench":
     case "--bench":
@@ -139,8 +325,10 @@ function parseOption(options: Map<string, OptionValue>, arg: string) {
     case "--pending-deprecation":
       options.set("--pending-deprecation", { value: true });
       break;
+    case "--no-pending-deprecation":
+      options.set("--pending-deprecation", { value: false });
+      break;
     case "--expose-internals":
-    case "--expose_internals":
       options.set("--expose-internals", { value: true });
       break;
     case "--tls-min-v1.0":
@@ -336,27 +524,70 @@ function quoteNodeOptionsToken(token: string): string {
   return out + '"';
 }
 
+function parseArgsIntoOptions(
+  options: Map<string, OptionValue>,
+  args: string[],
+) {
+  for (let i = 0; i < args.length; i++) {
+    let arg = args[i];
+    const normalized = normalizeFlagToken(arg);
+    if (
+      StringPrototypeIndexOf(normalized, "=") === -1 &&
+      isValueFlag(normalized) &&
+      i + 1 < args.length
+    ) {
+      arg = `${normalized}=${args[++i]}`;
+    }
+    parseOption(options, arg);
+  }
+}
+
+function readEnvQuiet(name: string): string | undefined {
+  try {
+    return op_get_env_no_permission_check(name);
+  } catch {
+    return undefined;
+  }
+}
+
 function getOptions() {
   if (optionsMap) {
     return { options: optionsMap };
   }
 
   const options = createDefaultOptions();
-  const nodeOptions = Deno.env.get("NODE_OPTIONS");
+  if (readEnvQuiet("NODE_NO_WARNINGS") === "1") {
+    options.set("--warnings", { value: false });
+  }
+  const redirectWarningsEnv = readEnvQuiet("NODE_REDIRECT_WARNINGS");
+  if (redirectWarningsEnv) {
+    options.set("--redirect-warnings", { value: redirectWarningsEnv });
+  }
+  const nodeOptions = readEnvQuiet("NODE_OPTIONS");
   const envArgs = nodeOptions ? splitNodeOptions(nodeOptions) : [];
   const execArgv = getExecArgv();
   const args = ArrayPrototypeConcat(envArgs, execArgv);
-  ArrayPrototypeForEach(args, (arg) => parseOption(options, arg));
+  parseArgsIntoOptions(options, args);
   optionsMap = options;
   return { options };
+}
+
+function setOptionValue(name: string, value: string | boolean | string[]) {
+  const { options } = getOptions();
+  options.set(name, { value });
+}
+
+function resetOptionsCache() {
+  optionsMap = undefined;
+  execArgvOptionsMap = undefined;
 }
 
 function getExecArgvOptions() {
   if (execArgvOptionsMap) {
     return { options: execArgvOptionsMap };
   }
-  const options = new SafeMap();
-  ArrayPrototypeForEach(getExecArgv(), (arg) => parseOption(options, arg));
+  const options = new SafeMap<string, OptionValue>();
+  parseArgsIntoOptions(options, getExecArgv());
   execArgvOptionsMap = options;
   return { options };
 }
@@ -365,7 +596,9 @@ return {
   getExecArgvOptions,
   getOptions,
   quoteNodeOptionsToken,
+  resetOptionsCache,
   setOptionSourceExecArgv,
+  setOptionValue,
   splitNodeOptions,
 };
 })();

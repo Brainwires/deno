@@ -16,6 +16,7 @@ const {
   ArrayFrom,
   ArrayPrototypeFilter,
   ArrayPrototypeJoin,
+  ArrayPrototypeMap,
   ArrayPrototypePush,
   ArrayPrototypePushApply,
   ArrayPrototypeShift,
@@ -32,6 +33,7 @@ const {
   ObjectDefineProperty,
   ObjectFreeze,
   PromiseWithResolvers,
+  RegExpPrototypeSymbolReplace,
   RegExpPrototypeTest,
   SafeArrayIterator,
   SafePromiseAll,
@@ -199,10 +201,32 @@ function hasMagic(pattern) {
 // Node's `createTestFileList()`.
 function createTestFileList(patterns, cwd, stripTypes, onMissing) {
   const fs = builtin("node:fs");
+  const path = builtin("node:path");
   const supplied = patterns !== undefined && patterns !== null &&
     patterns.length > 0;
+  const defPat = defaultPattern(stripTypes);
+  const expanded = supplied
+    ? ArrayPrototypeMap(patterns, (pattern) => {
+      const resolved = path.isAbsolute(pattern)
+        ? pattern
+        : path.resolve(cwd, pattern);
+      try {
+        if (fs.statSync(resolved).isDirectory()) {
+          const trimmed = RegExpPrototypeSymbolReplace(
+            new SafeRegExp(/[\\/]+$/),
+            pattern,
+            "",
+          );
+          return `${trimmed}/${defPat}`;
+        }
+      } catch {
+        // Not a directory or not accessible; leave pattern as-is.
+      }
+      return pattern;
+    })
+    : defPat;
   const results = fs.globSync(
-    supplied ? patterns : defaultPattern(stripTypes),
+    expanded,
     {
       __proto__: null,
       cwd,
@@ -214,17 +238,16 @@ function createTestFileList(patterns, cwd, stripTypes, onMissing) {
   );
   const files = ArrayPrototypeFilter(results, (file) => {
     try {
-      return !fs.statSync(builtin("node:path").resolve(cwd, file))
-        .isDirectory();
+      return !fs.statSync(path.resolve(cwd, file)).isDirectory();
     } catch {
       return false;
     }
   });
   if (
     supplied && files.length === 0 &&
-    !ArrayPrototypeSome(patterns, hasMagic)
+    !ArrayPrototypeSome(expanded, hasMagic)
   ) {
-    onMissing(`Could not find '${ArrayPrototypeJoin(patterns, ", ")}'`);
+    onMissing(`Could not find '${ArrayPrototypeJoin(expanded, ", ")}'`);
     return [];
   }
   return ArrayPrototypeSort(files);
@@ -319,6 +342,11 @@ function startRun(options, report) {
     if (options.colorChildren) env.FORCE_COLOR = "1";
     const extraOptions = [];
     if (options.only === true) ArrayPrototypePush(extraOptions, "--test-only");
+    if (options.forbidOnly === true) {
+      ArrayPrototypePush(extraOptions, "--test-forbid-only");
+    } else if (options.forbidOnly === false) {
+      ArrayPrototypePush(extraOptions, "--no-test-forbid-only");
+    }
     if (options.forceExit === true) {
       ArrayPrototypePush(extraOptions, "--test-force-exit");
     }
@@ -376,19 +404,27 @@ function startRun(options, report) {
       : builtin("node:path").resolve(cwd, file);
     const push = (type, data) => {
       data.file ??= absoluteFile;
-      data.entryFile ??= absoluteFile;
+      if (!isSyntheticName) data.entryFile ??= absoluteFile;
       ArrayPrototypePush(slot.items, { type, data });
       drain();
     };
     // Execution-ordered: past the per-file buffer, as Node's are.
     const pushQueue = (type, data) => {
-      report(type, {
+      const payload = {
         __proto__: null,
         name: data.name,
         nesting: data.nesting,
         tags: data.tags ?? kNoTags,
-        file: absoluteFile ?? data.file,
-      });
+        file: data.file ?? absoluteFile,
+      };
+      if (!isSyntheticName) {
+        payload.entryFile = data.entryFile ?? absoluteFile;
+      }
+      if (data.line !== undefined) payload.line = data.line;
+      if (data.column !== undefined) payload.column = data.column;
+      if (data.testId !== undefined) payload.testId = data.testId;
+      if (data.parentId !== undefined) payload.parentId = data.parentId;
+      report(type, payload);
     };
     // A test is reported as started once something in it is done (Node's
     // `reportStarted`).
@@ -419,6 +455,18 @@ function startRun(options, report) {
         }
         if (isSyntheticName) return;
       }
+      if (type === "test:log") {
+        const logData = {
+          __proto__: null,
+          ...data,
+          file: data.file ?? absoluteFile,
+        };
+        if (!isSyntheticName) {
+          logData.entryFile = data.entryFile ?? absoluteFile;
+        }
+        report("test:log", logData);
+        return;
+      }
       if (type === "test:start") {
         pushQueue("test:enqueue", data);
         pushQueue("test:dequeue", data);
@@ -440,7 +488,59 @@ function startRun(options, report) {
     });
 
     const fileStarted = DateNow();
-    if (!isSyntheticName) running.add(file);
+    if (!isSyntheticName) {
+      const fs = builtin("node:fs");
+      if (!fs.existsSync(absoluteFile)) {
+        const msg =
+          `Error: Cannot find module '${absoluteFile}'\n  code: 'MODULE_NOT_FOUND'\n`;
+        push("test:stderr", { __proto__: null, message: msg });
+        const err = ObjectAssign(
+          new Error(`Cannot find module '${absoluteFile}'`),
+          {
+            __proto__: null,
+            code: "ERR_TEST_FAILURE",
+            cause: "test failed",
+            failureType: "testCodeFailure",
+            exitCode: 1,
+            signal: null,
+            stack: undefined,
+          },
+        );
+        const loc = {
+          __proto__: null,
+          line: 1,
+          column: 1,
+          file: absoluteFile,
+        };
+        push("test:start", {
+          __proto__: null,
+          nesting: 0,
+          name: file,
+          tags: kNoTags,
+          ...loc,
+        });
+        push("test:fail", {
+          __proto__: null,
+          nesting: 0,
+          name: file,
+          tags: kNoTags,
+          ...loc,
+          details: {
+            __proto__: null,
+            duration_ms: DateNow() - fileStarted,
+            type: "test",
+            error: err,
+          },
+        });
+        pushQueue("test:complete", fileEntry);
+        counters.exitFailed = true;
+        slot.done = true;
+        drain();
+        resolve();
+        return promise;
+      }
+      running.add(file);
+    }
     const child = spawn(process.execPath, args, {
       __proto__: null,
       cwd,

@@ -2,7 +2,8 @@
 // Copyright Joyent and Node contributors. All rights reserved. MIT license.
 
 (function () {
-const { core } = __bootstrap;
+const { core, primordials } = __bootstrap;
+const { ObjectDefineProperty, SymbolFor } = primordials;
 const lazyInspector = core.createLazyLoader("node:inspector");
 const { promisify } = core.loadExtScript("ext:deno_node/internal/util.mjs");
 
@@ -15,7 +16,7 @@ class Session extends inspector.Session {
 }
 Session.prototype.post = promisify(inspector.Session.prototype.post);
 
-return {
+const exportsObj = {
   close: inspector.close,
   console: inspector.console,
   DOMStorage: inspector.DOMStorage,
@@ -25,4 +26,16 @@ return {
   url: inspector.url,
   waitForDebugger: inspector.waitForDebugger,
 };
+
+const cliSym = SymbolFor("denext.nodeInspectCli");
+if (inspector[cliSym] !== undefined) {
+  ObjectDefineProperty(exportsObj, cliSym, {
+    __proto__: null,
+    value: inspector[cliSym],
+    enumerable: false,
+    configurable: true,
+  });
+}
+
+return exportsObj;
 })();

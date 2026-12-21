@@ -170,6 +170,7 @@ pub struct EnvironmentOptions {
   pub permission: bool,
   pub allow_fs_read: Vec<String>,
   pub allow_fs_write: Vec<String>,
+  pub allow_fs_vfs: bool,
   pub allow_addons: bool,
   pub allow_child_process: bool,
   pub allow_net: bool,
@@ -177,6 +178,7 @@ pub struct EnvironmentOptions {
   pub allow_worker_threads: bool,
   pub allow_inspector: bool,
   pub allow_ffi: bool,
+  pub allow_openssl_store: bool,
   pub permission_audit: bool,
   pub experimental_repl_await: bool,
   pub experimental_vm_modules: bool,
@@ -214,6 +216,7 @@ pub struct EnvironmentOptions {
   pub diagnostic_dir: String,
   pub env_file: String,
   pub optional_env_file: String,
+  pub env_files: Vec<(String, bool)>,
   pub has_env_file_string: bool,
   pub test_runner: bool,
   pub experimental_bench: bool,
@@ -245,6 +248,7 @@ pub struct EnvironmentOptions {
   /// `--experimental-test-tag-filter` (denext): the tags a test must have.
   pub test_tag_filter: Vec<String>,
   pub test_only: bool,
+  pub test_forbid_only: bool,
   /// `--test-randomize` (denext).
   pub test_randomize: bool,
   /// `--test-random-seed`, when given (denext; 0 is a seed).
@@ -329,6 +333,7 @@ impl Default for EnvironmentOptions {
       permission: false,
       allow_fs_read: Vec::new(),
       allow_fs_write: Vec::new(),
+      allow_fs_vfs: false,
       allow_addons: false,
       allow_child_process: false,
       allow_net: false,
@@ -336,6 +341,7 @@ impl Default for EnvironmentOptions {
       allow_worker_threads: false,
       allow_inspector: false,
       allow_ffi: false,
+      allow_openssl_store: false,
       permission_audit: false,
       experimental_repl_await: true,
       experimental_vm_modules: false,
@@ -373,6 +379,7 @@ impl Default for EnvironmentOptions {
       diagnostic_dir: String::new(),
       env_file: String::new(),
       optional_env_file: String::new(),
+      env_files: Vec::new(),
       has_env_file_string: false,
       test_runner: false,
       experimental_bench: false,
@@ -402,6 +409,7 @@ impl Default for EnvironmentOptions {
       test_rerun_failures_path: String::new(),
       test_tag_filter: Vec::new(),
       test_only: false,
+      test_forbid_only: false,
       test_randomize: false,
       test_random_seed: None,
       test_udp_no_try_send: false,
@@ -1200,6 +1208,13 @@ impl OptionsParser {
       false,
     );
     self.add_option(
+      "--allow-fs-vfs",
+      "allow mounting a virtual file system when any permissions are set",
+      OptionType::Boolean,
+      OptionEnvvarSettings::AllowedInEnvvar,
+      false,
+    );
+    self.add_option(
       "--allow-addons",
       "allow use of addons when any permissions are set",
       OptionType::Boolean,
@@ -1244,6 +1259,13 @@ impl OptionsParser {
     self.add_option(
       "--allow-ffi",
       "allow use of FFI when any permissions are set",
+      OptionType::Boolean,
+      OptionEnvvarSettings::AllowedInEnvvar,
+      false,
+    );
+    self.add_option(
+      "--allow-openssl-store",
+      "allow OpenSSL STORE loaders when any permissions are set",
       OptionType::Boolean,
       OptionEnvvarSettings::AllowedInEnvvar,
       false,
@@ -1713,6 +1735,13 @@ impl OptionsParser {
     self.add_option(
       "--test-only",
       "run tests with 'only' option set",
+      OptionType::Boolean,
+      OptionEnvvarSettings::AllowedInEnvvar,
+      false,
+    );
+    self.add_option(
+      "--test-forbid-only",
+      "fail tests with 'only' option set",
       OptionType::Boolean,
       OptionEnvvarSettings::AllowedInEnvvar,
       false,
@@ -2626,6 +2655,7 @@ impl OptionsParser {
         options.per_isolate.per_env.experimental_import_meta_resolve = value
       }
       "--permission" => options.per_isolate.per_env.permission = value,
+      "--allow-fs-vfs" => options.per_isolate.per_env.allow_fs_vfs = value,
       "--allow-addons" => options.per_isolate.per_env.allow_addons = value,
       "--allow-child-process" => {
         options.per_isolate.per_env.allow_child_process = value
@@ -2639,6 +2669,9 @@ impl OptionsParser {
         options.per_isolate.per_env.allow_inspector = value
       }
       "--allow-ffi" => options.per_isolate.per_env.allow_ffi = value,
+      "--allow-openssl-store" => {
+        options.per_isolate.per_env.allow_openssl_store = value
+      }
       "--permission-audit" => {
         options.per_isolate.per_env.permission_audit = value
       }
@@ -2726,6 +2759,9 @@ impl OptionsParser {
         options.per_isolate.per_env.test_runner_module_mocks = value
       }
       "--test-only" => options.per_isolate.per_env.test_only = value,
+      "--test-forbid-only" => {
+        options.per_isolate.per_env.test_forbid_only = value
+      }
       "--test-randomize" => options.per_isolate.per_env.test_randomize = value,
       "--test-udp-no-try-send" => {
         options.per_isolate.per_env.test_udp_no_try_send = value
@@ -2928,9 +2964,13 @@ impl OptionsParser {
       "--redirect-warnings" => {
         options.per_isolate.per_env.redirect_warnings = value
       }
-      "--env-file" => options.per_isolate.per_env.env_file = value,
+      "--env-file" => {
+        options.per_isolate.per_env.env_file = value.clone();
+        options.per_isolate.per_env.env_files.push((value, false));
+      }
       "--env-file-if-exists" => {
-        options.per_isolate.per_env.optional_env_file = value
+        options.per_isolate.per_env.optional_env_file = value.clone();
+        options.per_isolate.per_env.env_files.push((value, true));
       }
       "--experimental-config-file" => {
         options.per_isolate.per_env.experimental_config_file_path = value
@@ -3117,6 +3157,11 @@ impl OptionsParser {
         i += 1;
         arg
       };
+
+      if arg.is_empty() && args[i..].iter().any(|a| !a.is_empty()) {
+        // Node ignores leading empty-string arguments before flags/script.
+        continue;
+      }
 
       if arg.len() <= 1 || !arg.starts_with('-') {
         // Not an option, stop processing
@@ -3360,7 +3405,7 @@ impl OptionsParser {
       .experimental_config_file_path
       .is_empty()
     {
-      apply_config_file(&mut options.per_isolate.per_env, &mut errors);
+      apply_config_file(&mut options, &mut errors);
     }
 
     // Run option validation
@@ -3587,6 +3632,8 @@ pub fn wrap_eval_code(source_code: &str) -> String {
 
   format!(
     r#"(
+    globalThis.__dirname = (() => {{ try {{ return process.cwd(); }} catch {{ return "."; }} }})(),
+    globalThis.__filename = "[eval]",
     globalThis.require = process.getBuiltinModule("module").createRequire(import.meta.url),
     ((load, define, has) => load("module").builtinModules
       .filter((m) => !/\/|crypto|process|_tls_common/.test(m))
@@ -3918,6 +3965,7 @@ pub fn translate_to_deno_args(
 
   add_tls_node_options(node_options, env_opts);
   add_http_node_options(node_options, env_opts);
+  add_module_node_options(node_options, env_opts);
 
   match env_opts.experimental_vfs {
     Some(true) => node_options.push("--experimental-vfs".to_string()),
@@ -3975,6 +4023,27 @@ pub fn translate_to_deno_args(
   // denext: the diagnostic report's options ride along in NODE_OPTIONS too:
   // the bootstrap configures `process.report` from them.
   add_report_node_options(node_options, opts);
+  add_warning_and_env_node_options(node_options, env_opts);
+
+  // Node requires --permission (or --permission-audit) when any --allow-*
+  // permission flag is given, exiting with status 1.
+  if !env_opts.permission && !env_opts.permission_audit {
+    if let Some(flag) = first_allow_permission_flag(env_opts) {
+      if options.use_node_subcommand {
+        deno_args.push("node".to_string());
+      }
+      deno_args.push("eval".to_string());
+      deno_args.push("--no-config".to_string());
+      let msg = format!("Error: --permission is required to use {flag}\n");
+      let msg_json = serde_json::to_string(&msg).unwrap_or_else(|_| {
+        "\"Error: --permission is required\\n\"".to_string()
+      });
+      deno_args.push(format!(
+        "Deno.stderr.writeSync(new TextEncoder().encode({msg_json}));Deno.exit(1);"
+      ));
+      return result;
+    }
+  }
 
   // Check for system CA usage
   if opts.use_system_ca || opts.use_openssl_ca {
@@ -4056,6 +4125,9 @@ pub fn translate_to_deno_args(
       push_permission_flags(deno_args, node_options, env_opts);
     } else {
       deno_args.push("eval".to_string());
+      if env_opts.permission_audit {
+        push_permission_node_options(node_options, env_opts);
+      }
       // Note: deno eval has implicit permissions, so we don't add -A
     }
 
@@ -4077,14 +4149,27 @@ pub fn translate_to_deno_args(
     }
 
     if env_opts.has_env_file_string {
-      if env_opts.env_file.is_empty() {
+      if !env_opts.env_files.is_empty() {
+        for (path, _optional) in &env_opts.env_files {
+          if path.is_empty() {
+            deno_args.push("--env-file".to_string());
+          } else {
+            deno_args.push(format!("--env-file={path}"));
+          }
+        }
+      } else if env_opts.env_file.is_empty() {
         deno_args.push("--env-file".to_string());
       } else {
         deno_args.push(format!("--env-file={}", env_opts.env_file));
       }
     }
 
-    if env_opts.print_eval && !env_opts.permission {
+    let input_is_module =
+      matches!(env_opts.input_type.as_str(), "module" | "module-typescript");
+    let use_node_print_wrapper =
+      env_opts.print_eval && options.wrap_eval_code && !input_is_module;
+
+    if env_opts.print_eval && !env_opts.permission && !use_node_print_wrapper {
       deno_args.push("--print".to_string());
     }
 
@@ -4129,8 +4214,6 @@ pub fn translate_to_deno_args(
     // With `--unstable-detect-cjs`, `js` / `ts` would take a string with no
     // `import` for CommonJS, which has no file to load: the module
     // extensions keep it an ES module.
-    let input_is_module =
-      matches!(env_opts.input_type.as_str(), "module" | "module-typescript");
     if !env_opts.permission {
       if env_opts.input_type == "module" {
         deno_args.push("--ext=mjs".to_string());
@@ -4146,11 +4229,14 @@ pub fn translate_to_deno_args(
         );
         if env_opts.print_eval {
           format!(
-            "import process from \"node:process\";console.log({wrapped});"
+            "import process from \"node:process\";{};",
+            wrap_print_eval(&wrapped)
           )
         } else {
           format!("import process from \"node:process\";{wrapped};")
         }
+      } else if use_node_print_wrapper {
+        wrap_print_eval(&wrap_eval_code(raw_eval_code))
       } else {
         wrap_eval_code(raw_eval_code)
       }
@@ -4176,9 +4262,9 @@ pub fn translate_to_deno_args(
     return result;
   }
 
-  // denext: `--check`: compile the script without running it, as Node's
-  // `checkSyntax` does; a syntax error is reported as Node reports it.
-  if env_opts.syntax_check_only && !parsed_args.remaining_args.is_empty() {
+  // denext: `--check`: compile the script (or stdin) without running it, as
+  // Node's `checkSyntax` does; a syntax error is reported as Node reports it.
+  if env_opts.syntax_check_only {
     if options.use_node_subcommand {
       deno_args.push("node".to_string());
     }
@@ -4193,10 +4279,22 @@ pub fn translate_to_deno_args(
       deno_args.push("--node-modules-dir=manual".to_string());
       deno_args.push("--no-config".to_string());
     }
+    if !env_opts.warnings {
+      deno_args.push("--quiet".to_string());
+      node_options.push("--no-warnings".to_string());
+    }
+    if !env_opts.input_type.is_empty() {
+      node_options.push(node_options_token(&format!(
+        "--input-type={}",
+        env_opts.input_type
+      )));
+    }
     // Node runs the `--require` / `--import` preloads before the check.
     add_preload_flags(deno_args, env_opts, options);
     deno_args.push(data_url(include_str!("./check_syntax.js")));
-    deno_args.push(parsed_args.remaining_args[0].clone());
+    if let Some(script) = parsed_args.remaining_args.first() {
+      deno_args.push(script.clone());
+    }
     return result;
   }
 
@@ -4215,7 +4313,7 @@ pub fn translate_to_deno_args(
     && !env_opts.watch_mode
     && !parsed_args.remaining_args.is_empty()
     && !in_test_child;
-  if (env_opts.test_runner && !env_opts.watch_mode) || single_file_coverage {
+  if env_opts.test_runner || single_file_coverage {
     if options.use_node_subcommand {
       deno_args.push("node".to_string());
     }
@@ -4507,16 +4605,6 @@ pub fn translate_to_deno_args(
     node_options.push("--no-warnings".to_string());
   }
 
-  // Handle --pending-deprecation (pass to NODE_OPTIONS)
-  if env_opts.pending_deprecation {
-    node_options.push("--pending-deprecation".to_string());
-  }
-
-  // denext: `--trace-exit`, which process.exit() reads from NODE_OPTIONS.
-  if env_opts.trace_exit {
-    node_options.push("--trace-exit".to_string());
-  }
-
   add_test_node_options(node_options, env_opts);
 
   // Add the script and remaining args
@@ -4587,6 +4675,117 @@ fn push_fs_grant(deno_args: &mut Vec<String>, flag: &str, values: &[String]) {
 /// `--allow-worker` / `--allow-wasi` / `--allow-inspector` can't be enforced:
 /// they only answer `process.permission.has()`. The flags ride along in
 /// NODE_OPTIONS, where the polyfill reads `--permission` and those three.
+fn wrap_print_eval(expr: &str) -> String {
+  format!(
+    "((r)=>{{const p=()=>process.getBuiltinModule(\"console\").log(r);process.on(\"exit\",p);process.once(\"beforeExit\",()=>{{p();process.off(\"exit\",p);}});}})({expr})"
+  )
+}
+
+fn first_allow_permission_flag(
+  env_opts: &EnvironmentOptions,
+) -> Option<&'static str> {
+  if !env_opts.allow_fs_read.is_empty() {
+    Some("--allow-fs-read")
+  } else if !env_opts.allow_fs_write.is_empty() {
+    Some("--allow-fs-write")
+  } else if env_opts.allow_fs_vfs {
+    Some("--allow-fs-vfs")
+  } else if env_opts.allow_addons {
+    Some("--allow-addons")
+  } else if env_opts.allow_child_process {
+    Some("--allow-child-process")
+  } else if env_opts.allow_net {
+    Some("--allow-net")
+  } else if env_opts.allow_wasi {
+    Some("--allow-wasi")
+  } else if env_opts.allow_worker_threads {
+    Some("--allow-worker")
+  } else if env_opts.allow_inspector {
+    Some("--allow-inspector")
+  } else if env_opts.allow_ffi {
+    Some("--allow-ffi")
+  } else if env_opts.allow_openssl_store {
+    Some("--allow-openssl-store")
+  } else {
+    None
+  }
+}
+
+fn add_warning_and_env_node_options(
+  node_options: &mut Vec<String>,
+  env_opts: &EnvironmentOptions,
+) {
+  if !env_opts.deprecation {
+    node_options.push("--no-deprecation".to_string());
+  }
+  if env_opts.throw_deprecation {
+    node_options.push("--throw-deprecation".to_string());
+  }
+  if env_opts.trace_deprecation {
+    node_options.push("--trace-deprecation".to_string());
+  }
+  if env_opts.trace_warnings {
+    node_options.push("--trace-warnings".to_string());
+  }
+  if env_opts.pending_deprecation {
+    node_options.push("--pending-deprecation".to_string());
+  }
+  if env_opts.trace_exit {
+    node_options.push("--trace-exit".to_string());
+  }
+  if env_opts.expose_internals {
+    node_options.push("--expose-internals".to_string());
+  }
+  for w in &env_opts.disable_warnings {
+    node_options.push(node_options_token(&format!("--disable-warning={w}")));
+  }
+  if !env_opts.redirect_warnings.is_empty() {
+    node_options.push(node_options_token(&format!(
+      "--redirect-warnings={}",
+      env_opts.redirect_warnings
+    )));
+  }
+  if !env_opts.unhandled_rejections.is_empty() {
+    node_options.push(node_options_token(&format!(
+      "--unhandled-rejections={}",
+      env_opts.unhandled_rejections
+    )));
+  }
+}
+
+fn push_permission_node_options(
+  node_options: &mut Vec<String>,
+  env_opts: &EnvironmentOptions,
+) {
+  if env_opts.permission {
+    node_options.push("--permission".to_string());
+  }
+  if env_opts.permission_audit {
+    node_options.push("--permission-audit".to_string());
+  }
+  for (granted, flag) in [
+    (env_opts.allow_child_process, "--allow-child-process"),
+    (env_opts.allow_net, "--allow-net"),
+    (env_opts.allow_addons, "--allow-addons"),
+    (env_opts.allow_ffi, "--allow-ffi"),
+    (env_opts.allow_worker_threads, "--allow-worker"),
+    (env_opts.allow_wasi, "--allow-wasi"),
+    (env_opts.allow_inspector, "--allow-inspector"),
+    (env_opts.allow_fs_vfs, "--allow-fs-vfs"),
+    (env_opts.allow_openssl_store, "--allow-openssl-store"),
+  ] {
+    if granted {
+      node_options.push(flag.to_string());
+    }
+  }
+  for value in &env_opts.allow_fs_read {
+    node_options.push(node_options_token(&format!("--allow-fs-read={value}")));
+  }
+  for value in &env_opts.allow_fs_write {
+    node_options.push(node_options_token(&format!("--allow-fs-write={value}")));
+  }
+}
+
 fn push_permission_flags(
   deno_args: &mut Vec<String>,
   node_options: &mut Vec<String>,
@@ -4594,6 +4793,9 @@ fn push_permission_flags(
 ) {
   if !env_opts.permission {
     deno_args.push("-A".to_string());
+    if env_opts.permission_audit {
+      push_permission_node_options(node_options, env_opts);
+    }
     return;
   }
   push_fs_grant(deno_args, "--allow-read", &env_opts.allow_fs_read);
@@ -4612,38 +4814,19 @@ fn push_permission_flags(
   // Node refuses what wasn't granted; it never asks.
   deno_args.push("--no-prompt".to_string());
 
-  node_options.push("--permission".to_string());
-  for (granted, flag) in [
-    (env_opts.allow_child_process, "--allow-child-process"),
-    (env_opts.allow_net, "--allow-net"),
-    (env_opts.allow_addons, "--allow-addons"),
-    (env_opts.allow_ffi, "--allow-ffi"),
-    (env_opts.allow_worker_threads, "--allow-worker"),
-    (env_opts.allow_wasi, "--allow-wasi"),
-    (env_opts.allow_inspector, "--allow-inspector"),
-  ] {
-    if granted {
-      node_options.push(flag.to_string());
-    }
-  }
-  for value in &env_opts.allow_fs_read {
-    node_options.push(node_options_token(&format!("--allow-fs-read={value}")));
-  }
-  for value in &env_opts.allow_fs_write {
-    node_options.push(node_options_token(&format!("--allow-fs-write={value}")));
-  }
+  push_permission_node_options(node_options, env_opts);
 }
 
 /// denext: the Deno permission flags and NODE_OPTIONS tokens Node's
 /// permission flags in `node_flags` map to (see [`push_permission_flags`]), or
-/// `None` without `--permission`. The node_compat runner reads a test's
-/// `// Flags:` line with it.
+/// `None` without `--permission` / `--permission-audit`. The node_compat runner
+/// reads a test's `// Flags:` line with it.
 pub fn node_permission_flags(
   node_flags: &[String],
 ) -> Option<(Vec<String>, Vec<String>)> {
   let parsed = parse_args(node_flags.to_vec()).ok()?;
   let env_opts = &parsed.options.per_isolate.per_env;
-  if !env_opts.permission {
+  if !env_opts.permission && !env_opts.permission_audit {
     return None;
   }
   let mut deno_args = Vec::new();
@@ -4727,6 +4910,11 @@ fn add_test_node_options(
     node_options
       .push(node_options_token(&format!("--test-reporter={reporter}")));
   }
+  for destination in &env_opts.test_reporter_destination {
+    node_options.push(node_options_token(&format!(
+      "--test-reporter-destination={destination}"
+    )));
+  }
   for pattern in &env_opts.test_name_pattern {
     node_options.push(node_options_token(&format!(
       "--test-name-pattern={pattern}"
@@ -4740,6 +4928,9 @@ fn add_test_node_options(
   // denext: `--test-only` and `--test-force-exit` ride along the same way.
   if env_opts.test_only {
     node_options.push("--test-only".to_string());
+  }
+  if env_opts.test_forbid_only {
+    node_options.push("--test-forbid-only".to_string());
   }
   if env_opts.test_runner_force_exit {
     node_options.push("--test-force-exit".to_string());
@@ -4808,6 +4999,9 @@ fn test_cli_source(
     "shard": shard,
     "forceExit": env_opts.test_runner_force_exit,
     "only": env_opts.test_only,
+    "forbidOnly": env_opts.test_forbid_only,
+    "watch": env_opts.watch_mode,
+    "watchPreserveOutput": env_opts.watch_mode_preserve_output,
     "stripTypes": env_opts.experimental_strip_types,
     "globalSetup": env_opts.test_global_setup_path,
     "rerunFailuresFilePath": env_opts.test_rerun_failures_path,
@@ -4844,6 +5038,30 @@ fn add_http_node_options(
   }
 }
 
+fn add_module_node_options(
+  node_options: &mut Vec<String>,
+  env_opts: &EnvironmentOptions,
+) {
+  if env_opts.preserve_symlinks {
+    node_options.push("--preserve-symlinks".to_string());
+  }
+  if env_opts.preserve_symlinks_main {
+    node_options.push("--preserve-symlinks-main".to_string());
+  }
+  if !env_opts.require_module {
+    node_options.push("--no-experimental-require-module".to_string());
+  }
+  if !env_opts.trace_require_module.is_empty() {
+    node_options.push(format!(
+      "--trace-require-module={}",
+      env_opts.trace_require_module
+    ));
+  }
+  if env_opts.experimental_bench {
+    node_options.push("--experimental-bench".to_string());
+  }
+}
+
 fn add_tls_node_options(
   node_options: &mut Vec<String>,
   env_opts: &EnvironmentOptions,
@@ -4868,33 +5086,226 @@ fn add_tls_node_options(
   }
 }
 
-fn apply_config_file(
+const CURRENT_NODE_MAJOR: u64 = 26;
+
+fn apply_permission_config(
+  perm_obj: &serde_json::Map<String, serde_json::Value>,
   env_opts: &mut EnvironmentOptions,
+) {
+  let push_paths = |val: &serde_json::Value, dst: &mut Vec<String>| {
+    if let Some(arr) = val.as_array() {
+      for item in arr {
+        if let Some(s) = item.as_str() {
+          dst.push(s.to_string());
+        }
+      }
+    } else if let Some(s) = val.as_str() {
+      dst.push(s.to_string());
+    }
+  };
+  if let Some(v) = perm_obj.get("allow-fs-read") {
+    push_paths(v, &mut env_opts.allow_fs_read);
+  }
+  if let Some(v) = perm_obj.get("allow-fs-write") {
+    push_paths(v, &mut env_opts.allow_fs_write);
+  }
+  if perm_obj
+    .get("allow-fs-vfs")
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false)
+  {
+    env_opts.allow_fs_vfs = true;
+  }
+  if perm_obj
+    .get("allow-child-process")
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false)
+  {
+    env_opts.allow_child_process = true;
+  }
+  if perm_obj
+    .get("allow-worker")
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false)
+  {
+    env_opts.allow_worker_threads = true;
+  }
+  if perm_obj
+    .get("allow-net")
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false)
+  {
+    env_opts.allow_net = true;
+  }
+  if perm_obj
+    .get("allow-inspector")
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false)
+  {
+    env_opts.allow_inspector = true;
+  }
+  if perm_obj
+    .get("allow-addons")
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false)
+  {
+    env_opts.allow_addons = true;
+  }
+  if perm_obj
+    .get("allow-wasi")
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false)
+  {
+    env_opts.allow_wasi = true;
+  }
+  if perm_obj
+    .get("allow-ffi")
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false)
+  {
+    env_opts.allow_ffi = true;
+  }
+  if perm_obj
+    .get("allow-openssl-store")
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false)
+  {
+    env_opts.allow_openssl_store = true;
+  }
+}
+
+fn apply_config_file(
+  options: &mut PerProcessOptions,
   errors: &mut Vec<String>,
 ) {
-  let path = env_opts.experimental_config_file_path.clone();
+  let path = options
+    .per_isolate
+    .per_env
+    .experimental_config_file_path
+    .clone();
   #[allow(
     clippy::disallowed_methods,
     reason = "reading Node's --config-file as Node does"
   )]
   let contents = match std::fs::read_to_string(&path) {
     Ok(c) => c,
-    Err(err) => {
-      errors.push(format!("Cannot read config file '{path}': {err}"));
+    Err(_) => {
+      errors.push(format!(
+        "Cannot read configuration from {path}: no such file or directory\n{path}: not found"
+      ));
       return;
     }
   };
   let parsed: serde_json::Value = match serde_json::from_str(&contents) {
     Ok(v) => v,
     Err(err) => {
-      errors.push(format!("Invalid JSON in config file '{path}': {err}"));
+      errors.push(format!(
+        "Can't parse {path}: {err}\n{path}: invalid content"
+      ));
       return;
     }
   };
-  let Some(root) = parsed.as_object() else {
-    errors.push(format!("Config file '{path}' must be a JSON object"));
+  let Some(top_root) = parsed.as_object() else {
+    errors.push(format!(
+      "Can't parse {path}: expected JSON object\n{path}: invalid content"
+    ));
     return;
   };
+
+  // Handle top-level nodeVersion or versioned `configs` array.
+  let root = if let Some(configs) =
+    top_root.get("configs").and_then(|v| v.as_array())
+  {
+    let mut matched = None;
+    for entry in configs {
+      if let Some(obj) = entry.as_object()
+        && obj.get("nodeVersion").and_then(|v| v.as_u64())
+          == Some(CURRENT_NODE_MAJOR)
+        && let Some(cfg) = obj.get("config").and_then(|v| v.as_object())
+      {
+        matched = Some(cfg);
+        break;
+      }
+    }
+    match matched {
+      Some(cfg) => cfg,
+      None => {
+        errors.push(format!(
+          "No config found for current Node.js version {CURRENT_NODE_MAJOR} in \"configs\""
+        ));
+        return;
+      }
+    }
+  } else {
+    if let Some(ver) = top_root.get("nodeVersion").and_then(|v| v.as_u64())
+      && ver != CURRENT_NODE_MAJOR
+    {
+      errors.push(format!(
+        "\"nodeVersion\" {ver} does not match current Node.js version {CURRENT_NODE_MAJOR}"
+      ));
+      return;
+    }
+    top_root
+  };
+
+  let title = &mut options.title;
+  let env_opts = &mut options.per_isolate.per_env;
+  if let Some(perm_obj) = root.get("permission").and_then(|v| v.as_object()) {
+    apply_permission_config(perm_obj, env_opts);
+  }
+  if let Some(node_opts) = root.get("nodeOptions").and_then(|v| v.as_object()) {
+    apply_permission_config(node_opts, env_opts);
+    if node_opts
+      .get("permission")
+      .and_then(|v| v.as_bool())
+      .unwrap_or(false)
+    {
+      env_opts.permission = true;
+    }
+    if node_opts
+      .get("permission-audit")
+      .and_then(|v| v.as_bool())
+      .unwrap_or(false)
+    {
+      env_opts.permission_audit = true;
+    }
+    if let Some(max_hdr) = node_opts
+      .get("max-http-header-size")
+      .and_then(|v| v.as_u64())
+      && env_opts.max_http_header_size == 16 * 1024
+    {
+      env_opts.max_http_header_size = max_hdr;
+    }
+    if let Some(iso) = node_opts.get("test-isolation").and_then(|v| v.as_str())
+      && env_opts.test_isolation == "process"
+    {
+      env_opts.test_isolation = iso.to_string();
+    }
+    if node_opts
+      .get("no-warnings")
+      .and_then(|v| v.as_bool())
+      .unwrap_or(false)
+    {
+      env_opts.warnings = false;
+    }
+    if let Some(w) = node_opts.get("warnings").and_then(|v| v.as_bool())
+      && !w
+    {
+      env_opts.warnings = false;
+    }
+    if let Some(t) = node_opts.get("title").and_then(|v| v.as_str())
+      && title.is_empty()
+    {
+      *title = t.to_string();
+    }
+    if let Some(ur) = node_opts
+      .get("unhandled-rejections")
+      .and_then(|v| v.as_str())
+      && env_opts.unhandled_rejections.is_empty()
+    {
+      env_opts.unhandled_rejections = ur.to_string();
+    }
+  }
   if let Some(bench_obj) = root.get("bench").and_then(|v| v.as_object()) {
     env_opts.bench_runner = true;
     if let Some(iso) = bench_obj.get("bench-isolation").and_then(|v| v.as_str())
@@ -4982,8 +5393,8 @@ fn add_common_flags(
   env_opts: &EnvironmentOptions,
   options: &TranslateOptions,
 ) {
-  // Add watch mode if enabled
-  if env_opts.watch_mode {
+  // Add watch mode if enabled (except under --test, where node:test manages watch)
+  if env_opts.watch_mode && !env_opts.test_runner {
     if env_opts.watch_mode_paths.is_empty() {
       deno_args.push("--watch".to_string());
     } else {
@@ -5001,7 +5412,15 @@ fn add_common_flags(
 
   // Add env file if specified
   if env_opts.has_env_file_string {
-    if env_opts.env_file.is_empty() {
+    if !env_opts.env_files.is_empty() {
+      for (path, _optional) in &env_opts.env_files {
+        if path.is_empty() {
+          deno_args.push("--env-file".to_string());
+        } else {
+          deno_args.push(format!("--env-file={path}"));
+        }
+      }
+    } else if env_opts.env_file.is_empty() {
       deno_args.push("--env-file".to_string());
     } else {
       deno_args.push(format!("--env-file={}", env_opts.env_file));
@@ -6783,16 +7202,38 @@ mod tests {
 
   #[test]
   fn test_permission_audit_and_no_permission_keep_allow_all() {
-    for args in [
-      svec!["--permission-audit", "--allow-fs-read=/a", "foo.js"],
-      svec!["--allow-fs-read=/a", "foo.js"],
-    ] {
-      let parsed = parse_args(args).unwrap();
-      let result =
-        translate_to_deno_args(parsed, &TranslateOptions::for_child_process());
-      assert_eq!(result.deno_args[1], "-A");
-      assert!(!result.node_options.iter().any(|a| a == "--permission"));
-    }
+    let parsed =
+      parse_args(svec!["--permission-audit", "--allow-fs-read=/a", "foo.js"])
+        .unwrap();
+    let result =
+      translate_to_deno_args(parsed, &TranslateOptions::for_child_process());
+    assert_eq!(result.deno_args[1], "-A");
+    assert!(!result.node_options.iter().any(|a| a == "--permission"));
+    assert!(
+      result
+        .node_options
+        .iter()
+        .any(|a| a == "--permission-audit")
+    );
+    assert!(
+      result
+        .node_options
+        .iter()
+        .any(|a| a == "\"--allow-fs-read=/a\"")
+    );
+
+    // Without --permission or --permission-audit, --allow-fs-read fails with
+    // exit status 1 and a `--permission is required` diagnostic.
+    let parsed = parse_args(svec!["--allow-fs-read=/a", "foo.js"]).unwrap();
+    let result =
+      translate_to_deno_args(parsed, &TranslateOptions::for_child_process());
+    assert_eq!(result.deno_args[0], "eval");
+    assert!(
+      result
+        .deno_args
+        .iter()
+        .any(|a| a.contains("--permission is required"))
+    );
   }
 
   #[test]

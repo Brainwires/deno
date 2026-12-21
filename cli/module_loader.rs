@@ -82,6 +82,7 @@ use deno_semver::npm::NpmPackageReqReference;
 use deno_semver::package::PackageReq;
 use eszip::EszipV2;
 use node_resolver::InNpmPackageChecker;
+use node_resolver::IsBuiltInNodeModuleChecker;
 use node_resolver::NodeResolutionKind;
 use node_resolver::ResolutionMode;
 use node_resolver::analyze::CjsAnalysisSourceProvider;
@@ -123,6 +124,179 @@ pub type CliEmitter =
   deno_resolver::emit::Emitter<DenoInNpmPackageChecker, CliSys>;
 pub type CliDenoResolverModuleLoader =
   deno_resolver::loader::ModuleLoader<CliSys>;
+
+#[derive(Debug, Clone)]
+struct NodeCodedTypeError {
+  code: &'static str,
+  message: String,
+}
+
+impl std::fmt::Display for NodeCodedTypeError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(&self.message)
+  }
+}
+
+impl std::error::Error for NodeCodedTypeError {}
+
+impl deno_error::JsErrorClass for NodeCodedTypeError {
+  fn get_class(&self) -> Cow<'static, str> {
+    Cow::Borrowed(deno_error::builtin_classes::TYPE_ERROR)
+  }
+
+  fn get_message(&self) -> Cow<'static, str> {
+    Cow::Owned(self.message.clone())
+  }
+
+  fn get_additional_properties(&self) -> deno_error::AdditionalProperties {
+    let code = self.code;
+    Box::new(std::iter::once((
+      Cow::Borrowed("code"),
+      deno_error::PropertyValue::String(Cow::Borrowed(code)),
+    )))
+  }
+
+  fn get_ref(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+    self
+  }
+}
+
+fn validate_data_url_format(
+  specifier: &ModuleSpecifier,
+  requested_module_type: &RequestedModuleType,
+) -> Result<(), ModuleLoaderError> {
+  if specifier.scheme() != "data"
+    || matches!(
+      requested_module_type,
+      RequestedModuleType::Text | RequestedModuleType::Bytes
+    )
+  {
+    return Ok(());
+  }
+  let meta = specifier
+    .path()
+    .split_once(',')
+    .map(|(m, _)| m)
+    .unwrap_or("");
+  let mime = meta
+    .split(';')
+    .next()
+    .unwrap_or("")
+    .trim()
+    .to_ascii_lowercase();
+  if !mime.is_empty()
+    && !matches!(
+      mime.as_str(),
+      "text/javascript"
+        | "application/javascript"
+        | "text/ecmascript"
+        | "application/ecmascript"
+        | "text/jscript"
+        | "text/livescript"
+        | "text/typescript"
+        | "application/typescript"
+        | "text/jsx"
+        | "text/tsx"
+        | "application/json"
+        | "application/wasm"
+    )
+  {
+    return Err(JsErrorBox::from_err(NodeCodedTypeError {
+      code: "ERR_UNKNOWN_MODULE_FORMAT",
+      message: format!("Unknown module format: {mime} for URL {specifier}"),
+    }));
+  }
+  if mime == "application/json"
+    && matches!(requested_module_type, RequestedModuleType::None)
+  {
+    return Err(JsErrorBox::from_err(NodeCodedTypeError {
+      code: "ERR_IMPORT_ATTRIBUTE_MISSING",
+      message: format!(
+        "Attempted to load JSON module without specifying \"type\": \"json\" attribute in the import statement.\n  Specifier: {specifier}"
+      ),
+    }));
+  }
+  if mime != "application/json"
+    && matches!(requested_module_type, RequestedModuleType::Json)
+  {
+    return Err(JsErrorBox::from_err(NodeCodedTypeError {
+      code: "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE",
+      message: format!(
+        "Expected a JSON module, but identified a JavaScript module.\n  Specifier: {specifier}"
+      ),
+    }));
+  }
+  Ok(())
+}
+
+fn wrap_module_load_error(err: CliModuleLoaderError) -> ModuleLoaderError {
+  let msg = err.to_string();
+  if msg.contains(
+    "Attempted to load JSON module without specifying \"type\": \"json\" attribute",
+  ) {
+    return JsErrorBox::from_err(NodeCodedTypeError {
+      code: "ERR_IMPORT_ATTRIBUTE_MISSING",
+      message: msg,
+    });
+  }
+  if msg.contains("Expected a JSON module, but identified")
+    || msg.contains("Expected a Json module, but identified")
+  {
+    return JsErrorBox::from_err(NodeCodedTypeError {
+      code: "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE",
+      message: msg,
+    });
+  }
+  JsErrorBox::from_err(err)
+}
+
+fn enrich_dir_import_error(
+  sys: &CliSys,
+  specifier: &ModuleSpecifier,
+  err: JsErrorBox,
+) -> JsErrorBox {
+  let msg = err.to_string();
+  if !msg.contains("[ERR_UNSUPPORTED_DIR_IMPORT]")
+    || msg.contains("Did you mean")
+    || specifier.scheme() != "file"
+  {
+    return err;
+  }
+  let Ok(dir_path) = deno_path_util::url_to_file_path(specifier) else {
+    return err;
+  };
+  let mut candidates: Vec<PathBuf> = vec![
+    dir_path.join("index.mjs"),
+    dir_path.join("index.js"),
+    dir_path.join("index.cjs"),
+  ];
+  if let Ok(pkg_text) =
+    sys.fs_read_to_string_lossy(&dir_path.join("package.json"))
+    && let Ok(pkg_val) = serde_json::from_str::<serde_json::Value>(&pkg_text)
+    && let Some(main) = pkg_val.get("main").and_then(|v| v.as_str())
+  {
+    let main_path = dir_path.join(main);
+    candidates.push(main_path.clone());
+    if main_path.extension().is_none() {
+      candidates.push(main_path.with_extension("js"));
+    }
+  }
+  for candidate in candidates {
+    let normalized = deno_path_util::normalize_path(Cow::Owned(candidate));
+    if sys
+      .fs_metadata(normalized.as_ref())
+      .is_ok_and(|m| m.file_type().is_file())
+      && let Ok(suggested_url) =
+        deno_path_util::url_from_file_path(normalized.as_ref())
+    {
+      return JsErrorBox::from_err(NodeCodedTypeError {
+        code: "ERR_UNSUPPORTED_DIR_IMPORT",
+        message: format!("{msg}\nDid you mean to import '{suggested_url}'?"),
+      });
+    }
+  }
+  err
+}
 
 #[derive(Debug, thiserror::Error, deno_error::JsError)]
 pub enum PrepareModuleLoadError {
@@ -880,7 +1054,7 @@ impl<TGraphContainer: ModuleGraphContainer>
     let code_source = self
       .load_code_source(specifier, maybe_referrer, requested_module_type)
       .await
-      .map_err(JsErrorBox::from_err)?;
+      .map_err(wrap_module_load_error)?;
 
     self.code_source_to_module_source(specifier, code_source)
   }
@@ -896,7 +1070,7 @@ impl<TGraphContainer: ModuleGraphContainer>
 
     let code_source = match self
       .try_load_code_source_sync(specifier, requested_module_type)
-      .map_err(JsErrorBox::from_err)
+      .map_err(wrap_module_load_error)
     {
       Ok(Some(code_source)) => code_source,
       Ok(None) => return None,
@@ -1226,7 +1400,9 @@ impl<TGraphContainer: ModuleGraphContainer>
       }
     }
 
-    self.loaded_files.borrow_mut().insert(specifier.clone());
+    if graph.get(specifier).is_some() {
+      self.loaded_files.borrow_mut().insert(specifier.clone());
+    }
 
     specifiers_to_reload
   }
@@ -1345,6 +1521,38 @@ impl<TGraphContainer: ModuleGraphContainer>
       return Ok(canonicalized_url);
     }
 
+    if !is_import_meta
+      && let Some(module_name) = raw_specifier.strip_prefix("node:")
+      && !node_resolver::DenoIsBuiltInNodeModuleChecker
+        .is_builtin_node_module(module_name)
+    {
+      return Err(JsErrorBox::from_err(
+        node_resolver::errors::UnknownBuiltInNodeModuleError {
+          module_name: module_name.to_string(),
+        },
+      ));
+    }
+
+    if is_import_meta && raw_referrer.starts_with("data:") {
+      if !raw_specifier.starts_with("node:")
+        && node_resolver::DenoIsBuiltInNodeModuleChecker
+          .is_builtin_node_module(raw_specifier)
+        && !node_resolver::is_node_scheme_only_builtin(raw_specifier)
+      {
+        return ModuleSpecifier::parse(&format!("node:{raw_specifier}"))
+          .map_err(JsErrorBox::from_err);
+      }
+      if let Ok(url) = ModuleSpecifier::parse(raw_specifier) {
+        return Ok(url);
+      }
+      return Err(JsErrorBox::from_err(NodeCodedTypeError {
+        code: "ERR_UNSUPPORTED_RESOLVE_REQUEST",
+        message: format!(
+          "Failed to resolve module specifier '{raw_specifier}' from '{raw_referrer}'"
+        ),
+      }));
+    }
+
     let referrer = self
       .resolve_referrer(raw_referrer)
       .map_err(JsErrorBox::from_err)?;
@@ -1378,10 +1586,14 @@ impl<TGraphContainer: ModuleGraphContainer>
           match err.into_kind() {
             ResolveWithGraphErrorKind::Resolution(err) => {
               // todo(dsherret): why do we have a newline here? Document it.
-              return Err(JsErrorBox::type_error(format!(
-                "{}\n",
-                err.to_string_with_range()
-              )));
+              let msg = format!("{}\n", err.to_string_with_range());
+              if is_import_meta {
+                return Err(JsErrorBox::from_err(NodeCodedTypeError {
+                  code: "ERR_MODULE_NOT_FOUND",
+                  message: msg,
+                }));
+              }
+              return Err(JsErrorBox::type_error(msg));
             }
             err => return Err(JsErrorBox::from_err(err)),
           }
@@ -1464,6 +1676,27 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
         return self
           .0
           .inner_resolve(specifier, referrer.as_str(), kind, false);
+      }
+    }
+    if !self.0.hook_registry.hooks_active.get() && !import_attributes.is_empty()
+    {
+      for (key, value) in import_attributes {
+        if key != "type" {
+          return Err(JsErrorBox::from_err(NodeCodedTypeError {
+            code: "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED",
+            message: format!(
+              "Import attribute \"{key}\" with value \"{value}\" is not supported"
+            ),
+          }));
+        }
+        if !matches!(value.as_str(), "json" | "text" | "bytes" | "css") {
+          return Err(JsErrorBox::from_err(NodeCodedTypeError {
+            code: "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED",
+            message: format!(
+              "Import attribute \"type\" with value \"{value}\" is not supported"
+            ),
+          }));
+        }
       }
     }
     let resolved = if let Some(url) = self.0.hook_registry.resolve(
@@ -1681,9 +1914,7 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
                 None,
               ))
             }
-            Ok((None, Some(format), _effective_url))
-              if format == "builtin" && specifier.scheme() == "node" =>
-            {
+            Ok((None, _, _effective_url)) if specifier.scheme() == "node" => {
               Ok(deno_core::ModuleSource::new(
                 deno_core::ModuleType::JavaScript,
                 deno_core::ModuleSourceCode::String("".to_string().into()),
@@ -1820,6 +2051,13 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
     // always call this first unconditionally because it will be
     // decremented unconditionally in "finish_load"
     self.0.shared.in_flight_loads_tracker.increase();
+
+    if !self.0.hook_registry.load_active.get()
+      && let Err(err) =
+        validate_data_url_format(specifier, &options.requested_module_type)
+    {
+      return Box::pin(deno_core::futures::future::ready(Err(err)));
+    }
 
     if matches!(
       options.requested_module_type,
@@ -1999,7 +2237,13 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
             },
           )
           .await
-          .map_err(JsErrorBox::from_err)?;
+          .map_err(|err| {
+            enrich_dir_import_error(
+              &inner.shared.sys,
+              &specifiers[0],
+              JsErrorBox::from_err(err),
+            )
+          })?;
         graph.prune_types();
         update_permit.commit();
         inner.shared.has_js_execution_started_flag.raise();
@@ -2015,15 +2259,19 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
           .await
           .map_err(JsErrorBox::from_err)?;
         // always validate the graph roots because we skipped doing it above
-        module_load_preparer.graph_roots_valid(
-          &graph_container.graph(),
-          specifiers,
-          GraphRootsValidOptions {
-            allow_unknown_media_types: false,
-            allow_unknown_jsr_exports: false,
-            allow_sloppy_imports_hints_for_unreferenced_roots,
-          },
-        )?;
+        module_load_preparer
+          .graph_roots_valid(
+            &graph_container.graph(),
+            specifiers,
+            GraphRootsValidOptions {
+              allow_unknown_media_types: false,
+              allow_unknown_jsr_exports: false,
+              allow_sloppy_imports_hints_for_unreferenced_roots,
+            },
+          )
+          .map_err(|err| {
+            enrich_dir_import_error(&inner.shared.sys, &specifiers[0], err)
+          })?;
       }
 
       // A Web Worker's own statically analyzable remote imports must be checked

@@ -8,7 +8,10 @@ const { core, primordials } = __bootstrap;
 const {
   ArrayIsArray,
   ArrayPrototypePush,
+  Error,
   FunctionPrototypeApply,
+  ObjectAssign,
+  ObjectGetOwnPropertyDescriptor,
   ObjectPrototypeIsPrototypeOf,
   SafeFinalizationRegistry,
   SafeSet,
@@ -63,6 +66,37 @@ const dependentSignalCleanupRegistry = new SafeFinalizationRegistry(
     SetPrototypeDelete(deps, prevent.weak);
   },
 );
+
+// Keep timed AbortSignals alive while they have active 'abort' listeners, and
+// cancel their timer if they are GC'd before firing.
+const gcPersistentTimedSignals = new SafeSet();
+const timedSignalCleanupRegistry = new SafeFinalizationRegistry((holder) => {
+  if (holder.id !== null) {
+    core.cancelTimer(holder.id);
+    holder.id = null;
+  }
+});
+
+// Node's default abort reason captures no stack frames so that retaining the
+// signal does not retain objects on the caller's stack.
+function createDefaultAbortReason() {
+  const desc = ObjectGetOwnPropertyDescriptor(Error, "stackTraceLimit");
+  const canSetLimit = desc === undefined ||
+    (desc.writable === true || desc.set !== undefined);
+  if (!canSetLimit) {
+    return new DOMException("This operation was aborted", "AbortError");
+  }
+  // deno-lint-ignore deno-internal/prefer-primordials
+  const prevLimit = Error.stackTraceLimit;
+  // deno-lint-ignore deno-internal/prefer-primordials
+  Error.stackTraceLimit = 0;
+  try {
+    return new DOMException("This operation was aborted", "AbortError");
+  } finally {
+    // deno-lint-ignore deno-internal/prefer-primordials
+    Error.stackTraceLimit = prevLimit;
+  }
+}
 
 class AbortSignal extends EventTarget {
   [abortReason] = undefined;
@@ -132,20 +166,32 @@ class AbortSignal extends EventTarget {
     );
 
     const signal = new AbortSignal(illegalConstructorKey);
-    signal[timerId] = core.createSystemTimer(
+    const weakSignal = new SafeWeakRef(signal);
+    const holder = { id: null };
+    const id = core.createSystemTimer(
       () => {
-        core.cancelTimer(signal[timerId]);
-        signal[timerId] = null;
-        signal[signalAbort](
-          new DOMException(
-            "The operation was aborted due to timeout",
-            "TimeoutError",
-          ),
-        );
+        if (holder.id !== null) {
+          core.cancelTimer(holder.id);
+          holder.id = null;
+        }
+        const sig = WeakRefPrototypeDeref(weakSignal);
+        if (sig !== undefined) {
+          sig[timerId] = null;
+          SetPrototypeDelete(gcPersistentTimedSignals, sig);
+          sig[signalAbort](
+            new DOMException(
+              "The operation was aborted due to timeout",
+              "TimeoutError",
+            ),
+          );
+        }
       },
       millis,
       false, // start unrefed (like Node.js)
     );
+    holder.id = id;
+    signal[timerId] = id;
+    timedSignalCleanupRegistry.register(signal, holder);
     return signal;
   }
 
@@ -157,9 +203,7 @@ class AbortSignal extends EventTarget {
     SetPrototypeAdd(this[abortAlgos], algorithm);
   }
 
-  [signalAbort](
-    reason = new DOMException("The signal has been aborted", "AbortError"),
-  ) {
+  [signalAbort](reason = createDefaultAbortReason()) {
     if (this.aborted) {
       return;
     }
@@ -228,7 +272,9 @@ class AbortSignal extends EventTarget {
 
   constructor(key = null) {
     if (key !== illegalConstructorKey) {
-      throw new TypeError("Illegal constructor");
+      const err = new TypeError("Illegal constructor");
+      err.code = "ERR_ILLEGAL_CONSTRUCTOR";
+      throw err;
     }
     super();
   }
@@ -259,6 +305,7 @@ class AbortSignal extends EventTarget {
     FunctionPrototypeApply(super.addEventListener, this, arguments);
     if (listenerCount(this, "abort") > 0) {
       if (this[timerId] !== null) {
+        SetPrototypeAdd(gcPersistentTimedSignals, this);
         core.refTimer(this[timerId]);
       } else if (this[sourceSignals] !== null) {
         // While this dependent signal has 'abort' listeners, keep it strongly
@@ -274,6 +321,7 @@ class AbortSignal extends EventTarget {
           SetPrototypeAdd(sourceSignal[activeDependents], this);
           if (sourceSignal[timerId] !== null) {
             // For timer sources, also keep the event loop alive.
+            SetPrototypeAdd(gcPersistentTimedSignals, sourceSignal);
             core.refTimer(sourceSignal[timerId]);
           }
         }
@@ -304,11 +352,32 @@ class AbortSignal extends EventTarget {
     }
   }
 
-  [SymbolFor("nodejs.util.inspect.custom")](_depth, inspectOptions, inspect) {
-    return this[SymbolFor("Deno.privateCustomInspect")](
-      inspect,
-      inspectOptions,
-    );
+  [SymbolFor("nodejs.util.inspect.custom")](depth, inspectOptions, inspect) {
+    if (depth < 0) {
+      return this;
+    }
+    const opts = ObjectAssign({}, inspectOptions, {
+      depth: inspectOptions?.depth === null
+        ? null
+        : (inspectOptions?.depth ?? 2) - 1,
+    });
+    return `${this.constructor.name} ${
+      inspect({ aborted: this.aborted }, opts)
+    }`;
+  }
+
+  [SymbolFor("nodejs.util.inspect.custom")](depth, inspectOptions, inspect) {
+    if (depth < 0) {
+      return this;
+    }
+    const opts = ObjectAssign({}, inspectOptions, {
+      depth: inspectOptions?.depth === null
+        ? null
+        : (inspectOptions?.depth ?? 2) - 1,
+    });
+    return `${this.constructor.name} ${
+      inspect({ signal: this[signal] }, opts)
+    }`;
   }
 
   [SymbolFor("Deno.privateCustomInspect")](inspect, inspectOptions) {
@@ -351,6 +420,20 @@ class AbortController {
   abort(reason) {
     webidl.assertBranded(this, AbortControllerPrototype);
     this[signal][signalAbort](reason);
+  }
+
+  [SymbolFor("nodejs.util.inspect.custom")](depth, inspectOptions, inspect) {
+    if (depth < 0) {
+      return this;
+    }
+    const opts = ObjectAssign({}, inspectOptions, {
+      depth: inspectOptions?.depth === null
+        ? null
+        : (inspectOptions?.depth ?? 2) - 1,
+    });
+    return `${this.constructor.name} ${
+      inspect({ signal: this[signal] }, opts)
+    }`;
   }
 
   [SymbolFor("Deno.privateCustomInspect")](inspect, inspectOptions) {
@@ -403,6 +486,7 @@ function unrefTimerSourceIfIdle(sourceSignal) {
       }
     }
   }
+  SetPrototypeDelete(gcPersistentTimedSignals, sourceSignal);
   core.unrefTimer(sourceSignal[timerId]);
 }
 

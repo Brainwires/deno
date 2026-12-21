@@ -209,10 +209,10 @@ class AsyncLocalStorage {
     // Node's AsyncContextFrame backend (its default since Node 24) runs
     // `run()` through `enterWith()`, and APM agents rely on it: they detect
     // that backend by overriding `enterWith` on a probe instance, and they
-    // wrap `enterWith` alone to observe every store change. The exit restores
-    // the whole snapshot, as before; an overridden `enterWith` also sees the
-    // prior store on the way out, as in Node.
-    const previous = getAsyncContext();
+    // wrap `enterWith` alone to observe every store change. Only THIS
+    // AsyncLocalStorage's slot is restored on exit so `otherAls.enterWith()`
+    // called inside `callback` is preserved (matching Node's isolation).
+    const priorRaw = this.#variable.get();
     const enterWith = this.enterWith;
     if (enterWith === kEnterWith) {
       this.enabled = true;
@@ -220,18 +220,22 @@ class AsyncLocalStorage {
       try {
         return ReflectApply(callback, null, args);
       } finally {
-        setAsyncContext(previous);
+        if (this.enabled) {
+          this.#variable.enter(priorRaw);
+        }
       }
     }
     const prior = this.getStore();
+    const hadRaw = priorRaw !== undefined;
     ReflectApply(enterWith, this, [store]);
     try {
       return ReflectApply(callback, null, args);
     } finally {
-      try {
+      if (this.enabled) {
         ReflectApply(this.enterWith, this, [prior]);
-      } finally {
-        setAsyncContext(previous);
+        if (!hadRaw) {
+          this.#variable.enter(undefined);
+        }
       }
     }
   }
@@ -243,11 +247,12 @@ class AsyncLocalStorage {
 
   // deno-lint-ignore no-explicit-any
   exit(callback: (...args: unknown[]) => any, ...args: any[]): any {
-    const previous = this.#variable.enter(kExitedStore);
+    const priorRaw = this.#variable.get();
+    this.#variable.enter(kExitedStore);
     try {
       return ReflectApply(callback, null, args);
     } finally {
-      setAsyncContext(previous);
+      this.#variable.enter(priorRaw);
     }
   }
 
@@ -276,6 +281,7 @@ class AsyncLocalStorage {
 
   disable() {
     this.enabled = false;
+    this.#variable.enter(undefined);
   }
 
   static bind(fn: (...args: unknown[]) => unknown) {

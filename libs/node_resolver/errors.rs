@@ -538,8 +538,23 @@ impl NodeJsErrorCoded for TypesNotFoundError {
 
 #[derive(Debug, Error, JsError)]
 #[class(inherit)]
-#[error("[{}] Invalid package config. {}", self.code(), .0)]
+#[error("[{}] {}", self.code(), self.format_message())]
+#[property("code" = self.code())]
 pub struct PackageJsonLoadError(pub deno_package_json::PackageJsonLoadError);
+
+impl PackageJsonLoadError {
+  fn format_message(&self) -> String {
+    match &self.0 {
+      deno_package_json::PackageJsonLoadError::Io { path, .. } => {
+        format!(
+          "Invalid package config. Cannot read package config '{}'.",
+          path.display()
+        )
+      }
+      other => format!("Invalid package config. {other}"),
+    }
+  }
+}
 
 impl NodeJsErrorCoded for PackageJsonLoadError {
   fn code(&self) -> NodeJsErrorCode {

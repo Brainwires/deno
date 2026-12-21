@@ -43,6 +43,7 @@ const {
 } = core.loadExtScript("ext:deno_web/13_message_port.js");
 const webidl = core.loadExtScript("ext:deno_webidl/00_webidl.js");
 const {
+  ERR_ACCESS_DENIED,
   ERR_CLOSED_MESSAGE_PORT,
   ERR_CONSTRUCT_CALL_REQUIRED,
   ERR_INVALID_ARG_TYPE,
@@ -380,9 +381,11 @@ const workerExecArgvOptionList = [
   "--allow-child-process",
   "--allow-ffi",
   "--allow-fs-read",
+  "--allow-fs-vfs",
   "--allow-fs-write",
   "--allow-inspector",
   "--allow-net",
+  "--allow-openssl-store",
   "--allow-wasi",
   "--allow-worker",
   "--async-context-frame",
@@ -785,6 +788,19 @@ class NodeWorker extends EventEmitter {
     // counted. Idempotent, so the eager paths that already ran it are a
     // no-op here.
     setupCrossThreadMessaging();
+
+    if (
+      process.permission &&
+      !process.permission.has("worker") &&
+      !core.loadExtScript("ext:deno_node/internal_binding/node_options.ts")
+        .getOptionValue("--permission-audit")
+    ) {
+      throw new ERR_ACCESS_DENIED(
+        "Access to this API has been restricted. Use --allow-worker to manage permissions.",
+        "WorkerThreads",
+        typeof specifier === "string" ? specifier : String(specifier),
+      );
+    }
 
     if (options?.execArgv) {
       validateArray(options.execArgv, "options.execArgv");

@@ -604,6 +604,20 @@ function partialDeepStrictEqual(
   }
 }
 
+function isProxyValue(val) {
+  return (
+    ((typeof val === "object" && val !== null) || typeof val === "function") &&
+    core.getProxyDetails(val) != null
+  );
+}
+
+function isGlobalTagMismatch(actual, expected) {
+  if ((actual === globalThis) === (expected === globalThis)) {
+    return false;
+  }
+  return !isProxyValue(actual) && !isProxyValue(expected);
+}
+
 function deepEqual(
   actual,
   expected,
@@ -613,7 +627,7 @@ function deepEqual(
     throw new ERR_MISSING_ARGS("actual", "expected");
   }
 
-  if (!isDeepEqual(actual, expected)) {
+  if (isGlobalTagMismatch(actual, expected) || !isDeepEqual(actual, expected)) {
     innerFail({
       actual,
       expected,
@@ -634,7 +648,7 @@ function notDeepEqual(
     throw new ERR_MISSING_ARGS("actual", "expected");
   }
 
-  if (isDeepEqual(actual, expected)) {
+  if (!isGlobalTagMismatch(actual, expected) && isDeepEqual(actual, expected)) {
     innerFail({
       actual,
       expected,
@@ -655,7 +669,10 @@ function deepStrictEqual(
     throw new ERR_MISSING_ARGS("actual", "expected");
   }
 
-  if (!isDeepStrictEqual(actual, expected, this?.[kOptions]?.skipPrototype)) {
+  if (
+    isGlobalTagMismatch(actual, expected) ||
+    !isDeepStrictEqual(actual, expected, this?.[kOptions]?.skipPrototype)
+  ) {
     innerFail({
       message,
       actual,
@@ -676,7 +693,10 @@ function notDeepStrictEqual(
     throw new ERR_MISSING_ARGS("actual", "expected");
   }
 
-  if (isDeepStrictEqual(actual, expected, this?.[kOptions]?.skipPrototype)) {
+  if (
+    !isGlobalTagMismatch(actual, expected) &&
+    isDeepStrictEqual(actual, expected, this?.[kOptions]?.skipPrototype)
+  ) {
     innerFail({
       actual,
       expected,

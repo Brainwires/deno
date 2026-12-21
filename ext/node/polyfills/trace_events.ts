@@ -29,7 +29,10 @@ const {
   Symbol,
   Uint8Array,
 } = primordials;
-const { ERR_TRACE_EVENTS_CATEGORY_REQUIRED } = core.loadExtScript(
+const {
+  ERR_TRACE_EVENTS_CATEGORY_REQUIRED,
+  ERR_TRACE_EVENTS_UNAVAILABLE,
+} = core.loadExtScript(
   "ext:deno_node/internal/errors.ts",
 );
 const { validateObject, validateStringArray } = core.loadExtScript(
@@ -459,7 +462,19 @@ function installAsyncHooksTimerTracing() {
       return ReflectApply(originalSetTimeout, null, callArgs);
     }
     const id = ++traceIdCounter;
-    trace(PHASE_NESTABLE_ASYNC_BEGIN, "node,node.async_hooks", "Timeout", id);
+    let execId = 1;
+    let trigId = 1;
+    try {
+      const ah = core.loadExtScript("ext:deno_node/internal/async_hooks.ts");
+      execId = ah.executionAsyncId() || 1;
+      trigId = ah.triggerAsyncId() || 1;
+    } catch {
+      // fallback to 1
+    }
+    trace(PHASE_NESTABLE_ASYNC_BEGIN, "node,node.async_hooks", "Timeout", id, {
+      executionAsyncId: execId,
+      triggerAsyncId: trigId,
+    });
     const wrapped = function () {
       try {
         return ReflectApply(cb, this, arguments);
@@ -485,11 +500,21 @@ function installAsyncHooksTimerTracing() {
         return ReflectApply(originalSetImmediate, null, callArgs);
       }
       const id = ++traceIdCounter;
+      let execId = 1;
+      let trigId = 1;
+      try {
+        const ah = core.loadExtScript("ext:deno_node/internal/async_hooks.ts");
+        execId = ah.executionAsyncId() || 1;
+        trigId = ah.triggerAsyncId() || 1;
+      } catch {
+        // fallback to 1
+      }
       trace(
         PHASE_NESTABLE_ASYNC_BEGIN,
         "node,node.async_hooks",
         "Immediate",
         id,
+        { executionAsyncId: execId, triggerAsyncId: trigId },
       );
       const wrapped = function () {
         try {
@@ -594,12 +619,22 @@ try {
 // denext: node:console's `node.console` events (console.count / time).
 internals.nodeTraceEvent = trace;
 
+const publicExports = {
+  createTracing,
+  getEnabledCategories,
+};
+
 return {
   markCliTracing,
   getCategoryEnabledBuffer,
-  default: {
-    createTracing,
-    getEnabledCategories,
+  trace,
+  kAsyncBegin: PHASE_NESTABLE_ASYNC_BEGIN,
+  kAsyncEnd: PHASE_NESTABLE_ASYNC_END,
+  get default() {
+    if (!isMainThreadProc()) {
+      throw new ERR_TRACE_EVENTS_UNAVAILABLE();
+    }
+    return publicExports;
   },
   createTracing,
   getEnabledCategories,

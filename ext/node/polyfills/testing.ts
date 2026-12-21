@@ -13,6 +13,7 @@ const {
   ArrayPrototypePop,
   ArrayPrototypePush,
   ArrayPrototypeSlice,
+  ArrayPrototypeSome,
   ArrayPrototypeSort,
   ArrayPrototypeSplice,
   ArrayPrototypeUnshift,
@@ -20,6 +21,7 @@ const {
   DateNow,
   DatePrototypeGetTime,
   DatePrototypeToISOString,
+  DatePrototypeToLocaleString,
   DatePrototypeToString,
   Error,
   ErrorPrototype,
@@ -57,10 +59,12 @@ const {
   ReflectGet,
   ReflectHas,
   RegExpPrototypeExec,
+  RegExpPrototypeSymbolReplace,
   RegExpPrototypeTest,
   SafeArrayIterator,
   SafeMap,
   SafeMapIterator,
+  SafePromiseAll,
   SafePromiseRace,
   SafeRegExp,
   SafeSet,
@@ -853,105 +857,304 @@ function run(options) {
 
   const watch = options.watch === true;
   if (!watch) return runTestFiles(options, testTagFilters);
-  const signal = options.signal;
-  let cwd = options.cwd;
-  if (cwd === undefined) {
-    cwd = lazyProcess().default.cwd();
-  }
+  return runWatchTestFiles(options, testTagFilters);
+}
 
+// `run({ watch: true })` and `node --watch --test`: runs test files, watches
+// for filesystem changes, emits `test:watch:restarted` / `test:watch:drained`,
+// and re-runs affected files until aborted.
+function runWatchTestFiles(options, testTagFilters) {
+  validateRunOptions(options);
+  if (testTagFilters !== undefined) {
+    for (let i = 0; i < testTagFilters.length; i++) {
+      parseTagFilterExpression(
+        testTagFilters[i],
+        `options.testTagFilters[${i}]`,
+      );
+    }
+    options = {
+      __proto__: null,
+      ...options,
+      testTagFilters,
+    };
+  }
+  const process = lazyProcess().default;
+  const path = process.getBuiltinModule("node:path");
+  const runner = getFileRunner();
   const Readable = getReadable();
   const stream = new Readable({
     __proto__: null,
     objectMode: true,
-    // We push events imperatively; the consumer just needs a no-op `_read`.
     read() {},
   });
+  const report = (type, data) => {
+    if (finished) return;
+    // deno-lint-ignore deno-internal/prefer-primordials -- a Node Readable
+    stream.push({ __proto__: null, type, data });
+    stream.emit(type, data);
+  };
+  const isolation = options.isolation ?? "process";
+  if (
+    process.env.NODE_TEST_CONTEXT !== undefined &&
+    isolation === "process"
+  ) {
+    process.emitWarning(
+      "node:test run() is being called recursively within a test file. skipping running files.",
+    );
+    // deno-lint-ignore deno-internal/prefer-primordials -- a Node Readable
+    stream.push(null);
+    return stream;
+  }
 
-  let watcher = null;
+  const cwd = options.cwd ?? process.cwd();
+  const hasFiles = options.files != null;
+  const signal = options.signal;
+  const watchers = [];
   let finished = false;
   let pendingRestartTimer = null;
+  let currentFileRun = null;
+  let globalTeardown = null;
+  let runningCycle = null;
+  let completedInitialRun = false;
+  let testFiles = [];
 
+  const closeWatchers = () => {
+    for (const w of new SafeArrayIterator(watchers)) {
+      try {
+        w.close();
+      } catch { /* ignore */ }
+    }
+    watchers.length = 0;
+  };
+
+  let finishPromise = null;
   function finish() {
-    if (finished) return;
+    if (finished) return finishPromise;
     finished = true;
     if (pendingRestartTimer !== null) {
       clearTimeout(pendingRestartTimer);
       pendingRestartTimer = null;
     }
-    if (watcher !== null) {
-      try {
-        watcher.close();
-      } catch { /* ignore */ }
-      watcher = null;
+    closeWatchers();
+    if (currentFileRun !== null) {
+      currentFileRun.interrupt();
+      currentFileRun = null;
     }
-    // deno-lint-ignore deno-internal/prefer-primordials -- stream is a Node Readable, not an Array
-    stream.push(null);
+    finishPromise = (async () => {
+      if (globalTeardown) {
+        const td = globalTeardown;
+        globalTeardown = null;
+        try {
+          await td();
+        } catch { /* ignore */ }
+      }
+      if (completedInitialRun) {
+        // Emit final empty root summary on abort, matching Node's root.postRun().
+        const emptyResult = {
+          __proto__: null,
+          counters: {
+            __proto__: null,
+            tests: 0,
+            suites: 0,
+            passed: 0,
+            failed: 0,
+            cancelled: 0,
+            skipped: 0,
+            todo: 0,
+            topLevel: 0,
+          },
+          durationMs: 0,
+        };
+        const pushFinal = (type, data) => {
+          // deno-lint-ignore deno-internal/prefer-primordials -- a Node Readable
+          stream.push({ __proto__: null, type, data });
+          stream.emit(type, data);
+        };
+        for (
+          const { 0: name, 1: value } of new SafeArrayIterator([
+            ["tests", 0],
+            ["suites", 0],
+            ["pass", 0],
+            ["fail", 0],
+            ["cancelled", 0],
+            ["skipped", 0],
+            ["todo", 0],
+            ["duration_ms", 0],
+          ])
+        ) {
+          pushFinal("test:diagnostic", {
+            __proto__: null,
+            nesting: 0,
+            message: `${name} ${value}`,
+            level: "info",
+            summaryLine: true,
+          });
+        }
+        pushFinal("test:summary", runner.summaryData(emptyResult));
+      }
+      // deno-lint-ignore deno-internal/prefer-primordials -- a Node Readable
+      stream.push(null);
+    })();
+    return finishPromise;
   }
 
-  function emit(type) {
+  async function runCycle(filesToRun) {
     if (finished) return;
-    const data = { __proto__: null };
-    // Node's TestsStream emits each lifecycle entry both as a data chunk
-    // (consumed via async iteration / `'data'` listeners) and as a named
-    // event so callers can attach `.on('test:watch:drained', ...)` directly.
-    // deno-lint-ignore deno-internal/prefer-primordials -- stream is a Node Readable, not an Array
-    stream.push({ __proto__: null, type, data });
-    stream.emit(type, data);
-  }
-
-  function drained() {
-    emit("test:watch:drained");
+    const cycleOpts = {
+      __proto__: null,
+      ...options,
+      cwd,
+      files: filesToRun,
+      globalSetupPath: undefined,
+      watchChildIsolationNone: isolation === "none",
+      onStart: (fr) => {
+        currentFileRun = fr;
+        options.onStart?.(fr);
+      },
+    };
+    try {
+      await executeTestFiles(cycleOpts, report);
+    } finally {
+      currentFileRun = null;
+    }
   }
 
   function scheduleRestart() {
     if (finished) return;
-    // Debounce bursts of fs events so a single user-visible change produces
-    // exactly one restart cycle (Node's watcher coalesces likewise).
     if (pendingRestartTimer !== null) {
       clearTimeout(pendingRestartTimer);
     }
-    pendingRestartTimer = setTimeout(() => {
+    pendingRestartTimer = setTimeout(async () => {
       pendingRestartTimer = null;
       if (finished) return;
-      emit("test:watch:restarted");
-      drained();
-    }, 50);
+      let filesToRun;
+      if (!hasFiles) {
+        const updated = runner.createTestFileList(
+          options.globPatterns,
+          cwd,
+          options.stripTypes !== false,
+          () => {},
+        );
+        const prevSet = new SafeSet(testFiles);
+        const nextSet = new SafeSet(updated);
+        const added = ArrayPrototypeFilter(
+          updated,
+          (x) => !SetPrototypeHas(prevSet, x),
+        );
+        const removed = ArrayPrototypeFilter(
+          testFiles,
+          (x) => !SetPrototypeHas(nextSet, x),
+        );
+        testFiles = updated;
+        if (added.length === 0 && removed.length > 0) {
+          // Deleting a test file removes it from watch without rerunning.
+          return;
+        }
+        if (isolation === "none") {
+          filesToRun = testFiles;
+        } else if (added.length > 0) {
+          filesToRun = added;
+        } else {
+          filesToRun = testFiles;
+        }
+      } else {
+        filesToRun = ArrayPrototypeSlice(options.files);
+      }
+
+      if (currentFileRun !== null) {
+        currentFileRun.interrupt();
+        currentFileRun = null;
+      }
+      if (runningCycle !== null) {
+        try {
+          await runningCycle;
+        } catch { /* ignore */ }
+      }
+      if (finished) return;
+      report("test:watch:restarted", { __proto__: null });
+      runningCycle = runCycle(filesToRun);
+      try {
+        await runningCycle;
+      } finally {
+        runningCycle = null;
+      }
+      if (!finished) {
+        report("test:watch:drained", { __proto__: null });
+      }
+    }, 200);
+  }
+
+  function setupWatchers() {
+    const fsWatch = getFsWatch();
+    const dirsToWatch = new SafeSet();
+    if (!hasFiles) {
+      SetPrototypeAdd(dirsToWatch, path.resolve(cwd));
+    } else {
+      for (const f of new SafeArrayIterator(options.files)) {
+        SetPrototypeAdd(dirsToWatch, path.dirname(path.resolve(cwd, f)));
+      }
+    }
+    for (const dir of new SafeSetIterator(dirsToWatch)) {
+      try {
+        const w = fsWatch(dir, { __proto__: null, recursive: true }, () => {
+          scheduleRestart();
+        });
+        w.on("error", () => {});
+        ArrayPrototypePush(watchers, w);
+      } catch { /* directory may not exist */ }
+    }
   }
 
   if (signal) {
     if (signal.aborted) {
-      // Resolve the initial drained on next tick to keep callers that
-      // `await once(stream, 'test:watch:drained')` working.
       queueMicrotask(() => {
-        drained();
+        report("test:watch:drained", { __proto__: null });
         finish();
       });
       return stream;
     }
-    signal.addEventListener("abort", finish, { once: true });
+    signal.addEventListener("abort", () => {
+      finish();
+    }, { once: true });
   }
 
-  // Emit the initial "drained" event after the current microtask completes
-  // so that consumers attaching `.on('data')` synchronously after `run(...)`
-  // returns still observe the event.
-  queueMicrotask(() => {
-    drained();
-    if (!watch) {
-      finish();
-      return;
+  const start = async () => {
+    await PromiseResolve();
+    if (finished) return;
+    if (options.setup) await options.setup(stream);
+    if (finished) return;
+    if (options.globalSetupPath) {
+      const { pathToFileURL } = process.getBuiltinModule("node:url");
+      const mod = await import(
+        pathToFileURL(path.resolve(cwd, options.globalSetupPath)).href
+      );
+      globalTeardown = mod.globalTeardown ?? null;
+      if (mod.globalSetup) await mod.globalSetup();
     }
+    if (finished) return;
+    testFiles = hasFiles
+      ? ArrayPrototypeSlice(options.files)
+      : runner.createTestFileList(
+        options.globPatterns,
+        cwd,
+        options.stripTypes !== false,
+        () => {},
+      );
+    runningCycle = runCycle(testFiles);
     try {
-      const fsWatch = getFsWatch();
-      watcher = fsWatch(cwd, { recursive: true }, () => {
-        scheduleRestart();
-      });
-      watcher.on("error", () => {
-        finish();
-      });
-    } catch {
-      // If we can't watch (e.g. cwd doesn't exist), end the stream gracefully.
-      finish();
+      await runningCycle;
+    } finally {
+      runningCycle = null;
     }
+    completedInitialRun = true;
+    if (finished) return;
+    setupWatchers();
+    report("test:watch:drained", { __proto__: null });
+  };
+
+  PromisePrototypeThen(start(), undefined, (err) => {
+    closeWatchers();
+    stream.destroy(err);
   });
 
   return stream;
@@ -1026,8 +1229,10 @@ function validateRunOptions(options) {
   const {
     files,
     forceExit,
+    forbidOnly,
     only,
     globPatterns,
+    globalSetupPath,
     setup,
     cwd,
     shard,
@@ -1037,11 +1242,26 @@ function validateRunOptions(options) {
     execArgv = [],
     randomize,
     rerunFailuresFilePath,
+    watch,
   } = options;
   if (files != null) validateArray(files, "options.files");
   if (forceExit != null) validateBoolean(forceExit, "options.forceExit");
+  if (forbidOnly != null) validateBoolean(forbidOnly, "options.forbidOnly");
   if (only != null) validateBoolean(only, "options.only");
+  if (watch != null) {
+    validateBoolean(watch, "options.watch");
+    if (forceExit && watch) {
+      throw new ERR_INVALID_ARG_VALUE(
+        "options.forceExit",
+        watch,
+        "is not supported with watch mode",
+      );
+    }
+  }
   if (globPatterns != null) validateArray(globPatterns, "options.globPatterns");
+  if (globalSetupPath != null) {
+    validateString(globalSetupPath, "options.globalSetupPath");
+  }
   if (randomize != null) validateBoolean(randomize, "options.randomize");
   if (rerunFailuresFilePath != null) {
     validateString(rerunFailuresFilePath, "options.rerunFailuresFilePath");
@@ -1050,6 +1270,22 @@ function validateRunOptions(options) {
         randomize === true ? "options.randomize" : "options.randomSeed",
         randomize === true ? randomize : options.randomSeed,
         "is not supported with rerun failures mode",
+      );
+    }
+  }
+  if (watch) {
+    if (randomize === true || options.randomSeed != null) {
+      throw new ERR_INVALID_ARG_VALUE(
+        randomize === true ? "options.randomize" : "options.randomSeed",
+        randomize === true ? randomize : options.randomSeed,
+        "is not supported with watch mode",
+      );
+    }
+    if (rerunFailuresFilePath != null) {
+      throw new ERR_INVALID_ARG_VALUE(
+        "options.rerunFailuresFilePath",
+        rerunFailuresFilePath,
+        "is not supported with watch mode",
       );
     }
   }
@@ -1065,6 +1301,13 @@ function validateRunOptions(options) {
     validateObject(shard, "options.shard");
     validateInteger(shard.total, "options.shard.total", 1);
     validateInteger(shard.index, "options.shard.index", 1, shard.total);
+    if (watch) {
+      throw new ERR_INVALID_ARG_VALUE(
+        "options.shard",
+        watch,
+        "shards not supported with watch mode",
+      );
+    }
   }
   if (setup != null) validateFunction(setup, "options.setup");
   validateOneOf(isolation, "options.isolation", ["process", "none"]);
@@ -1170,35 +1413,60 @@ async function executeTestFiles(options, outerReport) {
   const noneFiles = isolation === "none"
     ? ArrayPrototypeMap(files, (file) => [file, path.resolve(cwd, file)])
     : undefined;
-  const fileRun = runner.startRun({
-    __proto__: null,
-    cwd,
-    env: options.env,
-    argv: options.argv,
-    execArgv: options.execArgv,
-    only: options.only,
-    forceExit: options.forceExit,
-    timeout: options.timeout,
-    signal: options.signal,
-    isolation,
-    noneFiles,
-    randomSeed,
-    colorChildren: options.colorChildren,
-    coverageDir,
-    silentFile: options.silentFile,
-    testNamePatterns: patternsAsStrings(options.testNamePatterns),
-    testSkipPatterns: patternsAsStrings(options.testSkipPatterns),
-    testTagFilters: options.testTagFilters,
-    rerunFailuresFilePath: rerunRecorder === null
-      ? undefined
-      : options.rerunFailuresFilePath,
-    maxConcurrency: runner.maxConcurrencyOf(options.concurrency, isolation),
-  }, report);
-  options.onStart?.(fileRun);
-  const result = await fileRun.runAll(
-    isolation === "none" && files.length > 0 ? [""] : files,
-  );
-  result.durationMs = nowMs() - started;
+  let result;
+  if (
+    isolation === "none" &&
+    !options.watchChildIsolationNone &&
+    !options.coverage &&
+    !options.rerunFailuresFilePath &&
+    !options.env &&
+    !(options.execArgv && options.execArgv.length > 0)
+  ) {
+    result = await runFilesInProcess(noneFiles, {
+      __proto__: null,
+      cwd,
+      only: options.only,
+      forbidOnly: options.forbidOnly,
+      timeout: options.timeout,
+      testNamePatterns: patternsAsStrings(options.testNamePatterns),
+      testSkipPatterns: patternsAsStrings(options.testSkipPatterns),
+      testTagFilters: options.testTagFilters,
+      randomSeed,
+      inheritGlobalHooks: options.inheritGlobalHooks === true,
+    }, report);
+    result.durationMs = nowMs() - started;
+  } else {
+    const fileRun = runner.startRun({
+      __proto__: null,
+      cwd,
+      env: options.env,
+      argv: options.argv,
+      execArgv: options.execArgv,
+      only: options.only,
+      forbidOnly: options.forbidOnly,
+      forceExit: options.forceExit,
+      timeout: options.timeout,
+      signal: options.signal,
+      isolation,
+      noneFiles,
+      randomSeed,
+      colorChildren: options.colorChildren,
+      coverageDir,
+      silentFile: options.silentFile,
+      testNamePatterns: patternsAsStrings(options.testNamePatterns),
+      testSkipPatterns: patternsAsStrings(options.testSkipPatterns),
+      testTagFilters: options.testTagFilters,
+      rerunFailuresFilePath: rerunRecorder === null
+        ? undefined
+        : options.rerunFailuresFilePath,
+      maxConcurrency: runner.maxConcurrencyOf(options.concurrency, isolation),
+    }, report);
+    options.onStart?.(fileRun);
+    result = await fileRun.runAll(
+      isolation === "none" && files.length > 0 ? [""] : files,
+    );
+    result.durationMs = nowMs() - started;
+  }
   if (globalTeardown) await globalTeardown();
   if (coverageDir !== undefined) {
     const coverage = core.loadExtScript(
@@ -1315,7 +1583,12 @@ function createBridge(kind, sink) {
   const entryOf = (data) => ({
     __proto__: null,
     name: data.name,
-    options: { __proto__: null, skip: data.skip, todo: data.todo },
+    options: {
+      __proto__: null,
+      skip: data.skip,
+      todo: data.todo,
+      expectFailure: data.expectFailure,
+    },
     loc: data.file === undefined
       ? undefined
       : { file: data.file, line: data.line, column: data.column },
@@ -1345,8 +1618,14 @@ function createBridge(kind, sink) {
       case "test:diagnostic":
         // The reporter's `summary()` prints the run's counts.
         if (!data.summaryLine) {
-          reporter.diagnostic(data.nesting ?? 0, data.message);
+          reporter.diagnostic(data.nesting ?? 0, data.message, data.level);
         }
+        break;
+      case "test:log":
+        reporter.diagnostic(data.nesting ?? 0, data.message, "info");
+        break;
+      case "test:watch:restarted":
+        reporter.watchRestarted?.();
         break;
       case "test:stdout":
         reporter.output?.(data.message, false);
@@ -1454,6 +1733,45 @@ async function runTestCli(config) {
     for (const dispatch of new SafeArrayIterator(sinks)) dispatch(type, data);
   };
   const timeout = config.timeout > 0 ? config.timeout : undefined;
+  const forbidOnly = config.forbidOnly === true
+    ? true
+    : config.forbidOnly === false
+    ? false
+    : undefined;
+  if (config.watch === true) {
+    const controller = new AbortController();
+    const watchStream = runWatchTestFiles({
+      __proto__: null,
+      cwd,
+      globPatterns: patterns.length > 0 ? patterns : undefined,
+      isolation,
+      concurrency,
+      timeout,
+      only: config.only,
+      forbidOnly,
+      stripTypes: config.stripTypes,
+      execArgv: config.execArgv,
+      globalSetupPath: config.globalSetup || undefined,
+      watch: true,
+      signal: controller.signal,
+      colorChildren: kinds.length === 1 && destinations.length === 0 &&
+        process.stdout.isTTY === true,
+    }, undefined);
+    process.on("SIGINT", () => {
+      controller.abort();
+    });
+    watchStream.on("data", ({ type, data }) => {
+      report(type, data);
+    });
+    const { promise: watchDone, resolve: resolveWatch } =
+      PromiseWithResolvers();
+    watchStream.on("end", resolveWatch);
+    watchStream.on("close", resolveWatch);
+    watchStream.on("error", resolveWatch);
+    await watchDone;
+    report("end", {});
+    return;
+  }
   let fileRun = null;
   process.on("SIGINT", () => {
     for (
@@ -1482,15 +1800,17 @@ async function runTestCli(config) {
     timeout,
     forceExit: config.forceExit,
     only: config.only,
+    forbidOnly,
     shard: config.shard,
     stripTypes: config.stripTypes,
     execArgv: config.execArgv,
-    globalSetupPath: config.globalSetup,
+    globalSetupPath: config.globalSetup || undefined,
     rerunFailuresFilePath: config.rerunFailuresFilePath ?? undefined,
     randomize: config.randomize,
     randomSeed: config.randomSeed,
     coverage: config.coverage === true,
     silentFile: config.singleFile === true,
+    inheritGlobalHooks: isolation === "none",
     argv: config.singleFile === true
       ? ArrayPrototypeSlice(patterns, 1)
       : undefined,
@@ -1591,47 +1911,390 @@ async function createStreamSink(name, destination, cwd) {
 // `--test-isolation=none`: every file in this one process. A file that loads
 // no test, or fails to load, is reported as a test of its own, as Node's are.
 let currentEntryFileOverride;
+let inIsolationNoneMode = false;
+let inProcessRunDepth = 0;
 
 async function importFilesInOneProcess(files) {
   const process = lazyProcess().default;
   const { pathToFileURL } = process.getBuiltinModule("node:url");
   const { promise, resolve: finishBootstrap } = PromiseWithResolvers();
+  inIsolationNoneMode = true;
   tapBootstrapPromise = promise;
   try {
     for (const { 0: file, 1: absolute } of new SafeArrayIterator(files)) {
       const before = tapTopEntries.length;
       let failure;
       let threw = false;
-      currentEntryFileOverride = absolute;
+      currentEntryFileOverride = undefined;
       try {
         await import(pathToFileURL(absolute).href);
       } catch (err) {
         threw = true;
         failure = err;
-      } finally {
-        currentEntryFileOverride = undefined;
       }
       if (threw) {
-        currentEntryFileOverride = absolute;
-        try {
-          test(file, () => {
-            throw failure;
-          });
-        } finally {
-          currentEntryFileOverride = undefined;
-        }
+        test(file, () => {
+          throw failure;
+        });
       } else if (tapTopEntries.length === before) {
-        currentEntryFileOverride = absolute;
-        try {
-          test(file, () => {});
-        } finally {
-          currentEntryFileOverride = undefined;
-        }
+        test(file, () => {});
       }
     }
   } finally {
     finishBootstrap();
   }
+}
+
+// Event reporter for in-process `isolation: 'none'` runs (`run()` and
+// `node --test --test-isolation=none`). Forwards structured events straight
+// to `report(type, data)` and tracks summary counters.
+class InProcessEventReporter {
+  #report;
+  #counters;
+  #kCancelled = new SafeSet([
+    "cancelledByParent",
+    "testAborted",
+    "testTimeoutFailure",
+  ]);
+
+  constructor(report, counters) {
+    this.#report = report;
+    this.#counters = counters;
+  }
+
+  header() {}
+
+  start(entry, depth) {
+    const data = {
+      __proto__: null,
+      name: entry.name,
+      nesting: depth,
+      tags: entry.tags ?? kNoTags,
+      file: entry.loc?.file,
+      line: entry.loc === undefined ? undefined : +entry.loc.line,
+      column: entry.loc === undefined ? undefined : +entry.loc.column,
+      testId: entry.testId,
+      parentId: entry.parentId,
+    };
+    this.#report("test:enqueue", {
+      __proto__: null,
+      name: data.name,
+      nesting: data.nesting,
+      tags: data.tags,
+      file: data.file,
+      testId: data.testId,
+      parentId: data.parentId,
+    });
+    this.#report("test:dequeue", {
+      __proto__: null,
+      name: data.name,
+      nesting: data.nesting,
+      tags: data.tags,
+      file: data.file,
+      testId: data.testId,
+      parentId: data.parentId,
+    });
+    this.#report("test:start", data);
+  }
+
+  plan(depth, count) {
+    this.#report("test:plan", { __proto__: null, nesting: depth, count });
+  }
+
+  end(entry, depth, n, result) {
+    const type = result.failed ? "test:fail" : "test:pass";
+    const { skip, todo, expectFailure } = entry.options;
+    const c = this.#counters;
+    let testNumber = n;
+    if (depth === 0) {
+      c.topLevel++;
+      testNumber = c.topLevel;
+    }
+    if (result.isSuite) {
+      c.suites++;
+    } else {
+      c.tests++;
+      if (skip !== undefined && skip !== false) c.skipped++;
+      else if (todo !== undefined && todo !== false) c.todo++;
+      else if (this.#kCancelled.has(result.error?.failureType)) c.cancelled++;
+      else if (result.failed) c.failed++;
+      else c.passed++;
+    }
+    const data = {
+      __proto__: null,
+      name: entry.name,
+      nesting: depth,
+      tags: entry.tags ?? kNoTags,
+      testNumber,
+      file: entry.loc?.file,
+      line: entry.loc === undefined ? undefined : +entry.loc.line,
+      column: entry.loc === undefined ? undefined : +entry.loc.column,
+      skip: skip ? skip : undefined,
+      todo: todo ? todo : undefined,
+      expectFailure: expectFailure ? expectFailure : undefined,
+      testId: entry.testId,
+      parentId: entry.parentId,
+      details: {
+        __proto__: null,
+        duration_ms: result.durationMs,
+        type: result.isSuite ? "suite" : "test",
+        error: result.error,
+        attempt: result.attempt,
+        passed_on_attempt: result.passedAttempt,
+      },
+    };
+    this.#report("test:complete", {
+      __proto__: null,
+      name: data.name,
+      nesting: data.nesting,
+      tags: data.tags,
+      file: data.file,
+      testId: data.testId,
+      parentId: data.parentId,
+    });
+    this.#report(type, data);
+  }
+
+  diagnostic(depth, message, level = "info") {
+    this.#report("test:diagnostic", {
+      __proto__: null,
+      nesting: depth,
+      message,
+      level,
+    });
+  }
+
+  log(entry, depth, message, payload) {
+    this.#report("test:log", {
+      __proto__: null,
+      name: entry.name,
+      message,
+      data: payload,
+      nesting: depth,
+      testId: entry.testId,
+      parentId: entry.parentId,
+      file: entry.loc?.file,
+      line: entry.loc === undefined ? undefined : +entry.loc.line,
+      column: entry.loc === undefined ? undefined : +entry.loc.column,
+    });
+  }
+
+  summary() {}
+}
+
+async function runFilesInProcess(noneFiles, opts, report) {
+  const process = lazyProcess().default;
+  const { pathToFileURL } = process.getBuiltinModule("node:url");
+  process.env.NODE_TEST_WORKER_ID = "1";
+
+  const counters = {
+    __proto__: null,
+    tests: 0,
+    suites: 0,
+    passed: 0,
+    failed: 0,
+    cancelled: 0,
+    skipped: 0,
+    todo: 0,
+    topLevel: 0,
+  };
+
+  // Save outer runner state so nested `run({ isolation: 'none' })` never
+  // interferes with an enclosing test or suite.
+  const savedTopEntries = ArrayPrototypeSplice(
+    tapTopEntries,
+    0,
+    tapTopEntries.length,
+  );
+  const savedRunScheduled = tapRunScheduled;
+  const savedBootstrap = tapBootstrapPromise;
+  const savedSuiteSync = tapCurrentSuiteSync;
+  const savedReporter = runReporter;
+  const savedStats = { ...tapStats };
+  const savedEntryOverride = currentEntryFileOverride;
+  const savedIsoNone = inIsolationNoneMode;
+  const savedNamePatterns = testNamePatternCache;
+  const savedSkipPatterns = testSkipPatternCache;
+  const savedOnlyFlag = testOnlyFlagCache;
+  const savedForbidOnly = testForbidOnlyCache;
+  const savedRandomSeed = testRandomSeedCache;
+  const savedTagFilters = tagFiltersCache;
+  const savedTimeoutFlag = testTimeoutFlagCache;
+  const savedBeforeHooks = opts.inheritGlobalHooks
+    ? null
+    : ArrayPrototypeSplice(rootBeforeHooks, 0, rootBeforeHooks.length);
+  const savedAfterHooks = opts.inheritGlobalHooks
+    ? null
+    : ArrayPrototypeSplice(rootAfterHooks, 0, rootAfterHooks.length);
+  const savedBeforeEachHooks = opts.inheritGlobalHooks
+    ? null
+    : ArrayPrototypeSplice(
+      rootBeforeEachHooks,
+      0,
+      rootBeforeEachHooks.length,
+    );
+  const savedAfterEachHooks = opts.inheritGlobalHooks
+    ? null
+    : ArrayPrototypeSplice(rootAfterEachHooks, 0, rootAfterEachHooks.length);
+
+  tapRunScheduled = true; // Prevent standalone auto-schedule timer.
+  tapBootstrapPromise = null;
+  tapCurrentSuiteSync = null;
+  currentEntryFileOverride = undefined;
+  inIsolationNoneMode = true;
+  inProcessRunDepth++;
+  tapStats.tests = 0;
+  tapStats.suites = 0;
+  tapStats.pass = 0;
+  tapStats.fail = 0;
+  tapStats.cancelled = 0;
+  tapStats.skipped = 0;
+  tapStats.todo = 0;
+  runReporter = new InProcessEventReporter(report, counters);
+
+  if (opts.testNamePatterns !== undefined) {
+    testNamePatternCache = compilePatternList(opts.testNamePatterns);
+  }
+  if (opts.testSkipPatterns !== undefined) {
+    testSkipPatternCache = compilePatternList(opts.testSkipPatterns);
+  }
+  if (opts.only !== undefined) {
+    testOnlyFlagCache = opts.only === true;
+  }
+  if (opts.forbidOnly !== undefined) {
+    testForbidOnlyCache = opts.forbidOnly === true;
+  }
+  if (opts.randomSeed !== undefined) {
+    testRandomSeedCache = opts.randomSeed;
+  }
+  if (opts.testTagFilters !== undefined) {
+    const asts = [];
+    for (let i = 0; i < opts.testTagFilters.length; i++) {
+      ArrayPrototypePush(
+        asts,
+        parseTagFilterExpression(
+          opts.testTagFilters[i],
+          `options.testTagFilters[${i}]`,
+        ),
+      );
+    }
+    tagFiltersCache = asts.length > 0 ? asts : null;
+  }
+  if (opts.timeout !== undefined) {
+    testTimeoutFlagCache = opts.timeout > 0 ? opts.timeout : undefined;
+  }
+
+  const started = nowMs();
+  const runScoped = async () => {
+    try {
+      for (const { 0: file, 1: absolute } of new SafeArrayIterator(noneFiles)) {
+        // Flush any newly registered global before() hooks ahead of each file's
+        // suites, matching Node's isolation='none' execution order.
+        await runPendingRootBeforeHooks();
+        const beforeCount = tapTopEntries.length;
+        let failure;
+        let threw = false;
+        try {
+          await import(pathToFileURL(absolute).href);
+        } catch (err) {
+          threw = true;
+          failure = err;
+        }
+        if (threw) {
+          const loadErr = testFailure(failure, kTestCodeFailure);
+          // Match Node's file-load error stringification (e.g. `TypeError: ...`).
+          loadErr.toString = () => String(failure);
+          test(file, () => {
+            throw loadErr;
+          });
+          const errEntry = tapTopEntries[tapTopEntries.length - 1];
+          if (errEntry !== undefined) {
+            errEntry.loc = { file: absolute, line: 1, column: 1 };
+          }
+        } else if (tapTopEntries.length === beforeCount) {
+          test(file, () => {});
+        }
+      }
+      await runPendingRootBeforeHooks();
+      applyRootOnlyFilters();
+      const topState = { onlyWarningEmitted: false };
+      const rootRandom = createSubtestQueueRandom();
+      let n = 0;
+      while (n < tapTopEntries.length) {
+        dequeueSubtest(tapTopEntries, n, rootRandom);
+        n++;
+        const entry = tapTopEntries[n - 1];
+        if (entry.filtered) continue;
+        await runTapEntry(entry, 0, n, topState, []);
+      }
+      await runRootAfterHooks();
+    } finally {
+      inProcessRunDepth--;
+      inIsolationNoneMode = savedIsoNone;
+      currentEntryFileOverride = savedEntryOverride;
+      tapCurrentSuiteSync = savedSuiteSync;
+      tapBootstrapPromise = savedBootstrap;
+      tapRunScheduled = savedRunScheduled;
+      runReporter = savedReporter;
+      ArrayPrototypeSplice(tapTopEntries, 0, tapTopEntries.length);
+      for (const e of new SafeArrayIterator(savedTopEntries)) {
+        ArrayPrototypePush(tapTopEntries, e);
+      }
+      tapStats.tests = savedStats.tests;
+      tapStats.suites = savedStats.suites;
+      tapStats.pass = savedStats.pass;
+      tapStats.fail = savedStats.fail;
+      tapStats.cancelled = savedStats.cancelled;
+      tapStats.skipped = savedStats.skipped;
+      tapStats.todo = savedStats.todo;
+      testNamePatternCache = savedNamePatterns;
+      testSkipPatternCache = savedSkipPatterns;
+      testOnlyFlagCache = savedOnlyFlag;
+      testForbidOnlyCache = savedForbidOnly;
+      testRandomSeedCache = savedRandomSeed;
+      tagFiltersCache = savedTagFilters;
+      testTimeoutFlagCache = savedTimeoutFlag;
+      if (savedBeforeHooks !== null) {
+        ArrayPrototypeSplice(rootBeforeHooks, 0, rootBeforeHooks.length);
+        for (const h of new SafeArrayIterator(savedBeforeHooks)) {
+          ArrayPrototypePush(rootBeforeHooks, h);
+        }
+      }
+      if (savedAfterHooks !== null) {
+        ArrayPrototypeSplice(rootAfterHooks, 0, rootAfterHooks.length);
+        for (const h of new SafeArrayIterator(savedAfterHooks)) {
+          ArrayPrototypePush(rootAfterHooks, h);
+        }
+      }
+      if (savedBeforeEachHooks !== null) {
+        ArrayPrototypeSplice(
+          rootBeforeEachHooks,
+          0,
+          rootBeforeEachHooks.length,
+        );
+        for (const h of new SafeArrayIterator(savedBeforeEachHooks)) {
+          ArrayPrototypePush(rootBeforeEachHooks, h);
+        }
+      }
+      if (savedAfterEachHooks !== null) {
+        ArrayPrototypeSplice(rootAfterEachHooks, 0, rootAfterEachHooks.length);
+        for (const h of new SafeArrayIterator(savedAfterEachHooks)) {
+          ArrayPrototypePush(rootAfterEachHooks, h);
+        }
+      }
+    }
+  };
+
+  await getTapSuiteALS().run(
+    undefined,
+    () => getTestContextALS().run(undefined, runScoped),
+  );
+
+  return {
+    __proto__: null,
+    counters,
+    durationMs: nowMs() - started,
+  };
 }
 
 function noop() {}
@@ -1696,7 +2359,7 @@ function getReporterKind() {
 }
 
 function isReporterMode() {
-  return getReporterKind() !== null;
+  return inProcessRunDepth > 0 || getReporterKind() !== null;
 }
 
 function getTapSuiteALS() {
@@ -1718,9 +2381,9 @@ function getTapCurrentSuite() {
 // Parse `--test-skip-pattern` from NODE_OPTIONS so the TAP-mode polyfill can
 // filter tests Node-style. A bare string is interpreted as a regex source;
 // `/.../flags` is a regex literal.
-function parsePatternFlag(flag) {
+function compilePatternList(values) {
   const out = [];
-  for (const value of new SafeArrayIterator(nodeOptionValues(flag))) {
+  for (const value of new SafeArrayIterator(values)) {
     let pattern;
     const litMatch = StringPrototypeMatch(
       value,
@@ -1744,6 +2407,17 @@ function parsePatternFlag(flag) {
   return out.length > 0 ? out : null;
 }
 
+function parsePatternFlag(flag) {
+  return compilePatternList(nodeOptionValues(flag));
+}
+
+let testNamePatternCache;
+function getTestNamePatterns() {
+  if (testNamePatternCache !== undefined) return testNamePatternCache;
+  testNamePatternCache = parsePatternFlag("--test-name-pattern");
+  return testNamePatternCache;
+}
+
 let testSkipPatternCache;
 function getTestSkipPatterns() {
   if (testSkipPatternCache !== undefined) return testSkipPatternCache;
@@ -1756,6 +2430,22 @@ function isTestOnlyFlagSet() {
   if (testOnlyFlagCache !== undefined) return testOnlyFlagCache;
   testOnlyFlagCache = hasNodeOption("--test-only");
   return testOnlyFlagCache;
+}
+
+let testForbidOnlyCache;
+function isTestForbidOnlySet() {
+  if (testForbidOnlyCache !== undefined) return testForbidOnlyCache;
+  let enabled = false;
+  for (const tok of new SafeArrayIterator(nodeOptionsArgs())) {
+    if (tok === "--test-forbid-only") enabled = true;
+    else if (tok === "--no-test-forbid-only") enabled = false;
+  }
+  testForbidOnlyCache = enabled;
+  return testForbidOnlyCache;
+}
+
+function isFilteringByOnly() {
+  return inIsolationNoneMode ? true : isTestOnlyFlagSet();
 }
 
 // `--test-randomize` / `--test-random-seed=<uint32>` (Node 26,
@@ -1868,15 +2558,6 @@ const tapStats = {
 // null writes to stdout.
 let reporterSink = null;
 
-function tapWrite(line) {
-  if (reporterSink !== null) {
-    reporterSink(`${line}\n`);
-    return;
-  }
-  // deno-lint-ignore no-console
-  console.log(line);
-}
-
 function tapDirective(options) {
   if (options.skip) {
     const msg = options.skip === true ? "" : tapEscape(String(options.skip));
@@ -1885,6 +2566,17 @@ function tapDirective(options) {
   if (options.todo) {
     const msg = options.todo === true ? "" : tapEscape(String(options.todo));
     return msg ? ` # TODO ${msg}` : " # TODO";
+  }
+  if (options.expectFailure) {
+    const raw = typeof options.expectFailure === "string"
+      ? options.expectFailure
+      : (typeof options.expectFailure === "object" &&
+          typeof options.expectFailure.label === "string")
+      ? options.expectFailure.label
+      : "";
+    return raw
+      ? ` # EXPECTED FAILURE ${tapEscape(raw)}`
+      : " # EXPECTED FAILURE";
   }
   return "";
 }
@@ -2198,36 +2890,69 @@ function specIndent(nesting) {
   return StringPrototypeRepeat("  ", nesting);
 }
 
-class TapReporter {
+// The spec, tap and dot reporters write through a buffer flushed on the next
+// macrotask, as Node's reporter stream reaches stdout after the test code
+// that ran in the same turn.
+class BufferedReporter {
+  #chunks = [];
+  #flushScheduled = false;
+  sink = reporterSink;
+
+  write(text) {
+    ArrayPrototypePush(this.#chunks, text);
+    if (!this.#flushScheduled) {
+      this.#flushScheduled = true;
+      ensureRealTimers();
+      realSetTimeout(() => this.flush(), 0);
+    }
+  }
+
+  flush() {
+    this.#flushScheduled = false;
+    if (this.#chunks.length === 0) return;
+    const text = ArrayPrototypeJoin(this.#chunks, "");
+    this.#chunks = [];
+    if (this.sink !== null) this.sink(text);
+    else lazyProcess().default.stdout.write(text);
+  }
+}
+
+class TapReporter extends BufferedReporter {
   header() {
-    tapWrite("TAP version 13");
+    this.write("TAP version 13\n");
+    this.flush();
   }
 
   // A child's output, as Node's `reporter/tap.js`.
   output(message, isStderr) {
-    if (isStderr) tapWrite(`# ${tapEscape(message)}`);
-    else if (reporterSink !== null) reporterSink(message);
-    else lazyProcess().default.stdout.write(message);
+    if (isStderr) this.write(`# ${tapEscape(message)}\n`);
+    else this.write(message);
   }
 
   start(entry, depth) {
-    tapWrite(`${tapIndent(depth)}# Subtest: ${tapEscape(entry.name)}`);
+    this.write(`${tapIndent(depth)}# Subtest: ${tapEscape(entry.name)}\n`);
   }
 
   plan(depth, count) {
-    tapWrite(`${tapIndent(depth)}1..${count}`);
+    this.write(`${tapIndent(depth)}1..${count}\n`);
   }
 
   end(entry, depth, n, result) {
     const indent = tapIndent(depth);
-    tapWrite(
+    this.write(
       `${indent}${result.failed ? "not ok" : "ok"} ${n} - ${
         tapEscape(entry.name)
-      }${tapDirective(entry.options)}`,
+      }${tapDirective(entry.options)}\n`,
     );
     let details = `${indent}  ---\n`;
     details += tapYamlValue(indent, "duration_ms", result.durationMs);
-    details += tapYamlValue(indent, "type", result.isSuite ? "suite" : "test");
+    if (!result.omitType) {
+      details += tapYamlValue(
+        indent,
+        "type",
+        result.isSuite ? "suite" : "test",
+      );
+    }
     if (result.failed && entry.loc !== undefined) {
       details += tapYamlValue(
         indent,
@@ -2238,25 +2963,30 @@ class TapReporter {
     if (result.error !== undefined) {
       details += tapYamlValue(indent, null, result.error, new SafeSet());
     }
-    details += `${indent}  ...`;
-    tapWrite(details);
+    details += `${indent}  ...\n`;
+    this.write(details);
   }
 
   diagnostic(depth, message) {
-    tapWrite(`${tapIndent(depth)}# ${tapEscape(message)}`);
+    this.write(`${tapIndent(depth)}# ${tapEscape(message)}\n`);
+  }
+
+  log(_entry, depth, message) {
+    this.diagnostic(depth, message);
   }
 
   summary(n, stats, durationMs) {
-    tapWrite(`1..${n}`);
+    this.write(`1..${n}\n`);
     for (const line of new SafeArrayIterator(summaryLines(stats, durationMs))) {
-      tapWrite(`# ${line}`);
+      this.write(`# ${line}\n`);
     }
     if (this.coverageSummary !== undefined) {
       const report = core.loadExtScript(
         "ext:deno_node/internal/test/coverage.ts",
       ).getCoverageReport("", this.coverageSummary, "# ", "", {});
-      tapWrite(StringPrototypeSlice(report, 0, -1));
+      this.write(report);
     }
+    this.flush();
   }
 }
 
@@ -2320,33 +3050,6 @@ function formatTestReport(colors, failed, entry, result, showError, indent) {
   return `${indent}${color}${symbol}${title}${colors.white}${err}`;
 }
 
-// The spec and dot reporters write through a buffer flushed on the next
-// macrotask, as Node's reporter stream reaches stdout after the test code
-// that ran in the same turn.
-class BufferedReporter {
-  #chunks = [];
-  #flushScheduled = false;
-  sink = reporterSink;
-
-  write(text) {
-    ArrayPrototypePush(this.#chunks, text);
-    if (!this.#flushScheduled) {
-      this.#flushScheduled = true;
-      ensureRealTimers();
-      realSetTimeout(() => this.flush(), 0);
-    }
-  }
-
-  flush() {
-    this.#flushScheduled = false;
-    if (this.#chunks.length === 0) return;
-    const text = ArrayPrototypeJoin(this.#chunks, "");
-    this.#chunks = [];
-    if (this.sink !== null) this.sink(text);
-    else lazyProcess().default.stdout.write(text);
-  }
-}
-
 class SpecReporter extends BufferedReporter {
   #colors = reporterColors();
   // Tests started but not yet printed (the arrow line once a subtest reports).
@@ -2358,6 +3061,10 @@ class SpecReporter extends BufferedReporter {
   // A child's output, as Node's `reporter/spec.js`.
   output(message) {
     this.write(message);
+  }
+
+  watchRestarted() {
+    this.write(`\nRestarted at ${DatePrototypeToLocaleString(new Date())}\n`);
   }
 
   start(entry, depth) {
@@ -2394,11 +3101,20 @@ class SpecReporter extends BufferedReporter {
     );
   }
 
-  diagnostic(depth, message) {
+  diagnostic(depth, message, level = "info") {
     const c = this.#colors;
+    const color = level === "error"
+      ? c.red
+      : level === "warn"
+      ? c.yellow
+      : c.blue;
     this.write(
-      `${c.blue}${specIndent(depth)}${kSymbols.info}${message}${c.white}\n`,
+      `${color}${specIndent(depth)}${kSymbols.info}${message}${c.white}\n`,
     );
+  }
+
+  log(_entry, depth, message) {
+    this.diagnostic(depth, message, "info");
   }
 
   summary(_n, stats, durationMs) {
@@ -2414,6 +3130,7 @@ class SpecReporter extends BufferedReporter {
       );
     }
     this.write(formatFailedTests(this.#colors, this.#failed));
+    this.#failed = [];
     this.flush();
   }
 }
@@ -2452,13 +3169,27 @@ function formatFailedTests(colors, failed) {
 class DotReporter extends BufferedReporter {
   #colors = reporterColors();
   #failed = [];
+  #diagnostics = [];
   #count = 0;
   #columns = dotLineLength();
 
   header() {}
   start() {}
   plan() {}
-  diagnostic() {}
+
+  output(message) {
+    this.write(message);
+  }
+
+  diagnostic(_depth, message, level) {
+    if (level === "error") {
+      ArrayPrototypePush(this.#diagnostics, {
+        __proto__: null,
+        message,
+        level,
+      });
+    }
+  }
 
   end(entry, _depth, _n, result) {
     const c = this.#colors;
@@ -2479,12 +3210,37 @@ class DotReporter extends BufferedReporter {
   summary() {
     const c = this.#colors;
     this.write("\n");
+    if (this.#diagnostics.length > 0) {
+      for (const diag of new SafeArrayIterator(this.#diagnostics)) {
+        const color = diag.level === "error"
+          ? c.red
+          : diag.level === "warn"
+          ? c.yellow
+          : c.blue;
+        this.write(`${color}${kSymbols.info}${diag.message}${c.white}\n`);
+      }
+      if (this.coverageSummary !== undefined) {
+        this.write(
+          core.loadExtScript(
+            "ext:deno_node/internal/test/coverage.ts",
+          ).getCoverageReport(
+            "",
+            this.coverageSummary,
+            kSymbols.info,
+            c.blue,
+            c,
+          ),
+        );
+      }
+    }
     if (this.#failed.length > 0) {
       this.write(`\n${c.red}Failed tests:${c.white}\n\n`);
       for (const { entry, result } of new SafeArrayIterator(this.#failed)) {
         this.write(formatTestReport(c, true, entry, result, true, ""));
       }
     }
+    this.#failed = [];
+    this.#diagnostics = [];
     this.flush();
   }
 }
@@ -2493,26 +3249,48 @@ class DotReporter extends BufferedReporter {
 // run as one `<testsuites>` document, written once the run is done. A test
 // with subtests is a `<testsuite>`, any other a `<testcase>`; diagnostics,
 // the summary's included, are XML comments.
+const kInvalidXMLChars = new SafeRegExp(
+  /[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu,
+);
+const kJunitAmp = new SafeRegExp(/&/g);
+const kJunitLt = new SafeRegExp(/</g);
+const kJunitNl = new SafeRegExp(/\n/g);
+const kJunitQuot = new SafeRegExp(/"/g);
+const kJunitDash = new SafeRegExp(/--/g);
+
+function junitSanitize(s = "") {
+  const { stripVTControlCharacters } = core.loadExtScript(
+    "ext:deno_node/internal/util/inspect.mjs",
+  );
+  return RegExpPrototypeSymbolReplace(
+    kInvalidXMLChars,
+    stripVTControlCharacters(s),
+    "\uFFFD",
+  );
+}
+
 function junitEscapeContent(s = "") {
-  return StringPrototypeReplace(
-    StringPrototypeReplace(s, new SafeRegExp(/(&)(?!#\d{1,7};)/g), "&amp;"),
-    new SafeRegExp(/</g),
+  return RegExpPrototypeSymbolReplace(
+    kJunitLt,
+    RegExpPrototypeSymbolReplace(kJunitAmp, junitSanitize(s), "&amp;"),
     "&lt;",
   );
 }
 
 function junitEscapeAttribute(s = "") {
-  return junitEscapeContent(
-    StringPrototypeReplace(
-      StringPrototypeReplace(s, new SafeRegExp(/\n/g), "&#10;"),
-      new SafeRegExp(/"/g),
-      "&quot;",
-    ),
+  return RegExpPrototypeSymbolReplace(
+    kJunitQuot,
+    RegExpPrototypeSymbolReplace(kJunitNl, junitEscapeContent(s), "&#10;"),
+    "&quot;",
   );
 }
 
 function junitEscapeComment(s = "") {
-  return StringPrototypeReplace(s, new SafeRegExp(/--/g), "&#45;&#45;");
+  return RegExpPrototypeSymbolReplace(
+    kJunitDash,
+    junitSanitize(s),
+    "&#45;&#45;",
+  );
 }
 
 function junitTreeToXML(tree) {
@@ -2671,7 +3449,7 @@ class JunitReporter {
           ),
         ],
       });
-      node.attrs.failure = message;
+      node.failures = 1;
     }
   }
 
@@ -2681,6 +3459,10 @@ class JunitReporter {
       nesting: depth,
       comment: message,
     });
+  }
+
+  log(_entry, depth, message) {
+    this.diagnostic(depth, message);
   }
 
   summary(_n, stats, durationMs) {
@@ -2731,6 +3513,8 @@ class ChildEventReporter {
       entryFile: entry.entryFile,
       line: entry.loc === undefined ? undefined : +entry.loc.line,
       column: entry.loc === undefined ? undefined : +entry.loc.column,
+      testId: entry.testId,
+      parentId: entry.parentId,
     });
   }
 
@@ -2740,7 +3524,7 @@ class ChildEventReporter {
 
   end(entry, depth, n, result) {
     const { serializeError } = getFileRunner();
-    const { skip, todo } = entry.options;
+    const { skip, todo, expectFailure } = entry.options;
     this.#send(result.failed ? "test:fail" : "test:pass", {
       __proto__: null,
       name: entry.name,
@@ -2753,6 +3537,9 @@ class ChildEventReporter {
       column: entry.loc === undefined ? undefined : +entry.loc.column,
       skip: skip ? skip : undefined,
       todo: todo ? todo : undefined,
+      expectFailure: expectFailure ? expectFailure : undefined,
+      testId: entry.testId,
+      parentId: entry.parentId,
       details: {
         __proto__: null,
         duration_ms: result.durationMs,
@@ -2766,12 +3553,28 @@ class ChildEventReporter {
     });
   }
 
-  diagnostic(depth, message) {
+  diagnostic(depth, message, level = "info") {
     this.#send("test:diagnostic", {
       __proto__: null,
       nesting: depth,
       message,
-      level: "info",
+      level,
+    });
+  }
+
+  log(entry, depth, message, payload) {
+    this.#send("test:log", {
+      __proto__: null,
+      name: entry.name,
+      message,
+      data: payload,
+      nesting: depth,
+      testId: entry.testId,
+      parentId: entry.parentId,
+      file: entry.loc?.file,
+      entryFile: entry.entryFile,
+      line: entry.loc === undefined ? undefined : +entry.loc.line,
+      column: entry.loc === undefined ? undefined : +entry.loc.column,
     });
   }
 
@@ -2857,6 +3660,8 @@ class TestContext {
   #diagnostics = [];
   #name;
   #depth;
+  #entry;
+  #plan = null;
   #subtestTail = PromiseResolve();
   #subtestCount = 0;
   #failedSubtests = 0;
@@ -2897,6 +3702,7 @@ class TestContext {
     tags = kNoTags,
     attempt = undefined,
     entryFile = undefined,
+    entry = undefined,
   ) {
     this.#name = name;
     this.#depth = depth;
@@ -2905,6 +3711,7 @@ class TestContext {
     this.#tags = tags;
     this.#attempt = attempt;
     this.#entryFile = entryFile;
+    this.#entry = entry;
   }
 
   // Node's: the earlier attempts of `--test-rerun-failures` (0 without it).
@@ -2946,8 +3753,61 @@ class TestContext {
   }
 
   get assert() {
-    this.#assert ??= createContextAssert(this, () => undefined);
+    this.#assert ??= createContextAssert(this, () => this.#plan);
     return this.#assert;
+  }
+
+  plan(count, options = kEmptyObject) {
+    if (this.#plan !== null) {
+      throw testFailure("cannot set plan more than once", kTestCodeFailure);
+    }
+    this.#plan = new TestPlan(count, options);
+  }
+
+  _checkPlan() {
+    if (this.#plan !== null) {
+      return this.#plan.check();
+    }
+  }
+
+  _cancelPlan() {
+    if (this.#plan !== null) {
+      this.#plan.cancel();
+    }
+  }
+
+  waitFor(condition, options = kEmptyObject) {
+    validateFunction(condition, "condition");
+    validateObject(options, "options");
+    const { interval = 50, timeout = 1000 } = options;
+    validateNumber(interval, "options.interval", 0, TIMEOUT_MAX);
+    validateNumber(timeout, "options.timeout", 0, TIMEOUT_MAX);
+    const { promise, resolve, reject } = PromiseWithResolvers();
+    const noError = Symbol("noError");
+    let cause = noError;
+    let pollerId;
+    const done = (err, result) => {
+      clearTimeout(pollerId);
+      clearTimeout(timeoutId);
+      if (err === noError) resolve(result);
+      else reject(err);
+    };
+    const timeoutId = setTimeout(() => {
+      const err = new Error("waitFor() timed out");
+      if (cause !== noError) err.cause = cause;
+      done(err);
+    }, timeout);
+    const poller = async () => {
+      try {
+        const result = await condition();
+        done(noError, result);
+      } catch (err) {
+        cause = err;
+        pollerId = setTimeout(poller, interval);
+      }
+    };
+    poller();
+    return promise;
   }
 
   get mock() {
@@ -2956,6 +3816,18 @@ class TestContext {
 
   diagnostic(message) {
     ArrayPrototypePush(this.#diagnostics, String(message));
+  }
+
+  log(message, data) {
+    validateString(message, "message");
+    const entry = this.#entry ?? {
+      name: this.#name,
+      testId: 0,
+      parentId: 0,
+      loc: undefined,
+      entryFile: this.#entryFile,
+    };
+    getRunReporter().log?.(entry, this.#depth, message, data);
   }
 
   _drainDiagnostics() {
@@ -2988,12 +3860,35 @@ class TestContext {
   // sequentially in the order it was registered. Concurrent calls (Promise.all)
   // are serialized through the parent's subtest tail.
   runOnly(value) {
+    if (value && isTestForbidOnlySet()) {
+      throw testFailure(
+        "runOnly() is not allowed when forbidOnly is enabled",
+        kTestCodeFailure,
+      );
+    }
     this.#runOnly = !!value;
     return null;
   }
 
   test(name, options, fn) {
     const prepared = prepareOptions(name, options, fn, {});
+    if (this.#plan !== null) {
+      this.#plan.increment();
+    }
+    if (prepared.options.only && isTestForbidOnlySet()) {
+      const entry = newRunEntry(
+        prepared,
+        "test",
+        captureTestLocation(),
+        this.#entryFile,
+        this.#entry?.testId ?? 0,
+      );
+      entry.forbiddenOnlyError = testFailure(
+        new Error("The only option is not allowed when forbidOnly is enabled"),
+        kTestCodeFailure,
+      );
+      return this.#addSubtest(entry);
+    }
     // In run-only mode, subtests not flagged with `only: true` are filtered
     // out entirely: they are neither registered nor reported, matching Node.
     if (this.#runOnly && !prepared.options.only) {
@@ -3006,6 +3901,7 @@ class TestContext {
       "test",
       captureTestLocation(),
       this.#entryFile,
+      this.#entry?.testId ?? 0,
     );
     entry.tags = tags;
     return this.#addSubtest(entry);
@@ -3664,11 +4560,32 @@ function effectiveTags(parentTags, ownTags) {
   return ObjectFreeze(result);
 }
 
+let nextTestId = 0;
+
+let _testTracingChannel = null;
+let _AsyncResource = null;
+function getTestTracingChannel() {
+  if (_testTracingChannel === null) {
+    const dc = core.loadExtScript("ext:deno_node/diagnostics_channel.js");
+    _testTracingChannel = dc.tracingChannel("node.test");
+  }
+  return _testTracingChannel;
+}
+function getAsyncResource() {
+  if (_AsyncResource === null) {
+    _AsyncResource = core.loadExtScript("ext:deno_node/async_hooks.ts")
+      .AsyncResource;
+  }
+  return _AsyncResource;
+}
+
 function newRunEntry(
   prepared,
   kind,
   loc = captureTestLocation(),
-  entryFile = currentEntryFileOverride ?? getEntryFilePath(),
+  entryFile = currentEntryFileOverride ??
+    (inIsolationNoneMode ? undefined : getEntryFilePath()),
+  parentId = 0,
 ) {
   const entry = {
     name: prepared.name,
@@ -3680,6 +4597,11 @@ function newRunEntry(
     bodyError: null,
     loc,
     entryFile,
+    testId: ++nextTestId,
+    parentId,
+    filtered: false,
+    hasOnlyTests: false,
+    forbiddenOnlyError: null,
     beforeAllHooks: [],
     afterAllHooks: [],
     beforeEachHooks: [],
@@ -3711,6 +4633,113 @@ async function runHooks(hooks, ctx) {
   }
 }
 
+function createRootHookContext() {
+  return {
+    name: "<root>",
+    fullName: "<root>",
+    diagnostic(msg) {
+      getRunReporter().diagnostic(0, String(msg));
+    },
+  };
+}
+
+async function runPendingRootBeforeHooks() {
+  if (rootBeforeHooks.length === 0) return;
+  const hooks = ArrayPrototypeSplice(
+    rootBeforeHooks,
+    0,
+    rootBeforeHooks.length,
+  );
+  const rootCtx = createRootHookContext();
+  for (const hook of new SafeArrayIterator(hooks)) {
+    try {
+      const r = ReflectApply(hook, rootCtx, [rootCtx]);
+      if (isThenable(r)) await r;
+    } catch {
+      /* swallow to keep parity with Node's lenient hook errors */
+    }
+  }
+}
+
+// Bottom-up filter pass for `--test-only` / `isolation: 'none'` `only`
+// filtering and `--test-name-pattern` / `--test-skip-pattern`.
+function applyRootOnlyFilters() {
+  const namePatterns = getTestNamePatterns();
+  const skipPatterns = getTestSkipPatterns();
+  const filteringByOnly = isFilteringByOnly();
+  const forbidOnly = isTestForbidOnlySet();
+
+  function markTree(entries, parentFullName, parentRunOnly) {
+    let anyOnly = false;
+    for (const entry of new SafeArrayIterator(entries)) {
+      if (entry.forbiddenOnlyError !== null) {
+        entry.filtered = false;
+        continue;
+      }
+      if (entry.options.only && forbidOnly) {
+        entry.forbiddenOnlyError = testFailure(
+          new Error(
+            "The only option is not allowed when forbidOnly is enabled",
+          ),
+          kTestCodeFailure,
+        );
+        entry.filtered = false;
+        continue;
+      }
+      const fullName = parentFullName
+        ? `${parentFullName} ${entry.name}`
+        : entry.name;
+      const childOnly = entry.children.length > 0
+        ? markTree(
+          entry.children,
+          fullName,
+          !!entry.options.only || parentRunOnly,
+        )
+        : false;
+      entry.hasOnlyTests = childOnly;
+      if (entry.options.only || childOnly) {
+        anyOnly = true;
+      }
+    }
+    for (const entry of new SafeArrayIterator(entries)) {
+      if (entry.forbiddenOnlyError !== null) continue;
+      if (
+        filteringByOnly && !entry.options.only && !entry.hasOnlyTests &&
+        !parentRunOnly
+      ) {
+        if (anyOnly || entry.options.only === false) {
+          entry.filtered = true;
+          continue;
+        }
+      }
+      const fullName = parentFullName
+        ? `${parentFullName} ${entry.name}`
+        : entry.name;
+      if (skipPatterns && matchesAnyPattern(fullName, skipPatterns)) {
+        entry.filtered = true;
+        continue;
+      }
+      if (namePatterns) {
+        const selfMatches = matchesAnyPattern(fullName, namePatterns);
+        if (entry.kind === "suite") {
+          const hasVisibleChild = ArrayPrototypeSome(
+            entry.children,
+            (c) => !c.filtered,
+          );
+          if (!selfMatches && !hasVisibleChild) {
+            entry.filtered = true;
+          }
+        } else if (!selfMatches) {
+          entry.filtered = true;
+        }
+      }
+    }
+    return anyOnly;
+  }
+
+  markTree(tapTopEntries, "", false);
+}
+
 function scheduleTapRun() {
   if (tapRunScheduled) return;
   tapRunScheduled = true;
@@ -3721,18 +4750,33 @@ function scheduleTapRun() {
   }, 0);
 }
 
+let rootAfterHookFailed = false;
+
 async function runTapTop() {
   if (tapBootstrapPromise !== null) await tapBootstrapPromise;
   const reporter = getRunReporter();
   const started = nowMs();
   const rerun = getRerunState();
   warnOfTagFilters();
+  const tc = getTestTracingChannel();
+  const rootChannelCtx = {
+    __proto__: null,
+    name: "<root>",
+    nesting: 0,
+    file: undefined,
+    type: "test",
+  };
+  let publishRootEnd = () => {
+    if (tc.end.hasSubscribers) tc.end.publish(rootChannelCtx);
+  };
   const topState = { onlyWarningEmitted: false };
   const rootRandom = createSubtestQueueRandom();
   let n = 0;
+  let visibleCount = 0;
   // By index: a test registered while the run is going (after a top-level
   // `await`) runs too, as in Node.
   const runPending = async () => {
+    applyRootOnlyFilters();
     // Hold the event loop open while tests run so that fixtures using
     // unref'd timers (Node's runner keeps itself alive internally) don't
     // cause Deno to exit before subtests complete.
@@ -3741,84 +4785,115 @@ async function runTapTop() {
       while (n < tapTopEntries.length) {
         dequeueSubtest(tapTopEntries, n, rootRandom);
         n++;
-        await runTapEntry(tapTopEntries[n - 1], 0, n, topState, []);
+        const entry = tapTopEntries[n - 1];
+        if (entry.filtered) continue;
+        visibleCount++;
+        await runTapEntry(entry, 0, visibleCount, topState, []);
       }
     } finally {
       clearInterval(keepAlive);
     }
   };
-  // Match Node's ordering: top-level `before()` callbacks fire before the
-  // `TAP version 13` line, so any console output they produce appears
-  // before the reporter header in the captured stream.
-  if (rootBeforeHooks.length > 0) {
-    const rootCtx = { name: "<root>", fullName: "<root>" };
-    for (const hook of new SafeArrayIterator(rootBeforeHooks)) {
-      try {
-        const r = ReflectApply(hook, rootCtx, [rootCtx]);
-        if (isThenable(r)) await r;
-      } catch {
-        /* swallow to keep parity with Node's lenient hook errors */
-      }
-    }
-  }
-  reporter.header();
-  await runPending();
-  // Top-level `after()` hooks run once the tests are done, before the
-  // reporter's output for them is flushed (Node's order in its fixtures).
-  await runRootAfterHooks();
-  const forceExit = isTestForceExit();
-  if (!forceExit) {
-    // Node's root test ends when the event loop is otherwise done
-    // ('beforeExit'), so tests registered later (after a top-level `await`)
-    // still run before the summary; from there on the run holds the loop
-    // open itself until the summary is out.
-    const { promise, resolve } = PromiseWithResolvers();
-    lazyProcess().default.once("beforeExit", resolve);
-    await promise;
+  const executeTop = async () => {
+    // Match Node's ordering: top-level `before()` callbacks fire before the
+    // `TAP version 13` line, so any console output they produce appears
+    // before the reporter header in the captured stream.
+    await runPendingRootBeforeHooks();
+    reporter.header();
     await runPending();
+    // Top-level `after()` hooks run once the tests are done, before the
+    // reporter's output for them is flushed (Node's order in its fixtures).
+    await runRootAfterHooks(visibleCount);
+    const forceExit = isTestForceExit();
+    if (!forceExit) {
+      // Node's root test ends when the event loop is otherwise done
+      // ('beforeExit'), so tests registered later (after a top-level `await`)
+      // still run before the summary; from there on the run holds the loop
+      // open itself until the summary is out.
+      const { promise, resolve } = PromiseWithResolvers();
+      lazyProcess().default.once("beforeExit", resolve);
+      await promise;
+      await runPending();
+    }
+    const keepAlive = setInterval(() => {}, 1 << 30);
+    try {
+      await finishRun();
+    } finally {
+      clearInterval(keepAlive);
+    }
+    publishRootEnd();
+    const failed = tapStats.fail > 0 || tapStats.cancelled > 0 ||
+      rootAfterHookFailed;
+    try {
+      const process = lazyProcess().default;
+      if (failed) process.exitCode = 1;
+      // `--test-force-exit`: end once the tests are done, whatever else the
+      // event loop holds.
+      if (forceExit) process.exit();
+    } catch { /* exit code unavailable */ }
+  };
+
+  if (tc.start.hasSubscribers) {
+    await tc.start.runStores(rootChannelCtx, () => {
+      // deno-lint-ignore deno-internal/prefer-primordials -- AsyncResource.bind
+      publishRootEnd = getAsyncResource().bind(publishRootEnd);
+      return executeTop();
+    });
+  } else {
+    await executeTop();
   }
-  const keepAlive = setInterval(() => {}, 1 << 30);
-  try {
-    await finishRun();
-  } finally {
-    clearInterval(keepAlive);
-  }
-  const failed = tapStats.fail > 0 || tapStats.cancelled > 0;
-  try {
-    const process = lazyProcess().default;
-    if (failed) process.exitCode = 1;
-    // `--test-force-exit`: end once the tests are done, whatever else the
-    // event loop holds.
-    if (forceExit) process.exit();
-  } catch { /* exit code unavailable */ }
 
   async function finishRun() {
     // Hooks registered by a late test's module, if any.
-    await runRootAfterHooks();
+    await runRootAfterHooks(visibleCount);
     if (rerunInvalidFile) {
       reporter.diagnostic(0, rerunInvalidFileWarning(rerun.path));
       try {
         lazyProcess().default.exitCode = 1;
       } catch { /* exit code unavailable */ }
     }
-    reporter.summary(n, tapStats, nowMs() - started);
+    reporter.summary(visibleCount, tapStats, nowMs() - started);
     rerun?.recorder?.write();
   }
 }
 
-async function runRootAfterHooks() {
+async function runRootAfterHooks(currentCount = 0) {
   if (rootAfterHooks.length > 0) {
-    const rootCtx = { name: "<root>", fullName: "<root>" };
+    const rootCtx = createRootHookContext();
     const hooks = ArrayPrototypeSplice(
       rootAfterHooks,
       0,
       rootAfterHooks.length,
     );
+    let failIndex = currentCount;
     for (const hook of new SafeArrayIterator(hooks)) {
+      const hookStarted = nowMs();
       try {
         const r = ReflectApply(hook, rootCtx, [rootCtx]);
         if (isThenable(r)) await r;
-      } catch { /* swallow */ }
+      } catch (err) {
+        rootAfterHookFailed = true;
+        failIndex++;
+        const failure = testFailure(err, kHookFailure);
+        const file = getEntryFilePath() ?? "<root>";
+        getRunReporter().end(
+          {
+            __proto__: null,
+            name: file,
+            options: { __proto__: null },
+            loc: hook._loc ?? { file, line: 1, column: 1 },
+          },
+          0,
+          failIndex,
+          {
+            failed: true,
+            error: failure,
+            isSuite: false,
+            omitType: true,
+            durationMs: nowMs() - hookStarted,
+          },
+        );
+      }
     }
   }
 }
@@ -3878,8 +4953,32 @@ async function runTapEntry(
   // Each test/suite body gets its own state object so warnings emitted
   // because of an `only: true` child don't leak across siblings.
   const myChildrenState = { onlyWarningEmitted: false };
+  const tc = getTestTracingChannel();
+  const channelContext = {
+    __proto__: null,
+    name: entry.name,
+    nesting: depth,
+    file: entry.entryFile,
+    type: isSuite ? "suite" : "test",
+  };
+  let publishEnd = () => {
+    if (tc.end.hasSubscribers) tc.end.publish(channelContext);
+  };
+  let publishError = (err) => {
+    if (tc.error.hasSubscribers) {
+      tc.error.publish({ __proto__: null, ...channelContext, error: err });
+    }
+  };
 
-  if (entry.options.skip) {
+  if (entry.forbiddenOnlyError !== null) {
+    error = entry.forbiddenOnlyError;
+    if (isSuite) {
+      tapStats.suites++;
+    } else {
+      tapStats.fail++;
+      tapStats.tests++;
+    }
+  } else if (entry.options.skip) {
     if (isSuite) {
       tapStats.suites++;
     } else {
@@ -3896,57 +4995,113 @@ async function runTapEntry(
     for (const child of new SafeArrayIterator(entry.children)) {
       if (todoSuite) child.options.todo ??= true;
     }
-    try {
-      if (entry.bodyError) throw entry.bodyError;
-      if (entry.bodyPromise) await entry.bodyPromise;
-    } catch (err) {
-      error = testFailure(err, kTestCodeFailure);
-    }
-    if (error === undefined) {
-      const suiteCtx = new SuiteContext(entry);
+    const runSuiteBody = async () => {
       try {
-        if (entry.children.length > 0 && !todoSuite) {
-          await runHooks(entry.beforeAllHooks, suiteCtx);
-        }
+        if (entry.bodyError) throw entry.bodyError;
+        if (entry.bodyPromise) await entry.bodyPromise;
       } catch (err) {
-        error = testFailure(err, kHookFailure);
+        error = testFailure(err, kTestCodeFailure);
       }
-      let failedChildren = 0;
       if (error === undefined) {
-        const childAncestors = ArrayPrototypeSlice(ancestors);
-        ArrayPrototypePush(childAncestors, entry);
-        let childN = 0;
-        const childRandom = createSubtestQueueRandom();
-        for (let i = 0; i < entry.children.length; i++) {
-          dequeueSubtest(entry.children, i, childRandom);
-          const child = entry.children[i];
-          childN++;
-          if (
-            await runTapEntry(
-              child,
-              depth + 1,
-              childN,
-              myChildrenState,
-              childAncestors,
-            )
-          ) {
-            failedChildren++;
-          }
-        }
-        childCount = childN;
+        const suiteCtx = new SuiteContext(entry, depth);
+        const visibleChildren = ArrayPrototypeFilter(
+          entry.children,
+          (c) => !c.filtered,
+        );
         try {
-          if (entry.children.length > 0 && !todoSuite) {
-            await runHooks(entry.afterAllHooks, suiteCtx);
+          if (visibleChildren.length > 0 && !todoSuite) {
+            await runHooks(entry.beforeAllHooks, suiteCtx);
           }
         } catch (err) {
           error = testFailure(err, kHookFailure);
         }
+        let failedChildren = 0;
+        if (error === undefined) {
+          const childAncestors = ArrayPrototypeSlice(ancestors);
+          ArrayPrototypePush(childAncestors, entry);
+          const childRandom = createSubtestQueueRandom();
+          const concOpt = entry.options.concurrency;
+          const maxConc = concOpt === true
+            ? visibleChildren.length
+            : (typeof concOpt === "number" && concOpt > 1 ? concOpt : 1);
+          if (maxConc > 1 && visibleChildren.length > 1) {
+            let nextIdx = 0;
+            const workerCount = maxConc < visibleChildren.length
+              ? maxConc
+              : visibleChildren.length;
+            const workers = [];
+            for (let w = 0; w < workerCount; w++) {
+              ArrayPrototypePush(
+                workers,
+                (async () => {
+                  while (nextIdx < visibleChildren.length) {
+                    const idx = nextIdx++;
+                    dequeueSubtest(visibleChildren, idx, childRandom);
+                    const child = visibleChildren[idx];
+                    if (
+                      await runTapEntry(
+                        child,
+                        depth + 1,
+                        idx + 1,
+                        myChildrenState,
+                        childAncestors,
+                      )
+                    ) {
+                      failedChildren++;
+                    }
+                  }
+                })(),
+              );
+            }
+            await SafePromiseAll(workers);
+            childCount = visibleChildren.length;
+          } else {
+            let childN = 0;
+            for (let i = 0; i < visibleChildren.length; i++) {
+              dequeueSubtest(visibleChildren, i, childRandom);
+              const child = visibleChildren[i];
+              childN++;
+              if (
+                await runTapEntry(
+                  child,
+                  depth + 1,
+                  childN,
+                  myChildrenState,
+                  childAncestors,
+                )
+              ) {
+                failedChildren++;
+              }
+            }
+            childCount = childN;
+          }
+          try {
+            if (visibleChildren.length > 0 && !todoSuite) {
+              await runHooks(entry.afterAllHooks, suiteCtx);
+            }
+          } catch (err) {
+            error = testFailure(err, kHookFailure);
+          }
+        }
+        if (error === undefined && failedChildren > 0) {
+          error = subtestsFailedError(failedChildren);
+        }
       }
-      if (error === undefined && failedChildren > 0) {
-        error = subtestsFailedError(failedChildren);
-      }
+      if (todoSuite) error = undefined;
+    };
+    if (tc.start.hasSubscribers) {
+      await tc.start.runStores(channelContext, () => {
+        // deno-lint-ignore deno-internal/prefer-primordials -- AsyncResource.bind
+        publishEnd = getAsyncResource().bind(publishEnd);
+        // deno-lint-ignore deno-internal/prefer-primordials -- AsyncResource.bind
+        publishError = getAsyncResource().bind(publishError);
+        return runSuiteBody();
+      });
+    } else {
+      await runSuiteBody();
     }
-    if (todoSuite) error = undefined;
+    if (error !== undefined) publishError(error);
+    publishEnd();
     tapStats.suites++;
   } else {
     // test/it body
@@ -3958,6 +5113,7 @@ async function runTapEntry(
       entry.tags,
       entry.attempt,
       entry.entryFile,
+      entry,
     );
     const eachHooks = (key) => {
       const hooks = key === "beforeEachHooks"
@@ -3983,32 +5139,56 @@ async function runTapEntry(
     };
     let hookStage = true;
     try {
-      await runHooks(eachHooks("beforeEachHooks"), ctx);
-      hookStage = false;
+      if (entry.options.plan !== undefined) {
+        ctx.plan(entry.options.plan);
+      }
       await runWithTestGuards(async () => {
-        // `(t, done)`: a declared second parameter is the callback.
-        if (entry.fn.length >= 2) {
-          const { promise, resolve, reject } = PromiseWithResolvers();
-          const done = (err) => {
-            if (err !== undefined && err !== null) reject(err);
-            else resolve();
-          };
-          const ret = ReflectApply(entry.fn, ctx, [ctx, done]);
-          if (isThenable(ret)) {
-            throw new ERR_TEST_CALLBACK_AND_PROMISE();
+        await runHooks(eachHooks("beforeEachHooks"), ctx);
+        hookStage = false;
+        const invokeBody = async () => {
+          // `(t, done)`: a declared second parameter is the callback.
+          if (entry.fn.length >= 2) {
+            const { promise, resolve, reject } = PromiseWithResolvers();
+            const done = (err) => {
+              if (err !== undefined && err !== null) reject(err);
+              else resolve();
+            };
+            const ret = ReflectApply(entry.fn, ctx, [ctx, done]);
+            if (isThenable(ret)) {
+              throw new ERR_TEST_CALLBACK_AND_PROMISE();
+            }
+            await promise;
+            return;
           }
-          await promise;
-          return;
+          const ret = ReflectApply(entry.fn, ctx, [ctx]);
+          if (isThenable(ret)) await ret;
+        };
+        if (tc.start.hasSubscribers) {
+          await tc.start.runStores(channelContext, () => {
+            // deno-lint-ignore deno-internal/prefer-primordials -- AsyncResource.bind
+            publishEnd = getAsyncResource().bind(publishEnd);
+            // deno-lint-ignore deno-internal/prefer-primordials -- AsyncResource.bind
+            publishError = getAsyncResource().bind(publishError);
+            return invokeBody();
+          });
+        } else {
+          await invokeBody();
         }
-        const ret = ReflectApply(entry.fn, ctx, [ctx]);
-        if (isThenable(ret)) await ret;
+        const planResult = ctx._checkPlan();
+        if (isThenable(planResult)) await planResult;
       }, {
         timeout: entry.options.timeout ?? getTestTimeoutFlag(),
         signal: entry.options.signal,
-        abort: (reason) => ctx._abort(reason),
+        abort: (reason) => {
+          ctx._cancelPlan();
+          ctx._abort(reason);
+        },
       });
     } catch (err) {
-      error = testFailure(err, hookStage ? kHookFailure : kTestCodeFailure);
+      ctx._cancelPlan();
+      error = err?.code === "ERR_TEST_FAILURE"
+        ? err
+        : testFailure(err, hookStage ? kHookFailure : kTestCodeFailure);
     }
     // Wait for any t.test() calls the body didn't await, so their output is
     // reported before the parent's result.
@@ -4017,7 +5197,7 @@ async function runTapEntry(
     } catch { /* reported by the subtests */ }
     childCount = ctx._subtestCount();
     try {
-      if (childCount > 0) await runHooks(ctx.afterAllHooks, ctx);
+      if (ctx.afterAllHooks.length > 0) await runHooks(ctx.afterAllHooks, ctx);
       await runHooks(eachHooks("afterEachHooks"), ctx);
     } catch (err) {
       error ??= testFailure(err, kHookFailure);
@@ -4025,16 +5205,45 @@ async function runTapEntry(
     if (error === undefined && ctx._failedSubtests() > 0) {
       error = subtestsFailedError(ctx._failedSubtests());
     }
+    if (entry.options.expectFailure && !entry.options.todo) {
+      if (error !== undefined) {
+        try {
+          const causeToCheck = error?.code === "ERR_TEST_FAILURE" &&
+              error.failureType === kTestCodeFailure &&
+              error.cause !== undefined
+            ? error.cause
+            : error;
+          assertExpectedFailure(causeToCheck, entry.options.expectFailure);
+          error = undefined;
+        } catch (matchErr) {
+          const mismatch = testFailure(
+            "The test failed, but the error did not match the expected validation",
+            kTestCodeFailure,
+          );
+          mismatch.cause = matchErr;
+          error = mismatch;
+        }
+      } else {
+        error = testFailure(
+          "test was expected to fail but passed",
+          "expectedFailure",
+        );
+      }
+    }
+    if (error !== undefined) publishError(error);
+    publishEnd();
     if (entry.options.todo) {
       tapStats.todo++;
     } else if (error === undefined) {
       tapStats.pass++;
     } else if (
+      error.failureType === "testTimeoutFailure" ||
+      error.failureType === "testAborted" ||
       error.cause?.failureType === "testTimeoutFailure" ||
       error.cause?.failureType === "testAborted"
     ) {
       // Node's cancelled tests.
-      error.failureType = error.cause.failureType;
+      if (error.cause?.failureType) error.failureType = error.cause.failureType;
       tapStats.cancelled++;
     } else tapStats.fail++;
     diagnostics = ctx._drainDiagnostics();
@@ -4093,14 +5302,15 @@ async function runTapEntry(
 
 function queueTapTest(name, options, fn, overrides) {
   const prepared = prepareOptions(name, options, fn, overrides);
-  if (shouldSkipByPattern(prepared.name)) {
+  const forbiddenOnly = prepared.options.only && isTestForbidOnlySet();
+  if (!forbiddenOnly && shouldSkipByPattern(prepared.name)) {
     // Filtered out entirely: do not register or run.
     scheduleTapRun();
     return PromiseResolve();
   }
   const parentSuite = getTapCurrentSuite();
   const tags = effectiveTags(parentSuite?.tags, prepared.options.tags);
-  if (!passesTagFilters(tags)) {
+  if (!forbiddenOnly && !passesTagFilters(tags)) {
     // Filtered out by its tags: not registered, as Node's isn't reported.
     scheduleTapRun();
     return PromiseResolve();
@@ -4109,8 +5319,16 @@ function queueTapTest(name, options, fn, overrides) {
     prepared,
     "test",
     captureTestLocation(),
-    parentSuite?.entryFile ?? currentEntryFileOverride ?? getEntryFilePath(),
+    parentSuite?.entryFile ?? currentEntryFileOverride ??
+      (inIsolationNoneMode ? undefined : getEntryFilePath()),
+    parentSuite?.testId ?? 0,
   );
+  if (forbiddenOnly) {
+    entry.forbiddenOnlyError = testFailure(
+      new Error("The only option is not allowed when forbidOnly is enabled"),
+      kTestCodeFailure,
+    );
+  }
   entry.tags = tags;
   if (parentSuite !== null) {
     entry.childNumber = ArrayPrototypePush(parentSuite.children, entry);
@@ -4123,19 +5341,46 @@ function queueTapTest(name, options, fn, overrides) {
 
 function queueTapSuite(name, options, fn, overrides) {
   const prepared = prepareOptions(name, options, fn, overrides);
-  if (shouldSkipByPattern(prepared.name)) {
+  const forbiddenOnly = prepared.options.only && isTestForbidOnlySet();
+  if (
+    !forbiddenOnly && !isTestForbidOnlySet() &&
+    shouldSkipByPattern(prepared.name)
+  ) {
     // Filtered out entirely: do not register, but the suite body must not
     // run (it would otherwise add unwanted children to the parent).
     scheduleTapRun();
     return PromiseResolve();
   }
   const parentSuite = getTapCurrentSuite();
+  if (
+    inIsolationNoneMode && parentSuite === null && rootBeforeHooks.length > 0
+  ) {
+    const hooks = ArrayPrototypeSplice(
+      rootBeforeHooks,
+      0,
+      rootBeforeHooks.length,
+    );
+    const rootCtx = createRootHookContext();
+    for (const hook of new SafeArrayIterator(hooks)) {
+      try {
+        ReflectApply(hook, rootCtx, [rootCtx]);
+      } catch { /* swallow */ }
+    }
+  }
   const entry = newRunEntry(
     prepared,
     "suite",
     captureTestLocation(),
-    parentSuite?.entryFile ?? currentEntryFileOverride ?? getEntryFilePath(),
+    parentSuite?.entryFile ?? currentEntryFileOverride ??
+      (inIsolationNoneMode ? undefined : getEntryFilePath()),
+    parentSuite?.testId ?? 0,
   );
+  if (forbiddenOnly) {
+    entry.forbiddenOnlyError = testFailure(
+      new Error("The only option is not allowed when forbidOnly is enabled"),
+      kTestCodeFailure,
+    );
+  }
   entry.tags = effectiveTags(parentSuite?.tags, prepared.options.tags);
   const siblings = parentSuite !== null ? parentSuite.children : tapTopEntries;
   if (parentSuite !== null) {
@@ -4143,6 +5388,9 @@ function queueTapSuite(name, options, fn, overrides) {
   } else {
     entry.childNumber = ArrayPrototypePush(tapTopEntries, entry);
     scheduleTapRun();
+  }
+  if (forbiddenOnly) {
+    return PromiseResolve();
   }
   // A suite its tags filter out stays when one of its tests is left (Node
   // reinstates the parents of a test that passes the filter).
@@ -4174,7 +5422,7 @@ function queueTapSuite(name, options, fn, overrides) {
     als.run(entry, () => {
       try {
         // Node's SuiteContext, as `this` and the argument.
-        const suiteContext = new SuiteContext(entry);
+        const suiteContext = new SuiteContext(entry, parentSuite ? 1 : 0);
         const ret = ReflectApply(prepared.fn, suiteContext, [suiteContext]);
         if (isThenable(ret)) {
           entry.bodyPromise = ret;
@@ -4198,12 +5446,21 @@ function queueTapSuite(name, options, fn, overrides) {
 // The context of a suite's body and hooks (stack frames read
 // `SuiteContext.<name>` as in Node).
 class SuiteContext {
-  constructor(entry) {
+  #entry;
+  #depth;
+  constructor(entry, depth = 0) {
+    this.#entry = entry;
+    this.#depth = depth;
     this.name = entry.name;
     this.fullName = entry.name;
     this.filePath = entry.loc?.file;
     this.signal = entry.options.signal ?? new AbortController().signal;
     this.attempt = entry.attempt ?? 0;
+  }
+
+  log(message, data) {
+    validateString(message, "message");
+    getRunReporter().log?.(this.#entry, this.#depth, message, data);
   }
 }
 
@@ -4361,8 +5618,14 @@ async function runPossiblyExpectingFailure(fn, nodeTestContext, options) {
   const guards = {
     timeout: options.timeout,
     signal: options.signal,
-    abort: (reason) => nodeTestContext._abort(reason),
+    abort: (reason) => {
+      nodeTestContext._cancelPlan?.();
+      nodeTestContext._abort(reason);
+    },
   };
+  if (options.plan !== undefined) {
+    nodeTestContext.plan(options.plan);
+  }
   // Install this context as the current one for the duration of the body so a
   // top-level `test()` called inside it is routed here as a subtest (see the
   // dispatcher in `test()`). `enterWith` is a synchronous setter that binds the
@@ -4373,19 +5636,21 @@ async function runPossiblyExpectingFailure(fn, nodeTestContext, options) {
   // subtest bodies each keep their own context even when they interleave across
   // `await`.
   getTestContextALS().enterWith(nodeTestContext);
+  const runAndCheck = async () => {
+    const result = await runNodeTestFunction(fn, nodeTestContext);
+    const planPromise = nodeTestContext._checkPlan();
+    if (isThenable(planPromise)) await planPromise;
+    return result;
+  };
   if (
     !options.expectFailure ||
     options.skip ||
     options.todo
   ) {
     try {
-      const result = await runWithTestGuards(
-        () => runNodeTestFunction(fn, nodeTestContext),
-        guards,
-      );
-      nodeTestContext._checkPlan();
-      return result;
+      return await runWithTestGuards(runAndCheck, guards);
     } finally {
+      nodeTestContext._cancelPlan?.();
       // Drain even on failure so subtests registered before the error finish
       // their Deno test steps before this test settles.
       await nodeTestContext._drainSubtests();
@@ -4394,15 +5659,12 @@ async function runPossiblyExpectingFailure(fn, nodeTestContext, options) {
 
   let failed = false;
   try {
-    await runWithTestGuards(
-      () => runNodeTestFunction(fn, nodeTestContext),
-      guards,
-    );
-    nodeTestContext._checkPlan();
+    await runWithTestGuards(runAndCheck, guards);
   } catch (err) {
     failed = true;
     assertExpectedFailure(err, options.expectFailure);
   } finally {
+    nodeTestContext._cancelPlan?.();
     await nodeTestContext._drainSubtests();
   }
 
@@ -4415,23 +5677,107 @@ async function runPossiblyExpectingFailure(fn, nodeTestContext, options) {
 const TIMEOUT_MAX = 2 ** 31 - 1;
 
 class TestPlan {
-  #expected;
-  #actual = 0;
+  #waitIndefinitely = false;
+  #planPromise = null;
+  #timeoutId = null;
 
-  constructor(count) {
-    this.#expected = count;
+  constructor(count, options = kEmptyObject) {
+    validateUint32(count, "count");
+    validateObject(options, "options");
+    this.expected = count;
+    this.actual = 0;
+
+    const { wait } = options;
+    if (typeof wait === "boolean") {
+      this.wait = wait;
+      this.#waitIndefinitely = wait;
+    } else if (typeof wait === "number") {
+      validateNumber(wait, "options.wait", 0, TIMEOUT_MAX);
+      this.wait = wait;
+    } else if (wait !== undefined) {
+      throw new ERR_INVALID_ARG_TYPE(
+        "options.wait",
+        ["boolean", "number"],
+        wait,
+      );
+    }
+  }
+
+  #planMet() {
+    return this.actual === this.expected;
+  }
+
+  #shouldWait() {
+    return this.wait !== undefined && this.wait !== false &&
+      this.actual < this.expected;
   }
 
   increment() {
-    this.#actual++;
+    this.actual++;
+    if (this.#planPromise) {
+      this.check();
+    }
+  }
+
+  count() {
+    this.increment();
+  }
+
+  cancel() {
+    if (this.#timeoutId !== null) {
+      realClearTimeout(this.#timeoutId);
+      this.#timeoutId = null;
+    }
+    this.#planPromise = null;
   }
 
   check() {
-    if (this.#actual !== this.#expected) {
-      throw new Error(
-        `plan expected ${this.#expected} assertion(s) but received ${this.#actual}`,
-      );
+    if (this.#planMet()) {
+      if (this.#timeoutId !== null) {
+        realClearTimeout(this.#timeoutId);
+        this.#timeoutId = null;
+      }
+      if (this.#planPromise !== null) {
+        const { resolve } = this.#planPromise;
+        this.#planPromise = null;
+        resolve();
+      }
+      return;
     }
+
+    if (!this.#shouldWait()) {
+      const err = testFailure(
+        `plan expected ${this.expected} assertions but received ${this.actual}`,
+        kTestCodeFailure,
+      );
+      if (this.#planPromise !== null) {
+        const { reject } = this.#planPromise;
+        this.cancel();
+        reject(err);
+        return;
+      }
+      throw err;
+    }
+
+    if (this.#planPromise === null) {
+      const { promise, resolve, reject } = PromiseWithResolvers();
+      this.#planPromise = { __proto__: null, promise, resolve, reject };
+      if (!this.#waitIndefinitely) {
+        ensureRealTimers();
+        this.#timeoutId = realSetTimeout(() => {
+          this.#timeoutId = null;
+          this.#planPromise = null;
+          reject(
+            testFailure(
+              `plan timed out after ${this.wait}ms with ${this.actual} assertions when expecting ${this.expected}`,
+              "testTimeoutFailure",
+            ),
+          );
+        }, this.wait);
+      }
+    }
+
+    return this.#planPromise.promise;
   }
 }
 
@@ -4524,8 +5870,8 @@ class NodeTestContext {
   get tags() {
     const parentTags = this.#parent ? this.#parent.tags : [];
     if (this.#ownTags.length === 0) {
-      // Return a fresh copy so callers cannot mutate internal state.
-      return ArrayPrototypeSlice(parentTags);
+      // Return a frozen copy so callers cannot mutate internal state.
+      return ObjectFreeze(ArrayPrototypeSlice(parentTags));
     }
     const result = ArrayPrototypeSlice(parentTags);
     for (let i = 0; i < this.#ownTags.length; i++) {
@@ -4533,7 +5879,7 @@ class NodeTestContext {
         ArrayPrototypePush(result, this.#ownTags[i]);
       }
     }
-    return result;
+    return ObjectFreeze(result);
   }
 
   get [skippedSymbol]() {
@@ -4545,17 +5891,15 @@ class NodeTestContext {
     return this.#assert;
   }
 
+  log(message, _data) {
+    validateString(message, "message");
+  }
+
   plan(count, options = kEmptyObject) {
-    validateInteger(count, "count", 1);
-    validateObject(options, "options");
-    const { wait = false } = options;
-    if (typeof wait !== "boolean" && typeof wait !== "number") {
-      throw new ERR_INVALID_ARG_TYPE("options.wait", [
-        "boolean",
-        "number",
-      ], wait);
+    if (this.#plan !== undefined) {
+      throw testFailure("cannot set plan more than once", kTestCodeFailure);
     }
-    this.#plan = new TestPlan(count);
+    this.#plan = new TestPlan(count, options);
   }
 
   // Polls `condition` until it returns or resolves, rejecting with its last
@@ -4600,7 +5944,11 @@ class NodeTestContext {
   }
 
   _checkPlan() {
-    if (this.#plan) this.#plan.check();
+    if (this.#plan) return this.#plan.check();
+  }
+
+  _cancelPlan() {
+    if (this.#plan) this.#plan.cancel();
   }
 
   get signal() {
@@ -5186,11 +6534,17 @@ function prepareOptions(name, options, fn, overrides) {
     finalOptions.tags = prepareTags(finalOptions.tags, "options.tags");
   }
 
+  if (typeof finalOptions.fn === "function") {
+    fn = finalOptions.fn;
+  }
+
   if (typeof fn !== "function") {
     fn = noop;
   }
 
-  if (typeof name !== "string" || name === "") {
+  if (typeof finalOptions.name === "string" && finalOptions.name !== "") {
+    name = finalOptions.name;
+  } else if (typeof name !== "string" || name === "") {
     name = fn.name || "<anonymous>";
   }
 
@@ -5444,6 +6798,7 @@ function after(fn, _options) {
       ArrayPrototypePush(tapSuite.afterAllHooks, fn);
       return;
     }
+    fn._loc = captureTestLocation();
     ArrayPrototypePush(rootAfterHooks, fn);
     scheduleTapRun();
     return;

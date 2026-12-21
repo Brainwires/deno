@@ -321,12 +321,14 @@ function spawn(
       child.kill(killSignal as string);
     }, timeout);
 
-    child.once("exit", () => {
+    const clearTimeoutHandler = () => {
       if (timeoutId) {
         clearTimeout(timeoutId);
         timeoutId = null;
       }
-    });
+    };
+    child.once("exit", clearTimeoutHandler);
+    child.once("error", clearTimeoutHandler);
   }
 
   return child;
@@ -733,12 +735,14 @@ function execFile(
       kill();
       timeoutId = null;
     }, execOptions.timeout);
-    child.once("exit", () => {
+    const clearTimeoutHandler = () => {
       if (timeoutId) {
         clearTimeout(timeoutId);
         timeoutId = null;
       }
-    });
+    };
+    child.once("exit", clearTimeoutHandler);
+    child.once("error", clearTimeoutHandler);
   }
 
   if (child.stdout) {

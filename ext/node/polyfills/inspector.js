@@ -51,9 +51,13 @@ const {
   ArrayBufferPrototype,
   ArrayPrototypePush,
   ArrayPrototypeShift,
+  Error,
   ObjectAssign,
   ObjectDefineProperty,
+  ObjectKeys,
   ObjectPrototypeIsPrototypeOf,
+  SafeArrayIterator,
+  Symbol,
   SymbolDispose,
   SymbolFor,
   JSONParse,
@@ -67,6 +71,24 @@ const {
   TypedArrayPrototypeGetSymbolToStringTag,
   Uint8Array,
 } = primordials;
+
+const kDrainMessages = Symbol("kDrainMessages");
+let activeDispatchDepth = 0;
+const sessionsPendingDrain = [];
+let drainingAllSessions = false;
+
+function drainAllPendingSessions() {
+  if (drainingAllSessions) return;
+  drainingAllSessions = true;
+  try {
+    while (sessionsPendingDrain.length > 0 && activeDispatchDepth === 0) {
+      const session = ArrayPrototypeShift(sessionsPendingDrain);
+      session[kDrainMessages]();
+    }
+  } finally {
+    drainingAllSessions = false;
+  }
+}
 
 function encodeNetworkData(data) {
   if (data == null) return undefined;
@@ -99,13 +121,18 @@ function encodeNetworkData(data) {
   );
 }
 
+let networkEnabledCount = 0;
+let domStorageEnabledCount = 0;
+
 class Session extends EventEmitter {
   #connection = null;
   #nextId = 1;
   #messageCallbacks = new SafeMap();
   #pendingMessages = [];
-  #drainScheduled = false;
+  #queuedForDrain = false;
   #isDraining = false;
+  #networkEnabled = false;
+  #domStorageEnabled = false;
 
   connect() {
     if (this.#connection) {
@@ -159,18 +186,28 @@ class Session extends EventEmitter {
 
   #enqueueMessage(message) {
     ArrayPrototypePush(this.#pendingMessages, message);
-    if (this.#isDraining) return;
-    if (!this.#drainScheduled) {
-      this.#drainScheduled = true;
-      lazyProcess().default.nextTick(() => this.#drainMessages());
+    if (activeDispatchDepth > 0) {
+      if (!this.#queuedForDrain) {
+        this.#queuedForDrain = true;
+        ArrayPrototypePush(sessionsPendingDrain, this);
+      }
+      return;
+    }
+    if (!this.#isDraining) {
+      this[kDrainMessages]();
     }
   }
 
-  #drainMessages() {
-    this.#drainScheduled = false;
+  [kDrainMessages]() {
+    this.#queuedForDrain = false;
+    if (this.#isDraining) return;
     this.#isDraining = true;
     try {
       while (this.#pendingMessages.length > 0) {
+        if (!this.#connection) {
+          this.#pendingMessages.length = 0;
+          break;
+        }
         const nextMessage = ArrayPrototypeShift(this.#pendingMessages);
         this.#onMessage(nextMessage);
       }
@@ -195,6 +232,19 @@ class Session extends EventEmitter {
     if (!this.#connection) {
       throw new ERR_INSPECTOR_NOT_CONNECTED();
     }
+    if (method === "Network.enable" && !this.#networkEnabled) {
+      this.#networkEnabled = true;
+      networkEnabledCount++;
+    } else if (method === "Network.disable" && this.#networkEnabled) {
+      this.#networkEnabled = false;
+      networkEnabledCount--;
+    } else if (method === "DOMStorage.enable" && !this.#domStorageEnabled) {
+      this.#domStorageEnabled = true;
+      domStorageEnabledCount++;
+    } else if (method === "DOMStorage.disable" && this.#domStorageEnabled) {
+      this.#domStorageEnabled = false;
+      domStorageEnabledCount--;
+    }
     const id = this.#nextId++;
     const message = { id, method };
     if (params) {
@@ -203,7 +253,15 @@ class Session extends EventEmitter {
     if (callback) {
       this.#messageCallbacks.set(id, callback);
     }
-    op_inspector_dispatch(this.#connection, JSONStringify(message));
+    activeDispatchDepth++;
+    try {
+      op_inspector_dispatch(this.#connection, JSONStringify(message));
+    } finally {
+      activeDispatchDepth--;
+    }
+    if (activeDispatchDepth === 0) {
+      drainAllPendingSessions();
+    }
   }
 
   disconnect() {
@@ -211,6 +269,14 @@ class Session extends EventEmitter {
       return;
     }
     op_inspector_disconnect(this.#connection);
+    if (this.#networkEnabled) {
+      this.#networkEnabled = false;
+      networkEnabledCount--;
+    }
+    if (this.#domStorageEnabled) {
+      this.#domStorageEnabled = false;
+      domStorageEnabledCount--;
+    }
     this.#connection = null;
     for (
       const { 1: callback } of new SafeMapIterator(this.#messageCallbacks)
@@ -220,7 +286,7 @@ class Session extends EventEmitter {
     this.#messageCallbacks.clear();
     this.#nextId = 1;
     this.#pendingMessages.length = 0;
-    this.#drainScheduled = false;
+    this.#queuedForDrain = false;
     this.#isDraining = false;
   }
 }
@@ -248,7 +314,9 @@ function open(port, host, wait) {
     lazyProcess().default.emitWarning(
       "Binding the inspector to a public IP with an open port is insecure, " +
         "as it allows external hosts to connect to the inspector " +
-        "and perform a remote code execution attack.",
+        "and perform a remote code execution attack. " +
+        "Documentation can be found at " +
+        "https://nodejs.org/api/cli.html#--inspecthostport",
       "SecurityWarning",
     );
   }
@@ -281,6 +349,191 @@ function waitForDebugger() {
   }
 }
 
+function requireField(obj, key, message) {
+  if (obj === undefined || obj === null || obj[key] === undefined) {
+    throw new TypeError(message);
+  }
+}
+
+function validateHeadersObject(headers, missingMessage) {
+  if (typeof headers !== "object" || headers === null) {
+    throw new TypeError(missingMessage);
+  }
+  const keys = ObjectKeys(headers);
+  for (const k of new SafeArrayIterator(keys)) {
+    if (typeof headers[k] !== "string") {
+      throw new TypeError("Invalid header value in event");
+    }
+  }
+}
+
+function validateStorageId(params) {
+  requireField(params, "storageId", "Missing storageId in event");
+  const storageId = params.storageId;
+  if (typeof storageId !== "object" || storageId === null) {
+    throw new TypeError("Missing storageId in event");
+  }
+  requireField(
+    storageId,
+    "securityOrigin",
+    "Missing securityOrigin in storageId",
+  );
+  requireField(storageId, "storageKey", "Missing storageKey in storageId");
+}
+
+function validateNetworkEventParams(eventName, params) {
+  validateObject(params, "params");
+  switch (eventName) {
+    case "Network.requestWillBeSent": {
+      requireField(params, "requestId", "Missing requestId in event");
+      requireField(params, "timestamp", "Missing timestamp in event");
+      requireField(params, "wallTime", "Missing wallTime in event");
+      requireField(params, "request", "Missing request in event");
+      const req = params.request;
+      if (typeof req !== "object" || req === null) {
+        throw new TypeError("Missing request in event");
+      }
+      requireField(req, "url", "Missing request.url in event");
+      requireField(req, "method", "Missing request.method in event");
+      validateHeadersObject(req.headers, "Missing request.headers in event");
+      break;
+    }
+    case "Network.responseReceived": {
+      requireField(params, "requestId", "Missing requestId in event");
+      requireField(params, "timestamp", "Missing timestamp in event");
+      requireField(params, "type", "Missing type in event");
+      requireField(params, "response", "Missing response in event");
+      const res = params.response;
+      if (typeof res !== "object" || res === null) {
+        throw new TypeError("Missing response in event");
+      }
+      requireField(res, "url", "Missing response.url in event");
+      requireField(res, "status", "Missing response.status in event");
+      requireField(res, "statusText", "Missing response.statusText in event");
+      validateHeadersObject(res.headers, "Missing response.headers in event");
+      break;
+    }
+    case "Network.loadingFailed": {
+      requireField(params, "requestId", "Missing requestId in event");
+      requireField(params, "timestamp", "Missing timestamp in event");
+      requireField(params, "type", "Missing type in event");
+      requireField(params, "errorText", "Missing errorText in event");
+      break;
+    }
+    case "Network.loadingFinished": {
+      requireField(params, "requestId", "Missing requestId in event");
+      requireField(params, "timestamp", "Missing timestamp in event");
+      break;
+    }
+    case "Network.dataSent": {
+      requireField(params, "requestId", "Missing requestId in event");
+      if (
+        params.data !== undefined &&
+        typeof params.data !== "string" &&
+        TypedArrayPrototypeGetSymbolToStringTag(params.data) !== "Uint8Array" &&
+        !ObjectPrototypeIsPrototypeOf(ArrayBufferPrototype, params.data)
+      ) {
+        throw new TypeError("Expected data to be Uint8Array in event");
+      }
+      break;
+    }
+    case "Network.dataReceived": {
+      requireField(params, "requestId", "Missing requestId in event");
+      requireField(params, "timestamp", "Missing timestamp in event");
+      requireField(params, "dataLength", "Missing dataLength in event");
+      requireField(
+        params,
+        "encodedDataLength",
+        "Missing encodedDataLength in event",
+      );
+      requireField(params, "data", "Missing data in event");
+      if (
+        typeof params.data !== "string" &&
+        TypedArrayPrototypeGetSymbolToStringTag(params.data) !== "Uint8Array" &&
+        !ObjectPrototypeIsPrototypeOf(ArrayBufferPrototype, params.data)
+      ) {
+        throw new TypeError("Expected data to be Uint8Array in event");
+      }
+      break;
+    }
+    case "Network.webSocketCreated": {
+      requireField(params, "requestId", "Missing requestId in event");
+      requireField(params, "url", "Missing url in event");
+      break;
+    }
+    case "Network.webSocketClosed": {
+      requireField(params, "requestId", "Missing requestId in event");
+      requireField(params, "timestamp", "Missing timestamp in event");
+      break;
+    }
+    case "Network.webSocketHandshakeResponseReceived": {
+      requireField(params, "requestId", "Missing requestId in event");
+      requireField(params, "timestamp", "Missing timestamp in event");
+      requireField(params, "response", "Missing response in event");
+      const res = params.response;
+      if (typeof res !== "object" || res === null) {
+        throw new TypeError("Missing response in event");
+      }
+      requireField(res, "status", "Missing response.status in event");
+      requireField(res, "statusText", "Missing response.statusText in event");
+      validateHeadersObject(res.headers, "Missing response.headers in event");
+      break;
+    }
+  }
+}
+
+function validateAndNormalizeDOMStorageParams(eventName, params) {
+  validateObject(params, "params");
+  switch (eventName) {
+    case "DOMStorage.domStorageItemAdded": {
+      validateStorageId(params);
+      requireField(params, "key", "Missing key in event");
+      requireField(params, "newValue", "Missing newValue in event");
+      return params;
+    }
+    case "DOMStorage.domStorageItemRemoved": {
+      validateStorageId(params);
+      requireField(params, "key", "Missing key in event");
+      return params;
+    }
+    case "DOMStorage.domStorageItemUpdated": {
+      validateStorageId(params);
+      requireField(params, "key", "Missing key in event");
+      requireField(params, "oldValue", "Missing oldValue in event");
+      requireField(params, "newValue", "Missing newValue in event");
+      return params;
+    }
+    case "DOMStorage.domStorageItemsCleared": {
+      validateStorageId(params);
+      return params;
+    }
+    case "DOMStorage.registerStorage": {
+      requireField(params, "isLocalStorage", "Missing isLocalStorage in event");
+      requireField(params, "storageMap", "Missing storageMap in event");
+      const map = params.storageMap;
+      if (typeof map !== "object" || map === null) {
+        throw new TypeError("Missing storageMap in event");
+      }
+      let keys;
+      try {
+        keys = ObjectKeys(map);
+      } catch {
+        throw new Error("Failed to get property names from storageMap");
+      }
+      const copy = { __proto__: null };
+      for (const k of new SafeArrayIterator(keys)) {
+        try {
+          copy[k] = map[k];
+        } catch {
+          throw new Error("Failed to get value from storageMap");
+        }
+      }
+      return ObjectAssign({ __proto__: null }, params, { storageMap: copy });
+    }
+  }
+  return params;
+}
+
 function broadcastToFrontend(eventName, params) {
   validateString(eventName, "eventName");
   if (params) {
@@ -289,7 +542,21 @@ function broadcastToFrontend(eventName, params) {
   op_inspector_emit_protocol_event(eventName, JSONStringify(params ?? {}));
 }
 
+function broadcastNetworkEvent(eventName, params) {
+  if (params !== undefined) {
+    validateObject(params, "params");
+  }
+  if (networkEnabledCount === 0) return;
+  validateNetworkEventParams(eventName, params);
+  broadcastToFrontend(eventName, params);
+}
+
 function broadcastNetworkData(eventName, params) {
+  if (params !== undefined) {
+    validateObject(params, "params");
+  }
+  if (networkEnabledCount === 0) return;
+  validateNetworkEventParams(eventName, params);
   if (params && params.data !== undefined) {
     const encoded = encodeNetworkData(params.data);
     if (encoded !== params.data) {
@@ -299,37 +566,46 @@ function broadcastNetworkData(eventName, params) {
   broadcastToFrontend(eventName, params);
 }
 
+function broadcastDOMStorageEvent(eventName, params) {
+  if (params !== undefined) {
+    validateObject(params, "params");
+  }
+  if (domStorageEnabledCount === 0) return;
+  const normalized = validateAndNormalizeDOMStorageParams(eventName, params);
+  broadcastToFrontend(eventName, normalized);
+}
+
 const Network = {
   requestWillBeSent: (params) =>
-    broadcastToFrontend("Network.requestWillBeSent", params),
+    broadcastNetworkEvent("Network.requestWillBeSent", params),
   responseReceived: (params) =>
-    broadcastToFrontend("Network.responseReceived", params),
+    broadcastNetworkEvent("Network.responseReceived", params),
   loadingFinished: (params) =>
-    broadcastToFrontend("Network.loadingFinished", params),
+    broadcastNetworkEvent("Network.loadingFinished", params),
   loadingFailed: (params) =>
-    broadcastToFrontend("Network.loadingFailed", params),
+    broadcastNetworkEvent("Network.loadingFailed", params),
   dataReceived: (params) =>
     broadcastNetworkData("Network.dataReceived", params),
   dataSent: (params) => broadcastNetworkData("Network.dataSent", params),
   webSocketCreated: (params) =>
-    broadcastToFrontend("Network.webSocketCreated", params),
+    broadcastNetworkEvent("Network.webSocketCreated", params),
   webSocketHandshakeResponseReceived: (params) =>
-    broadcastToFrontend("Network.webSocketHandshakeResponseReceived", params),
+    broadcastNetworkEvent("Network.webSocketHandshakeResponseReceived", params),
   webSocketClosed: (params) =>
-    broadcastToFrontend("Network.webSocketClosed", params),
+    broadcastNetworkEvent("Network.webSocketClosed", params),
 };
 
 const DOMStorage = {
   domStorageItemAdded: (params) =>
-    broadcastToFrontend("DOMStorage.domStorageItemAdded", params),
+    broadcastDOMStorageEvent("DOMStorage.domStorageItemAdded", params),
   domStorageItemRemoved: (params) =>
-    broadcastToFrontend("DOMStorage.domStorageItemRemoved", params),
+    broadcastDOMStorageEvent("DOMStorage.domStorageItemRemoved", params),
   domStorageItemUpdated: (params) =>
-    broadcastToFrontend("DOMStorage.domStorageItemUpdated", params),
+    broadcastDOMStorageEvent("DOMStorage.domStorageItemUpdated", params),
   domStorageItemsCleared: (params) =>
-    broadcastToFrontend("DOMStorage.domStorageItemsCleared", params),
+    broadcastDOMStorageEvent("DOMStorage.domStorageItemsCleared", params),
   registerStorage: (params) =>
-    broadcastToFrontend("DOMStorage.registerStorage", params),
+    broadcastDOMStorageEvent("DOMStorage.registerStorage", params),
 };
 
 const inspectorConsole = op_get_extras_binding_object().console;

@@ -5,7 +5,44 @@ const { core, primordials } = __bootstrap;
 const { ERR_OUT_OF_RANGE } = core.loadExtScript(
   "ext:deno_node/internal/errors.ts",
 );
-const colors = core.loadExtScript("ext:deno_node/internal/util/colors.ts");
+const { shouldColorize } = core.loadExtScript(
+  "ext:deno_node/internal/util/colorize.mjs",
+);
+
+const assertColors = {
+  blue: "",
+  green: "",
+  white: "",
+  yellow: "",
+  red: "",
+  gray: "",
+  clear: "",
+  reset: "",
+  hasColors: false,
+  refresh() {
+    if (shouldColorize(globalThis.process?.stderr)) {
+      assertColors.blue = "\u001b[34m";
+      assertColors.green = "\u001b[32m";
+      assertColors.white = "\u001b[39m";
+      assertColors.yellow = "\u001b[33m";
+      assertColors.red = "\u001b[31m";
+      assertColors.gray = "\u001b[90m";
+      assertColors.clear = "\u001bc";
+      assertColors.reset = "\u001b[0m";
+      assertColors.hasColors = true;
+    } else {
+      assertColors.blue = "";
+      assertColors.green = "";
+      assertColors.white = "";
+      assertColors.yellow = "";
+      assertColors.red = "";
+      assertColors.gray = "";
+      assertColors.clear = "";
+      assertColors.reset = "";
+      assertColors.hasColors = false;
+    }
+  },
+};
 
 const {
   ArrayPrototypePush,
@@ -133,25 +170,27 @@ function backtrack(trace, actual, expected, checkCommaDisparity) {
 }
 
 function printSimpleMyersDiff(diff) {
+  assertColors.refresh();
   let message = "";
 
   for (let diffIdx = diff.length - 1; diffIdx >= 0; diffIdx--) {
     const { 0: operation, 1: value } = diff[diffIdx];
-    let color = colors.white;
+    let color = assertColors.white;
 
     if (operation === kOperations.INSERT) {
-      color = colors.green;
+      color = assertColors.green;
     } else if (operation === kOperations.DELETE) {
-      color = colors.red;
+      color = assertColors.red;
     }
 
-    message += `${color}${value}${colors.white}`;
+    message += `${color}${value}${assertColors.white}`;
   }
 
   return `\n${message}`;
 }
 
 function printMyersDiff(diff, operator) {
+  assertColors.refresh();
   let message = "";
   let skipped = false;
   let nopCount = 0;
@@ -167,13 +206,13 @@ function printMyersDiff(diff, operator) {
       previousOperation === kOperations.NOP && operation !== previousOperation
     ) {
       if (nopCount === kNopLinesToCollapse + 1) {
-        message += `${colors.white}  ${diff[diffIdx + 1][1]}\n`;
+        message += `${assertColors.white}  ${diff[diffIdx + 1][1]}\n`;
       } else if (nopCount === kNopLinesToCollapse + 2) {
-        message += `${colors.white}  ${diff[diffIdx + 2][1]}\n`;
-        message += `${colors.white}  ${diff[diffIdx + 1][1]}\n`;
+        message += `${assertColors.white}  ${diff[diffIdx + 2][1]}\n`;
+        message += `${assertColors.white}  ${diff[diffIdx + 1][1]}\n`;
       } else if (nopCount >= kNopLinesToCollapse + 3) {
-        message += `${colors.blue}...${colors.white}\n`;
-        message += `${colors.white}  ${diff[diffIdx + 1][1]}\n`;
+        message += `${assertColors.blue}...${assertColors.white}\n`;
+        message += `${assertColors.white}  ${diff[diffIdx + 1][1]}\n`;
         skipped = true;
       }
       nopCount = 0;
@@ -181,17 +220,17 @@ function printMyersDiff(diff, operator) {
 
     if (operation === kOperations.INSERT) {
       if (operator === "partialDeepStrictEqual") {
-        message += `${colors.gray}${
-          colors.hasColors ? " " : "+"
-        } ${value}${colors.white}\n`;
+        message += `${assertColors.gray}${
+          assertColors.hasColors ? " " : "+"
+        } ${value}${assertColors.white}\n`;
       } else {
-        message += `${colors.green}+${colors.white} ${value}\n`;
+        message += `${assertColors.green}+${assertColors.white} ${value}\n`;
       }
     } else if (operation === kOperations.DELETE) {
-      message += `${colors.red}-${colors.white} ${value}\n`;
+      message += `${assertColors.red}-${assertColors.white} ${value}\n`;
     } else if (operation === kOperations.NOP) {
       if (nopCount < kNopLinesToCollapse) {
-        message += `${colors.white}  ${value}\n`;
+        message += `${assertColors.white}  ${value}\n`;
       }
       nopCount++;
     }
@@ -202,9 +241,15 @@ function printMyersDiff(diff, operator) {
   return { message: `\n${message}`, skipped };
 }
 
-const _defaultExport = { myersDiff, printMyersDiff, printSimpleMyersDiff };
+const _defaultExport = {
+  assertColors,
+  myersDiff,
+  printMyersDiff,
+  printSimpleMyersDiff,
+};
 
 return {
+  assertColors,
   myersDiff,
   printMyersDiff,
   printSimpleMyersDiff,

@@ -257,12 +257,12 @@ impl RecursiveModuleLoad {
     if self
       .module_map_rc
       .has_lazy_esm_source(module_specifier.as_str())
-      || self
+      || (self
         .module_map_rc
         .has_synthetic_esm_module(module_specifier.as_str())
         && !self
           .loader
-          .should_load_synthetic_esm(module_specifier.as_str())
+          .should_load_synthetic_esm(module_specifier.as_str()))
     {
       return Ok(());
     }
@@ -338,6 +338,24 @@ impl RecursiveModuleLoad {
         })?;
       self.finalize_module(module_id, &module_request.reference, None);
       return Ok(RegisterOutcome::Done);
+    }
+
+    // If a load hook returned an empty sentinel for a `lazy_esm` builtin
+    // (e.g. `{ format: "builtin" }`), substitute the embedded lazy source.
+    if module_source.code.as_bytes().is_empty()
+      && self
+        .module_map_rc
+        .has_lazy_esm_source(module_request.reference.specifier.as_str())
+      && let Some(source_code) = self
+        .module_map_rc
+        .take_lazy_esm_source(module_request.reference.specifier.as_str())
+    {
+      module_source = ModuleSource::new(
+        crate::ModuleType::JavaScript,
+        ModuleSourceCode::String(source_code),
+        &module_request.reference.specifier,
+        None,
+      );
     }
 
     if let Some(source_kind) =
@@ -526,8 +544,10 @@ impl RecursiveModuleLoad {
 
           // First check if this module is a lazy-loaded ESM source
           // (embedded in binary but not snapshotted).
-          let load_result = if let Some(source_code) =
-            module_map_rc.take_lazy_esm_source(resolved_specifier.as_str())
+          let load_result = if !loader
+            .should_load_synthetic_esm(resolved_specifier.as_str())
+            && let Some(source_code) =
+              module_map_rc.take_lazy_esm_source(resolved_specifier.as_str())
           {
             Ok(ModuleSource::new(
               crate::ModuleType::JavaScript,

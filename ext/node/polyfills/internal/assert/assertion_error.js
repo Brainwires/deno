@@ -10,11 +10,14 @@ const { isError } = core.loadExtScript("ext:deno_node/internal/util.mjs");
 const { isErrorStackTraceLimitWritable } = core.loadExtScript(
   "ext:deno_node/internal/errors.ts",
 );
-const colors = core.loadExtScript("ext:deno_node/internal/util/colors.ts");
-const { myersDiff, printMyersDiff, printSimpleMyersDiff } = core
-  .loadExtScript(
-    "ext:deno_node/internal/assert/myers_diff.js",
-  );
+const {
+  assertColors: colors,
+  myersDiff,
+  printMyersDiff,
+  printSimpleMyersDiff,
+} = core.loadExtScript(
+  "ext:deno_node/internal/assert/myers_diff.js",
+);
 const { validateObject } = core.loadExtScript(
   "ext:deno_node/internal/validators.mjs",
 );
@@ -97,9 +100,29 @@ function copyError(source) {
 }
 
 function inspectValue(val) {
+  let proxies = 0;
+  let value = val;
+  if (
+    (typeof value === "object" && value !== null) ||
+    typeof value === "function"
+  ) {
+    let details = core.getProxyDetails(value);
+    while (details !== null && details !== undefined) {
+      if (details[0] === null) {
+        let formatted = "<Revoked Proxy>";
+        for (let i = 0; i < proxies; i++) {
+          formatted = `Proxy(${formatted})`;
+        }
+        return formatted;
+      }
+      value = details[0];
+      proxies += 1;
+      details = core.getProxyDetails(value);
+    }
+  }
   // The util.inspect default values could be changed. This makes sure the
   // error messages contain the necessary information nevertheless.
-  return inspect(val, {
+  let formatted = inspect(value, {
     compact: false,
     customInspect: false,
     depth: 1000,
@@ -112,6 +135,10 @@ function inspectValue(val) {
     // Inspect getters as we also check them when comparing entries.
     getters: true,
   });
+  for (let i = 0; i < proxies; i++) {
+    formatted = `Proxy(${formatted})`;
+  }
+  return formatted;
 }
 
 function getErrorMessage(operator, message) {

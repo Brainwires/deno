@@ -16,7 +16,7 @@ export const EXPECTED_VIOLATIONS: Record<string, number> = {
   "ext/node/polyfills/fs.ts": 51,
   "ext/node/polyfills/process.ts": 31,
   "ext/node/polyfills/os.ts": 22,
-  "ext/node/polyfills/internal/child_process.ts": 23,
+  "ext/node/polyfills/internal/child_process.ts": 20,
   "ext/node/polyfills/_fs/_fs_copy.ts": 7,
   "ext/node/polyfills/path/_win32.ts": 5,
   "ext/node/polyfills/_process/process.ts": 5,
@@ -34,7 +34,6 @@ export const EXPECTED_VIOLATIONS: Record<string, number> = {
   "ext/node/polyfills/internal/util/colors.ts": 1,
   "ext/node/polyfills/internal/options.ts": 1,
   "ext/node/polyfills/internal/assert/assertion_error.js": 1,
-  "ext/node/polyfills/internal_binding/node_options.ts": 1,
   "ext/node/polyfills/_fs/cp/cp.ts": 1,
   "ext/node/polyfills/_fs/_fs_lutimes.ts": 1,
   // node:sea's isSea(): `Deno.build.standalone` has no internal equivalent

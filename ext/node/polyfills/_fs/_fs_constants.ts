@@ -123,6 +123,6 @@ return ObjectAssign(ObjectCreate(null), {
   O_CREAT,
   O_EXCL,
   O_DIRECT,
-  O_NOATIME,
+  ...(O_NOATIME !== undefined ? { O_NOATIME } : {}),
 });
 })();

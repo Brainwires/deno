@@ -115,6 +115,10 @@ impl ModuleMap {
       && let ref resolve_result = resolve_response
       && let Ok(module_specifier) = resolve_result
       && self.has_lazy_esm_source(module_specifier.as_str())
+      && !self
+        .loader
+        .borrow()
+        .should_load_synthetic_esm(module_specifier.as_str())
     {
       match self.lazy_load_esm_module(scope, module_specifier.as_str()) {
         Ok(module_ns) => {

@@ -1484,7 +1484,7 @@ function normalizeSpawnArguments(
       if (typeof options.shell === "string") {
         file = options.shell;
       } else {
-        file = Deno.env.get("comspec") || "cmd.exe";
+        file = process.env.comspec || "cmd.exe";
       }
       // '/d /s /c' is used only for cmd.exe.
       if (RegExpPrototypeExec(cmdExeRe, file) !== null) {
@@ -1494,9 +1494,10 @@ function normalizeSpawnArguments(
         args = ["-c", command];
       }
     } else {
-      /** TODO: add Android condition */
       if (typeof options.shell === "string") {
         file = options.shell;
+      } else if (process.platform === "android") {
+        file = "/system/bin/sh";
       } else {
         file = "/bin/sh";
       }
@@ -1510,7 +1511,7 @@ function normalizeSpawnArguments(
     ArrayPrototypeUnshift(args, file);
   }
 
-  const env = withoutProcessLocalEnv(options.env || Deno.env.toObject());
+  const env = withoutProcessLocalEnv(options.env || process.env);
   const envPairs = [];
 
   // process.env.NODE_V8_COVERAGE always propagates, making it possible to
@@ -1956,7 +1957,7 @@ function resolveRunEntrypoint(denoArgs, cwd) {
 // denext: Node's permission-model flags in a NODE_OPTIONS value (the shim
 // puts them there under `--permission`), or null without `--permission`.
 const kNodePermissionOption = new SafeRegExp(
-  "^--(permission|experimental-permission|allow-(fs-read|fs-write|child-process|worker|wasi|addons|net|inspector|ffi))(=|$)",
+  "^--(permission|experimental-permission|permission-audit|allow-(fs-read|fs-write|fs-vfs|child-process|worker|wasi|addons|net|inspector|ffi|openssl-store))(=|$)",
 );
 function inheritedPermissionArgs(nodeOptions) {
   if (typeof nodeOptions !== "string" || nodeOptions === "") return null;
@@ -1968,7 +1969,8 @@ function inheritedPermissionArgs(nodeOptions) {
     (token) => RegExpPrototypeExec(kNodePermissionOption, token) !== null,
   );
   return ArrayPrototypeIncludes(flags, "--permission") ||
-      ArrayPrototypeIncludes(flags, "--experimental-permission")
+      ArrayPrototypeIncludes(flags, "--experimental-permission") ||
+      ArrayPrototypeIncludes(flags, "--permission-audit")
     ? flags
     : null;
 }
@@ -2047,7 +2049,16 @@ function buildCommand(
     // A child of a process under Node's `--permission` inherits the model
     // (its flags ride in NODE_OPTIONS), as Node's children do: the grants
     // are mapped for it too, instead of `-A`.
-    const inherited = inheritedPermissionArgs(env.NODE_OPTIONS);
+    const childSetsPermission = ArrayPrototypeSome(
+      args,
+      (arg) =>
+        arg === "--permission" ||
+        arg === "--experimental-permission" ||
+        arg === "--permission-audit",
+    );
+    const inherited = childSetsPermission
+      ? null
+      : inheritedPermissionArgs(env.NODE_OPTIONS);
     let translateArgs = args;
     if (inherited !== null) {
       translateArgs = [...new SafeArrayIterator(inherited)];
@@ -2265,7 +2276,7 @@ function spawnSync(
   options,
 ) {
   const {
-    env = Deno.env.toObject(),
+    envPairs,
     input,
     stdio = ["pipe", "pipe", "pipe"],
     cwd,
@@ -2280,6 +2291,21 @@ function spawnSync(
     windowsHide,
     envDefaulted,
   } = options;
+  let env;
+  if (envPairs) {
+    env = {};
+    for (const pair of new SafeArrayIterator(envPairs)) {
+      const idx = StringPrototypeIndexOf(pair, "=");
+      if (idx !== -1) {
+        env[StringPrototypeSubstring(pair, 0, idx)] = StringPrototypeSubstring(
+          pair,
+          idx + 1,
+        );
+      }
+    }
+  } else {
+    env = options.env || lazyProcess().default.env;
+  }
   let command = options.file || "";
   let args = options.args || [];
   const normalizedStdio = normalizeStdioOption(stdio);

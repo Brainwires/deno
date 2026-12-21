@@ -28,6 +28,8 @@ const {
   ObjectDefineProperty,
   ObjectKeys,
   ObjectPrototypeHasOwnProperty,
+  SafeFinalizationRegistry,
+  SafeSet,
   StringPrototypeStartsWith,
   Symbol,
 } = primordials;
@@ -316,6 +318,21 @@ function destroyReqWrap(req: any): void {
   emitDestroy(asyncId);
 }
 
+function shouldAbortOnUncaught(process: { execArgv?: string[] }): boolean {
+  if (
+    process.execArgv &&
+    ArrayPrototypeIncludes(process.execArgv, "--abort-on-uncaught-exception")
+  ) {
+    return true;
+  }
+  try {
+    return !!core.loadExtScript("ext:deno_node/internal/options.ts")
+      .getOptionValue("--abort-on-uncaught-exception");
+  } catch {
+    return false;
+  }
+}
+
 // As Node: an exception thrown by a hook callback is fatal. Its stack goes
 // to stderr and the process exits with code 1 (aborts under
 // --abort-on-uncaught-exception), without reaching 'uncaughtException'.
@@ -330,9 +347,7 @@ function fatalError(e: unknown): never {
     ErrorCaptureStackTrace(o, fatalError);
     process._rawDebug(o.stack);
   }
-  if (
-    ArrayPrototypeIncludes(process.execArgv, "--abort-on-uncaught-exception")
-  ) {
+  if (shouldAbortOnUncaught(process)) {
     process.abort();
   }
   process.exit(1);
@@ -344,9 +359,7 @@ function corruptedStack(actual: number, expected: number): never {
     `Error: async hook stack has become corrupted (actual: ${actual}, ` +
       `expected: ${expected})`,
   );
-  if (
-    ArrayPrototypeIncludes(process.execArgv, "--abort-on-uncaught-exception")
-  ) {
+  if (shouldAbortOnUncaught(process)) {
     process.abort();
   }
   process.exit(1);
@@ -378,6 +391,11 @@ function emitHook(
   }
 }
 
+// Track asyncIds for which emitDestroy has already been called while hooks
+// are active, so emitBefore on a destroyed asyncId triggers corruptedStack
+// (matching Node's behavior in test-emit-before-on-destroyed.js).
+const destroyedAsyncIds = new SafeSet();
+
 // Emit functions that work with the internal hook system
 function emitBefore(
   asyncId: number,
@@ -385,6 +403,12 @@ function emitBefore(
   _resource?: unknown,
   isPromiseHook = false,
 ): void {
+  if (
+    active_hooks.array.length > 0 &&
+    destroyedAsyncIds.has(asyncId)
+  ) {
+    corruptedStack(executionAsyncId(), asyncId);
+  }
   pushAsyncContext(asyncId, triggerAsyncId, _resource);
   if (!hasHooks(kBefore)) return;
   try {
@@ -415,8 +439,16 @@ function emitAfter(asyncId: number): void {
 // As Node, `destroy` hooks never run synchronously: the ids are queued and
 // emitted from a native immediate (the start of the next check phase, before
 // the JS immediates), so a resource's `destroy` follows its `after` and the
-// rest of the callback that destroyed it.
+// rest of the callback that destroyed it. Once the queue grows past Node's
+// threshold (16384 pending destroys), a microtask is also scheduled so a
+// continuous microtask chain cannot starve destroy hooks indefinitely.
+const kDestroyMicrotaskThreshold = 16384;
 let destroyQueue: number[] = [];
+let destroyMicrotaskScheduled = false;
+
+const promiseDestroyRegistry = new SafeFinalizationRegistry(
+  (asyncId: number) => emitDestroy(asyncId),
+);
 
 // Once an uncaught exception is handled, Node emits the `after` hooks of every
 // callback the throw unwound and empties the id stack.
@@ -441,15 +473,30 @@ function emitDestroy(asyncId: number): void {
   if (!hasHooks(kDestroy) || !(asyncId > 0)) return;
   if (destroyQueue.length === 0) core.queueNativeImmediate(runDestroyQueue);
   ArrayPrototypePush(destroyQueue, asyncId);
+  if (
+    !destroyMicrotaskScheduled &&
+    destroyQueue.length >= kDestroyMicrotaskThreshold
+  ) {
+    destroyMicrotaskScheduled = true;
+    globalThis.queueMicrotask(runDestroyQueue);
+  }
 }
 
 function runDestroyQueue(): void {
+  destroyMicrotaskScheduled = false;
   // Destroys queued by the destroy hooks themselves run in the next batch.
   while (destroyQueue.length > 0) {
     const ids = destroyQueue;
     destroyQueue = [];
     for (let i = 0; i < ids.length; i++) {
-      if (hasHooks(kDestroy)) emitHook(destroy_symbol, ids[i]);
+      const id = ids[i];
+      if (hasHooks(kDestroy)) emitHook(destroy_symbol, id);
+      if (active_hooks.array.length > 0 && id > 0) {
+        if (destroyedAsyncIds.size > 65536) {
+          destroyedAsyncIds.clear();
+        }
+        destroyedAsyncIds.add(id);
+      }
     }
   }
 }
@@ -635,6 +682,9 @@ function promiseInitHook(promise: any, parent?: any) {
     return;
   }
   trackPromise(promise, parent);
+  if (hasHooks(kDestroy)) {
+    promiseDestroyRegistry.register(promise, promise[async_id_symbol]);
+  }
   if (!hasHooks(kInit)) return;
   emitInitNative(
     promise[async_id_symbol],
@@ -652,6 +702,9 @@ function promiseTrackingInitHook(promise: any, parent?: any) {
     return;
   }
   trackPromise(promise, parent);
+  if (hasHooks(kDestroy)) {
+    promiseDestroyRegistry.register(promise, promise[async_id_symbol]);
+  }
 }
 
 // deno-lint-ignore no-explicit-any
@@ -828,6 +881,7 @@ function enableHooks() {
 function disableHooks() {
   async_hook_fields[kCheck] -= 1;
   core.setMicrotaskResourceHook(null);
+  destroyedAsyncIds.clear();
 
   wantPromiseHook = false;
 

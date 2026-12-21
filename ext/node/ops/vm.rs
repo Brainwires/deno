@@ -5,8 +5,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::num::NonZeroI32;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use deno_core::JsBuffer;
@@ -64,6 +62,8 @@ const CONTEXTIFY_WRAPPER_SYMBOL_NAME: v8::OneByteConst =
   v8::String::create_external_onebyte_const(b"node:contextify:wrapper");
 #[cfg(test)]
 mod termination_tests {
+  use std::sync::atomic::AtomicBool;
+
   use super::*;
 
   #[tokio::test]
@@ -110,6 +110,78 @@ mod termination_tests {
 /// An unbounded script that can be run in a context.
 pub struct ContextifyScript {
   script: v8::TracedReference<v8::UnboundScript>,
+  line_offset: i32,
+  column_offset: i32,
+}
+
+struct TimeoutWatchdogState {
+  finished: bool,
+  timed_out: bool,
+}
+
+fn run_with_timeout<T>(
+  handle: v8::IsolateHandle,
+  timeout: i64,
+  f: impl FnOnce() -> T,
+) -> (T, bool) {
+  if timeout == -1 {
+    return (f(), false);
+  }
+  #[allow(
+    clippy::disallowed_types,
+    reason = "isolated here and sending to separate thread"
+  )]
+  let state = std::sync::Arc::new((
+    std::sync::Mutex::new(TimeoutWatchdogState {
+      finished: false,
+      timed_out: false,
+    }),
+    std::sync::Condvar::new(),
+  ));
+  let watchdog_state = state.clone();
+  deno_core::unsync::spawn_blocking(move || {
+    let (lock, cvar) = &*watchdog_state;
+    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut guard, _) = cvar
+      .wait_timeout_while(guard, Duration::from_millis(timeout as u64), |s| {
+        !s.finished
+      })
+      .unwrap_or_else(|e| e.into_inner());
+    if !guard.finished {
+      guard.timed_out = true;
+      handle.terminate_execution();
+    }
+  });
+  let result = f();
+  let timed_out = {
+    let (lock, cvar) = &*state;
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    guard.finished = true;
+    let timed_out = guard.timed_out;
+    cvar.notify_one();
+    timed_out
+  };
+  (result, timed_out)
+}
+
+fn throw_timeout_error(scope: &v8::PinScope<'_, '_>, timeout: i64) {
+  let message = v8::String::new(
+    scope,
+    &format!("Script execution timed out after {timeout}ms"),
+  )
+  .unwrap();
+  let exception = v8::Exception::error(scope, message);
+  let code_str =
+    v8::String::new_external_onebyte_static(scope, b"code").unwrap();
+  let code = v8::String::new_external_onebyte_static(
+    scope,
+    b"ERR_SCRIPT_EXECUTION_TIMEOUT",
+  )
+  .unwrap();
+  exception
+    .cast::<v8::Object>()
+    .set(scope, code_str.into(), code.into());
+  scope.throw_exception(exception);
 }
 
 // SAFETY: we're sure this can be GCed
@@ -209,7 +281,14 @@ impl ContextifyScript {
     };
 
     let script = v8::TracedReference::new(scope, unbound_script);
-    let this = deno_core::cppgc::make_cppgc_object(scope, Self { script });
+    let this = deno_core::cppgc::make_cppgc_object(
+      scope,
+      Self {
+        script,
+        line_offset,
+        column_offset,
+      },
+    );
 
     Some(CompileResult {
       value: this.into(),
@@ -282,7 +361,7 @@ impl ContextifyScript {
 
     let handle = scope.thread_safe_handle();
 
-    let mut run = || {
+    let run = || {
       let r = script.run(scope);
       if r.is_some()
         && let Some(mtask_queue) = microtask_queue
@@ -292,54 +371,16 @@ impl ContextifyScript {
       r
     };
 
-    #[allow(
-      clippy::disallowed_types,
-      reason = "isolated here and sending to separate thread"
-    )]
-    let timed_out = std::sync::Arc::new(AtomicBool::new(false));
-    let result = if timeout != -1 {
-      let timed_out = timed_out.clone();
-      let (tx, rx) = std::sync::mpsc::channel();
-      deno_core::unsync::spawn_blocking(move || {
-        if rx
-          .recv_timeout(Duration::from_millis(timeout as _))
-          .is_err()
-        {
-          timed_out.store(true, Ordering::Relaxed);
-          handle.terminate_execution();
-        }
-      });
-      let r = run();
-      let _ = tx.send(());
-      r
-    } else {
-      run()
-    };
+    let (result, timed_out) = run_with_timeout(handle, timeout, run);
 
-    if timed_out.load(Ordering::Relaxed) {
-      if scope.has_terminated()
-        && !deno_core::cancel_local_execution_termination(scope)
-      {
-        scope.rethrow();
+    if timed_out {
+      if !deno_core::cancel_local_execution_termination(scope) {
+        if scope.has_terminated() {
+          scope.rethrow();
+        }
         return None;
       }
-      let message = v8::String::new(
-        scope,
-        &format!("Script execution timed out after {timeout}ms"),
-      )
-      .unwrap();
-      let exception = v8::Exception::error(scope, message);
-      let code_str =
-        v8::String::new_external_onebyte_static(scope, b"code").unwrap();
-      let code = v8::String::new_external_onebyte_static(
-        scope,
-        b"ERR_SCRIPT_EXECUTION_TIMEOUT",
-      )
-      .unwrap();
-      exception
-        .cast::<v8::Object>()
-        .set(scope, code_str.into(), code.into());
-      scope.throw_exception(exception);
+      throw_timeout_error(scope, timeout);
     }
 
     if scope.has_caught() {
@@ -367,7 +408,13 @@ impl ContextifyScript {
           String::new()
         };
         if !filename.is_empty() {
-          let start_col = msg.get_start_column();
+          let mut start_col = msg.get_start_column();
+          if self.column_offset > 0
+            && line_number
+              == (self.line_offset.max(0) as usize).saturating_add(1)
+          {
+            start_col = start_col.saturating_sub(self.column_offset as usize);
+          }
           let arrow = format!("{}^", " ".repeat(start_col));
           let preamble = format!(
             "{}:{}\n{}\n{}\n\n",
@@ -976,25 +1023,56 @@ fn property_query<'s>(
     return v8::Intercepted::kNo;
   };
 
-  // Use `Has` rather than `HasRealNamedProperty` for the sandbox so the
-  // `in` operator walks the sandbox's prototype chain, matching Node's
-  // behaviour. With the own-only check, a user that does
-  // `Object.setPrototypeOf(sandbox, someProto)` would not see properties
-  // from `someProto` reachable via `propName in window` inside the vm
-  // context.
+  // Check only own properties on the sandbox so that prototype properties
+  // (e.g. `Object.prototype.toString` or outer sandbox prototypes) are not
+  // falsely reported as own properties on `globalThis`, while still working
+  // for Proxy-backed sandboxes (where `get_real_named_property_attributes`
+  // returns `None`).
   //
   // The fallback path on the global proxy keeps using
-  // `HasRealNamedProperty` to avoid recursing back into this interceptor:
-  // the global proxy carries the named-property handler that brought us
-  // here, so a regular `Has` would re-enter `property_query` infinitely.
-  let property_value: v8::Local<v8::Value> = property.into();
-  match sandbox.has(scope, property_value) {
+  // `HasRealNamedProperty` to avoid recursing back into this interceptor.
+  match sandbox.has_own_property(scope, property) {
     None => v8::Intercepted::kNo,
     Some(true) => {
-      let attr = sandbox
-        .get_property_attributes(scope, property_value)
-        .map(|a| a.as_u32())
-        .unwrap_or(0);
+      let attr = if let Some(a) =
+        sandbox.get_real_named_property_attributes(scope, property)
+      {
+        a.as_u32()
+      } else if let Some(desc) =
+        sandbox.get_own_property_descriptor(scope, property)
+        && let Ok(desc_obj) = v8::Local::<v8::Object>::try_from(desc)
+      {
+        let mut bits = 0u32;
+        let writable_key =
+          v8::String::new_external_onebyte_static(scope, b"writable").unwrap();
+        if let Some(v) = desc_obj.get(scope, writable_key.into())
+          && v.is_boolean()
+          && !v.boolean_value(scope)
+        {
+          bits |= v8::PropertyAttribute::READ_ONLY.as_u32();
+        }
+        let enum_key =
+          v8::String::new_external_onebyte_static(scope, b"enumerable")
+            .unwrap();
+        if let Some(v) = desc_obj.get(scope, enum_key.into())
+          && v.is_boolean()
+          && !v.boolean_value(scope)
+        {
+          bits |= v8::PropertyAttribute::DONT_ENUM.as_u32();
+        }
+        let config_key =
+          v8::String::new_external_onebyte_static(scope, b"configurable")
+            .unwrap();
+        if let Some(v) = desc_obj.get(scope, config_key.into())
+          && v.is_boolean()
+          && !v.boolean_value(scope)
+        {
+          bits |= v8::PropertyAttribute::DONT_DELETE.as_u32();
+        }
+        bits
+      } else {
+        0
+      };
       rv.set_uint32(attr);
       v8::Intercepted::kYes
     }
@@ -1178,7 +1256,7 @@ fn property_definer<'s>(
   key: v8::Local<'s, v8::Name>,
   desc: &v8::PropertyDescriptor,
   args: v8::PropertyCallbackArguments<'s>,
-  _: v8::PropertyInterceptorReturnValue<'_>,
+  mut rv: v8::PropertyInterceptorReturnValue<'_>,
 ) -> v8::Intercepted {
   let Some(ctx) = ContextifyContext::get(scope, args.holder()) else {
     return v8::Intercepted::kNo;
@@ -1208,50 +1286,38 @@ fn property_definer<'s>(
     return v8::Intercepted::kNo;
   };
 
-  let define_prop_on_sandbox =
-    |scope: &mut v8::PinScope<'_, '_>,
-     desc_for_sandbox: &mut v8::PropertyDescriptor| {
-      if desc.has_enumerable() {
-        desc_for_sandbox.set_enumerable(desc.enumerable());
-      }
-
-      if desc.has_configurable() {
-        desc_for_sandbox.set_configurable(desc.configurable());
-      }
-
-      sandbox.define_property(scope, key, desc_for_sandbox);
-    };
-
-  if desc.has_get() || desc.has_set() {
-    let mut desc_for_sandbox = v8::PropertyDescriptor::new_from_get_set(
-      if desc.has_get() {
-        desc.get()
-      } else {
-        v8::undefined(scope).into()
-      },
-      if desc.has_set() {
-        desc.set()
-      } else {
-        v8::undefined(scope).into()
-      },
-    );
-
-    define_prop_on_sandbox(scope, &mut desc_for_sandbox);
-  } else {
-    let value = if desc.has_value() {
-      desc.value()
-    } else {
-      v8::undefined(scope).into()
-    };
-
-    if desc.has_writable() {
-      let mut desc_for_sandbox =
-        v8::PropertyDescriptor::new_from_value_writable(value, desc.writable());
-      define_prop_on_sandbox(scope, &mut desc_for_sandbox);
-    } else {
-      let mut desc_for_sandbox = v8::PropertyDescriptor::new_from_value(value);
-      define_prop_on_sandbox(scope, &mut desc_for_sandbox);
+  match sandbox.define_property(scope, key, desc) {
+    None => {
+      return v8::Intercepted::kYes;
     }
+    Some(false) => {
+      if args.should_throw_on_error() {
+        let key_str = key.to_rust_string_lossy(scope);
+        let msg = v8::String::new(
+          scope,
+          &format!("Cannot redefine property: {key_str}"),
+        )
+        .unwrap();
+        let exc = v8::Exception::type_error(scope, msg);
+        scope.throw_exception(exc);
+      } else {
+        rv.set_bool(false);
+      }
+      return v8::Intercepted::kYes;
+    }
+    Some(true) => {}
+  }
+
+  // If the defined property on the sandbox is non-configurable, also let V8
+  // define it on the global object so that top-level lexical declarations
+  // detect it as a restricted global property.
+  if !sandbox.is_proxy()
+    && sandbox
+      .get_real_named_property_attributes(scope, key)
+      .map(|a| a.is_dont_delete())
+      .unwrap_or(false)
+  {
+    return v8::Intercepted::kNo;
   }
 
   v8::Intercepted::kYes
@@ -1929,6 +1995,7 @@ fn ensure_external_import_meta_hook_registered(
   );
 }
 
+#[allow(clippy::too_many_arguments, reason = "op")]
 #[op2]
 #[cppgc]
 pub fn op_vm_module_create_source_text_module<'a>(
@@ -1940,6 +2007,7 @@ pub fn op_vm_module_create_source_text_module<'a>(
   context_object: Option<v8::Local<'a, v8::Object>>,
   import_module_dynamically_key: v8::Local<'a, v8::Value>,
   initialize_import_meta: Option<v8::Local<'a, v8::Function>>,
+  #[buffer] cached_data: Option<JsBuffer>,
 ) -> Option<ContextifyModule> {
   ensure_external_import_meta_hook_registered(scope);
 
@@ -1967,12 +2035,53 @@ pub fn op_vm_module_create_source_text_module<'a>(
     host_defined_options,
   );
 
-  let mut compile_source =
-    v8::script_compiler::Source::new(source, Some(&origin));
+  let consume_cache = cached_data.is_some();
+  let mut compile_source = if let Some(cached_data) = cached_data {
+    let cached_data = v8::script_compiler::CachedData::new(&cached_data);
+    v8::script_compiler::Source::new_with_cached_data(
+      source,
+      Some(&origin),
+      cached_data,
+    )
+  } else {
+    v8::script_compiler::Source::new(source, Some(&origin))
+  };
+  let compile_options = if consume_cache {
+    v8::script_compiler::CompileOptions::ConsumeCodeCache
+  } else {
+    v8::script_compiler::CompileOptions::NoCompileOptions
+  };
 
   v8::tc_scope!(scope, scope);
-  let module = v8::script_compiler::compile_module(scope, &mut compile_source);
+  let module = v8::script_compiler::compile_module2(
+    scope,
+    &mut compile_source,
+    compile_options,
+    v8::script_compiler::NoCacheReason::NoReason,
+  );
   if scope.has_caught() {
+    scope.rethrow();
+    return None;
+  }
+  if consume_cache
+    && compile_source
+      .get_cached_data()
+      .map(|c| c.rejected())
+      .unwrap_or(false)
+  {
+    let msg = v8::String::new(scope, "Cached data was rejected")?;
+    let exception = v8::Exception::error(scope, msg);
+    if let Ok(exception_obj) = v8::Local::<v8::Object>::try_from(exception) {
+      let code_key =
+        v8::String::new_external_onebyte_static(scope, b"code").unwrap();
+      let code_val = v8::String::new_external_onebyte_static(
+        scope,
+        b"ERR_VM_MODULE_CACHED_DATA_REJECTED",
+      )
+      .unwrap();
+      exception_obj.set(scope, code_key.into(), code_val.into());
+    }
+    scope.throw_exception(exception);
     scope.rethrow();
     return None;
   }
@@ -2397,18 +2506,47 @@ fn module_resolve_callback<'s>(
 pub fn op_vm_module_evaluate<'a>(
   scope: &mut v8::PinScope<'a, '_>,
   #[cppgc] this: &ContextifyModule,
+  #[number] timeout: i64,
+  _break_on_sigint: bool,
 ) -> Option<v8::Local<'a, v8::Value>> {
   let inner_context = this.context.get(scope).unwrap();
   let module = this.module.get(scope).unwrap();
-  let outer_context = scope.get_current_context();
+  let mtask_queue_ptr = this.microtask_queue;
+  let handle = scope.thread_safe_handle();
 
-  // Enter the module's context, evaluate the module, then come back out.
+  // Enter the module's context, evaluate the module (and drain any
+  // context-private microtask queue inside the timeout window), then come
+  // back out.
   let inner_result = {
     let scope = &mut v8::ContextScope::new(scope, inner_context);
     v8::tc_scope!(scope, scope);
-    let r = module.evaluate(scope);
+    let (r, timed_out) = run_with_timeout(handle, timeout, || {
+      let r = module.evaluate(scope);
+      if r.is_some() && !mtask_queue_ptr.is_null() {
+        // SAFETY: pointer is validated as non-null above and kept alive by
+        // `this.context`.
+        let mtask_queue = unsafe { &*mtask_queue_ptr };
+        mtask_queue.perform_checkpoint(scope);
+      }
+      r
+    });
+    if timed_out {
+      if !deno_core::cancel_local_execution_termination(scope) {
+        if scope.has_terminated() {
+          scope.rethrow();
+        }
+        return None;
+      }
+      throw_timeout_error(scope, timeout);
+      if !scope.has_terminated() {
+        scope.rethrow();
+      }
+      return None;
+    }
     if scope.has_caught() {
-      scope.rethrow();
+      if !scope.has_terminated() {
+        scope.rethrow();
+      }
       return None;
     }
     r
@@ -2419,7 +2557,7 @@ pub fn op_vm_module_evaluate<'a>(
   // "afterEvaluate"), wrap the inner promise in an outer-context promise so
   // that `await` from the outer context isn't queued on the inner queue and
   // silently dropped (https://github.com/nodejs/node/issues/59541).
-  let returned: v8::Local<v8::Value> = if !this.microtask_queue.is_null()
+  let returned: v8::Local<v8::Value> = if !mtask_queue_ptr.is_null()
     && let Ok(inner_promise) = v8::Local::<v8::Promise>::try_from(inner_result)
   {
     // We're currently in `outer_context` (we exited the inner ContextScope).
@@ -2429,7 +2567,7 @@ pub fn op_vm_module_evaluate<'a>(
 
     // Drain the inner microtask queue so the resolution chain can progress.
     // SAFETY: pointer is validated as non-null above.
-    let mtask_queue = unsafe { &*this.microtask_queue };
+    let mtask_queue = unsafe { &*mtask_queue_ptr };
     mtask_queue.perform_checkpoint(scope);
 
     outer_promise.into()
@@ -2437,8 +2575,6 @@ pub fn op_vm_module_evaluate<'a>(
     inner_result
   };
 
-  // Suppress unused warning when both contexts are the same.
-  let _ = outer_context;
   Some(returned)
 }
 
@@ -2536,4 +2672,49 @@ pub fn op_vm_module_get_identifier<'a>(
   #[cppgc] this: &ContextifyModule,
 ) -> v8::Local<'a, v8::String> {
   v8::String::new(scope, &this.identifier).unwrap()
+}
+
+#[op2]
+pub fn op_vm_module_create_cached_data<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  #[cppgc] this: &ContextifyModule,
+) -> v8::Local<'s, v8::Value> {
+  let module = this.module.get(scope).unwrap();
+  let unbound = module.get_unbound_module_script(scope);
+  let data = match unbound.create_code_cache() {
+    Some(c) => c.to_vec(),
+    None => vec![],
+  };
+  let backing_store = v8::ArrayBuffer::new_backing_store_from_vec(data);
+  v8::ArrayBuffer::with_backing_store(scope, &backing_store.make_shared())
+    .into()
+}
+
+#[op2(fast)]
+pub fn op_vm_module_has_async_graph(
+  #[cppgc] this: &ContextifyModule,
+  scope: &mut v8::PinScope<'_, '_>,
+) -> bool {
+  let module = this.module.get(scope).unwrap();
+  module.is_graph_async()
+}
+
+#[op2(fast)]
+pub fn op_vm_module_has_top_level_await(
+  #[cppgc] this: &ContextifyModule,
+  scope: &mut v8::PinScope<'_, '_>,
+) -> bool {
+  let module = this.module.get(scope).unwrap();
+  module.has_top_level_await()
+}
+
+#[op2(fast)]
+pub fn op_vm_measure_memory(
+  scope: &mut v8::PinScope<'_, '_>,
+  eager: bool,
+) -> f64 {
+  if eager {
+    scope.low_memory_notification();
+  }
+  scope.get_heap_statistics().used_heap_size() as f64
 }

@@ -197,6 +197,14 @@ fn op_node_load_env_file(
       return;
     }
 
+    #[allow(
+      clippy::disallowed_methods,
+      reason = "Node loadEnvFile must not overwrite already-set env vars"
+    )]
+    if std::env::var_os(key).is_some() {
+      return;
+    }
+
     let value = if let Some(null_pos) = value.find('\0') {
       &value[..null_pos]
     } else {
@@ -367,6 +375,10 @@ deno_core::extension!(deno_node,
     ops::vm::op_vm_module_get_exception,
     ops::vm::op_vm_module_get_module_requests,
     ops::vm::op_vm_module_get_identifier,
+    ops::vm::op_vm_module_create_cached_data,
+    ops::vm::op_vm_module_has_async_graph,
+    ops::vm::op_vm_module_has_top_level_await,
+    ops::vm::op_vm_measure_memory,
     ops::idna::op_node_idna_to_ascii,
     ops::idna::op_node_idna_domain_to_ascii,
     ops::idna::op_node_idna_domain_to_unicode,
@@ -739,6 +751,7 @@ deno_core::extension!(deno_node,
     "internal/assert/myers_diff.js",
     "internal/assert/utils.ts",
     "internal/assert.mjs",
+    "internal/async_context_frame.ts",
     "internal/async_hooks.ts",
     "internal/blocklist.mjs",
     "internal/better_sqlite3.js",
@@ -810,6 +823,10 @@ deno_core::extension!(deno_node,
     "internal/test/coverage.ts",
     "internal/test/file_runner.ts",
     "internal/test/reporters.ts",
+    "internal/test_runner/reporter/v8-serializer.ts",
+    "internal/test_runner/runner.ts",
+    "internal/test_runner/tag_filter.ts",
+    "internal/test_runner/utils.ts",
     "internal/timers.mjs",
     "internal/url.ts",
     "internal/util/colors.ts",
