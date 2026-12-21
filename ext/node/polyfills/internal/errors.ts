@@ -3241,9 +3241,12 @@ function decorateNotCapableError(e: Error, ctx: UvExceptionContext) {
     ex.permission = permission;
   }
   if (path !== undefined) {
-    ex.resource = isWindows &&
+    const pathMod = isWindows &&
         (permission === "FileSystemRead" || permission === "FileSystemWrite")
-      ? core.loadExtScript("ext:deno_node/path/mod.ts").toNamespacedPath(path)
+      ? core.loadExtScript("ext:deno_node/path/mod.ts")
+      : undefined;
+    ex.resource = pathMod !== undefined && pathMod.isAbsolute(path)
+      ? pathMod.toNamespacedPath(path)
       : path;
   }
   if (ctx.syscall !== undefined) {

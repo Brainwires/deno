@@ -1676,8 +1676,11 @@ function tryPackage(requestPath, exts, isMain, originalPath) {
       err.requestPath = originalPath;
       throw err;
     } else {
+      const displayPackageJsonPath = core.loadExtScript(
+        "ext:deno_node/path/mod.ts",
+      ).toNamespacedPath(packageJsonPath);
       process.emitWarning(
-        `Invalid 'main' field in '${packageJsonPath}' of '${pkg}'. ` +
+        `Invalid 'main' field in '${displayPackageJsonPath}' of '${pkg}'. ` +
           "Please either fix that or report it to the module author",
         "DeprecationWarning",
         "DEP0128",

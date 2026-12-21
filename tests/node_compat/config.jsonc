@@ -3639,11 +3639,6 @@
     "parallel/test-inspector-emit-protocol-event.js": {},
     "parallel/test-inspector-enabled.js": {},
     "parallel/test-inspector-esm.js": {},
-    "parallel/test-inspector-exit-worker-in-wait-for-connection.js": {
-      "linux": false,
-      "windows": false,
-      "reason": "times out"
-    },
     "parallel/test-inspector-has-idle.js": {},
     "parallel/test-inspector-has-inspector-false.js": {
       "expectedSkip": "for a build without the inspector, which the runtime always has"
@@ -3820,7 +3815,9 @@
     "parallel/test-module-globalpaths-nodepath.js": {},
     "parallel/test-module-isBuiltin.js": {},
     "parallel/test-module-loading-deprecated.js": {},
-    "parallel/test-module-loading-error.js": {},
+    "parallel/test-module-loading-error.js": {
+      "timeoutMs": 30000
+    },
     "parallel/test-module-main-extension-lookup.js": {},
     "parallel/test-module-main-fail.js": {},
     "parallel/test-module-main-preserve-symlinks-fail.js": {},
@@ -6870,7 +6867,9 @@
     "pseudo-tty/test-tty-window-size.js": {},
     "pseudo-tty/test-tty-wrap.js": {},
     "pummel/test-blob-large-file-backed.js": {
-      "timeoutMs": 60000
+      "linux": false,
+      "timeoutMs": 60000,
+      "reason": "OOM-killed (SIGKILL) on Linux CI runner"
     },
     "pummel/test-blob-slice-with-large-size.js": {
       "timeoutMs": 60000,

@@ -606,7 +606,9 @@ function parseProbeTokens(tokens, args) {
 
   const childArgv = ArrayPrototypeSlice(args, childStartIndex);
   if (childArgv.length === 0) {
-    throw new ERR_DEBUGGER_STARTUP_ERROR("Probe mode requires a child script");
+    throw new ERR_DEBUGGER_STARTUP_ERROR(
+      "Probe mode requires a child script",
+    );
   }
 
   if (!sawSeparator && StringPrototypeStartsWith(childArgv[0], "-")) {
@@ -669,6 +671,7 @@ class ProbeInspectorSession {
     this.tsProbeTargets = [];
     this.runtimeTornDown = false;
     this.clientCloseTimer = null;
+    this.pendingClientCloseInFlight = null;
     this.results = [];
     this.timeout = null;
     // The currently-awaited CDP request, or null when no request is in flight.
@@ -784,7 +787,14 @@ class ProbeInspectorSession {
     // a state where probes could be set, so any report would be empty.
     if (!this.connected) return;
     if (this.finished) return;
-    if (this.inFlight !== null && this.inFlight.probe !== null) {
+    if (this.clientCloseTimer !== null) {
+      clearTimeout(this.clientCloseTimer);
+      this.clientCloseTimer = null;
+    }
+    const activeInFlight = this.inFlight ?? this.pendingClientCloseInFlight;
+    if (activeInFlight !== null && activeInFlight.probe !== null) {
+      this.inFlight = activeInFlight;
+      this.pendingClientCloseInFlight = null;
       this.recordInspectorFailure({
         reason: "Target process exited during probe evaluation",
         advice: kReviewProbeExprAdvice,
@@ -831,18 +841,38 @@ class ProbeInspectorSession {
       return;
     }
     if (this.inFlight !== null) {
-      if (this.inFlight.probe !== null || this.lastProbeIndex !== null) {
-        this.recordInspectorFailure({
-          reason: "Inspector connection lost during probe activity",
-          advice: "A probe expression may have caused the disconnection. " +
-            "If the failure repeats, review the probe expressions.",
-        });
-      } else {
-        this.recordInspectorFailure({
-          reason: "Inspector connection lost during inspector activity",
-          advice: "This is likely a Node.js bug. Please file an issue.",
-        });
-      }
+      // On Windows, a target calling process.exit() inside a probe expression
+      // tears down the inspector TCP socket slightly before the child "exit"
+      // event is delivered. Defer briefly so onChildExit can report
+      // "Target process exited during probe evaluation" if the child exited.
+      const capturedInFlight = this.inFlight;
+      const capturedLastProbeIndex = this.lastProbeIndex;
+      this.pendingClientCloseInFlight = capturedInFlight;
+      this.clientCloseTimer = setTimeout(() => {
+        this.clientCloseTimer = null;
+        if (this.finished) return;
+        this.inFlight = this.inFlight ?? capturedInFlight;
+        this.pendingClientCloseInFlight = null;
+        if (this.child.exitCode !== null || this.child.signalCode !== null) {
+          this.onChildExit(this.child.exitCode, this.child.signalCode);
+          return;
+        }
+        if (
+          capturedInFlight.probe !== null || capturedLastProbeIndex !== null
+        ) {
+          this.recordInspectorFailure({
+            reason: "Inspector connection lost during probe activity",
+            advice: "A probe expression may have caused the disconnection. " +
+              "If the failure repeats, review the probe expressions.",
+          });
+        } else {
+          this.recordInspectorFailure({
+            reason: "Inspector connection lost during inspector activity",
+            advice: "This is likely a Node.js bug. Please file an issue.",
+          });
+        }
+      }, 250);
+      this.clientCloseTimer.unref();
       return;
     }
     // Deno tears down the inspector WebSocket slightly before flushing an
@@ -1043,7 +1073,9 @@ class ProbeInspectorSession {
 
     // Finish proactively as soon as any probe reaches its hit limit. All probes
     // hit in this pause are recorded first, then the session ends.
-    if (!this.finished && ArrayPrototypeSome(this.probes, probeReachedLimit)) {
+    if (
+      !this.finished && ArrayPrototypeSome(this.probes, probeReachedLimit)
+    ) {
       this.finishWithTrustedResult({ event: "completed" });
       return;
     }
@@ -1122,8 +1154,11 @@ class ProbeInspectorSession {
         }
         throw kInspectorFailedSentinel;
       }
-      // Another event handler already recorded the terminal event.
-      if (this.finished) throw kInspectorFailedSentinel;
+      // Another event handler already recorded the terminal event, or
+      // onClientClose deferred briefly to let onChildExit win the race.
+      if (this.finished || this.pendingClientCloseInFlight !== null) {
+        throw kInspectorFailedSentinel;
+      }
       if (!this.started) {
         this.recordInspectorFailure({
           reason: "Probe mode failed before user code ran",
@@ -1329,7 +1364,9 @@ class ProbeInspectorSession {
       ArrayPrototypePush(entry.probeIndices, probeIndex);
     }
 
-    for (const { target, condition, probeIndices } of uniqueTargets.values()) {
+    for (
+      const { target, condition, probeIndices } of uniqueTargets.values()
+    ) {
       // On Windows, normalize backslashes to forward slashes so the regex matches
       // V8 script URLs which always use forward slashes.
       const normalizedFile = proc.platform === "win32"
@@ -1363,7 +1400,10 @@ class ProbeInspectorSession {
         params.condition = condition;
       }
 
-      const result = await this.callCdp("Debugger.setBreakpointByUrl", params);
+      const result = await this.callCdp(
+        "Debugger.setBreakpointByUrl",
+        params,
+      );
       debug(
         "breakpoint set: id=%s urlRegex=%s locations=%j",
         result.breakpointId,
