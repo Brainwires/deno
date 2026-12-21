@@ -908,11 +908,14 @@ unsafe extern "C" fn on_frame_recv_callback(
   #[allow(clippy::unnecessary_cast, reason = "cast needed for type alignment")]
   if ft == ffi::NGHTTP2_DATA as u32 {
     if debug_native_http2_enabled() {
-      eprintln!(
-        "Http2Session {} ({}) handling data frame for stream {}",
-        session.role_str(),
-        session.debug_id,
-        frame_id(frame),
+      let _ = std::io::Write::write_fmt(
+        &mut std::io::stderr(),
+        format_args!(
+          "Http2Session {} ({}) handling data frame for stream {}\n",
+          session.role_str(),
+          session.debug_id,
+          frame_id(frame),
+        ),
       );
     }
     let has_end_stream = ff & ffi::NGHTTP2_FLAG_END_STREAM as u8 != 0;
@@ -1436,13 +1439,16 @@ unsafe extern "C" fn on_stream_close_callback(
     };
 
   if debug_native_http2_enabled() {
-    eprintln!(
-      "HttpStream {} ({}) [Http2Session {} ({})] closed with code {}",
-      stream_id,
-      stream_debug_id,
-      session.role_str(),
-      session.debug_id,
-      error_code,
+    let _ = std::io::Write::write_fmt(
+      &mut std::io::stderr(),
+      format_args!(
+        "HttpStream {} ({}) [Http2Session {} ({})] closed with code {}\n",
+        stream_id,
+        stream_debug_id,
+        session.role_str(),
+        session.debug_id,
+        error_code,
+      ),
     );
   }
 

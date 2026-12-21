@@ -2104,6 +2104,10 @@ pub(crate) unsafe fn poll_tcp_handle(
   any_work
 }
 
+/// Returns the underlying raw Unix file descriptor for `tcp`, or `-1`.
+///
+/// # Safety
+/// `tcp` must either be null or point to a valid, initialized `uv_tcp_t`.
 #[cfg(unix)]
 pub unsafe fn uv_tcp_fd(tcp: *mut uv_tcp_t) -> c_int {
   use std::os::fd::AsRawFd;

@@ -155,8 +155,11 @@ fn split_extra_ca_pem(contents: &str) -> Vec<String> {
 
 fn warn_extra_ca_load_failed(path: &str, err: &dyn std::fmt::Display) {
   if !WARNED_EXTRA_CA.swap(true, Ordering::Relaxed) {
-    eprintln!(
-      "Warning: Ignoring extra certs from `{path}`, load failed: {err}"
+    let _ = std::io::Write::write_fmt(
+      &mut std::io::stderr(),
+      format_args!(
+        "Warning: Ignoring extra certs from `{path}`, load failed: {err}\n"
+      ),
     );
   }
 }
@@ -184,6 +187,10 @@ pub(crate) fn load_extra_ca_certs_from_env() -> Vec<String> {
   if extra_ca_certs_file.is_empty() {
     return vec![];
   }
+  #[allow(
+    clippy::disallowed_methods,
+    reason = "loads NODE_EXTRA_CA_CERTS outside OpState"
+  )]
   match std::fs::read_to_string(&extra_ca_certs_file) {
     Ok(contents) => split_extra_ca_pem(&contents),
     Err(err) => {

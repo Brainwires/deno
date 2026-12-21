@@ -371,7 +371,7 @@ pub async fn run(
           "algorithm.publicExponent must be at least 3".into(),
         ));
       }
-      if exp_val % 2 == 0 {
+      if exp_val.is_multiple_of(2) {
         return Err(op_error("algorithm.publicExponent must be odd".into()));
       }
       if modulus_length < 512 {

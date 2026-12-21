@@ -271,7 +271,7 @@ fn enrich_dir_import_error(
     dir_path.join("index.cjs"),
   ];
   if let Ok(pkg_text) =
-    sys.fs_read_to_string_lossy(&dir_path.join("package.json"))
+    sys.fs_read_to_string_lossy(dir_path.join("package.json"))
     && let Ok(pkg_val) = serde_json::from_str::<serde_json::Value>(&pkg_text)
     && let Some(main) = pkg_val.get("main").and_then(|v| v.as_str())
   {

@@ -182,12 +182,10 @@ impl GhashState {
   }
 
   fn update_padded(&mut self, data: &[u8]) {
-    let mut chunks = data.chunks_exact(16);
-    for chunk in chunks.by_ref() {
-      let block: [u8; 16] = chunk.try_into().unwrap();
+    let (chunks, rem) = data.as_chunks::<16>();
+    for &block in chunks {
       self.update_block(block);
     }
-    let rem = chunks.remainder();
     if !rem.is_empty() {
       let mut block = [0u8; 16];
       block[..rem.len()].copy_from_slice(rem);

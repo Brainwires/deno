@@ -59,6 +59,7 @@ where
     }
   }
 
+  #[allow(dead_code, reason = "retained for cache inspection")]
   pub fn exists(&self, key: &K) -> bool {
     self.map.contains_key(key)
   }

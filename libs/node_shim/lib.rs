@@ -4027,22 +4027,22 @@ pub fn translate_to_deno_args(
 
   // Node requires --permission (or --permission-audit) when any --allow-*
   // permission flag is given, exiting with status 1.
-  if !env_opts.permission && !env_opts.permission_audit {
-    if let Some(flag) = first_allow_permission_flag(env_opts) {
-      if options.use_node_subcommand {
-        deno_args.push("node".to_string());
-      }
-      deno_args.push("eval".to_string());
-      deno_args.push("--no-config".to_string());
-      let msg = format!("Error: --permission is required to use {flag}\n");
-      let msg_json = serde_json::to_string(&msg).unwrap_or_else(|_| {
-        "\"Error: --permission is required\\n\"".to_string()
-      });
-      deno_args.push(format!(
-        "Deno.stderr.writeSync(new TextEncoder().encode({msg_json}));Deno.exit(1);"
-      ));
-      return result;
+  if !env_opts.permission
+    && !env_opts.permission_audit
+    && let Some(flag) = first_allow_permission_flag(env_opts)
+  {
+    if options.use_node_subcommand {
+      deno_args.push("node".to_string());
     }
+    deno_args.push("eval".to_string());
+    deno_args.push("--no-config".to_string());
+    let msg = format!("Error: --permission is required to use {flag}\n");
+    let msg_json = serde_json::to_string(&msg)
+      .unwrap_or_else(|_| "\"Error: --permission is required\\n\"".to_string());
+    deno_args.push(format!(
+      "Deno.stderr.writeSync(new TextEncoder().encode({msg_json}));Deno.exit(1);"
+    ));
+    return result;
   }
 
   // Check for system CA usage

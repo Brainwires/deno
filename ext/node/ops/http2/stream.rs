@@ -532,12 +532,15 @@ impl Http2Stream {
   /// `session.streams` (used by deferred stream teardown after mem_send).
   pub(crate) fn finish_destroy_detached(&self, session: &mut Session) {
     if debug_native_http2_enabled() {
-      eprintln!(
-        "HttpStream {} ({}) [Http2Session {} ({})] tearing down stream",
-        self.id,
-        self.debug_id,
-        session.role_str(),
-        session.debug_id,
+      let _ = std::io::Write::write_fmt(
+        &mut std::io::stderr(),
+        format_args!(
+          "HttpStream {} ({}) [Http2Session {} ({})] tearing down stream\n",
+          self.id,
+          self.debug_id,
+          session.role_str(),
+          session.debug_id,
+        ),
       );
     }
 
@@ -1013,12 +1016,15 @@ impl Http2Stream {
     if debug_native_http2_enabled() {
       // SAFETY: session pointer is valid during stream lifetime
       let session = unsafe { &*self.session };
-      eprintln!(
-        "HttpStream {} ({}) [Http2Session {} ({})] reading starting",
-        self.id,
-        self.debug_id,
-        session.role_str(),
-        session.debug_id,
+      let _ = std::io::Write::write_fmt(
+        &mut std::io::stderr(),
+        format_args!(
+          "HttpStream {} ({}) [Http2Session {} ({})] reading starting\n",
+          self.id,
+          self.debug_id,
+          session.role_str(),
+          session.debug_id,
+        ),
       );
     }
     *self.reading.borrow_mut() = true;

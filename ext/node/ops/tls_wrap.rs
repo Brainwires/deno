@@ -5392,8 +5392,7 @@ fn chain_revoked_by_crls(
     };
     let cert_serial = strip_serial_leading_zeros(parsed.serial);
     for (crl_issuer, revoked_serials) in &parsed_crls {
-      if *crl_issuer == parsed.issuer
-        && revoked_serials.iter().any(|s| *s == cert_serial)
+      if *crl_issuer == parsed.issuer && revoked_serials.contains(&cert_serial)
       {
         return true;
       }
@@ -5416,11 +5415,9 @@ fn parse_crls_from_js(
   let mut crl_ders = Vec::new();
   for pem in crl_pems {
     let mut reader = std::io::BufReader::new(pem.as_bytes());
-    for item in rustls_pemfile::crls(&mut reader) {
-      if let Ok(crl) = item {
-        crl_ders.push(crl.as_ref().to_vec());
-        rustls_crls.push(crl);
-      }
+    for crl in rustls_pemfile::crls(&mut reader).flatten() {
+      crl_ders.push(crl.as_ref().to_vec());
+      rustls_crls.push(crl);
     }
   }
   (rustls_crls, crl_ders)
@@ -6873,6 +6870,12 @@ impl rustls::server::danger::ClientCertVerifier
   }
 }
 
+type BuiltServerConfig = (
+  rustls::ServerConfig,
+  VerifyErrorStore,
+  Option<Arc<dyn rustls::server::danger::ClientCertVerifier>>,
+);
+
 /// Build a rustls ServerConfig from a SecureContext JS object.
 /// Returns `(config, verify_error_store, client_cert_verifier)` where the
 /// store is shared with `NodeClientCertVerifier` so server-side JS can read
@@ -6883,11 +6886,7 @@ fn build_server_config(
   op_state: &mut OpState,
   keylog_lines: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
   ocsp_response: Option<Vec<u8>>,
-) -> Option<(
-  rustls::ServerConfig,
-  VerifyErrorStore,
-  Option<Arc<dyn rustls::server::danger::ClientCertVerifier>>,
-)> {
+) -> Option<BuiltServerConfig> {
   let allowed_sigalgs = get_js_string(scope, context, "sigalgs")
     .filter(|s| !s.is_empty())
     .map(|s| parse_sigalgs(&s));

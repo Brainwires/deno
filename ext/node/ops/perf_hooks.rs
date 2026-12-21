@@ -105,7 +105,7 @@ fn normal_quantile(p: f64) -> f64 {
     -3.969683028665376e+01,
     2.209460984245205e+02,
     -2.759285104469687e+02,
-    1.383577518672690e+02,
+    1.38357751867269e+02,
     -3.066479806614716e+01,
     2.506628277459239e+00,
   ];
@@ -133,7 +133,7 @@ fn normal_quantile(p: f64) -> f64 {
   const P_LOW: f64 = 0.02425;
   const P_HIGH: f64 = 1.0 - P_LOW;
 
-  let x = if p < P_LOW {
+  if p < P_LOW {
     let q = (-2.0 * p.ln()).sqrt();
     (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
       / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
@@ -146,8 +146,7 @@ fn normal_quantile(p: f64) -> f64 {
     let q = (-2.0 * (1.0 - p).ln()).sqrt();
     -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
       / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
-  };
-  x
+  }
 }
 
 fn betacf(a: f64, b: f64, x: f64) -> f64 {
@@ -335,7 +334,7 @@ impl HdrHistogram {
     half_life: f64,
     threshold: f64,
   ) -> Result<Self, PerfHooksError> {
-    if lowest < 1 || figures < 1 || figures > 5 {
+    if lowest < 1 || !(1..=5).contains(&figures) {
       return Err(PerfHooksError::InvalidArgValue(
         "Invalid histogram options".to_string(),
       ));
@@ -952,8 +951,8 @@ impl HdrHistogram {
       None => return 1.0,
     };
     let mut cum: u64 = 0;
-    for i in 0..=max_idx {
-      cum = cum.saturating_add(self.counts[i]);
+    for &c in self.counts.iter().take(max_idx + 1) {
+      cum = cum.saturating_add(c);
     }
     (cum as f64) / (self.total_count as f64)
   }
@@ -1537,18 +1536,18 @@ impl HdrHistogram {
       ));
     }
 
-    if figures < 1 || figures > 5 {
+    if !(1..=5).contains(&figures) {
       return Err(PerfHooksError::InvalidArgValue(
         "Invalid figures".to_string(),
       ));
     }
     let mut h = HdrHistogram::new(lowest, highest, figures as u8, 0.0, 0.0)?;
-    if let Some(cl) = declared_counts_len {
-      if cl as usize != h.counts_len {
-        return Err(PerfHooksError::InvalidArgValue(
-          "countsLen does not match histogram layout".to_string(),
-        ));
-      }
+    if let Some(cl) = declared_counts_len
+      && cl as usize != h.counts_len
+    {
+      return Err(PerfHooksError::InvalidArgValue(
+        "countsLen does not match histogram layout".to_string(),
+      ));
     }
     if norm_offset < 0 || (norm_offset as usize) >= h.counts_len {
       return Err(PerfHooksError::InvalidArgValue(
@@ -1582,24 +1581,25 @@ impl HdrHistogram {
       }
     }
 
-    if let Some(tc) = total_count {
-      if tc != sum_counts as u64 {
-        return Err(PerfHooksError::InvalidArgValue(
-          "totalCount does not match sum of counts".to_string(),
-        ));
-      }
+    if let Some(tc) = total_count
+      && tc != sum_counts as u64
+    {
+      return Err(PerfHooksError::InvalidArgValue(
+        "totalCount does not match sum of counts".to_string(),
+      ));
     }
     h.recompute_bounds();
     if h.total_count > 0 {
-      if let Some(mv) = min_value {
-        if mv > 0 && mv < EMPTY_HISTOGRAM_MIN {
-          h.min_raw = mv;
-        }
+      if let Some(mv) = min_value
+        && mv > 0
+        && mv < EMPTY_HISTOGRAM_MIN
+      {
+        h.min_raw = mv;
       }
-      if let Some(xv) = max_value {
-        if xv > 0 {
-          h.max_raw = xv;
-        }
+      if let Some(xv) = max_value
+        && xv > 0
+      {
+        h.max_raw = xv;
       }
     }
 
@@ -1623,12 +1623,11 @@ impl HdrHistogram {
     &mut self,
     use_cache: bool,
   ) -> Vec<(f64, f64, f64, u64)> {
-    if use_cache {
-      if let Some(ref cache) = self.qrde_cache {
-        if cache.generation == self.generation {
-          return cache.buckets.clone();
-        }
-      }
+    if use_cache
+      && let Some(ref cache) = self.qrde_cache
+      && cache.generation == self.generation
+    {
+      return cache.buckets.clone();
     }
     let mut buckets = Vec::new();
     for (idx, &c) in self.counts.iter().enumerate() {

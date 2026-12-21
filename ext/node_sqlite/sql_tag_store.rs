@@ -217,6 +217,10 @@ unsafe impl GarbageCollected for SQLTagStore {
 }
 
 impl SQLTagStore {
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "shares DatabaseSync interior state handles"
+  )]
   pub fn create(
     db: Rc<RefCell<Option<rusqlite::Connection>>>,
     statements: Rc<RefCell<Vec<InnerStatementPtr>>>,
