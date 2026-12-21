@@ -16,7 +16,6 @@ use deno_core::v8;
 use deno_core::webidl::ContextFn;
 use deno_core::webidl::WebIdlConverter;
 use deno_core::webidl::WebIdlError;
-use deno_core::webidl::WebIdlErrorKind;
 use deno_error::JsErrorBox;
 
 use crate::CryptoError;
@@ -32,9 +31,22 @@ use crate::subtle_encrypt::extract_name_and_obj;
 use crate::subtle_encrypt::v8_str;
 use crate::subtle_key::SubtleKey;
 use crate::subtle_sign::read_optional_buffer_source;
-use crate::subtle_sign::read_required_u32;
 use crate::x448::x448_derive_bits;
 use crate::x25519::x25519_derive_bits;
+
+pub enum DeriveParamError {
+  MissingOption(String),
+  InvalidArgType(String),
+}
+
+impl From<DeriveParamError> for CryptoError {
+  fn from(err: DeriveParamError) -> Self {
+    match err {
+      DeriveParamError::MissingOption(msg) => CryptoError::MissingOption(msg),
+      DeriveParamError::InvalidArgType(msg) => CryptoError::InvalidArgType(msg),
+    }
+  }
+}
 
 pub enum SubtleDeriveBitsParams {
   Pbkdf2 {
@@ -65,6 +77,7 @@ pub enum SubtleDeriveBitsParams {
   X448 {
     public: Box<SubtleKey>,
   },
+  ParamError(DeriveParamError),
   Unknown(String),
 }
 
@@ -77,9 +90,19 @@ impl SubtleDeriveBitsParams {
       Self::Ecdh { .. } => "ECDH",
       Self::X25519 { .. } => "X25519",
       Self::X448 { .. } => "X448",
+      Self::ParamError(_) => "",
       Self::Unknown(n) => n,
     }
   }
+}
+
+macro_rules! try_param {
+  ($expr:expr) => {
+    match $expr {
+      Ok(v) => v,
+      Err(e) => return Ok(Self::ParamError(e)),
+    }
+  };
 }
 
 impl<'a> WebIdlConverter<'a> for SubtleDeriveBitsParams {
@@ -97,32 +120,18 @@ impl<'a> WebIdlConverter<'a> for SubtleDeriveBitsParams {
     let Some(canonical) = canonical_derive_name(&name_str) else {
       return Ok(Self::Unknown(name_str));
     };
-    let obj =
-      maybe_obj.ok_or_else(|| missing_dict(prefix.clone(), &context))?;
+    let Some(obj) = maybe_obj else {
+      return Ok(Self::ParamError(DeriveParamError::MissingOption(format!(
+        "Algorithm '{canonical}' requires a parameter dictionary"
+      ))));
+    };
 
     match canonical {
       "PBKDF2" => {
-        let hash_name = read_required_hash_name(
-          scope,
-          obj,
-          "hash",
-          prefix.clone(),
-          &context,
-        )?;
-        let salt = read_required_buffer_source(
-          scope,
-          obj,
-          "salt",
-          prefix.clone(),
-          &context,
-        )?;
-        let iterations = read_required_u32(
-          scope,
-          obj,
-          "iterations",
-          prefix.clone(),
-          &context,
-        )?;
+        let hash_name = try_param!(read_required_hash_name(scope, obj, "hash"));
+        let salt = try_param!(read_required_buffer_source(scope, obj, "salt"));
+        let iterations =
+          try_param!(read_required_u32_param(scope, obj, "iterations"));
         Ok(Self::Pbkdf2 {
           hash_name,
           salt,
@@ -130,27 +139,9 @@ impl<'a> WebIdlConverter<'a> for SubtleDeriveBitsParams {
         })
       }
       "HKDF" => {
-        let hash_name = read_required_hash_name(
-          scope,
-          obj,
-          "hash",
-          prefix.clone(),
-          &context,
-        )?;
-        let salt = read_required_buffer_source(
-          scope,
-          obj,
-          "salt",
-          prefix.clone(),
-          &context,
-        )?;
-        let info = read_required_buffer_source(
-          scope,
-          obj,
-          "info",
-          prefix.clone(),
-          &context,
-        )?;
+        let hash_name = try_param!(read_required_hash_name(scope, obj, "hash"));
+        let salt = try_param!(read_required_buffer_source(scope, obj, "salt"));
+        let info = try_param!(read_required_buffer_source(scope, obj, "info"));
         Ok(Self::Hkdf {
           hash_name,
           salt,
@@ -158,24 +149,12 @@ impl<'a> WebIdlConverter<'a> for SubtleDeriveBitsParams {
         })
       }
       "Argon2i" | "Argon2d" | "Argon2id" => {
-        let memory =
-          read_required_u32(scope, obj, "memory", prefix.clone(), &context)?;
-        let passes =
-          read_required_u32(scope, obj, "passes", prefix.clone(), &context)?;
-        let parallelism = read_required_u32(
-          scope,
-          obj,
-          "parallelism",
-          prefix.clone(),
-          &context,
-        )?;
-        let nonce = read_required_buffer_source(
-          scope,
-          obj,
-          "nonce",
-          prefix.clone(),
-          &context,
-        )?;
+        let memory = try_param!(read_required_u32_param(scope, obj, "memory"));
+        let passes = try_param!(read_required_u32_param(scope, obj, "passes"));
+        let parallelism =
+          try_param!(read_required_u32_param(scope, obj, "parallelism"));
+        let nonce =
+          try_param!(read_required_buffer_source(scope, obj, "nonce"));
         let secret_value = read_optional_buffer_source(
           scope,
           obj,
@@ -201,37 +180,19 @@ impl<'a> WebIdlConverter<'a> for SubtleDeriveBitsParams {
         })
       }
       "ECDH" => {
-        let public = read_required_public_key(
-          scope,
-          obj,
-          "public",
-          prefix.clone(),
-          &context,
-        )?;
+        let public = try_param!(read_required_public_key(scope, obj, "public"));
         Ok(Self::Ecdh {
           public: Box::new(public),
         })
       }
       "X25519" => {
-        let public = read_required_public_key(
-          scope,
-          obj,
-          "public",
-          prefix.clone(),
-          &context,
-        )?;
+        let public = try_param!(read_required_public_key(scope, obj, "public"));
         Ok(Self::X25519 {
           public: Box::new(public),
         })
       }
       "X448" => {
-        let public = read_required_public_key(
-          scope,
-          obj,
-          "public",
-          prefix.clone(),
-          &context,
-        )?;
+        let public = try_param!(read_required_public_key(scope, obj, "public"));
         Ok(Self::X448 {
           public: Box::new(public),
         })
@@ -249,40 +210,51 @@ fn canonical_derive_name(name: &str) -> Option<&'static str> {
   NAMES.iter().copied().find(|n| n.eq_ignore_ascii_case(name))
 }
 
-fn missing_dict(
-  prefix: Cow<'static, str>,
-  context: &ContextFn<'_>,
-) -> WebIdlError {
-  WebIdlError::other(
-    prefix,
-    context.borrowed(),
-    JsErrorBox::type_error("Algorithm requires a parameter dictionary"),
-  )
+fn read_required_u32_param<'a>(
+  scope: &mut v8::PinScope<'a, '_>,
+  obj: v8::Local<'a, v8::Object>,
+  field: &'static str,
+) -> Result<u32, DeriveParamError> {
+  let key = v8_str(scope, field);
+  let val = obj
+    .get(scope, key.into())
+    .unwrap_or_else(|| v8::undefined(scope).into());
+  if val.is_undefined() {
+    return Err(DeriveParamError::MissingOption(format!(
+      "The \"algorithm.{field}\" property is required"
+    )));
+  }
+  let n = val.number_value(scope).ok_or_else(|| {
+    DeriveParamError::InvalidArgType(format!(
+      "'{field}' must be convertible to u32"
+    ))
+  })?;
+  if !n.is_finite() || n.trunc() < 0.0 || n.trunc() > u32::MAX as f64 {
+    return Err(DeriveParamError::InvalidArgType(format!(
+      "'{field}' is outside the accepted range for [EnforceRange] unsigned long"
+    )));
+  }
+  Ok(n.trunc() as u32)
 }
 
 /// Read the `hash` field as an `AlgorithmIdentifier` (string or `{name}` dict)
 /// and return its raw name. Unlike [`crate::subtle_sign::read_required_hash`],
 /// no digest-registry lookup is performed here: that lookup is deferred to
 /// [`run`] so an unrecognized name maps to a spec-mandated `NotSupportedError`
-/// `DOMException` rather than the `TypeError` op2 produces when a
-/// `WebIdlConverter` returns `Err`.
-fn read_required_hash_name<'a, 'b>(
+/// `DOMException` rather than a `TypeError`.
+fn read_required_hash_name<'a>(
   scope: &mut v8::PinScope<'a, '_>,
   obj: v8::Local<'a, v8::Object>,
   field: &'static str,
-  prefix: Cow<'static, str>,
-  context: &ContextFn<'b>,
-) -> Result<String, WebIdlError> {
+) -> Result<String, DeriveParamError> {
   let key = v8_str(scope, field);
   let val = obj
     .get(scope, key.into())
     .unwrap_or_else(|| v8::undefined(scope).into());
   if val.is_undefined() {
-    return Err(WebIdlError::other(
-      prefix,
-      context.borrowed(),
-      JsErrorBox::type_error(format!("required dictionary member '{field}'")),
-    ));
+    return Err(DeriveParamError::MissingOption(format!(
+      "The \"algorithm.{field}\" property is required"
+    )));
   }
   if val.is_string() {
     return Ok(val.to_rust_string_lossy(scope));
@@ -293,90 +265,118 @@ fn read_required_hash_name<'a, 'b>(
       .get(scope, name_key.into())
       .unwrap_or_else(|| v8::undefined(scope).into());
     let s = name_val.to_string(scope).ok_or_else(|| {
-      WebIdlError::other(
-        prefix.clone(),
-        context.borrowed(),
-        JsErrorBox::type_error(format!("'{field}.name' is not a DOMString")),
-      )
+      DeriveParamError::InvalidArgType(format!(
+        "'{field}.name' is not a DOMString"
+      ))
     })?;
     return Ok(s.to_rust_string_lossy(scope));
   }
-  Err(WebIdlError::other(
-    prefix,
-    context.borrowed(),
-    JsErrorBox::type_error(format!(
-      "'{field}' must be a HashAlgorithmIdentifier"
-    )),
-  ))
+  Err(DeriveParamError::InvalidArgType(format!(
+    "'{field}' must be a HashAlgorithmIdentifier"
+  )))
 }
 
-fn read_required_buffer_source<'a, 'b>(
+fn read_required_buffer_source<'a>(
   scope: &mut v8::PinScope<'a, '_>,
   obj: v8::Local<'a, v8::Object>,
   field: &'static str,
-  prefix: Cow<'static, str>,
-  context: &ContextFn<'b>,
-) -> Result<Vec<u8>, WebIdlError> {
-  match read_optional_buffer_source(scope, obj, field, prefix.clone(), context)?
-  {
-    Some(v) => Ok(v),
-    None => Err(WebIdlError::other(
-      prefix,
-      context.borrowed(),
-      JsErrorBox::type_error(format!("required dictionary member '{field}'")),
-    )),
-  }
-}
-
-fn read_required_public_key<'a, 'b>(
-  scope: &mut v8::PinScope<'a, '_>,
-  obj: v8::Local<'a, v8::Object>,
-  field: &'static str,
-  prefix: Cow<'static, str>,
-  context: &ContextFn<'b>,
-) -> Result<SubtleKey, WebIdlError> {
+) -> Result<Vec<u8>, DeriveParamError> {
   let key = v8_str(scope, field);
   let val = obj
     .get(scope, key.into())
     .unwrap_or_else(|| v8::undefined(scope).into());
-  if val.is_undefined() || val.is_null() {
-    return Err(WebIdlError::other(
-      prefix,
-      context.borrowed(),
-      JsErrorBox::type_error(format!("required dictionary member '{field}'")),
-    ));
+  if val.is_undefined() {
+    return Err(DeriveParamError::MissingOption(format!(
+      "The \"algorithm.{field}\" property is required"
+    )));
+  }
+  if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(val) {
+    if let Some(ab) = view.buffer(scope) {
+      let ab_val: v8::Local<v8::Value> = ab.into();
+      if ab_val.is_shared_array_buffer() {
+        return Err(DeriveParamError::InvalidArgType(format!(
+          "'{field}' is a view on a SharedArrayBuffer, which is not allowed"
+        )));
+      }
+    }
+    let byte_length = view.byte_length();
+    if byte_length == 0 {
+      return Ok(Vec::new());
+    }
+    let byte_offset = view.byte_offset();
+    let ab = view.buffer(scope).ok_or_else(|| {
+      DeriveParamError::InvalidArgType(format!(
+        "'{field}' backing ArrayBuffer is detached"
+      ))
+    })?;
+    // SAFETY: V8 guarantees byte_offset + byte_length stay within the
+    // backing store and a non-detached buffer has a non-null data pointer.
+    unsafe {
+      let base = ab.data().unwrap().as_ptr() as *const u8;
+      return Ok(
+        std::slice::from_raw_parts(base.add(byte_offset), byte_length).to_vec(),
+      );
+    }
+  }
+  if val.is_shared_array_buffer() {
+    return Err(DeriveParamError::InvalidArgType(format!(
+      "'{field}' is a SharedArrayBuffer, which is not allowed"
+    )));
+  }
+  if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(val) {
+    let byte_length = ab.byte_length();
+    if byte_length == 0 {
+      return Ok(Vec::new());
+    }
+    // SAFETY: V8 guarantees a non-detached non-empty ArrayBuffer has a
+    // non-null data pointer valid for `byte_length` bytes.
+    unsafe {
+      let base = ab.data().unwrap().as_ptr() as *const u8;
+      return Ok(std::slice::from_raw_parts(base, byte_length).to_vec());
+    }
+  }
+  Err(DeriveParamError::InvalidArgType(format!(
+    "The \"algorithm.{field}\" property must be an instance of ArrayBuffer or ArrayBufferView"
+  )))
+}
+
+fn read_required_public_key<'a>(
+  scope: &mut v8::PinScope<'a, '_>,
+  obj: v8::Local<'a, v8::Object>,
+  field: &'static str,
+) -> Result<SubtleKey, DeriveParamError> {
+  let key = v8_str(scope, field);
+  let val = obj
+    .get(scope, key.into())
+    .unwrap_or_else(|| v8::undefined(scope).into());
+  if val.is_undefined() {
+    return Err(DeriveParamError::MissingOption(format!(
+      "The \"algorithm.{field}\" property is required"
+    )));
   }
   let Some(key_ptr) =
     deno_core::cppgc::try_unwrap_cppgc_object::<CryptoKey>(scope, val)
   else {
-    return Err(WebIdlError::new(
-      prefix,
-      context.borrowed(),
-      WebIdlErrorKind::ConvertToConverterType("CryptoKey"),
-    ));
+    return Err(DeriveParamError::InvalidArgType(format!(
+      "The \"algorithm.{field}\" property must be an instance of CryptoKey"
+    )));
   };
   let cryptokey: &CryptoKey = &key_ptr;
 
   let algorithm_name = cryptokey.algorithm_name(scope).ok_or_else(|| {
-    WebIdlError::other(
-      prefix.clone(),
-      context.borrowed(),
-      JsErrorBox::type_error("CryptoKey.algorithm.name is not a string"),
+    DeriveParamError::InvalidArgType(
+      "CryptoKey.algorithm.name is not a string".into(),
     )
   })?;
 
   let usages = cryptokey.usages_as_vec(scope).ok_or_else(|| {
-    WebIdlError::other(
-      prefix.clone(),
-      context.borrowed(),
-      JsErrorBox::type_error("CryptoKey.usages has been tampered with"),
+    DeriveParamError::InvalidArgType(
+      "CryptoKey.usages has been tampered with".into(),
     )
   })?;
   let Some(handle_ptr) = cryptokey.key_handle(scope) else {
-    return Err(WebIdlError::other(
-      prefix,
-      context.borrowed(),
-      JsErrorBox::type_error("CryptoKey handle has been tampered with"),
+    return Err(DeriveParamError::InvalidArgType(
+      "CryptoKey handle has been tampered with".into(),
     ));
   };
   let raw = handle_ptr.data().clone();
@@ -419,6 +419,9 @@ pub fn run(
   key: SubtleKey,
   length: Option<f64>,
 ) -> Result<Vec<u8>, CryptoError> {
+  if let SubtleDeriveBitsParams::ParamError(err) = params {
+    return Err(err.into());
+  }
   // Spec step 1: `normalizeAlgorithm` rejects unknown algorithm names with
   // `NotSupportedError` BEFORE the algorithm/key match. Match the spec order
   // so a stray Kelvin-sign `"H<U+212A>DF"` (or any other unregistered name)
@@ -435,7 +438,7 @@ pub fn run(
   // `deriveKey` skips it (since `deriveKey` requires `deriveKey`
   // usage on the base key, not `deriveBits`).
   if params.canonical_name() != key.algorithm_name {
-    return Err(invalid_access("Invalid algorithm name".to_string()));
+    return Err(invalid_access("Key algorithm mismatch".to_string()));
   }
 
   let length_u32 = length.map(|l| l as u32);
@@ -486,10 +489,15 @@ pub fn run(
     } => {
       let hash = parse_sha_hash(&hash_name)
         .ok_or_else(|| not_supported("Unrecognized algorithm name".into()))?;
-      let length =
-        length_u32.ok_or_else(|| op_error("Invalid length".to_string()))?;
-      if length % 8 != 0 {
-        return Err(op_error("Invalid length".to_string()));
+      let length = length_u32
+        .ok_or_else(|| op_error("length cannot be null".to_string()))?;
+      if !length.is_multiple_of(8) {
+        return Err(op_error("length must be a multiple of 8".to_string()));
+      }
+      if info.len() > 1024 {
+        return Err(op_error(
+          "algorithm.info must be at most 1024 bytes".to_string(),
+        ));
       }
       // Per w3c/webcrypto#380 a length of 0 derives an empty bit string.
       // Short-circuit before `derive_bits_sync`, which asserts a positive
@@ -568,10 +576,10 @@ pub fn run(
         return Err(invalid_access("Invalid key type".to_string()));
       }
       if public.algorithm_name != key.algorithm_name {
-        return Err(invalid_access("Algorithm mismatch".to_string()));
+        return Err(invalid_access("key algorithm mismatch".to_string()));
       }
       if public.algorithm_named_curve != key.algorithm_named_curve {
-        return Err(invalid_access("'namedCurve' mismatch".to_string()));
+        return Err(invalid_access("Named curve mismatch".to_string()));
       }
       let curve_name =
         key.algorithm_named_curve.as_deref().ok_or_else(|| {
@@ -605,7 +613,7 @@ pub fn run(
         return Err(invalid_access("Invalid key type".to_string()));
       }
       if public.algorithm_name != key.algorithm_name {
-        return Err(invalid_access("Algorithm mismatch".to_string()));
+        return Err(invalid_access("key algorithm mismatch".to_string()));
       }
       let mut secret = [0u8; 32];
       let is_identity =
@@ -624,7 +632,7 @@ pub fn run(
         return Err(invalid_access("Invalid key type".to_string()));
       }
       if public.algorithm_name != key.algorithm_name {
-        return Err(invalid_access("Algorithm mismatch".to_string()));
+        return Err(invalid_access("key algorithm mismatch".to_string()));
       }
       let mut secret = [0u8; 56];
       let is_identity =
@@ -635,9 +643,10 @@ pub fn run(
       }
       truncate_to_length(secret.to_vec(), length_u32)
     }
-    // `Unknown` is rejected with `NotSupportedError` above before we even
-    // check the key-algorithm match (matches the spec normalize step).
-    SubtleDeriveBitsParams::Unknown(_) => unreachable!(),
+    // `ParamError` and `Unknown` are rejected above before we even check
+    // the key-algorithm match.
+    SubtleDeriveBitsParams::ParamError(_)
+    | SubtleDeriveBitsParams::Unknown(_) => unreachable!(),
   }
 }
 
@@ -653,23 +662,35 @@ fn truncate_to_length(
     return Err(op_error("derived bit length is too small".to_string()));
   }
   let n = length.div_ceil(8) as usize;
-  Ok(bytes[..n].to_vec())
+  let mut out = bytes[..n].to_vec();
+  let rem = length % 8;
+  if rem != 0
+    && let Some(last) = out.last_mut()
+  {
+    *last &= 0xffu8 << (8 - rem);
+  }
+  Ok(out)
 }
 
 /// Map a `HashAlgorithmIdentifier.name` string onto the digest-registry
-/// `ShaHash` enum. The lookup is case-sensitive and requires the exact
-/// canonical spelling per the spec ("SHA-256", "SHA3-256", etc.), so a stray
-/// "SHA384" or non-digest name like "PBKDF2" yields `None`.
+/// `ShaHash` enum using ASCII case-insensitive matching per WebCrypto.
 fn parse_sha_hash(name: &str) -> Option<ShaHash> {
-  match name {
-    "SHA-1" => Some(ShaHash::Sha1),
-    "SHA-256" => Some(ShaHash::Sha256),
-    "SHA-384" => Some(ShaHash::Sha384),
-    "SHA-512" => Some(ShaHash::Sha512),
-    "SHA3-256" => Some(ShaHash::Sha3_256),
-    "SHA3-384" => Some(ShaHash::Sha3_384),
-    "SHA3-512" => Some(ShaHash::Sha3_512),
-    _ => None,
+  if name.eq_ignore_ascii_case("SHA-1") {
+    Some(ShaHash::Sha1)
+  } else if name.eq_ignore_ascii_case("SHA-256") {
+    Some(ShaHash::Sha256)
+  } else if name.eq_ignore_ascii_case("SHA-384") {
+    Some(ShaHash::Sha384)
+  } else if name.eq_ignore_ascii_case("SHA-512") {
+    Some(ShaHash::Sha512)
+  } else if name.eq_ignore_ascii_case("SHA3-256") {
+    Some(ShaHash::Sha3_256)
+  } else if name.eq_ignore_ascii_case("SHA3-384") {
+    Some(ShaHash::Sha3_384)
+  } else if name.eq_ignore_ascii_case("SHA3-512") {
+    Some(ShaHash::Sha3_512)
+  } else {
+    None
   }
 }
 

@@ -227,7 +227,7 @@ fn validate_public_key_usages(
     if !allowed.contains(&u.as_str()) {
       return Err(CryptoError::Other(JsErrorBox::new(
         "DOMExceptionSyntaxError",
-        "Invalid key usage",
+        "Unsupported key usage",
       )));
     }
   }

@@ -365,12 +365,57 @@ const lazyNodeModules = {
     core.loadExtScript("ext:deno_node/internal/vfs/file_system.js"),
   "internal/vfs/provider": () =>
     core.loadExtScript("ext:deno_node/internal/vfs/provider.js"),
+  "internal/vfs/provider_registry": () =>
+    core.loadExtScript("ext:deno_node/internal/vfs/provider_registry.js"),
+  "internal/vfs/providers/composable": () =>
+    core.loadExtScript("ext:deno_node/internal/vfs/providers/composable.js"),
   "internal/vfs/providers/memory": () =>
     core.loadExtScript("ext:deno_node/internal/vfs/providers/memory.js"),
   "internal/vfs/providers/real": () =>
     core.loadExtScript("ext:deno_node/internal/vfs/providers/real.js"),
+  "internal/vfs/providers/ziparchive": () =>
+    core.loadExtScript("ext:deno_node/internal/vfs/providers/ziparchive.js"),
+  "internal/vfs/root": () =>
+    core.loadExtScript("ext:deno_node/internal/vfs/root.js"),
   "internal/vfs/router": () =>
     core.loadExtScript("ext:deno_node/internal/vfs/router.js"),
+  "internal/debugger/inspect_helpers": () =>
+    core.loadExtScript("ext:deno_node/internal/debugger/inspect_helpers.js"),
+  "internal/debugger/inspect_client": () =>
+    core.loadExtScript("ext:deno_node/internal/debugger/inspect_client.js"),
+  "internal/debugger/inspect_probe": () =>
+    core.loadExtScript("ext:deno_node/internal/debugger/inspect_probe.js"),
+  "internal/debugger/inspect_repl": () =>
+    core.loadExtScript("ext:deno_node/internal/debugger/inspect_repl.js"),
+  "internal/debugger/inspect": () =>
+    core.loadExtScript("ext:deno_node/internal/debugger/inspect.js"),
+  "internal/zip": () => core.loadExtScript("ext:deno_node/internal/zip.js"),
+  "internal/zip/archive": () =>
+    core.loadExtScript("ext:deno_node/internal/zip/archive.js"),
+  "internal/zip/binary": () =>
+    core.loadExtScript("ext:deno_node/internal/zip/binary.js"),
+  "internal/zip/buffer": () =>
+    core.loadExtScript("ext:deno_node/internal/zip/buffer.js"),
+  "internal/zip/compression": () =>
+    core.loadExtScript("ext:deno_node/internal/zip/compression.js"),
+  "internal/zip/constants": () =>
+    core.loadExtScript("ext:deno_node/internal/zip/constants.js"),
+  "internal/zip/content-size": () =>
+    core.loadExtScript("ext:deno_node/internal/zip/content-size.js"),
+  "internal/zip/dos": () =>
+    core.loadExtScript("ext:deno_node/internal/zip/dos.js"),
+  "internal/zip/entry": () =>
+    core.loadExtScript("ext:deno_node/internal/zip/entry.js"),
+  "internal/zip/extra-fields": () =>
+    core.loadExtScript("ext:deno_node/internal/zip/extra-fields.js"),
+  "internal/zip/file": () =>
+    core.loadExtScript("ext:deno_node/internal/zip/file.js"),
+  "internal/zip/fs-util": () =>
+    core.loadExtScript("ext:deno_node/internal/zip/fs-util.js"),
+  "internal/zip/header-builders": () =>
+    core.loadExtScript("ext:deno_node/internal/zip/header-builders.js"),
+  "internal/zip/headers": () =>
+    core.loadExtScript("ext:deno_node/internal/zip/headers.js"),
   "internal/vfs/setup": () =>
     core.loadExtScript("ext:deno_node/internal/vfs/setup.js"),
   "internal/vfs/stats": () =>
@@ -462,6 +507,9 @@ const lazyNodeModules = {
   "perf_hooks": () => core.loadExtScript("ext:deno_node/perf_hooks.js").default,
   "querystring": () =>
     core.loadExtScript("ext:deno_node/querystring.js").default,
+  "bench": () => core.loadExtScript("ext:deno_node/bench.js").default,
+  "bench/reporters": () =>
+    core.loadExtScript("ext:deno_node/bench/reporters.js").default,
   "sqlite": () => core.loadExtScript("ext:deno_node/sqlite.ts"),
   "test": () => core.loadExtScript("ext:deno_node/testing.ts").default,
   "trace_events": () =>
@@ -508,6 +556,8 @@ function defineLazyNativeModule(name, loader) {
 // package of that name instead. Keep in sync with
 // `NODE_SCHEME_ONLY_BUILTIN_NODE_MODULES` in libs/node_resolver.
 const schemelessBlockList = new SafeSet([
+  "bench",
+  "bench/reporters",
   "sea",
   "sqlite",
   "test",

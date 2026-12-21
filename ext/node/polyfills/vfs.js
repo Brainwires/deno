@@ -1,9 +1,11 @@
 // deno-lint-ignore-file
 // Copyright 2026 the Denext authors. MIT license.
 // Copyright Node.js contributors. All rights reserved. MIT License.
-// Ported from Node.js v26.5.1 (lib/vfs.js).
+// Ported from Node.js v26.15.1 (lib/vfs.js).
 
 (function () {
+"use strict";
+
 const { core, primordials } = __bootstrap;
 
 const {
@@ -19,21 +21,21 @@ const { VirtualProvider } = core.loadExtScript(
 const { MemoryProvider } = core.loadExtScript(
   "ext:deno_node/internal/vfs/providers/memory.js",
 );
+const { ComposableProvider } = core.loadExtScript(
+  "ext:deno_node/internal/vfs/providers/composable.js",
+);
 const { RealFSProvider } = core.loadExtScript(
   "ext:deno_node/internal/vfs/providers/real.js",
+);
+const { ZipProvider } = core.loadExtScript(
+  "ext:deno_node/internal/vfs/providers/ziparchive.js",
+);
+const { registerProvider } = core.loadExtScript(
+  "ext:deno_node/internal/vfs/provider_registry.js",
 );
 const { getVfsRoot } = core.loadExtScript(
   "ext:deno_node/internal/vfs/router.js",
 );
-
-/**
- * Returns the directory that holds the mount points of every mounted virtual
- * file system.
- * @returns {string} The absolute path of the reserved root directory
- */
-function vfsBase() {
-  return getVfsRoot();
-}
 
 /**
  * Creates a new VirtualFileSystem instance.
@@ -56,12 +58,24 @@ function create(provider, options) {
   return new VirtualFileSystem(provider, options);
 }
 
+/**
+ * Returns the directory that holds the mount points of every mounted virtual
+ * file system.
+ * @returns {string} The absolute path of the reserved root directory
+ */
+function vfsBase() {
+  return getVfsRoot();
+}
+
 return {
   create,
   vfsBase,
+  registerProvider,
   VirtualFileSystem,
   VirtualProvider,
   MemoryProvider,
+  ComposableProvider,
   RealFSProvider,
+  ZipProvider,
 };
 })();

@@ -1,16 +1,18 @@
 // deno-lint-ignore-file
 // Copyright 2026 the Denext authors. MIT license.
 // Copyright Node.js contributors. All rights reserved. MIT License.
-// Ported from Node.js v26.5.1 (lib/internal/vfs/setup.js).
+// Ported from Node.js v26.15.1 (lib/internal/vfs/setup.js).
 
 (function () {
+"use strict";
+
 const { core, primordials } = __bootstrap;
 
 const {
-  ArrayPrototypeIndexOf,
-  ArrayPrototypePush,
-  ArrayPrototypeSplice,
+  PromiseReject,
   PromiseResolve,
+  SafeMap,
+  String,
   StringPrototypeStartsWith,
 } = primordials;
 
@@ -18,7 +20,7 @@ const { Buffer } = core.loadExtScript("ext:deno_node/internal/buffer.mjs");
 const { isArrayBufferView } = core.loadExtScript(
   "ext:deno_node/internal/util/types.ts",
 );
-const { resolve, sep } = core.loadExtScript("ext:deno_node/path/mod.ts");
+const { sep } = core.loadExtScript("ext:deno_node/path/mod.ts");
 const { fileURLToPath, URL } = core.loadExtScript("ext:deno_node/url.ts");
 const { kEmptyObject } = core.loadExtScript("ext:deno_node/internal/util.mjs");
 const { validateObject } = core.loadExtScript(
@@ -28,21 +30,45 @@ const {
   ERR_INVALID_ARG_TYPE,
   ERR_INVALID_STATE,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
-const { createENOENT, createEXDEV } = core.loadExtScript(
+const { createENOENT, createEROFS, createEXDEV } = core.loadExtScript(
   "ext:deno_node/internal/vfs/errors.js",
+);
+const {
+  VirtualFileSystem,
+  kLayerId,
+  kReservedRoot,
+  normalizeMountedPath,
+} = core.loadExtScript("ext:deno_node/internal/vfs/file_system.js");
+const {
+  getLayerIdFromPath,
+  getNormalizedVfsRoot,
+} = core.loadExtScript("ext:deno_node/internal/vfs/router.js");
+const { ReservedRootProvider } = core.loadExtScript(
+  "ext:deno_node/internal/vfs/root.js",
 );
 const { getVirtualFd, closeVirtualFd, createVfsFileHandle } = core
   .loadExtScript(
     "ext:deno_node/internal/vfs/fd.js",
   );
-const { assertEncoding, vfsState, setVfsHandlers } = core.createLazyLoader(
-  "ext:deno_node/internal/fs/utils.mjs",
-)();
+const {
+  assertEncoding,
+  encodeRealpathResult,
+  getOptions,
+  vfsState,
+  setVfsHandlers,
+} = core.createLazyLoader("ext:deno_node/internal/fs/utils.mjs")();
+const { UV_ENOENT } = core.loadExtScript(
+  "ext:deno_node/internal_binding/uv.ts",
+);
 // Node refuses a VFS under its permission model unless --allow-fs-vfs is
 // given. The node shim parses `--permission` but does not apply it (Deno's own
 // permissions govern every real file a provider touches), so the model is
 // never enabled here.
-const permission = { __proto__: null, isEnabled: () => false };
+const permission = {
+  __proto__: null,
+  isEnabled: () => false,
+  isAuditMode: () => false,
+};
 const getOptionValue = (_option) => false;
 let debug = core.loadExtScript("ext:deno_node/internal/util/debuglog.ts")
   .debuglog("vfs", (fn) => {
@@ -76,6 +102,14 @@ function toWriteBuffer(data, options) {
   return Buffer.from(data, encoding || "utf8");
 }
 
+function getMkdtempOptions(prefix, options) {
+  options = getOptions(options);
+  if (Buffer.isBuffer(prefix)) {
+    options = { __proto__: null, ...options, encoding: "buffer" };
+  }
+  return options;
+}
+
 function writeFileSyncFd(fd, data, options) {
   const vfd = getVirtualFd(fd);
   if (vfd === undefined) return undefined;
@@ -92,97 +126,153 @@ function writeFileSyncFd(fd, data, options) {
   return true;
 }
 
-// Registry of active VFS instances.
-const activeVFSList = [];
+const activeVFSLayers = new SafeMap();
+// Serves the reserved root directory itself, while any layer is mounted.
+let rootVFS = null;
 
 let hooksInstalled = false;
 let vfsHandlerObj;
+// Lazy: os.devNull may not be available at snapshot time.
+let normalizedVfsRoot = null;
+let normalizedVfsRootPrefix = null;
 
 function registerVFS(vfs) {
-  if (permission.isEnabled() && !getOptionValue("--allow-fs-vfs")) {
+  if (
+    permission.isEnabled() &&
+    !permission.isAuditMode() &&
+    !getOptionValue("--allow-fs-vfs")
+  ) {
     throw new ERR_INVALID_STATE(
       "VFS cannot be used when the permission model is enabled. " +
         "Use --allow-fs-vfs to allow it.",
     );
   }
-  if (ArrayPrototypeIndexOf(activeVFSList, vfs) !== -1) return;
-
-  const newMount = vfs.mountPoint;
-  if (newMount != null) {
-    for (let i = 0; i < activeVFSList.length; i++) {
-      const existingMount = activeVFSList[i].mountPoint;
-      if (existingMount == null) continue;
-      // Use path.sep so the trailing-separator guard works on Windows where
-      // mountPoint values are resolved to drive-letter / backslash paths.
-      const newPrefix = newMount === sep ? sep : newMount + sep;
-      const existingPrefix = existingMount === sep ? sep : existingMount + sep;
-      if (
-        newMount === existingMount ||
-        StringPrototypeStartsWith(newMount, existingPrefix) ||
-        StringPrototypeStartsWith(existingMount, newPrefix)
-      ) {
-        throw new ERR_INVALID_STATE(
-          `VFS mount '${newMount}' overlaps with existing mount '${existingMount}'`,
-        );
-      }
-    }
-  }
-  ArrayPrototypePush(activeVFSList, vfs);
-  debug("register mount=%s active=%d", newMount, activeVFSList.length);
+  if (activeVFSLayers.has(vfs[kLayerId])) return;
+  activeVFSLayers.set(vfs[kLayerId], vfs);
+  debug(
+    "register layer=%d mount=%s active=%d",
+    vfs[kLayerId],
+    vfs.mountPoint,
+    activeVFSLayers.size,
+  );
   if (!hooksInstalled) {
-    vfsHandlerObj = createVfsHandlers();
-    setVfsHandlers(vfsHandlerObj);
-    hooksInstalled = true;
+    installHooks();
   } else if (vfsState.handlers === null) {
     setVfsHandlers(vfsHandlerObj);
   }
 }
 
 function deregisterVFS(vfs) {
-  const index = ArrayPrototypeIndexOf(activeVFSList, vfs);
-  if (index === -1) return;
-  ArrayPrototypeSplice(activeVFSList, index, 1);
-  debug("deregister active=%d", activeVFSList.length);
-  if (activeVFSList.length === 0) {
-    setVfsHandlers(null);
+  if (!activeVFSLayers.delete(vfs[kLayerId])) return;
+  debug(
+    "deregister layer=%d active=%d",
+    vfs[kLayerId],
+    activeVFSLayers.size,
+  );
+  if (activeVFSLayers.size === 0) {
+    uninstallHooks();
+  }
+}
+
+/**
+ * Resolves a path string to the reserved VFS root, or null for a path
+ * other than the root itself and those under it. Ownership is decidable
+ * from the path alone: all mount points live under the reserved
+ * `${os.devNull}/vfs/<id>` namespace, so a single prefix comparison
+ * rejects every real-file-system path and a map lookup finds the owning
+ * layer.
+ * @param {string} inputPath
+ * @returns {{ vfs: object|null, normalized: string }|null}
+ */
+function findVFSOrRoot(inputPath) {
+  if (normalizedVfsRoot === null) return null;
+  const normalized = normalizeMountedPath(inputPath);
+  if (
+    normalized !== normalizedVfsRoot &&
+    !StringPrototypeStartsWith(normalized, normalizedVfsRootPrefix)
+  ) {
+    return null;
+  }
+  const layerId = getLayerIdFromPath(normalized);
+  const vfs = layerId === -1 ? undefined : activeVFSLayers.get(layerId);
+  if (vfs === undefined || !vfs.shouldHandleNormalized(normalized)) {
+    return { vfs: null, normalized };
+  }
+  return { vfs, normalized };
+}
+
+/**
+ * Resolves a path string to the VFS that serves it for the fs functions,
+ * or null for a path outside the reserved VFS root. Unlike the loader, the
+ * fs functions see the root as a directory, so a path under the root that
+ * no layer serves is the root file system's to answer.
+ * @param {string} inputPath
+ * @returns {{ vfs: object, normalized: string }|null}
+ */
+function findVFS(inputPath) {
+  const r = findVFSOrRoot(inputPath);
+  if (r === null) return null;
+  if (r.vfs === null) r.vfs = rootVFS;
+  return r;
+}
+
+/**
+ * Returns the stat result code for a VFS path.
+ * @param {object} vfs The VFS instance
+ * @param {string} filePath The path to check
+ * @returns {number} 0 for file, 1 for directory, negative errno for errors
+ */
+function vfsStat(vfs, filePath) {
+  try {
+    const stats = vfs.statSync(filePath);
+    if (stats.isDirectory()) return 1;
+    return 0;
+  } catch (err) {
+    if (typeof err?.errno === "number") return err.errno;
+    throw err;
+  }
+}
+
+/**
+ * Reads `filename` from the VFS that owns it, reporting a missing file
+ * or a directory the way the native loader's read does.
+ * @param {object} vfs The VFS owning filename
+ * @param {string} filename The absolute path to read
+ * @param {string|object} options Read options
+ * @returns {Buffer|string}
+ */
+function readVFS(vfs, filename, options) {
+  try {
+    return vfs.readFileSync(filename, options);
+  } catch (e) {
+    const code = e?.code;
+    if (code === "ENOENT" || code === "EISDIR") {
+      throw createENOENT("open", filename);
+    }
+    throw e;
   }
 }
 
 function findVFSForExists(filename) {
-  const normalized = resolve(filename);
-  for (let i = 0; i < activeVFSList.length; i++) {
-    const vfs = activeVFSList[i];
-    if (vfs.shouldHandle(normalized)) {
-      return { vfs, exists: vfs.existsSync(normalized) };
-    }
-  }
-  return null;
+  const r = findVFS(filename);
+  if (r === null) return null;
+  return { vfs: r.vfs, exists: r.vfs.existsSync(filename) };
 }
 
 function findVFSForPath(filename) {
-  const normalized = resolve(filename);
-  for (let i = 0; i < activeVFSList.length; i++) {
-    const vfs = activeVFSList[i];
-    if (vfs.shouldHandle(normalized)) {
-      return { vfs, normalized };
-    }
-  }
-  return null;
+  const r = findVFS(filename);
+  if (r === null) return null;
+  return { vfs: r.vfs, path: filename };
 }
 
-// Sync read: check exists first, fall through to ENOENT for mounted VFS.
 function findVFSWith(filename, syscall, fn) {
-  const normalized = resolve(filename);
-  for (let i = 0; i < activeVFSList.length; i++) {
-    const vfs = activeVFSList[i];
-    if (vfs.shouldHandle(normalized)) {
-      if (vfs.existsSync(normalized)) {
-        return fn(vfs, normalized);
-      }
-      throw createENOENT(syscall, filename);
-    }
+  const r = findVFS(filename);
+  if (r === null) return undefined;
+  if (r.vfs.existsSync(filename)) {
+    if (fn === undefined) return true;
+    return fn(r.vfs, filename);
   }
-  return undefined;
+  throw createENOENT(syscall, filename);
 }
 
 function vfsRead(path, syscall, fn) {
@@ -195,7 +285,7 @@ function vfsOp(path, fn) {
   const pathStr = toPathStr(path);
   if (pathStr !== null) {
     const r = findVFSForPath(pathStr);
-    if (r !== null) return fn(r.vfs, r.normalized);
+    if (r !== null) return fn(r.vfs, r.path);
   }
   return undefined;
 }
@@ -205,7 +295,7 @@ function vfsOpVoid(path, fn) {
   if (pathStr !== null) {
     const r = findVFSForPath(pathStr);
     if (r !== null) {
-      fn(r.vfs, r.normalized);
+      fn(r.vfs, r.path);
       return true;
     }
   }
@@ -213,17 +303,43 @@ function vfsOpVoid(path, fn) {
 }
 
 function checkSameVFS(srcPath, destPath, syscall, srcVfs) {
-  const destNormalized = resolve(destPath);
-  for (let i = 0; i < activeVFSList.length; i++) {
-    const vfs = activeVFSList[i];
-    if (vfs.shouldHandle(destNormalized)) {
-      if (vfs !== srcVfs) {
-        throw createEXDEV(syscall, srcPath);
-      }
-      return;
-    }
+  if (findVFS(destPath)?.vfs !== srcVfs) {
+    throw createEXDEV(syscall, srcPath);
   }
-  throw createEXDEV(syscall, srcPath);
+}
+
+// Nothing in the root directory can be removed, and a recursive removal of
+// it would walk into the layers' mount points, which only the layers serve,
+// so it is refused before it starts.
+function rmRootSync(path, options) {
+  try {
+    rootVFS.lstatSync(path);
+  } catch (err) {
+    if (options?.force === true && err?.code === "ENOENT") return;
+    throw err;
+  }
+  throw createEROFS("rm", path);
+}
+
+/**
+ * Reads the bytes of a file that lives in a mounted VFS. Returns undefined
+ * for a path outside the reserved VFS root and throws ENOENT for a path
+ * under the root that no mounted VFS serves.
+ * @param {string} pathStr The path of the binary/library
+ * @returns {Buffer|undefined}
+ */
+function readVirtualBinary(pathStr) {
+  if (normalizedVfsRootPrefix === null) return undefined;
+  const normalized = normalizeMountedPath(pathStr);
+  if (!StringPrototypeStartsWith(normalized, normalizedVfsRootPrefix)) {
+    return undefined;
+  }
+  const layerId = getLayerIdFromPath(normalized);
+  const vfs = layerId === -1 ? undefined : activeVFSLayers.get(layerId);
+  if (vfs === undefined || !vfs.shouldHandleNormalized(normalized)) {
+    throw createENOENT("open", pathStr);
+  }
+  return vfs.readFileSync(normalized);
 }
 
 function createVfsHandlers() {
@@ -277,21 +393,16 @@ function createVfsHandlers() {
     lstatSync(path, options) {
       const pathStr = toPathStr(path);
       if (pathStr === null) return undefined;
-      const normalized = resolve(pathStr);
-      for (let i = 0; i < activeVFSList.length; i++) {
-        const vfs = activeVFSList[i];
-        if (vfs.shouldHandle(normalized)) {
-          try {
-            return vfs.lstatSync(normalized, options);
-          } catch (e) {
-            if (e?.code === "ENOENT" && options?.throwIfNoEntry === false) {
-              return null;
-            }
-            throw e;
-          }
+      const r = findVFS(pathStr);
+      if (r === null) return undefined;
+      try {
+        return r.vfs.lstatSync(pathStr, options);
+      } catch (err) {
+        if (err?.code === "ENOENT" && options?.throwIfNoEntry === false) {
+          return null;
         }
+        throw err;
       }
-      return undefined;
     },
     statSync(path, options) {
       try {
@@ -304,11 +415,11 @@ function createVfsHandlers() {
       }
     },
     realpathSync(path, options) {
-      const result = vfsRead(path, "realpath", (vfs, n) => vfs.realpathSync(n));
-      if (result !== undefined && options?.encoding === "buffer") {
-        return Buffer.from(result);
-      }
-      return result;
+      return vfsRead(
+        path,
+        "realpath",
+        (vfs, n) => vfs.realpathSync(n, options),
+      );
     },
     accessSync(path, mode) {
       const pathStr = toPathStr(path);
@@ -318,7 +429,7 @@ function createVfsHandlers() {
           if (mode != null && typeof mode !== "number") {
             throw new ERR_INVALID_ARG_TYPE("mode", "integer", mode);
           }
-          r.vfs.accessSync(r.normalized, mode);
+          r.vfs.accessSync(r.path, mode);
           return true;
         }
       }
@@ -327,46 +438,33 @@ function createVfsHandlers() {
     readlinkSync(path, options) {
       const pathStr = toPathStr(path);
       if (pathStr === null) return undefined;
-      const normalized = resolve(pathStr);
-      for (let i = 0; i < activeVFSList.length; i++) {
-        const vfs = activeVFSList[i];
-        if (vfs.shouldHandle(normalized)) {
-          const result = vfs.readlinkSync(normalized, options);
-          if (options?.encoding === "buffer") return Buffer.from(result);
-          return result;
-        }
-      }
-      return undefined;
+      const r = findVFS(pathStr);
+      if (r === null) return undefined;
+      return r.vfs.readlinkSync(pathStr, options);
     },
     statfsSync(path, options) {
       const pathStr = toPathStr(path);
-      if (pathStr !== null) {
-        const r = findVFSForPath(pathStr);
-        if (r !== null) {
-          if (!r.vfs.existsSync(r.normalized)) {
-            throw createENOENT("statfs", pathStr);
-          }
-          if (options?.bigint) {
-            return {
-              type: 0n,
-              bsize: 4096n,
-              blocks: 0n,
-              bfree: 0n,
-              bavail: 0n,
-              files: 0n,
-              ffree: 0n,
-            };
-          }
+      if (pathStr !== null && findVFSWith(pathStr, "statfs")) {
+        if (options?.bigint) {
           return {
-            type: 0,
-            bsize: 4096,
-            blocks: 0,
-            bfree: 0,
-            bavail: 0,
-            files: 0,
-            ffree: 0,
+            type: 0n,
+            bsize: 4096n,
+            blocks: 0n,
+            bfree: 0n,
+            bavail: 0n,
+            files: 0n,
+            ffree: 0n,
           };
         }
+        return {
+          type: 0,
+          bsize: 4096,
+          blocks: 0,
+          bfree: 0,
+          bavail: 0,
+          files: 0,
+          ffree: 0,
+        };
       }
       return undefined;
     },
@@ -384,19 +482,25 @@ function createVfsHandlers() {
     mkdirSync: (path, options) =>
       vfsOp(path, (vfs, n) => ({ result: vfs.mkdirSync(n, options) })),
     rmdirSync: (path) => vfsOpVoid(path, (vfs, n) => vfs.rmdirSync(n)),
-    rmSync: (path, options) =>
-      vfsOpVoid(path, (vfs, n) => vfs.rmSync(n, options)),
+    rmSync(path, options) {
+      return vfsOpVoid(path, (vfs, n) => {
+        if (vfs === rootVFS) rmRootSync(n, options);
+        else vfs.rmSync(n, options);
+      });
+    },
     unlinkSync: (path) => vfsOpVoid(path, (vfs, n) => vfs.unlinkSync(n)),
     renameSync(oldPath, newPath) {
       return vfsOpVoid(oldPath, (vfs, n) => {
-        checkSameVFS(n, toPathStr(newPath), "rename", vfs);
-        vfs.renameSync(n, resolve(toPathStr(newPath)));
+        const destStr = toPathStr(newPath);
+        checkSameVFS(n, destStr, "rename", vfs);
+        vfs.renameSync(n, destStr);
       });
     },
     copyFileSync(src, dest, mode) {
       return vfsOpVoid(src, (vfs, n) => {
-        checkSameVFS(n, toPathStr(dest), "copyfile", vfs);
-        vfs.copyFileSync(n, resolve(toPathStr(dest)), mode);
+        const destStr = toPathStr(dest);
+        checkSameVFS(n, destStr, "copyfile", vfs);
+        vfs.copyFileSync(n, destStr, mode);
       });
     },
     symlinkSync: (target, path, type) =>
@@ -406,7 +510,7 @@ function createVfsHandlers() {
     chownSync: (path, uid, gid) =>
       vfsOpVoid(path, (vfs, n) => vfs.chownSync(n, uid, gid)),
     lchownSync: (path, uid, gid) =>
-      vfsOpVoid(path, (vfs, n) => vfs.chownSync(n, uid, gid)),
+      vfsOpVoid(path, (vfs, n) => vfs.lchownSync(n, uid, gid)),
     utimesSync: (path, atime, mtime) =>
       vfsOpVoid(path, (vfs, n) => vfs.utimesSync(n, atime, mtime)),
     lutimesSync: (path, atime, mtime) =>
@@ -415,14 +519,22 @@ function createVfsHandlers() {
       vfsOpVoid(path, (vfs, n) => vfs.truncateSync(n, len)),
     linkSync(existingPath, newPath) {
       return vfsOpVoid(existingPath, (vfs, n) => {
-        checkSameVFS(n, toPathStr(newPath), "link", vfs);
-        vfs.linkSync(n, resolve(toPathStr(newPath)));
+        const destStr = toPathStr(newPath);
+        checkSameVFS(n, destStr, "link", vfs);
+        vfs.linkSync(n, destStr);
       });
     },
     mkdtempSync(prefix, options) {
-      const result = vfsOp(prefix, (vfs, n) => vfs.mkdtempSync(n));
-      if (result !== undefined && options?.encoding === "buffer") {
-        return Buffer.from(result);
+      return vfsOp(prefix, (vfs, n) => {
+        options = getMkdtempOptions(prefix, options);
+        return encodeRealpathResult(vfs.mkdtempSync(n), options);
+      });
+    },
+    mkstempSync(prefix, options) {
+      const result = vfsOp(prefix, (vfs, n) => vfs.mkstempSync(n));
+      if (result !== undefined) {
+        const opts = getMkdtempOptions(prefix, options);
+        result.path = encodeRealpathResult(result.path, opts);
       }
       return result;
     },
@@ -431,12 +543,12 @@ function createVfsHandlers() {
     openAsBlob(path, options) {
       const pathStr = toPathStr(path);
       if (pathStr !== null) {
-        const normalized = resolve(pathStr);
-        for (let i = 0; i < activeVFSList.length; i++) {
-          const vfs = activeVFSList[i];
-          if (vfs.shouldHandle(normalized)) {
-            return vfs.openAsBlob(normalized, options);
+        const r = findVFS(pathStr);
+        if (r !== null) {
+          if (!r.vfs.existsSync(pathStr)) {
+            return PromiseReject(createENOENT("open", pathStr));
           }
+          return r.vfs.openAsBlob(pathStr, options);
         }
       }
       return undefined;
@@ -480,9 +592,23 @@ function createVfsHandlers() {
       }
       return undefined;
     },
-    fchmodSync: noopFdSync,
+    fchmodSync(fd, mode) {
+      const vfd = getVirtualFd(fd);
+      if (vfd) {
+        if (mode !== undefined) vfd.entry.chmodSync(mode);
+        return true;
+      }
+      return undefined;
+    },
     fchownSync: noopFdSync,
-    futimesSync: noopFdSync,
+    futimesSync(fd, atime, mtime) {
+      const vfd = getVirtualFd(fd);
+      if (vfd) {
+        if (atime !== undefined) vfd.entry.utimesSync(atime, mtime);
+        return true;
+      }
+      return undefined;
+    },
     fdatasyncSync: noopFdSync,
     fsyncSync: noopFdSync,
     readvSync(fd, buffers, position) {
@@ -544,9 +670,19 @@ function createVfsHandlers() {
       if (!vfd) return undefined;
       return vfd.entry.truncate(len).then(() => true);
     },
-    fchmod: noopFd,
+    fchmod(fd, mode) {
+      const vfd = getVirtualFd(fd);
+      if (!vfd) return undefined;
+      if (mode === undefined) return noopFdPromise;
+      return vfd.entry.chmod(mode).then(() => true);
+    },
     fchown: noopFd,
-    futimes: noopFd,
+    futimes(fd, atime, mtime) {
+      const vfd = getVirtualFd(fd);
+      if (!vfd) return undefined;
+      if (atime === undefined) return noopFdPromise;
+      return vfd.entry.utimes(atime, mtime).then(() => true);
+    },
     fdatasync: noopFd,
     fsync: noopFd,
 
@@ -556,7 +692,7 @@ function createVfsHandlers() {
       const pathStr = toPathStr(path);
       if (pathStr !== null) {
         const r = findVFSForPath(pathStr);
-        if (r !== null) return r.vfs.createReadStream(r.normalized, options);
+        if (r !== null) return r.vfs.createReadStream(r.path, options);
       }
       return undefined;
     },
@@ -564,7 +700,7 @@ function createVfsHandlers() {
       const pathStr = toPathStr(path);
       if (pathStr !== null) {
         const r = findVFSForPath(pathStr);
-        if (r !== null) return r.vfs.createWriteStream(r.normalized, options);
+        if (r !== null) return r.vfs.createWriteStream(r.path, options);
       }
       return undefined;
     },
@@ -583,9 +719,39 @@ function createVfsHandlers() {
       const pathStr = toPathStr(filename);
       if (pathStr !== null) {
         const r = findVFSForPath(pathStr);
-        if (r !== null) return r.vfs.watch(pathStr, options, listener);
+        if (r !== null) {
+          if (!r.vfs.existsSync(pathStr)) throw createENOENT("watch", pathStr);
+          return r.vfs.watch(pathStr, options, listener);
+        }
       }
       return undefined;
+    },
+    watchFile(filename, options, listener) {
+      const pathStr = toPathStr(filename);
+      if (pathStr === null) return undefined;
+      const r = findVFSForPath(pathStr);
+      if (r === null) return undefined;
+      if (options === null || typeof options !== "object") {
+        listener = options;
+        options = kEmptyObject;
+      }
+      return r.vfs.watchFile(pathStr, options, listener);
+    },
+    unwatchFile(filename, listener) {
+      const pathStr = toPathStr(filename);
+      if (pathStr === null) return undefined;
+      const r = findVFSForPath(pathStr);
+      if (r === null) return undefined;
+      r.vfs.unwatchFile(pathStr, listener);
+      return true;
+    },
+    promisesWatch(filename, options) {
+      const pathStr = toPathStr(filename);
+      if (pathStr === null) return undefined;
+      const r = findVFSForPath(pathStr);
+      if (r === null) return undefined;
+      if (!r.vfs.existsSync(pathStr)) throw createENOENT("watch", pathStr);
+      return r.vfs.promises.watch(pathStr, options);
     },
 
     // ==================== Async path-based ops ====================
@@ -610,14 +776,16 @@ function createVfsHandlers() {
     lstat(path, options) {
       const pathStr = toPathStr(path);
       if (pathStr === null) return undefined;
-      const normalized = resolve(pathStr);
-      for (let i = 0; i < activeVFSList.length; i++) {
-        const vfs = activeVFSList[i];
-        if (vfs.shouldHandle(normalized)) {
-          return vfs.promises.lstat(normalized, options);
-        }
+      const r = findVFS(pathStr);
+      if (r === null) return undefined;
+      const promise = r.vfs.promises.lstat(pathStr, options);
+      if (options?.throwIfNoEntry === false) {
+        return promise.catch((err) => {
+          if (err?.code === "ENOENT") return undefined;
+          throw err;
+        });
       }
-      return undefined;
+      return promise;
     },
     stat(path, options) {
       const promise = vfsOp(path, (vfs, n) => vfs.promises.stat(n, options));
@@ -644,14 +812,7 @@ function createVfsHandlers() {
       return vfsOp(path, (vfs, n) => vfs.promises.readFile(n, options));
     },
     realpath(path, options) {
-      const promise = vfsOp(
-        path,
-        (vfs, n) => vfs.promises.realpath(n, options),
-      );
-      if (promise !== undefined && options?.encoding === "buffer") {
-        return promise.then((result) => Buffer.from(result));
-      }
-      return promise;
+      return vfsOp(path, (vfs, n) => vfs.promises.realpath(n, options));
     },
     access(path, mode) {
       return vfsOp(path, (vfs, n) => {
@@ -664,18 +825,9 @@ function createVfsHandlers() {
     readlink(path, options) {
       const pathStr = toPathStr(path);
       if (pathStr === null) return undefined;
-      const normalized = resolve(pathStr);
-      for (let i = 0; i < activeVFSList.length; i++) {
-        const vfs = activeVFSList[i];
-        if (vfs.shouldHandle(normalized)) {
-          const promise = vfs.promises.readlink(normalized, options);
-          if (options?.encoding === "buffer") {
-            return promise.then((result) => Buffer.from(result));
-          }
-          return promise;
-        }
-      }
-      return undefined;
+      const r = findVFS(pathStr);
+      if (r === null) return undefined;
+      return r.vfs.promises.readlink(pathStr, options);
     },
     chown: (path, uid, gid) =>
       vfsOp(path, (vfs, n) => vfs.promises.chown(n, uid, gid).then(() => true)),
@@ -691,35 +843,29 @@ function createVfsHandlers() {
       ),
     statfs(path, options) {
       const pathStr = toPathStr(path);
-      if (pathStr !== null) {
-        const r = findVFSForPath(pathStr);
-        if (r !== null) {
-          if (!r.vfs.existsSync(r.normalized)) {
-            throw createENOENT("statfs", pathStr);
-          }
-          if (options?.bigint) {
-            return {
-              __proto__: null,
-              type: 0n,
-              bsize: 4096n,
-              blocks: 0n,
-              bfree: 0n,
-              bavail: 0n,
-              files: 0n,
-              ffree: 0n,
-            };
-          }
+      if (pathStr !== null && findVFSWith(pathStr, "statfs")) {
+        if (options?.bigint) {
           return {
             __proto__: null,
-            type: 0,
-            bsize: 4096,
-            blocks: 0,
-            bfree: 0,
-            bavail: 0,
-            files: 0,
-            ffree: 0,
+            type: 0n,
+            bsize: 4096n,
+            blocks: 0n,
+            bfree: 0n,
+            bavail: 0n,
+            files: 0n,
+            ffree: 0n,
           };
         }
+        return {
+          __proto__: null,
+          type: 0,
+          bsize: 4096,
+          blocks: 0,
+          bfree: 0,
+          bavail: 0,
+          files: 0,
+          ffree: 0,
+        };
       }
       return undefined;
     },
@@ -747,24 +893,27 @@ function createVfsHandlers() {
     },
     rmdir: (path) =>
       vfsOp(path, (vfs, n) => vfs.promises.rmdir(n).then(() => true)),
-    rm: (path, options) =>
-      vfsOp(path, (vfs, n) => vfs.promises.rm(n, options).then(() => true)),
+    rm(path, options) {
+      return vfsOp(path, async (vfs, n) => {
+        if (vfs === rootVFS) rmRootSync(n, options);
+        else await vfs.promises.rm(n, options);
+        return true;
+      });
+    },
     unlink: (path) =>
       vfsOp(path, (vfs, n) => vfs.promises.unlink(n).then(() => true)),
     rename(oldPath, newPath) {
       return vfsOp(oldPath, (vfs, n) => {
-        checkSameVFS(n, toPathStr(newPath), "rename", vfs);
-        return vfs.promises.rename(n, resolve(toPathStr(newPath))).then(() =>
-          true
-        );
+        const destStr = toPathStr(newPath);
+        checkSameVFS(n, destStr, "rename", vfs);
+        return vfs.promises.rename(n, destStr).then(() => true);
       });
     },
     copyFile(src, dest, mode) {
       return vfsOp(src, (vfs, n) => {
-        checkSameVFS(n, toPathStr(dest), "copyfile", vfs);
-        return vfs.promises.copyFile(n, resolve(toPathStr(dest)), mode).then(
-          () => true,
-        );
+        const destStr = toPathStr(dest);
+        checkSameVFS(n, destStr, "copyfile", vfs);
+        return vfs.promises.copyFile(n, destStr, mode).then(() => true);
       });
     },
     symlink(target, path, type) {
@@ -777,18 +926,41 @@ function createVfsHandlers() {
       vfsOp(path, (vfs, n) => vfs.promises.truncate(n, len).then(() => true)),
     link(existingPath, newPath) {
       return vfsOp(existingPath, (vfs, n) => {
-        checkSameVFS(n, toPathStr(newPath), "link", vfs);
-        return vfs.promises.link(n, resolve(toPathStr(newPath))).then(() =>
-          true
-        );
+        const destStr = toPathStr(newPath);
+        checkSameVFS(n, destStr, "link", vfs);
+        return vfs.promises.link(n, destStr).then(() => true);
       });
     },
     mkdtemp(prefix, options) {
-      const promise = vfsOp(prefix, (vfs, n) => vfs.promises.mkdtemp(n));
-      if (promise !== undefined && options?.encoding === "buffer") {
-        return promise.then((result) => Buffer.from(result));
-      }
-      return promise;
+      return vfsOp(prefix, (vfs, n) => {
+        options = getMkdtempOptions(prefix, options);
+        return vfs.promises.mkdtemp(n).then((result) =>
+          encodeRealpathResult(result, options)
+        );
+      });
+    },
+    // Wrapped in async functions so provider throws become rejections.
+    mkstemp(prefix, options) {
+      return vfsOp(prefix, async (vfs, n) => {
+        const { path, fd } = vfs.mkstempSync(n);
+        const opts = getMkdtempOptions(prefix, options);
+        return {
+          __proto__: null,
+          path: encodeRealpathResult(path, opts),
+          fd,
+        };
+      });
+    },
+    promisesMkstemp(prefix, options) {
+      return vfsOp(prefix, async (vfs, n) => {
+        const { path, fd } = vfs.mkstempSync(n);
+        const opts = getMkdtempOptions(prefix, options);
+        return {
+          __proto__: null,
+          path: encodeRealpathResult(path, opts),
+          handle: createVfsFileHandle(getVirtualFd(fd)),
+        };
+      });
     },
     chmod: (path, mode) =>
       vfsOp(path, (vfs, n) => vfs.promises.chmod(n, mode).then(() => true)),
@@ -798,9 +970,8 @@ function createVfsHandlers() {
         (vfs, n) => vfs.promises.utimes(n, atime, mtime).then(() => true),
       ),
     open(path, flags, mode) {
-      // openSync is synchronous, so an error thrown by the provider would
-      // escape via fs.open's caller (instead of going through the callback).
-      // Catch it here and surface as a rejected promise.
+      // Wrap openSync in an async fn so provider throws become rejections
+      // instead of escaping past fs.open's callback.
       return vfsOp(path, async (vfs, n) => vfs.openSync(n, flags, mode));
     },
     promisesOpen(path, flags, mode) {
@@ -808,20 +979,89 @@ function createVfsHandlers() {
       if (pathStr !== null) {
         const r = findVFSForPath(pathStr);
         if (r !== null) {
-          const fd = r.vfs.openSync(r.normalized, flags, mode);
-          const vfd = getVirtualFd(fd);
-          return PromiseResolve(createVfsFileHandle(vfd));
+          const fd = r.vfs.openSync(r.path, flags, mode);
+          return PromiseResolve(createVfsFileHandle(getVirtualFd(fd)));
         }
       }
       return undefined;
     },
     lchmod: (path, mode) =>
       vfsOp(path, (vfs, n) => vfs.promises.lchmod(n, mode).then(() => true)),
+
+    // ==================== Module loader helpers ====================
+    // Exposed on vfsState.handlers so 01_require.js / module loader hooks can
+    // consult mounted VFS layers with zero overhead when nothing is mounted.
+
+    internalModuleStat(filename) {
+      const r = findVFSOrRoot(filename);
+      if (r === null) return undefined;
+      return r.vfs === null ? UV_ENOENT : vfsStat(r.vfs, filename);
+    },
+    readModuleFileSync(filename, options) {
+      const pathStr = typeof filename === "string"
+        ? filename
+        : (filename instanceof URL
+          ? fileURLToPath(filename)
+          : String(filename));
+      const r = findVFSOrRoot(pathStr);
+      if (r === null) return undefined;
+      if (r.vfs === null) throw createENOENT("open", pathStr);
+      return readVFS(r.vfs, pathStr, options);
+    },
+    realpathModuleSync(filename) {
+      const r = findVFSOrRoot(filename);
+      if (r === null) return undefined;
+      if (r.vfs === null || !r.vfs.existsSync(filename)) {
+        throw createENOENT("realpath", filename);
+      }
+      return r.vfs.realpathSync(filename);
+    },
+    getResolutionRoot(pathStr) {
+      const r = findVFSOrRoot(pathStr);
+      if (r === null) return undefined;
+      const boundary = r.vfs === null
+        ? getNormalizedVfsRoot()
+        : r.vfs.mountPoint;
+      return StringPrototypeStartsWith(pathStr, boundary)
+        ? boundary
+        : undefined;
+    },
+    readVirtualBinary,
   };
+}
+
+/**
+ * Install all VFS hooks: reserved root provider and fs handlers.
+ */
+function installHooks() {
+  if (hooksInstalled) return;
+  debug("install hooks");
+  normalizedVfsRoot = getNormalizedVfsRoot();
+  normalizedVfsRootPrefix = normalizedVfsRoot + sep;
+  rootVFS ??= new VirtualFileSystem(
+    new ReservedRootProvider(activeVFSLayers),
+    { __proto__: null, emitExperimentalWarning: false, [kReservedRoot]: true },
+  );
+  vfsHandlerObj = createVfsHandlers();
+  setVfsHandlers(vfsHandlerObj);
+  hooksInstalled = true;
+}
+
+/**
+ * Tear down all VFS hooks when the last instance is deregistered.
+ */
+function uninstallHooks() {
+  if (!hooksInstalled) return;
+  debug("uninstall hooks");
+  setVfsHandlers(null);
+  vfsHandlerObj = undefined;
+  hooksInstalled = false;
 }
 
 return {
   registerVFS,
   deregisterVFS,
+  findVFSOrRoot,
+  readVirtualBinary,
 };
 })();

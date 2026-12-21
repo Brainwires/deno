@@ -1204,27 +1204,6 @@ impl DatabaseSync {
     if self.authorizer_depth.get() > 0 {
       return Err(SqliteError::InAuthorizerCallback);
     }
-    let db = self.conn.borrow();
-    let db = db.as_ref().ok_or(SqliteError::InUse)?;
-
-    // SAFETY: lifetime of the connection is guaranteed by reference
-    // counting.
-    let raw_handle = unsafe { db.handle() };
-
-    let mut raw_stmt = std::ptr::null_mut();
-
-    // SAFETY: `sql` points to a valid memory location and its length
-    // is correct.
-    let r = unsafe {
-      libsqlite3_sys::sqlite3_prepare_v2(
-        raw_handle,
-        sql.as_ptr() as *const _,
-        sql.len() as i32,
-        &mut raw_stmt,
-        std::ptr::null_mut(),
-      )
-    };
-    check_error_code(r, raw_handle)?;
 
     let mut allow_unknown_named_params =
       self.options.allow_unknown_named_params;
@@ -1232,7 +1211,9 @@ impl DatabaseSync {
     let mut return_arrays = self.options.return_arrays;
     let mut allow_bare_named_params = self.options.allow_bare_named_params;
 
-    // Parse options object (second argument)
+    // Parse options object BEFORE borrowing `self.conn` so a getter that calls
+    // `db.close()` neither panics on RefCell re-entry nor leaves a dangling
+    // statement handle.
     if let Some(args) = args {
       // args[0] is already consumed as `sql`, so options is args[1]
       if args.length() > 1 {
@@ -1292,6 +1273,33 @@ impl DatabaseSync {
       }
     }
 
+    let db = self.conn.borrow();
+    let db = db.as_ref().ok_or(SqliteError::AlreadyClosed)?;
+
+    // SAFETY: lifetime of the connection is guaranteed by reference
+    // counting.
+    let raw_handle = unsafe { db.handle() };
+
+    let mut raw_stmt = std::ptr::null_mut();
+
+    // SAFETY: `sql` points to a valid memory location and its length
+    // is correct.
+    let r = unsafe {
+      libsqlite3_sys::sqlite3_prepare_v2(
+        raw_handle,
+        sql.as_ptr() as *const _,
+        sql.len() as i32,
+        &mut raw_stmt,
+        std::ptr::null_mut(),
+      )
+    };
+    if r != libsqlite3_sys::SQLITE_OK {
+      if self.consume_ignore_next_sqlite_error() {
+        return Err(validators::Error::V8Exception.into());
+      }
+      check_error_code(r, raw_handle)?;
+    }
+
     let stmt_cell = Rc::new(Cell::new(Some(raw_stmt)));
     self.statements.borrow_mut().push(stmt_cell.clone());
 
@@ -1313,6 +1321,7 @@ impl DatabaseSync {
   }
 
   #[fast]
+  #[reentrant]
   #[validate(is_open)]
   #[undefined]
   fn function<'a>(
@@ -1462,7 +1471,7 @@ impl DatabaseSync {
     };
 
     let db = self.conn.borrow();
-    let db = db.as_ref().ok_or(SqliteError::InUse)?;
+    let db = db.as_ref().ok_or(SqliteError::AlreadyClosed)?;
 
     // SAFETY: lifetime of the connection is guaranteed by reference counting.
     let raw_handle = unsafe { db.handle() };
@@ -1516,6 +1525,7 @@ impl DatabaseSync {
   // This method is a wrapper around `sqlite3changeset_apply()`.
   #[fast]
   #[reentrant]
+  #[validate(is_open)]
   fn apply_changeset<'a>(
     &self,
     scope: &mut v8::PinScope<'a, '_>,
@@ -1814,7 +1824,9 @@ impl DatabaseSync {
   //
   // This method is a wrapper around `sqlite3session_create()` and
   // `sqlite3session_attach()`.
+  #[reentrant]
   #[cppgc]
+  #[validate(is_open)]
   fn create_session<'a>(
     &self,
     scope: &mut v8::PinScope<'a, '_>,
@@ -2082,6 +2094,7 @@ impl DatabaseSync {
   }
 
   #[fast]
+  #[reentrant]
   #[validate(is_open)]
   fn aggregate<'a>(
     &self,
@@ -2125,7 +2138,7 @@ impl DatabaseSync {
     }
 
     let db = self.conn.borrow();
-    let db = db.as_ref().ok_or(SqliteError::InUse)?;
+    let db = db.as_ref().ok_or(SqliteError::AlreadyClosed)?;
 
     let context =
       v8::Global::new(scope, scope.get_current_context()).into_raw();
@@ -2194,7 +2207,12 @@ impl DatabaseSync {
         Some(custom_aggregate_xdestroy),
       )
     };
-    check_error_code(r, raw_handle)?;
+    if r != libsqlite3_sys::SQLITE_OK {
+      if self.consume_ignore_next_sqlite_error() {
+        return Err(validators::Error::V8Exception.into());
+      }
+      check_error_code(r, raw_handle)?;
+    }
 
     Ok(())
   }
@@ -2328,6 +2346,7 @@ impl DatabaseSync {
   //
   // This method is a wrapper around `sqlite3_deserialize()`.
   #[fast]
+  #[reentrant]
   #[validate(is_open)]
   #[undefined]
   fn deserialize<'a>(
@@ -2405,6 +2424,13 @@ impl DatabaseSync {
       }
     }
 
+    if view.byte_length() != byte_length
+      || (view.has_buffer()
+        && view.buffer(scope).is_some_and(|b| b.was_detached()))
+    {
+      return Err(SqliteError::BufferResized);
+    }
+
     let name_cstring = CString::new(db_name)?;
 
     // Per Node's contract, existing prepared statements are finalized before
@@ -2475,7 +2501,12 @@ impl DatabaseSync {
     if r != libsqlite3_sys::SQLITE_OK {
       // sqlite3_deserialize frees `buf` itself on failure when FREEONCLOSE
       // is set.
-      check_error_code(r, raw_handle)?;
+      if r != libsqlite3_sys::SQLITE_OK {
+        if self.consume_ignore_next_sqlite_error() {
+          return Err(validators::Error::V8Exception.into());
+        }
+        check_error_code(r, raw_handle)?;
+      }
       check_error_code2(r)?;
     }
 
@@ -3035,10 +3066,17 @@ fn sqlite_value_to_v8<'a>(
         } else {
           let ptr = libsqlite3_sys::sqlite3_value_text(value);
           let slice = std::slice::from_raw_parts(ptr, len);
-          let text =
-            v8::String::new_from_utf8(scope, slice, v8::NewStringType::Normal)
-              .unwrap();
-          Some(text.into())
+          match v8::String::new_from_utf8(
+            scope,
+            slice,
+            v8::NewStringType::Normal,
+          ) {
+            Some(text) => Some(text.into()),
+            None => {
+              throw_string_too_long_error(scope);
+              None
+            }
+          }
         }
       }
       libsqlite3_sys::SQLITE_BLOB => {
@@ -3216,7 +3254,7 @@ fn sqlite_result_error(
 macro_rules! nullable_cstring_to_v8_value {
   ($scope:expr, $ptr:expr) => {{
     if ($ptr).is_null() {
-      v8::null($scope).into()
+      Some(v8::null($scope).into())
     } else {
       let cstr = CStr::from_ptr($ptr);
       v8::String::new_from_utf8(
@@ -3225,7 +3263,6 @@ macro_rules! nullable_cstring_to_v8_value {
         v8::NewStringType::Normal,
       )
       .map(|s| s.into())
-      .unwrap_or_else(|| v8::null($scope).into())
     }
   }};
 }
@@ -3262,14 +3299,38 @@ unsafe extern "C" fn authorizer_callback(
 
       let action_code_js = v8::Integer::new(tc_scope, action_code).into();
 
-      let param1_js: v8::Local<v8::Value> =
-        nullable_cstring_to_v8_value!(tc_scope, param1);
-      let param2_js: v8::Local<v8::Value> =
-        nullable_cstring_to_v8_value!(tc_scope, param2);
-      let param3_js: v8::Local<v8::Value> =
-        nullable_cstring_to_v8_value!(tc_scope, param3);
-      let param4_js: v8::Local<v8::Value> =
-        nullable_cstring_to_v8_value!(tc_scope, param4);
+      let Some(param1_js): Option<v8::Local<v8::Value>> =
+        nullable_cstring_to_v8_value!(tc_scope, param1)
+      else {
+        throw_string_too_long_error(tc_scope);
+        data.ignore_next_sqlite_error.set(true);
+        tc_scope.rethrow();
+        return libsqlite3_sys::SQLITE_DENY;
+      };
+      let Some(param2_js): Option<v8::Local<v8::Value>> =
+        nullable_cstring_to_v8_value!(tc_scope, param2)
+      else {
+        throw_string_too_long_error(tc_scope);
+        data.ignore_next_sqlite_error.set(true);
+        tc_scope.rethrow();
+        return libsqlite3_sys::SQLITE_DENY;
+      };
+      let Some(param3_js): Option<v8::Local<v8::Value>> =
+        nullable_cstring_to_v8_value!(tc_scope, param3)
+      else {
+        throw_string_too_long_error(tc_scope);
+        data.ignore_next_sqlite_error.set(true);
+        tc_scope.rethrow();
+        return libsqlite3_sys::SQLITE_DENY;
+      };
+      let Some(param4_js): Option<v8::Local<v8::Value>> =
+        nullable_cstring_to_v8_value!(tc_scope, param4)
+      else {
+        throw_string_too_long_error(tc_scope);
+        data.ignore_next_sqlite_error.set(true);
+        tc_scope.rethrow();
+        return libsqlite3_sys::SQLITE_DENY;
+      };
 
       let js_args =
         [action_code_js, param1_js, param2_js, param3_js, param4_js];
@@ -3356,6 +3417,28 @@ unsafe fn release_authorizer_data(data_ptr: *mut AuthorizerData) {
       free_authorizer_data(data_ptr);
     }
   }
+}
+
+fn throw_string_too_long_error(scope: &mut v8::PinScope<'_, '_>) {
+  let msg = v8::String::new(
+    scope,
+    "Cannot create a string longer than 0x1fffffe8 characters",
+  )
+  .unwrap();
+  let error = v8::Exception::error(scope, msg);
+
+  v8_static_strings!(
+    CODE = "code",
+    ERR_STRING_TOO_LONG = "ERR_STRING_TOO_LONG"
+  );
+  let code_key = CODE.v8_string(scope).unwrap();
+  let code_value = ERR_STRING_TOO_LONG.v8_string(scope).unwrap();
+  let error_obj: v8::Local<v8::Object> = error.try_into().unwrap();
+  error_obj
+    .create_data_property(scope, code_key.into(), code_value.into())
+    .unwrap();
+
+  scope.throw_exception(error);
 }
 
 fn throw_range_error(scope: &mut v8::PinScope<'_, '_>, message: &str) {

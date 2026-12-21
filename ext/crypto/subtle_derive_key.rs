@@ -86,13 +86,13 @@ pub fn check_base_key(
   if params.canonical_name() != base_key.algorithm_name {
     return Err(CryptoError::Other(JsErrorBox::new(
       "DOMExceptionInvalidAccessError",
-      format!("Invalid algorithm name: {}", params.canonical_name()),
+      "Key algorithm mismatch",
     )));
   }
   if !base_key.has_usage("deriveKey") {
     return Err(CryptoError::Other(JsErrorBox::new(
       "DOMExceptionInvalidAccessError",
-      "'baseKey' usages does not contain 'deriveKey'",
+      "baseKey does not have deriveKey usage",
     )));
   }
   Ok(())

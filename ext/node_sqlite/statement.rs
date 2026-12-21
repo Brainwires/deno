@@ -135,7 +135,7 @@ pub trait StatementExecution {
             std::slice::from_raw_parts(value, size as usize)
           };
           v8::String::new_from_utf8(scope, value, v8::NewStringType::Normal)
-            .unwrap()
+            .ok_or(SqliteError::StringTooLong)?
             .into()
         }
         ffi::SQLITE_BLOB => {
@@ -309,7 +309,7 @@ pub trait StatementExecution {
       let value = self.column_value(i, scope)?;
       let name =
         v8::String::new_from_utf8(scope, name, v8::NewStringType::Normal)
-          .unwrap()
+          .ok_or(SqliteError::StringTooLong)?
           .into();
       names.push(name);
       values.push(value);
@@ -429,9 +429,14 @@ pub(crate) fn check_error_code(
 
     if !err_message.is_null() {
       // SAFETY: `err_msg` is a valid pointer to a null-terminated string.
-      let err_message = unsafe { std::ffi::CStr::from_ptr(err_message) }
-        .to_string_lossy()
-        .into_owned();
+      let err_bytes =
+        unsafe { std::ffi::CStr::from_ptr(err_message) }.to_bytes();
+      // V8's `v8::String::kMaxLength` on 64-bit platforms (0x1fffffe8).
+      const V8_MAX_STRING_LENGTH: usize = 0x1fffffe8;
+      if err_bytes.len() > V8_MAX_STRING_LENGTH {
+        return Err(SqliteError::StringTooLong);
+      }
+      let err_message = String::from_utf8_lossy(err_bytes).into_owned();
       // SAFETY: `err_str` is a valid pointer to a null-terminated string.
       let err_str = unsafe { std::ffi::CStr::from_ptr(ffi::sqlite3_errstr(r)) }
         .to_string_lossy()
@@ -814,7 +819,7 @@ impl StatementSync {
         let name = self.column_name(i)?;
         names.push(
           v8::String::new_from_utf8(scope, name, v8::NewStringType::Normal)
-            .unwrap()
+            .ok_or(SqliteError::StringTooLong)?
             .into(),
         );
       }
@@ -1241,7 +1246,7 @@ impl StatementSync {
             name_cstr.to_bytes(),
             v8::NewStringType::Normal,
           )
-          .unwrap()
+          .ok_or(SqliteError::StringTooLong)?
           .into()
         } else {
           v8::null(scope).into()
@@ -1259,7 +1264,7 @@ impl StatementSync {
             column_cstr.to_bytes(),
             v8::NewStringType::Normal,
           )
-          .unwrap()
+          .ok_or(SqliteError::StringTooLong)?
           .into()
         } else {
           v8::null(scope).into()
@@ -1277,7 +1282,7 @@ impl StatementSync {
             table_cstr.to_bytes(),
             v8::NewStringType::Normal,
           )
-          .unwrap()
+          .ok_or(SqliteError::StringTooLong)?
           .into()
         } else {
           v8::null(scope).into()
@@ -1295,7 +1300,7 @@ impl StatementSync {
             database_cstr.to_bytes(),
             v8::NewStringType::Normal,
           )
-          .unwrap()
+          .ok_or(SqliteError::StringTooLong)?
           .into()
         } else {
           v8::null(scope).into()
@@ -1313,7 +1318,7 @@ impl StatementSync {
             type_cstr.to_bytes(),
             v8::NewStringType::Normal,
           )
-          .unwrap()
+          .ok_or(SqliteError::StringTooLong)?
           .into()
         } else {
           v8::null(scope).into()

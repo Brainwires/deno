@@ -3,6 +3,7 @@
 const { primordials } = __bootstrap;
 const {
   SafeMap,
+  ArrayIsArray,
   ArrayPrototypeForEach,
   ArrayPrototypePush,
   ArrayPrototypeConcat,
@@ -59,7 +60,7 @@ function splitNodeOptions(input: string): string[] {
 /** Gets the all options for Node.js
  * This function is expensive to execute. `getOptionValue` in `internal/options.ts`
  * should be used instead to get a specific option. */
-type OptionValue = { value: string | boolean };
+type OptionValue = { value: string | boolean | string[] };
 
 let optionsMap: Map<string, OptionValue> | undefined;
 let execArgvOptionsMap: Map<string, OptionValue> | undefined;
@@ -118,6 +119,16 @@ function parseOption(options: Map<string, OptionValue>, arg: string) {
     case "--allow-addons":
     case "--allow-net":
       options.set(arg, { value: true });
+      break;
+    case "--experimental-bench":
+    case "--bench":
+      options.set(arg, { value: true });
+      break;
+    case "--no-experimental-bench":
+      options.set("--experimental-bench", { value: false });
+      break;
+    case "--no-bench":
+      options.set("--bench", { value: false });
       break;
     case "--pending-deprecation":
       options.set("--pending-deprecation", { value: true });
@@ -233,6 +244,56 @@ function parseOption(options: Map<string, OptionValue>, arg: string) {
           "--dns-result-order=".length,
         );
         options.set("--dns-result-order", { value });
+      }
+      if (StringPrototypeStartsWith(arg, "--bench-isolation=")) {
+        options.set("--bench-isolation", {
+          value: StringPrototypeSlice(arg, "--bench-isolation=".length),
+        });
+      }
+      if (StringPrototypeStartsWith(arg, "--bench-name-pattern=")) {
+        options.set("--bench-name-pattern", {
+          value: StringPrototypeSlice(arg, "--bench-name-pattern=".length),
+        });
+      }
+      if (StringPrototypeStartsWith(arg, "--bench-samples=")) {
+        options.set("--bench-samples", {
+          value: StringPrototypeSlice(arg, "--bench-samples=".length),
+        });
+      }
+      if (StringPrototypeStartsWith(arg, "--bench-warmup=")) {
+        options.set("--bench-warmup", {
+          value: StringPrototypeSlice(arg, "--bench-warmup=".length),
+        });
+      }
+      if (StringPrototypeStartsWith(arg, "--bench-reporter=")) {
+        const existing = options.get("--bench-reporter");
+        const arr = (existing && ArrayIsArray(existing.value))
+          ? existing.value
+          : [];
+        ArrayPrototypePush(
+          arr,
+          StringPrototypeSlice(arg, "--bench-reporter=".length),
+        );
+        options.set("--bench-reporter", { value: arr });
+      }
+      if (StringPrototypeStartsWith(arg, "--bench-reporter-destination=")) {
+        const existing = options.get("--bench-reporter-destination");
+        const arr = (existing && ArrayIsArray(existing.value))
+          ? existing.value
+          : [];
+        ArrayPrototypePush(
+          arr,
+          StringPrototypeSlice(arg, "--bench-reporter-destination=".length),
+        );
+        options.set("--bench-reporter-destination", { value: arr });
+      }
+      if (StringPrototypeStartsWith(arg, "--import=")) {
+        const existing = options.get("--import");
+        const arr = (existing && ArrayIsArray(existing.value))
+          ? existing.value
+          : [];
+        ArrayPrototypePush(arr, StringPrototypeSlice(arg, "--import=".length));
+        options.set("--import", { value: arr });
       }
       break;
   }

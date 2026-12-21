@@ -632,6 +632,10 @@ function handleCycles(
         iterationType,
       );
       memos.deep = false;
+      if (memos.set !== undefined) {
+        memos.set.delete(memos.c);
+        memos.set.delete(memos.d);
+      }
       return result;
     }
     memos.set = new SafeSet();
@@ -790,16 +794,14 @@ function arrayHasEqualElement(
   start: number,
   end: number,
 ): boolean {
-  let matched = false;
   for (let i = end - 1; i >= start; i--) {
     if (comparator(val1, array[i], mode, memo)) {
-      // Remove the matching element to make sure we do not check that again.
-      array.splice(i, 1);
-      matched = true;
-      break;
+      // Move the matching element to make sure we do not check that again.
+      array[i] = array[end];
+      return true;
     }
   }
-  return matched;
+  return false;
 }
 
 function setObjectEquiv(
@@ -815,16 +817,18 @@ function setObjectEquiv(
   const comparator = mode !== kLoose ? objectComparisonStart : innerDeepEqual;
   const extraChecks = mode === kLoose || array.length !== a.size;
   for (const val1 of a) {
-    if (extraChecks) {
-      if (typeof val1 === "object") {
-        if (b.has(val1)) {
-          continue;
-        }
-      } else if (b.has(val1)) {
+    // Primitive and null members can only match by identity, and must never
+    // reach objectComparisonStart (which throws on `val.constructor` for
+    // null/undefined). Resolve them directly for every such member.
+    if (typeof val1 !== "object" || val1 === null) {
+      if (b.has(val1)) {
         continue;
-      } else if (mode !== kLoose) {
+      }
+      if (mode !== kLoose) {
         return false;
       }
+    } else if (extraChecks && b.has(val1)) {
+      continue;
     }
 
     let innerStart = start;
@@ -1012,20 +1016,18 @@ function arrayHasEqualMapElement(
   start: number,
   end: number,
 ): boolean {
-  let matched = false;
   for (let i = end - 1; i >= start; i--) {
     const key2 = array[i];
     if (
       comparator(key1, key2, mode, memo) &&
       innerDeepEqual(item1, b.get(key2), mode, memo)
     ) {
-      // Remove the matching element to make sure we do not check that again.
-      array.splice(i, 1);
-      matched = true;
-      break;
+      // Move the matching element to make sure we do not check that again.
+      array[i] = array[end];
+      return true;
     }
   }
-  return matched;
+  return false;
 }
 
 function mapObjectEquiv(
@@ -1039,12 +1041,17 @@ function mapObjectEquiv(
   let start = 0;
   let end = array.length - 1;
   const comparator = mode !== kLoose ? objectComparisonStart : innerDeepEqual;
-  const extraChecks = mode === kLoose || array.length !== a.size;
 
   for (const { 0: key1, 1: item1 } of a) {
-    if (extraChecks && (typeof key1 !== "object" || key1 === null)) {
-      if (b.has(key1) && innerDeepEqual(item1, b.get(key1), mode, memo)) {
-        continue;
+    // Primitive and `null` keys can never match an object key collected in
+    // `array`, so resolve them directly against `b`. `null` is `typeof
+    // 'object'`, so without this it would reach the object comparator, which
+    // reads `key1.constructor` and throws a `TypeError`.
+    if (typeof key1 !== "object" || key1 === null) {
+      if (b.has(key1)) {
+        if (mode !== kLoose || innerDeepEqual(item1, b.get(key1), mode, memo)) {
+          continue;
+        }
       } else if (mode !== kLoose) {
         return false;
       }
@@ -1155,17 +1162,19 @@ function partialSparseArrayEquiv(
   startA: number,
   startB: number,
 ): boolean {
-  let aPos = 0;
-  const keysA = ObjectKeys(a).slice(startA);
-  const keysB = ObjectKeys(b).slice(startB);
-  if (keysA.length < keysB.length) {
+  let aPos = startA;
+  const keysA = ObjectKeys(a);
+  const keysB = ObjectKeys(b);
+  const lenA = keysA.length - startA;
+  const lenB = keysB.length - startB;
+  if (lenA < lenB) {
     return false;
   }
-  for (let i = 0; i < keysB.length; i++) {
-    const keyB = keysB[i];
+  for (let i = 0; i < lenB; i++) {
+    const keyB = keysB[startB + i];
     while (!innerDeepEqual(a[keysA[aPos]], b[keyB], mode, memos)) {
       aPos++;
-      if (aPos > keysA.length - keysB.length + i) {
+      if (aPos > keysA.length - lenB + i) {
         return false;
       }
     }
@@ -1260,15 +1269,13 @@ function objEquiv(
       // property in V8 13.0 compared to calling Object.propertyIsEnumerable()
       // and accessing the property regularly.
       const descriptor = ObjectGetOwnPropertyDescriptor(a, key);
-      if (
-        !descriptor?.enumerable ||
-        !innerDeepEqual(
-          descriptor.value !== undefined ? descriptor.value : a[key],
-          b[key],
-          mode,
-          memos,
-        )
-      ) {
+      if (descriptor === undefined || descriptor.enumerable !== true) {
+        return false;
+      }
+      const value = descriptor.writable !== undefined
+        ? descriptor.value
+        : a[key];
+      if (!innerDeepEqual(value, b[key], mode, memos)) {
         return false;
       }
     }

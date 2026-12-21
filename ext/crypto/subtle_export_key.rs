@@ -282,7 +282,7 @@ pub fn run(
   // from masking the `InvalidAccessError` with `NotSupportedError` /
   // `OperationError`.
   if !key.extractable {
-    return Err(invalid_access("Key is not extractable"));
+    return Err(invalid_access("key is not extractable"));
   }
   match key.algorithm_name.as_str() {
     "HMAC" => export_symmetric(format, &key, SymKind::Hmac),
@@ -405,7 +405,7 @@ fn export_rsa(
   match format {
     KeyFormat::Pkcs8 => {
       if key.key_type != CryptoKeyType::Private {
-        return Err(invalid_access("Key is not a private key"));
+        return Err(invalid_access("Key must be a private key"));
       }
       let res = crate::export_key::export_key_rsa_for_subtle(F::Pkcs8, raw)
         .map_err(|e| op_error(e.to_string()))?;
@@ -416,7 +416,7 @@ fn export_rsa(
     }
     KeyFormat::Spki => {
       if key.key_type != CryptoKeyType::Public {
-        return Err(invalid_access("Key is not a public key"));
+        return Err(invalid_access("Key must be a public key"));
       }
       let res = crate::export_key::export_key_rsa_for_subtle(F::Spki, raw)
         .map_err(|e| op_error(e.to_string()))?;
@@ -547,15 +547,15 @@ fn export_ec(
       (F::Raw, false)
     }
     (KeyFormat::Raw | KeyFormat::RawPublic, _) => {
-      return Err(invalid_access("Key is not a public key"));
+      return Err(invalid_access("Key must be a public key"));
     }
     (KeyFormat::Pkcs8, CryptoKeyType::Private) => (F::Pkcs8, false),
     (KeyFormat::Pkcs8, _) => {
-      return Err(invalid_access("Key is not a private key"));
+      return Err(invalid_access("Key must be a private key"));
     }
     (KeyFormat::Spki, CryptoKeyType::Public) => (F::Spki, false),
     (KeyFormat::Spki, _) => {
-      return Err(invalid_access("Key is not a public key"));
+      return Err(invalid_access("Key must be a public key"));
     }
     (KeyFormat::Jwk, CryptoKeyType::Private) => (F::JwkPrivate, true),
     (KeyFormat::Jwk, CryptoKeyType::Public) => (F::JwkPublic, true),
@@ -635,13 +635,13 @@ fn export_okp(
   match format {
     KeyFormat::Raw | KeyFormat::RawPublic => {
       if key.key_type != CryptoKeyType::Public {
-        return Err(invalid_access("Key is not a public key"));
+        return Err(invalid_access("Key must be a public key"));
       }
       Ok(ExportKeyOutput::Bytes(raw.to_vec()))
     }
     KeyFormat::Spki => {
       if key.key_type != CryptoKeyType::Public {
-        return Err(invalid_access("Key is not a public key"));
+        return Err(invalid_access("Key must be a public key"));
       }
       let bytes: Vec<u8> = match kind {
         OkpKind::Ed25519 => {
@@ -658,7 +658,7 @@ fn export_okp(
     }
     KeyFormat::Pkcs8 => {
       if key.key_type != CryptoKeyType::Private {
-        return Err(invalid_access("Key is not a private key"));
+        return Err(invalid_access("Key must be a private key"));
       }
       let (prefix, len_byte): (&[u8], u8) = match kind {
         OkpKind::Ed25519 => (&[0x04, 0x22], 0x20),
@@ -686,6 +686,7 @@ fn export_okp(
     KeyFormat::Jwk => {
       let mut jwk = JsonWebKey {
         kty: "OKP",
+        alg: matches!(kind, OkpKind::Ed25519).then(|| "Ed25519".to_string()),
         ext: key.extractable,
         key_ops: key.usages.clone(),
         crv: Some(okp_crv(kind).to_string()),
@@ -739,17 +740,13 @@ fn export_akp_mlkem(
   match format {
     KeyFormat::RawPublic => {
       if key.key_type != CryptoKeyType::Public {
-        return Err(invalid_access(
-          "'raw-public' is only valid for public keys",
-        ));
+        return Err(invalid_access("Key must be a public key"));
       }
       Ok(ExportKeyOutput::Bytes(key.raw.bytes().to_vec()))
     }
     KeyFormat::RawSeed => {
       if key.key_type != CryptoKeyType::Private {
-        return Err(invalid_access(
-          "'raw-seed' is only valid for private keys",
-        ));
+        return Err(invalid_access("Key must be a private key"));
       }
       let seed = key
         .raw
@@ -759,7 +756,7 @@ fn export_akp_mlkem(
     }
     KeyFormat::Spki => {
       if key.key_type != CryptoKeyType::Public {
-        return Err(invalid_access("'spki' is only valid for public keys"));
+        return Err(invalid_access("Key must be a public key"));
       }
       let bytes: Vec<u8> = ml_kem_export_spki(variant, key.raw.bytes())
         .map_err(|e| op_error(e.to_string()))?;
@@ -767,7 +764,7 @@ fn export_akp_mlkem(
     }
     KeyFormat::Pkcs8 => {
       if key.key_type != CryptoKeyType::Private {
-        return Err(invalid_access("'pkcs8' is only valid for private keys"));
+        return Err(invalid_access("Key must be a private key"));
       }
       let seed = key.raw.seed().ok_or_else(|| {
         op_error(
@@ -804,9 +801,19 @@ fn export_akp_mlkem(
       }
       Ok(ExportKeyOutput::Jwk(Box::new(jwk)))
     }
-    _ => Err(not_supported(format!(
-      "Unsupported key format for ML-KEM: {format:?}"
-    ))),
+    _ => {
+      let key_type_str = match key.key_type {
+        CryptoKeyType::Public => "public",
+        CryptoKeyType::Private => "private",
+        CryptoKeyType::Secret => "secret",
+      };
+      Err(not_supported(format!(
+        "Unable to export {} {} key using {} format",
+        key.algorithm_name,
+        key_type_str,
+        format.as_str(),
+      )))
+    }
   }
 }
 
@@ -819,17 +826,13 @@ fn export_akp_mldsa(
   match format {
     KeyFormat::RawPublic => {
       if key.key_type != CryptoKeyType::Public {
-        return Err(invalid_access(
-          "'raw-public' is only valid for public keys",
-        ));
+        return Err(invalid_access("Key must be a public key"));
       }
       Ok(ExportKeyOutput::Bytes(key.raw.bytes().to_vec()))
     }
     KeyFormat::RawSeed => {
       if key.key_type != CryptoKeyType::Private {
-        return Err(invalid_access(
-          "'raw-seed' is only valid for private keys",
-        ));
+        return Err(invalid_access("Key must be a private key"));
       }
       let seed = key
         .raw
@@ -839,7 +842,7 @@ fn export_akp_mldsa(
     }
     KeyFormat::Spki => {
       if key.key_type != CryptoKeyType::Public {
-        return Err(invalid_access("'spki' is only valid for public keys"));
+        return Err(invalid_access("Key must be a public key"));
       }
       let bytes: Vec<u8> = mldsa_export_spki(variant, key.raw.bytes())
         .map_err(|e| op_error(e.to_string()))?;
@@ -847,7 +850,7 @@ fn export_akp_mldsa(
     }
     KeyFormat::Pkcs8 => {
       if key.key_type != CryptoKeyType::Private {
-        return Err(invalid_access("'pkcs8' is only valid for private keys"));
+        return Err(invalid_access("Key must be a private key"));
       }
       let seed = key.raw.seed().ok_or_else(|| {
         op_error(
@@ -885,9 +888,19 @@ fn export_akp_mldsa(
       }
       Ok(ExportKeyOutput::Jwk(Box::new(jwk)))
     }
-    _ => Err(not_supported(format!(
-      "Unsupported key format for ML-DSA: {format:?}"
-    ))),
+    _ => {
+      let key_type_str = match key.key_type {
+        CryptoKeyType::Public => "public",
+        CryptoKeyType::Private => "private",
+        CryptoKeyType::Secret => "secret",
+      };
+      Err(not_supported(format!(
+        "Unable to export {} {} key using {} format",
+        key.algorithm_name,
+        key_type_str,
+        format.as_str(),
+      )))
+    }
   }
 }
 

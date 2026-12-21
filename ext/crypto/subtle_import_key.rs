@@ -393,9 +393,26 @@ fn import_key_rsa<'s>(
     "RSA-OAEP" => "enc",
     _ => unreachable!(),
   };
-  let hash = hash_name
-    .ok_or_else(|| data_error("RSA import requires 'hash'".into()))?
-    .to_string();
+  let hash_raw =
+    hash_name.ok_or_else(|| data_error("RSA import requires 'hash'".into()))?;
+  let hash = if hash_raw.eq_ignore_ascii_case("SHA-1") {
+    "SHA-1".to_string()
+  } else if hash_raw.eq_ignore_ascii_case("SHA-256") {
+    "SHA-256".to_string()
+  } else if hash_raw.eq_ignore_ascii_case("SHA-384") {
+    "SHA-384".to_string()
+  } else if hash_raw.eq_ignore_ascii_case("SHA-512") {
+    "SHA-512".to_string()
+  } else if hash_raw.eq_ignore_ascii_case("SHA3-256")
+    || hash_raw.eq_ignore_ascii_case("SHA3-384")
+    || hash_raw.eq_ignore_ascii_case("SHA3-512")
+  {
+    return Err(not_supported(
+      "SHA-3 is only supported for digest operations".into(),
+    ));
+  } else {
+    return Err(not_supported("Unrecognized algorithm name".into()));
+  };
   let opts = match name {
     "RSASSA-PKCS1-v1_5" => ImportKeyOptions::RsassaPkcs1v15 {},
     "RSA-PSS" => ImportKeyOptions::RsaPss {},
@@ -470,49 +487,31 @@ fn import_key_rsa<'s>(
       let is_priv = read_string_member(scope, jwk, b"d").is_some();
       let want = if is_priv { priv_usages } else { pub_usages };
       check_usages_subset(usages, want)?;
-      let kty_upper =
-        read_string_member(scope, jwk, b"kty").map(|s| s.to_ascii_uppercase());
-      if kty_upper.as_deref() != Some("RSA") {
-        return Err(data_error(
-          "'kty' property of JsonWebKey must be 'RSA'".into(),
-        ));
+      match read_string_member(scope, jwk, b"kty").as_deref() {
+        None => return Err(data_error("Invalid keyData".into())),
+        Some("RSA") => {}
+        Some(_) => {
+          return Err(data_error("Invalid JWK \"kty\" Parameter".into()));
+        }
       }
       if !usages.is_empty()
         && let Some(use_) = read_string_member(scope, jwk, b"use")
-        && use_.to_ascii_lowercase() != jwk_use
+        && use_ != jwk_use
       {
-        return Err(data_error(format!(
-          "'use' property of JsonWebKey must be '{jwk_use}'"
-        )));
+        return Err(data_error("Invalid JWK \"use\" Parameter".into()));
       }
-      if let Some(key_ops) = read_string_array_member(scope, jwk, b"key_ops") {
-        for u in &key_ops {
-          if !ALL_USAGES.contains(&u.as_str()) {
-            return Err(data_error(
-              "'key_ops' property of JsonWebKey is invalid".into(),
-            ));
-          }
-        }
-        for u in usages {
-          if !key_ops.iter().any(|k| k == u) {
-            return Err(data_error(
-              "'key_ops' property of JsonWebKey is invalid".into(),
-            ));
-          }
-        }
-      }
+      validate_jwk_key_ops(scope, jwk, usages)?;
       if read_bool_member(scope, jwk, b"ext") == Some(false) && extractable {
         return Err(data_error(
-          "'ext' property of JsonWebKey must not be false if extractable is true"
-            .into(),
+          "JWK \"ext\" Parameter and extractable mismatch".into(),
         ));
       }
       if let Some(alg_s) = read_string_member(scope, jwk, b"alg") {
         let want_hash = rsa_jwk_alg_to_hash(name, &alg_s)?;
         if want_hash != hash {
-          return Err(data_error(format!(
-            "'alg' property of JsonWebKey must be '{name}': received {alg_s}"
-          )));
+          return Err(data_error(
+            "JWK \"alg\" does not match the requested algorithm".into(),
+          ));
         }
       }
       if is_priv {
@@ -533,42 +532,23 @@ fn import_key_rsa<'s>(
             "Only optimized private keys are supported".into(),
           ));
         }
-        if p.is_none() {
-          return Err(data_error(
-            "'p' property of JsonWebKey is required for private keys".into(),
-          ));
-        }
-        if q.is_none() {
-          return Err(data_error(
-            "'q' property of JsonWebKey is required for private keys".into(),
-          ));
-        }
-        if dp.is_none() {
-          return Err(data_error(
-            "'dp' property of JsonWebKey is required for private keys".into(),
-          ));
-        }
-        if dq.is_none() {
-          return Err(data_error(
-            "'dq' property of JsonWebKey is required for private keys".into(),
-          ));
-        }
-        if qi.is_none() {
-          return Err(data_error(
-            "'qi' property of JsonWebKey is required for private keys".into(),
-          ));
+        if p.is_none()
+          || q.is_none()
+          || dp.is_none()
+          || dq.is_none()
+          || qi.is_none()
+        {
+          return Err(data_error("Invalid keyData".into()));
         }
         if read_string_member(scope, jwk, b"oth").is_some() {
           return Err(not_supported(
             "'oth' property of JsonWebKey is not supported".into(),
           ));
         }
-        let n = read_string_member(scope, jwk, b"n").ok_or_else(|| {
-          data_error("'n' property of JsonWebKey is required".into())
-        })?;
-        let e = read_string_member(scope, jwk, b"e").ok_or_else(|| {
-          data_error("'e' property of JsonWebKey is required".into())
-        })?;
+        let n = read_string_member(scope, jwk, b"n")
+          .ok_or_else(|| data_error("Invalid keyData".into()))?;
+        let e = read_string_member(scope, jwk, b"e")
+          .ok_or_else(|| data_error("Invalid keyData".into()))?;
         let d = read_string_member(scope, jwk, b"d").unwrap();
         let result = op_crypto_import_key_inner(
           opts,
@@ -590,7 +570,7 @@ fn import_key_rsa<'s>(
           public_exponent,
         } = result
         else {
-          return Err(data_error("Invalid key data".into()));
+          return Err(data_error("Invalid keyData".into()));
         };
         Ok(build(
           scope,
@@ -600,16 +580,10 @@ fn import_key_rsa<'s>(
           raw_data,
         ))
       } else {
-        let n = read_string_member(scope, jwk, b"n").ok_or_else(|| {
-          data_error(
-            "'n' property of JsonWebKey is required for public keys".into(),
-          )
-        })?;
-        let e = read_string_member(scope, jwk, b"e").ok_or_else(|| {
-          data_error(
-            "'e' property of JsonWebKey is required for public keys".into(),
-          )
-        })?;
+        let n = read_string_member(scope, jwk, b"n")
+          .ok_or_else(|| data_error("Invalid keyData".into()))?;
+        let e = read_string_member(scope, jwk, b"e")
+          .ok_or_else(|| data_error("Invalid keyData".into()))?;
         let result =
           op_crypto_import_key_inner(opts, KeyData::JwkPublicRsa { n, e })
             .map_err(|e| {
@@ -621,7 +595,7 @@ fn import_key_rsa<'s>(
           public_exponent,
         } = result
         else {
-          return Err(data_error("Invalid key data".into()));
+          return Err(data_error("Invalid keyData".into()));
         };
         Ok(build(
           scope,
@@ -663,9 +637,9 @@ fn rsa_jwk_alg_to_hash(
     ("RSA-OAEP", "RSA-OAEP3-384") => "SHA3-384",
     ("RSA-OAEP", "RSA-OAEP3-512") => "SHA3-512",
     _ => {
-      return Err(data_error(format!(
-        "'alg' property of JsonWebKey unrecognized for {name}: {alg}"
-      )));
+      return Err(data_error(
+        "JWK \"alg\" does not match the requested algorithm".into(),
+      ));
     }
   })
 }
@@ -723,26 +697,26 @@ fn import_key_ml_kem<'s>(
     (KeyFormat::RawPublic, ImportKeyData::Buffer(b)) => {
       check_usages_subset(usages, pub_usages)?;
       if b.len() != pub_size {
-        return Err(data_error("Invalid key data".into()));
+        return Err(data_error("Invalid keyData".into()));
       }
       if !crate::mlkem::validate_public_key(variant, &b) {
-        return Err(data_error("Invalid key data".into()));
+        return Err(data_error("Invalid keyData".into()));
       }
       make_public(scope, b)
     }
     (KeyFormat::RawSeed, ImportKeyData::Buffer(b)) => {
       check_usages_subset(usages, priv_usages)?;
       if b.len() != 64 {
-        return Err(data_error("Invalid key data".into()));
+        return Err(data_error("Invalid keyData".into()));
       }
       let res = crate::mlkem::from_seed(variant, &b)
-        .map_err(|_| data_error("Invalid key data".into()))?;
+        .map_err(|_| data_error("Invalid keyData".into()))?;
       make_private(scope, Some(b.clone()), res.private_key)
     }
     (KeyFormat::Spki, ImportKeyData::Buffer(b)) => {
       check_usages_subset(usages, pub_usages)?;
       let res = crate::mlkem::import_spki(&b)
-        .map_err(|_| data_error("Invalid key data".into()))?;
+        .map_err(|_| data_error("Invalid keyData".into()))?;
       if res.variant != variant {
         return Err(data_error("Imported key algorithm does not match".into()));
       }
@@ -755,7 +729,7 @@ fn import_key_ml_kem<'s>(
           "Importing an ML-KEM PKCS#8 key without a seed is not supported"
             .into(),
         ),
-        _ => data_error("Invalid key data".into()),
+        _ => data_error("Invalid keyData".into()),
       })?;
       if res.variant != variant {
         return Err(data_error("Imported key algorithm does not match".into()));
@@ -776,32 +750,32 @@ fn import_key_ml_kem<'s>(
         let priv_s = read_string_member(scope, jwk, b"priv").unwrap();
         let seed = BASE64_URL_SAFE_NO_PAD
           .decode(priv_s.trim_end_matches('='))
-          .map_err(|_| data_error("Invalid private key data".into()))?;
+          .map_err(|_| data_error("Invalid keyData".into()))?;
         if seed.len() != 64 {
-          return Err(data_error("Invalid private key data".into()));
+          return Err(data_error("Invalid keyData".into()));
         }
         let res = crate::mlkem::from_seed(variant, &seed)
-          .map_err(|_| data_error("Invalid private key data".into()))?;
+          .map_err(|_| data_error("Invalid keyData".into()))?;
         let pub_s = read_string_member(scope, jwk, b"pub")
-          .ok_or_else(|| data_error("Invalid public key data".into()))?;
+          .ok_or_else(|| data_error("Invalid keyData".into()))?;
         let pub_bytes = BASE64_URL_SAFE_NO_PAD
           .decode(pub_s.trim_end_matches('='))
-          .map_err(|_| data_error("Invalid public key data".into()))?;
+          .map_err(|_| data_error("Invalid keyData".into()))?;
         if pub_bytes != res.public_key {
-          return Err(data_error("Invalid public key data".into()));
+          return Err(data_error("Invalid keyData".into()));
         }
         make_private(scope, Some(seed), res.private_key)
       } else {
         let pub_s = read_string_member(scope, jwk, b"pub")
-          .ok_or_else(|| data_error("Invalid public key data".into()))?;
+          .ok_or_else(|| data_error("Invalid keyData".into()))?;
         let pub_bytes = BASE64_URL_SAFE_NO_PAD
           .decode(pub_s.trim_end_matches('='))
-          .map_err(|_| data_error("Invalid public key data".into()))?;
+          .map_err(|_| data_error("Invalid keyData".into()))?;
         if pub_bytes.len() != pub_size {
-          return Err(data_error("Invalid public key data".into()));
+          return Err(data_error("Invalid keyData".into()));
         }
         if !crate::mlkem::validate_public_key(variant, &pub_bytes) {
-          return Err(data_error("Invalid public key data".into()));
+          return Err(data_error("Invalid keyData".into()));
         }
         make_public(scope, pub_bytes)
       }
@@ -858,16 +832,16 @@ fn import_key_ml_dsa<'s>(
     (KeyFormat::RawSeed, ImportKeyData::Buffer(b)) => {
       check_usages_subset(usages, &["sign"])?;
       if b.len() != 32 {
-        return Err(data_error("Invalid key data".into()));
+        return Err(data_error("Invalid keyData".into()));
       }
       let res = crate::mldsa::from_seed(variant, &b)
-        .map_err(|_| data_error("Invalid key data".into()))?;
+        .map_err(|_| data_error("Invalid keyData".into()))?;
       Ok(make_private(scope, Some(b.clone()), res.private_key))
     }
     (KeyFormat::RawPublic, ImportKeyData::Buffer(b)) => {
       check_usages_subset(usages, &["verify"])?;
       if b.len() != pub_len {
-        return Err(data_error("Invalid key data".into()));
+        return Err(data_error("Invalid keyData".into()));
       }
       Ok(make_public(scope, b))
     }
@@ -879,14 +853,14 @@ fn import_key_ml_dsa<'s>(
             "Importing an ML-DSA PKCS#8 key without a seed is not supported"
               .into(),
           ),
-          _ => data_error("Invalid key data".into()),
+          _ => data_error("Invalid keyData".into()),
         })?;
       Ok(make_private(scope, res.seed, res.private_key))
     }
     (KeyFormat::Spki, ImportKeyData::Buffer(b)) => {
       check_usages_subset(usages, &["verify"])?;
       let pub_bytes = crate::mldsa::from_spki(variant, &b)
-        .map_err(|_| data_error("Invalid key data".into()))?;
+        .map_err(|_| data_error("Invalid keyData".into()))?;
       Ok(make_public(scope, pub_bytes))
     }
     (KeyFormat::Jwk, ImportKeyData::Jwk(jwk_g)) => {
@@ -903,29 +877,29 @@ fn import_key_ml_dsa<'s>(
         let priv_s = read_string_member(scope, jwk, b"priv").unwrap();
         let seed = BASE64_URL_SAFE_NO_PAD
           .decode(priv_s.trim_end_matches('='))
-          .map_err(|_| data_error("Invalid private key data".into()))?;
+          .map_err(|_| data_error("Invalid keyData".into()))?;
         if seed.len() != 32 {
-          return Err(data_error("Invalid private key data".into()));
+          return Err(data_error("Invalid keyData".into()));
         }
         let res = crate::mldsa::from_seed(variant, &seed)
-          .map_err(|_| data_error("Invalid private key data".into()))?;
+          .map_err(|_| data_error("Invalid keyData".into()))?;
         let pub_s = read_string_member(scope, jwk, b"pub")
-          .ok_or_else(|| data_error("Invalid public key data".into()))?;
+          .ok_or_else(|| data_error("Invalid keyData".into()))?;
         let pub_bytes = BASE64_URL_SAFE_NO_PAD
           .decode(pub_s.trim_end_matches('='))
-          .map_err(|_| data_error("Invalid public key data".into()))?;
+          .map_err(|_| data_error("Invalid keyData".into()))?;
         if pub_bytes != res.public_key {
-          return Err(data_error("Invalid public key data".into()));
+          return Err(data_error("Invalid keyData".into()));
         }
         Ok(make_private(scope, Some(seed), res.private_key))
       } else {
         let pub_s = read_string_member(scope, jwk, b"pub")
-          .ok_or_else(|| data_error("Invalid public key data".into()))?;
+          .ok_or_else(|| data_error("Invalid keyData".into()))?;
         let pub_bytes = BASE64_URL_SAFE_NO_PAD
           .decode(pub_s.trim_end_matches('='))
-          .map_err(|_| data_error("Invalid public key data".into()))?;
+          .map_err(|_| data_error("Invalid keyData".into()))?;
         if pub_bytes.len() != pub_len {
-          return Err(data_error("Invalid public key data".into()));
+          return Err(data_error("Invalid keyData".into()));
         }
         Ok(make_public(scope, pub_bytes))
       }
@@ -1064,38 +1038,31 @@ fn validate_jwk_akp<'s>(
   usages: &[String],
   extractable: bool,
 ) -> Result<(), CryptoError> {
-  let kty = read_string_member(scope, jwk, b"kty");
-  if kty.as_deref() != Some("AKP") {
-    return Err(data_error("Invalid key type".into()));
+  match read_string_member(scope, jwk, b"kty").as_deref() {
+    None => return Err(data_error("Invalid keyData".into())),
+    Some("AKP") => {}
+    Some(_) => return Err(data_error("Invalid JWK \"kty\" Parameter".into())),
   }
-  let alg = read_string_member(scope, jwk, b"alg");
-  if alg.as_deref() != Some(algorithm_name) {
-    return Err(data_error("Invalid algorithm".into()));
+  match read_string_member(scope, jwk, b"alg").as_deref() {
+    None => return Err(data_error("Invalid keyData".into())),
+    Some(a) if a == algorithm_name => {}
+    Some(_) => {
+      return Err(data_error(
+        "JWK \"alg\" Parameter and algorithm name mismatch".into(),
+      ));
+    }
   }
   if !usages.is_empty()
     && let Some(use_) = read_string_member(scope, jwk, b"use")
     && use_ != expected_use
   {
-    return Err(data_error("Invalid key usage".into()));
+    return Err(data_error("Invalid JWK \"use\" Parameter".into()));
   }
-  if let Some(key_ops) = read_string_array_member(scope, jwk, b"key_ops") {
-    for u in &key_ops {
-      if !ALL_USAGES.contains(&u.as_str()) {
-        return Err(data_error(
-          "'key_ops' property of JsonWebKey is invalid".into(),
-        ));
-      }
-    }
-    for u in usages {
-      if !key_ops.iter().any(|k| k == u) {
-        return Err(data_error(
-          "'key_ops' property of JsonWebKey is invalid".into(),
-        ));
-      }
-    }
-  }
+  validate_jwk_key_ops(scope, jwk, usages)?;
   if read_bool_member(scope, jwk, b"ext") == Some(false) && extractable {
-    return Err(data_error("Invalid key extractability".into()));
+    return Err(data_error(
+      "JWK \"ext\" Parameter and extractable mismatch".into(),
+    ));
   }
   Ok(())
 }
@@ -1173,7 +1140,7 @@ fn import_key_ec<'s>(
       if name == "ECDSA" {
         check_usages_subset(usages, &pub_usages)?;
       } else if !usages.is_empty() {
-        return Err(syntax_error("Key usage must be empty".into()));
+        return Err(syntax_error("Unsupported key usage".into()));
       }
       let result = op_crypto_import_key_inner(opts, KeyData::Spki(b))
         .map_err(|e| CryptoError::Other(deno_error::JsErrorBox::from_err(e)))?;
@@ -1210,39 +1177,32 @@ fn import_key_ec<'s>(
       let is_priv = read_string_member(scope, jwk, b"d").is_some();
       let usages_set = if is_priv { &priv_usages } else { &pub_usages };
       check_usages_subset(usages, usages_set)?;
-      if read_string_member(scope, jwk, b"kty").as_deref() != Some("EC") {
-        return Err(data_error(
-          "'kty' property of JsonWebKey must be 'EC'".into(),
-        ));
+      match read_string_member(scope, jwk, b"kty").as_deref() {
+        None => return Err(data_error("Invalid keyData".into())),
+        Some("EC") => {}
+        Some(_) => {
+          return Err(data_error("Invalid JWK \"kty\" Parameter".into()));
+        }
+      }
+      match read_string_member(scope, jwk, b"crv").as_deref() {
+        None => return Err(data_error("Invalid keyData".into())),
+        Some(c) if c == named_curve => {}
+        Some(_) => {
+          return Err(data_error(
+            "JWK \"crv\" does not match the requested algorithm".into(),
+          ));
+        }
       }
       if !usages.is_empty()
         && let Some(use_) = read_string_member(scope, jwk, b"use")
         && use_ != jwk_use
       {
-        return Err(data_error(format!(
-          "'use' property of JsonWebKey must be '{jwk_use}'"
-        )));
+        return Err(data_error("Invalid JWK \"use\" Parameter".into()));
       }
-      if let Some(key_ops) = read_string_array_member(scope, jwk, b"key_ops") {
-        for u in &key_ops {
-          if !ALL_USAGES.contains(&u.as_str()) {
-            return Err(data_error(
-              "'key_ops' member of JsonWebKey is invalid".into(),
-            ));
-          }
-        }
-        for u in usages {
-          if !key_ops.iter().any(|k| k == u) {
-            return Err(data_error(
-              "'key_ops' member of JsonWebKey is invalid".into(),
-            ));
-          }
-        }
-      }
+      validate_jwk_key_ops(scope, jwk, usages)?;
       if read_bool_member(scope, jwk, b"ext") == Some(false) && extractable {
         return Err(data_error(
-          "'ext' property of JsonWebKey must not be false if extractable is true"
-            .into(),
+          "JWK \"ext\" Parameter and extractable mismatch".into(),
         ));
       }
       if name == "ECDSA"
@@ -1253,19 +1213,21 @@ fn import_key_ec<'s>(
           "ES384" => "P-384",
           "ES512" => "P-521",
           _ => {
-            return Err(data_error("Curve algorithm not supported".into()));
+            return Err(data_error(
+              "JWK \"alg\" does not match the requested algorithm".into(),
+            ));
           }
         };
         if want != named_curve {
-          return Err(data_error("Mismatched curve algorithm".into()));
+          return Err(data_error(
+            "JWK \"alg\" does not match the requested algorithm".into(),
+          ));
         }
       }
-      let x = read_string_member(scope, jwk, b"x").ok_or_else(|| {
-        data_error("'x' property of JsonWebKey is required for EC keys".into())
-      })?;
-      let y = read_string_member(scope, jwk, b"y").ok_or_else(|| {
-        data_error("'y' property of JsonWebKey is required for EC keys".into())
-      })?;
+      let x = read_string_member(scope, jwk, b"x")
+        .ok_or_else(|| data_error("Invalid keyData".into()))?;
+      let y = read_string_member(scope, jwk, b"y")
+        .ok_or_else(|| data_error("Invalid keyData".into()))?;
       let key_type = if is_priv {
         CryptoKeyType::Private
       } else {
@@ -1284,7 +1246,7 @@ fn import_key_ec<'s>(
           })?
       };
       let ImportKeyResult::Ec { raw_data } = result else {
-        return Err(data_error("Invalid key data".into()));
+        return Err(data_error("Invalid keyData".into()));
       };
       Ok(make_crypto_key(
         scope,
@@ -1354,26 +1316,37 @@ impl OkpKind {
       Self::X25519 | Self::X448 => "enc",
     }
   }
-  fn import_spki(self, key_data: &[u8], out: &mut [u8]) -> bool {
+  fn import_spki(
+    self,
+    key_data: &[u8],
+    out: &mut [u8],
+  ) -> Result<(), &'static str> {
     let oid = match self {
       Self::Ed25519 => crate::ed25519::ED25519_OID,
       Self::X25519 => crate::x25519::X25519_OID,
       Self::X448 => crate::x448::X448_OID,
     };
     let Ok(info) = spki::SubjectPublicKeyInfoRef::try_from(key_data) else {
-      return false;
+      return Err("Invalid key data");
     };
-    if info.algorithm.oid != oid || info.algorithm.parameters.is_some() {
-      return false;
+    if info.algorithm.oid != oid {
+      return Err("Invalid key type");
+    }
+    if info.algorithm.parameters.is_some() {
+      return Err("Invalid key data");
     }
     let bytes = info.subject_public_key.raw_bytes();
     if bytes.len() != out.len() {
-      return false;
+      return Err("Invalid key data");
     }
     out.copy_from_slice(bytes);
-    true
+    Ok(())
   }
-  fn import_pkcs8(self, key_data: &[u8], out: &mut [u8]) -> bool {
+  fn import_pkcs8(
+    self,
+    key_data: &[u8],
+    out: &mut [u8],
+  ) -> Result<(), &'static str> {
     use der::Decode;
     use pkcs8::PrivateKeyInfo;
     let oid = match self {
@@ -1382,20 +1355,23 @@ impl OkpKind {
       Self::X448 => crate::x448::X448_OID,
     };
     let Ok(pk_info) = PrivateKeyInfo::from_der(key_data) else {
-      return false;
+      return Err("Invalid key data");
     };
-    if pk_info.algorithm.oid != oid || pk_info.algorithm.parameters.is_some() {
-      return false;
+    if pk_info.algorithm.oid != oid {
+      return Err("Invalid key type");
+    }
+    if pk_info.algorithm.parameters.is_some() {
+      return Err("Invalid key data");
     }
     // CurvePrivateKey ::= OCTET STRING; the wrapper is the 2-byte DER
     // octet-string header followed by the raw private key bytes.
     let want_inner = out.len();
     let want_total = want_inner + 2;
     if pk_info.private_key.len() != want_total {
-      return false;
+      return Err("Invalid key data");
     }
     out.copy_from_slice(&pk_info.private_key[2..]);
-    true
+    Ok(())
   }
 }
 
@@ -1428,8 +1404,8 @@ fn import_key_okp<'s>(
     (KeyFormat::Spki, ImportKeyData::Buffer(b)) => {
       check_usages_subset(usages, kind.pub_usages())?;
       let mut out = vec![0u8; kind.key_len()];
-      if !kind.import_spki(&b, &mut out) {
-        return Err(data_error("Invalid key data".into()));
+      if let Err(msg) = kind.import_spki(&b, &mut out) {
+        return Err(data_error(msg.into()));
       }
       Ok(make_crypto_key(
         scope,
@@ -1443,8 +1419,8 @@ fn import_key_okp<'s>(
     (KeyFormat::Pkcs8, ImportKeyData::Buffer(b)) => {
       check_usages_subset(usages, kind.priv_usages())?;
       let mut out = vec![0u8; kind.key_len()];
-      if !kind.import_pkcs8(&b, &mut out) {
-        return Err(data_error("Invalid key data".into()));
+      if let Err(msg) = kind.import_pkcs8(&b, &mut out) {
+        return Err(data_error(msg.into()));
       }
       Ok(make_crypto_key(
         scope,
@@ -1457,47 +1433,58 @@ fn import_key_okp<'s>(
     }
     (KeyFormat::Jwk, ImportKeyData::Jwk(jwk_g)) => {
       let jwk = v8::Local::new(scope, &jwk_g);
-      // RFC 8037: kty=OKP, crv=<curve name>.
-      let kty = read_string_member(scope, jwk, b"kty");
-      if kty.as_deref() != Some("OKP") {
-        return Err(data_error("Invalid key type".into()));
+      let d_opt = read_string_member(scope, jwk, b"d");
+      let is_priv = d_opt.is_some();
+      // Spec order: type-specific usage validation precedes `kty`/`crv`/`key_ops`.
+      if is_priv {
+        check_usages_subset(usages, kind.priv_usages())?;
+      } else if !usages.is_empty() {
+        check_usages_subset(usages, kind.pub_usages())?;
       }
-      let crv = read_string_member(scope, jwk, b"crv");
-      if crv.as_deref() != Some(kind.name()) {
-        return Err(data_error("Invalid curve".into()));
+      // RFC 8037: kty=OKP, crv=<curve name>.
+      match read_string_member(scope, jwk, b"kty").as_deref() {
+        None => return Err(data_error("Invalid keyData".into())),
+        Some("OKP") => {}
+        Some(_) => {
+          return Err(data_error("Invalid JWK \"kty\" Parameter".into()));
+        }
+      }
+      match read_string_member(scope, jwk, b"crv").as_deref() {
+        None => return Err(data_error("Invalid keyData".into())),
+        Some(c) if c == kind.name() => {}
+        Some(_) => {
+          return Err(data_error(
+            "JWK \"crv\" Parameter and algorithm name mismatch".into(),
+          ));
+        }
+      }
+      if matches!(kind, OkpKind::Ed25519)
+        && let Some(alg_s) = read_string_member(scope, jwk, b"alg")
+        && alg_s != "Ed25519"
+        && alg_s != "EdDSA"
+      {
+        return Err(data_error(
+          "JWK \"alg\" does not match the requested algorithm".into(),
+        ));
       }
       if !usages.is_empty()
         && let Some(use_) = read_string_member(scope, jwk, b"use")
         && use_ != kind.jwk_use()
       {
-        return Err(data_error("Invalid key use".into()));
+        return Err(data_error("Invalid JWK \"use\" Parameter".into()));
       }
-      if let Some(key_ops) = read_string_array_member(scope, jwk, b"key_ops") {
-        for u in &key_ops {
-          if !ALL_USAGES.contains(&u.as_str()) {
-            return Err(data_error(
-              "'key_ops' property of JsonWebKey is invalid".into(),
-            ));
-          }
-        }
-        for u in usages {
-          if !key_ops.iter().any(|k| k == u) {
-            return Err(data_error(
-              "'key_ops' property of JsonWebKey is invalid".into(),
-            ));
-          }
-        }
-      }
+      validate_jwk_key_ops(scope, jwk, usages)?;
       if read_bool_member(scope, jwk, b"ext") == Some(false) && extractable {
-        return Err(data_error("Invalid key extractability".into()));
+        return Err(data_error(
+          "JWK \"ext\" Parameter and extractable mismatch".into(),
+        ));
       }
-      if let Some(d) = read_string_member(scope, jwk, b"d") {
-        check_usages_subset(usages, kind.priv_usages())?;
+      if let Some(d) = d_opt {
         let bytes = BASE64_URL_SAFE_NO_PAD
           .decode(d.trim_end_matches('='))
-          .map_err(|_| data_error("Invalid private key data".into()))?;
+          .map_err(|_| data_error("Invalid keyData".into()))?;
         if bytes.len() != kind.key_len() {
-          return Err(data_error("Invalid private key data".into()));
+          return Err(data_error("Invalid keyData".into()));
         }
         Ok(make_crypto_key(
           scope,
@@ -1508,16 +1495,13 @@ fn import_key_okp<'s>(
           RawKeyData::Raw(bytes.into_boxed_slice()),
         ))
       } else {
-        if !usages.is_empty() {
-          check_usages_subset(usages, kind.pub_usages())?;
-        }
         let x = read_string_member(scope, jwk, b"x")
-          .ok_or_else(|| data_error("Invalid public key data".into()))?;
+          .ok_or_else(|| data_error("Invalid keyData".into()))?;
         let bytes = BASE64_URL_SAFE_NO_PAD
           .decode(x.trim_end_matches('='))
-          .map_err(|_| data_error("Invalid public key data".into()))?;
+          .map_err(|_| data_error("Invalid keyData".into()))?;
         if bytes.len() != kind.key_len() {
-          return Err(data_error("Invalid public key data".into()));
+          return Err(data_error("Invalid keyData".into()));
         }
         Ok(make_crypto_key(
           scope,
@@ -1555,16 +1539,17 @@ fn import_key_aes<'s>(
     (KeyFormat::Jwk, ImportKeyData::Jwk(jwk_g)) => {
       let jwk_l = v8::Local::new(scope, &jwk_g);
       validate_jwk_oct(scope, jwk_l, "enc", usages, extractable)?;
-      let bytes = read_jwk_b64_field(scope, jwk_l, b"k").ok_or_else(|| {
-        data_error("'k' property of JsonWebKey is required".into())
-      })?;
+      let bytes = read_jwk_b64_field(scope, jwk_l, b"k")
+        .ok_or_else(|| data_error("Invalid keyData".into()))?;
       let bits = bytes.len() * 8;
       let expected = aes_jwk_alg(algorithm_name, bits)
         .ok_or_else(|| data_error("Invalid key length".into()))?;
       if let Some(alg) = read_string_member(scope, jwk_l, b"alg")
         && alg != expected
       {
-        return Err(data_error(format!("Invalid algorithm: {alg}")));
+        return Err(data_error(
+          "JWK \"alg\" does not match the requested algorithm".into(),
+        ));
       }
       bytes
     }
@@ -1603,9 +1588,8 @@ fn import_key_chacha20<'s>(
     (KeyFormat::Jwk, ImportKeyData::Jwk(jwk_g)) => {
       let jwk_l = v8::Local::new(scope, &jwk_g);
       validate_jwk_oct(scope, jwk_l, "enc", usages, extractable)?;
-      let bytes = read_jwk_b64_field(scope, jwk_l, b"k").ok_or_else(|| {
-        data_error("'k' property of JsonWebKey is required".into())
-      })?;
+      let bytes = read_jwk_b64_field(scope, jwk_l, b"k")
+        .ok_or_else(|| data_error("Invalid keyData".into()))?;
       if bytes.len() != 32 {
         return Err(data_error(
           "Invalid key length: ChaCha20-Poly1305 requires 256-bit key".into(),
@@ -1614,7 +1598,9 @@ fn import_key_chacha20<'s>(
       if let Some(alg) = read_string_member(scope, jwk_l, b"alg")
         && alg != "C20P"
       {
-        return Err(data_error(format!("Invalid algorithm: {alg}")));
+        return Err(data_error(
+          "JWK \"alg\" does not match the requested algorithm".into(),
+        ));
       }
       bytes
     }
@@ -1645,23 +1631,22 @@ fn import_key_hmac<'s>(
     .map(str::to_string)
     .ok_or_else(|| data_error("HMAC import requires 'hash'".into()))?;
 
-  let data = match (format, key_data) {
+  let mut data = match (format, key_data) {
     (KeyFormat::Raw, ImportKeyData::Buffer(b))
     | (KeyFormat::RawSecret, ImportKeyData::Buffer(b)) => b,
     (KeyFormat::Jwk, ImportKeyData::Jwk(jwk_g)) => {
       let jwk_l = v8::Local::new(scope, &jwk_g);
       validate_jwk_oct(scope, jwk_l, "sig", usages, extractable)?;
-      let bytes = read_jwk_b64_field(scope, jwk_l, b"k").ok_or_else(|| {
-        data_error("'k' property of JsonWebKey is required".into())
-      })?;
+      let bytes = read_jwk_b64_field(scope, jwk_l, b"k")
+        .ok_or_else(|| data_error("Invalid keyData".into()))?;
       let expected = hmac_jwk_alg(&hash_name)
         .ok_or_else(|| not_supported("Hash algorithm not supported".into()))?;
       if let Some(alg) = read_string_member(scope, jwk_l, b"alg")
         && alg != expected
       {
-        return Err(data_error(format!(
-          "'alg' property of JsonWebKey must be '{expected}'"
-        )));
+        return Err(data_error(
+          "JWK \"alg\" does not match the requested algorithm".into(),
+        ));
       }
       bytes
     }
@@ -1673,9 +1658,15 @@ fn import_key_hmac<'s>(
   }
   if let Some(override_) = length_override {
     if override_ > length || override_ <= length.saturating_sub(8) {
-      return Err(data_error("Key length is invalid".into()));
+      return Err(data_error("Invalid key length".into()));
     }
     length = override_;
+    let rem = length % 8;
+    if rem != 0
+      && let Some(last) = data.last_mut()
+    {
+      *last &= 0xffu8 << (8 - rem);
+    }
   }
   let allowed_usages: Vec<&str> = filter_usages(usages, ALL_USAGES);
   Ok(make_crypto_key(
@@ -1719,18 +1710,7 @@ fn import_key_kmac<'s>(
       {
         return Err(data_error("Invalid JWK use".into()));
       }
-      if let Some(key_ops) = read_string_array_member(scope, jwk, b"key_ops") {
-        for u in &key_ops {
-          if !ALL_USAGES.contains(&u.as_str()) {
-            return Err(data_error("Invalid JWK key_ops".into()));
-          }
-        }
-        for u in usages {
-          if !key_ops.iter().any(|k| k == u) {
-            return Err(data_error("Invalid JWK key_ops".into()));
-          }
-        }
-      }
+      validate_jwk_key_ops(scope, jwk, usages)?;
       if read_bool_member(scope, jwk, b"ext") == Some(false) && extractable {
         return Err(data_error("Invalid JWK ext".into()));
       }
@@ -1783,7 +1763,9 @@ fn import_key_kdf<'s>(
   };
   check_usages_subset(usages, &["deriveKey", "deriveBits"])?;
   if usages.is_empty() {
-    return Err(syntax_error("Invalid key usage".into()));
+    return Err(syntax_error(
+      "Usages cannot be empty when importing a secret key.".into(),
+    ));
   }
   let allowed_usages: Vec<&str> = filter_usages(usages, ALL_USAGES);
   // Per spec, HKDF/PBKDF2 imported keys must not be extractable. The JS
@@ -1852,7 +1834,7 @@ pub fn check_usages_subset(
 ) -> Result<(), CryptoError> {
   for u in usages {
     if !allowed.contains(&u.as_str()) {
-      return Err(syntax_error("Invalid key usage".into()));
+      return Err(syntax_error("Unsupported key usage".into()));
     }
   }
   Ok(())
@@ -1869,6 +1851,30 @@ pub fn filter_usages<'a>(
     .collect()
 }
 
+fn validate_jwk_key_ops<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  jwk: v8::Local<'s, v8::Object>,
+  usages: &[String],
+) -> Result<(), CryptoError> {
+  if let Some(key_ops) = read_string_array_member(scope, jwk, b"key_ops") {
+    let mut seen = std::collections::HashSet::with_capacity(key_ops.len());
+    for u in &key_ops {
+      if !seen.insert(u.as_str()) {
+        return Err(data_error("Duplicate key operation".into()));
+      }
+      if !ALL_USAGES.contains(&u.as_str()) {
+        return Err(data_error("Key operations and usage mismatch".into()));
+      }
+    }
+    for u in usages {
+      if !key_ops.iter().any(|k| k == u) {
+        return Err(data_error("Key operations and usage mismatch".into()));
+      }
+    }
+  }
+  Ok(())
+}
+
 fn validate_jwk_oct<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   jwk: v8::Local<'s, v8::Object>,
@@ -1876,45 +1882,24 @@ fn validate_jwk_oct<'s>(
   usages: &[String],
   extractable: bool,
 ) -> Result<(), CryptoError> {
-  let kty = read_string_member(scope, jwk, b"kty");
-  if kty.as_deref() != Some("oct") {
-    return Err(data_error(
-      "'kty' property of JsonWebKey must be 'oct'".into(),
-    ));
+  match read_string_member(scope, jwk, b"kty").as_deref() {
+    None => return Err(data_error("Invalid keyData".into())),
+    Some("oct") => {}
+    Some(_) => return Err(data_error("Invalid JWK \"kty\" Parameter".into())),
   }
   if read_string_member(scope, jwk, b"k").is_none() {
-    return Err(data_error(
-      "'k' property of JsonWebKey must be present".into(),
-    ));
+    return Err(data_error("Invalid keyData".into()));
   }
   if !usages.is_empty()
     && let Some(use_) = read_string_member(scope, jwk, b"use")
     && use_ != expected_use
   {
-    return Err(data_error(format!(
-      "'use' property of JsonWebKey must be '{expected_use}'"
-    )));
+    return Err(data_error("Invalid JWK \"use\" Parameter".into()));
   }
-  if let Some(key_ops) = read_string_array_member(scope, jwk, b"key_ops") {
-    for u in &key_ops {
-      if !ALL_USAGES.contains(&u.as_str()) {
-        return Err(data_error(
-          "'key_ops' property of JsonWebKey is invalid".into(),
-        ));
-      }
-    }
-    for u in usages {
-      if !key_ops.iter().any(|k| k == u) {
-        return Err(data_error(
-          "'key_ops' property of JsonWebKey is invalid".into(),
-        ));
-      }
-    }
-  }
+  validate_jwk_key_ops(scope, jwk, usages)?;
   if read_bool_member(scope, jwk, b"ext") == Some(false) && extractable {
     return Err(data_error(
-      "'ext' property of JsonWebKey must not be false if extractable is true"
-        .into(),
+      "JWK \"ext\" Parameter and extractable mismatch".into(),
     ));
   }
   Ok(())

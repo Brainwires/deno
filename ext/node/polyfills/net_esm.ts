@@ -10,6 +10,7 @@ import { core } from "ext:core/mod.js";
 const mod = core.loadExtScript("ext:deno_node/net.ts");
 
 export const BlockList = mod.BlockList;
+export const BoundSocket = mod.BoundSocket;
 export const isIP = mod.isIP;
 export const isIPv4 = mod.isIPv4;
 export const isIPv6 = mod.isIPv6;

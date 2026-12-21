@@ -26,27 +26,33 @@
 const { core, primordials } = __bootstrap;
 const {
   ArrayPrototypePop,
-  Error,
+  ErrorCaptureStackTrace,
   FunctionPrototypeBind,
   ReflectApply,
   ObjectDefineProperties,
   ObjectGetOwnPropertyDescriptors,
   ObjectSetPrototypeOf,
   ObjectValues,
-  PromisePrototypeThen,
 } = primordials;
 
 const { nextTick } = core.loadExtScript("ext:deno_node/_next_tick.ts");
+const { ERR_FALSY_VALUE_REJECTION } = core.loadExtScript(
+  "ext:deno_node/internal/errors.ts",
+);
 const { validateFunction } = core.loadExtScript(
   "ext:deno_node/internal/validators.mjs",
 );
 
-class NodeFalsyValueRejectionError extends Error {
-  code = "ERR_FALSY_VALUE_REJECTION";
-  constructor(reason) {
-    super("Promise was rejected with falsy value");
-    this.reason = reason;
+function callbackifyOnRejected(reason, cb) {
+  // `!reason` guard inspired by bluebird (Ref: https://goo.gl/t5IS6M).
+  // Because `null` is a special error value in callbacks which means "no error
+  // occurred", we error-wrap so the callback consumer can distinguish between
+  // "the promise rejected with null" or "the promise fulfilled with undefined".
+  if (!reason) {
+    reason = new ERR_FALSY_VALUE_REJECTION(reason);
+    ErrorCaptureStackTrace(reason, callbackifyOnRejected);
   }
+  return cb(reason);
 }
 
 function callbackify(original) {
@@ -61,13 +67,11 @@ function callbackify(original) {
     const cb = FunctionPrototypeBind(maybeCb, this);
     // In true node style we process the callback on `nextTick` with all the
     // implications (stack, `uncaughtException`, `async_hooks`)
-    PromisePrototypeThen(
-      ReflectApply(original, this, args),
+    // `original` may return a non-Promise thenable, so call `.then()` directly.
+    // deno-lint-ignore deno-internal/prefer-primordials
+    ReflectApply(original, this, args).then(
       (ret) => nextTick(cb, null, ret),
-      (rej) => {
-        rej = rej || new NodeFalsyValueRejectionError(rej);
-        return nextTick(cb, rej);
-      },
+      (rej) => nextTick(callbackifyOnRejected, rej, cb),
     );
   }
 

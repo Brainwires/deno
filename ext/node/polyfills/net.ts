@@ -71,6 +71,7 @@ const {
   ERR_SOCKET_CLOSED,
   ERR_SOCKET_CLOSED_BEFORE_CONNECTION,
   ERR_SOCKET_CONNECTION_TIMEOUT,
+  ERR_SOCKET_HANDLE_ADOPTED,
   errnoException,
   exceptionWithHostPort,
   genericNodeError,
@@ -116,7 +117,7 @@ const { ShutdownWrap } = core.loadExtScript(
   "ext:deno_node/internal_binding/stream_wrap.ts",
 );
 const { default: assert } = core.loadExtScript("ext:deno_node/assert.ts");
-const { isWindows } = core.loadExtScript("ext:deno_node/_util/os.ts");
+const { isLinux, isWindows } = core.loadExtScript("ext:deno_node/_util/os.ts");
 const { ADDRCONFIG, lookup: dnsLookup } = core.createLazyLoader("node:dns")()
   .default;
 const { kPermTokenSink } = core.loadExtScript(
@@ -155,6 +156,7 @@ const {
   validateFunction,
   validateInt32,
   validateNumber,
+  validateObject,
   validatePort,
   validateString,
   validateStringWithoutNullBytes,
@@ -174,6 +176,7 @@ const {
   NumberIsNaN,
   NumberParseInt,
   ObjectDefineProperty,
+  ObjectFreeze,
   ObjectHasOwn,
   ObjectPrototypeIsPrototypeOf,
   ObjectSetPrototypeOf,
@@ -183,6 +186,7 @@ const {
   SafeArrayIterator,
   StringPrototypeCharCodeAt,
   Symbol,
+  SymbolDispose,
   SymbolAsyncDispose,
 } = primordials;
 
@@ -218,6 +222,153 @@ function _runInAsyncContext(snapshot: any, run: () => void) {
 
 const DEFAULT_IPV4_ADDR = "0.0.0.0";
 const DEFAULT_IPV6_ADDR = "::";
+const kEmptyObject = ObjectFreeze(ObjectSetPrototypeOf({}, null));
+const kBoundSocketConsume = Symbol("kBoundSocketConsume");
+const kBoundSocketPath = Symbol("kBoundSocketPath");
+const kBoundSource = Symbol("kBoundSource");
+const kBoundPath = Symbol("kBoundPath");
+
+class BoundSocket {
+  #handle: any = null;
+  #address: Record<string, unknown> = {};
+  #path: string | undefined;
+
+  constructor(options: any = kEmptyObject) {
+    validateObject(options, "options");
+
+    if (options.path !== undefined) {
+      this.#bindPipe(options);
+      return;
+    }
+
+    const port = validatePort(options.port ?? 0, "options.port");
+
+    const ipv6Only = options.ipv6Only ?? false;
+    validateBoolean(ipv6Only, "options.ipv6Only");
+
+    const reusePort = options.reusePort ?? false;
+    validateBoolean(reusePort, "options.reusePort");
+
+    let { host } = options;
+    let addressType: number;
+    if (host === undefined || host === null) {
+      host = ipv6Only ? DEFAULT_IPV6_ADDR : DEFAULT_IPV4_ADDR;
+      addressType = ipv6Only ? 6 : 4;
+    } else {
+      validateString(host, "options.host");
+      addressType = isIP(host);
+      if (addressType === 0) {
+        throw new ERR_INVALID_ARG_VALUE(
+          "options.host",
+          host,
+          "must be a numeric IP address; net.BoundSocket does not perform DNS resolution",
+        );
+      }
+    }
+
+    let flags = 0;
+    if (ipv6Only) {
+      flags |= TCPConstants.UV_TCP_IPV6ONLY;
+    }
+    if (reusePort) {
+      flags |= TCPConstants.UV_TCP_REUSEPORT;
+    }
+
+    const handle = new TCP(TCPConstants.SOCKET);
+    let err = addressType === 6
+      ? handle.bind6(host, port, flags)
+      // deno-lint-ignore deno-internal/prefer-primordials
+      : handle.bind(host, port, flags);
+    if (err === 0) {
+      err = handle.getsockname(this.#address);
+    }
+    if (err) {
+      handle.close();
+      throw exceptionWithHostPort(err, "bind", host, port);
+    }
+
+    this.#handle = handle;
+  }
+
+  #bindPipe(options: any) {
+    const { path, host, port, ipv6Only, reusePort } = options;
+    if (
+      host !== undefined || port !== undefined ||
+      ipv6Only !== undefined || reusePort !== undefined
+    ) {
+      throw new ERR_INVALID_ARG_VALUE(
+        "options",
+        options,
+        "path is mutually exclusive with host, port, ipv6Only, and reusePort",
+      );
+    }
+    validateString(path, "options.path");
+    if (StringPrototypeCharCodeAt(path, 0) === 0 && !isLinux) {
+      throw new ERR_INVALID_ARG_VALUE(
+        "options.path",
+        path,
+        "abstract socket paths are only supported on Linux",
+      );
+    }
+
+    const handle = new Pipe(PipeConstants.SOCKET);
+    // deno-lint-ignore deno-internal/prefer-primordials
+    const err = handle.bind(path);
+    if (err) {
+      handle.close();
+      throw errnoException(err, "bind");
+    }
+
+    this.#handle = handle;
+    this.#path = path;
+  }
+
+  address() {
+    if (this.#handle === null) {
+      throw new ERR_SOCKET_HANDLE_ADOPTED();
+    }
+    return this.#path ?? this.#address;
+  }
+
+  get [kBoundSocketPath]() {
+    return this.#path;
+  }
+
+  fd() {
+    if (this.#handle === null) {
+      throw new ERR_SOCKET_HANDLE_ADOPTED();
+    }
+    return this.#handle.fd ?? -1;
+  }
+
+  close() {
+    if (this.#handle === null) {
+      throw new ERR_SOCKET_HANDLE_ADOPTED();
+    }
+    this.#handle.close();
+    this.#handle = null;
+  }
+
+  [SymbolDispose]() {
+    if (this.#handle !== null) {
+      this.#handle.close();
+      this.#handle = null;
+    }
+  }
+
+  [kBoundSocketConsume]() {
+    if (this.#handle === null) {
+      throw new ERR_SOCKET_HANDLE_ADOPTED();
+    }
+    const handle = this.#handle;
+    this.#handle = null;
+    return handle;
+  }
+
+  get isPipe() {
+    return this.#path !== undefined;
+  }
+}
 
 let autoSelectFamilyDefault = true;
 let autoSelectFamilyAttemptTimeoutDefault = 500;
@@ -1574,8 +1725,25 @@ function Socket(options) {
     this.blockList = options.blockList;
   }
 
+  let boundNotConnected = false;
   if (options.handle) {
-    this._handle = options.handle;
+    if (ObjectPrototypeIsPrototypeOf(BoundSocket.prototype, options.handle)) {
+      const boundPath = options.handle[kBoundSocketPath];
+      this._handle = options.handle[kBoundSocketConsume]();
+      this[kBoundSource] = true;
+      boundNotConnected = true;
+      if (boundPath !== undefined) {
+        this[kBoundPath] = boundPath;
+        if (this._handle.fd >= 0 && typeof this._handle.open === "function") {
+          const err = this._handle.open(this._handle.fd);
+          if (err) {
+            throw errnoException(err, "open");
+          }
+        }
+      }
+    } else {
+      this._handle = options.handle;
+    }
     this[asyncIdSymbol] = _getNewAsyncId(this._handle);
     _emitHandleInit(this._handle, this[asyncIdSymbol]);
   } else if (options.fd !== undefined) {
@@ -1636,7 +1804,7 @@ function Socket(options) {
 
   _initSocketHandle(this);
 
-  if (this._handle && options.readable !== false) {
+  if (this._handle && options.readable !== false && !boundNotConnected) {
     if (options.pauseOnCreate) {
       this._handle.reading = false;
       this._handle.readStop();
@@ -1686,7 +1854,9 @@ Socket.prototype.connect = function (...args) {
   }
 
   const { path } = options;
-  const pipe = _isPipe(options);
+  const pipe = this[kBoundSource] && this._handle
+    ? ObjectPrototypeIsPrototypeOf(Pipe.prototype, this._handle)
+    : _isPipe(options);
   debug("pipe", pipe, path);
 
   if (!this._handle) {
@@ -3005,6 +3175,34 @@ Server.prototype.listen = function (...args: unknown[]) {
     _toNumber(args.length > 1 && args[1]) ||
     (_toNumber(args.length > 2 && args[2]) as number); // (port, host, backlog)
 
+  let boundSocket: any = null;
+  if (ObjectPrototypeIsPrototypeOf(BoundSocket.prototype, options)) {
+    boundSocket = options;
+  } else if (
+    (options as any).handle &&
+    ObjectPrototypeIsPrototypeOf(BoundSocket.prototype, (options as any).handle)
+  ) {
+    boundSocket = (options as any).handle;
+  }
+  if (boundSocket !== null) {
+    const boundPath = boundSocket[kBoundSocketPath];
+    this._handle = boundSocket[kBoundSocketConsume]();
+    if (boundPath !== undefined) {
+      this._pipeName = boundPath;
+    }
+    this[asyncIdSymbol] = this._handle.getAsyncId();
+    _listenInCluster(
+      this,
+      null,
+      -1,
+      -1,
+      backlogFromArgs,
+      undefined,
+      true,
+    );
+    return this;
+  }
+
   options = (options as any)._handle || (options as any).handle || options;
   const flags = _getFlags(options.ipv6Only, options.reusePort);
 
@@ -3474,6 +3672,7 @@ function createServer(
 
 return {
   BlockList,
+  BoundSocket,
   isIP,
   isIPv4,
   isIPv6,
@@ -3494,6 +3693,7 @@ return {
     _createServerHandle,
     _normalizeArgs,
     BlockList,
+    BoundSocket,
     connect,
     createConnection,
     createServer,

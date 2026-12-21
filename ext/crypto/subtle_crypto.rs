@@ -227,10 +227,13 @@ impl SubtleCrypto {
     #[webidl] base_key: SubtleKey,
     length: Option<f64>,
   ) -> Result<Vec<u8>, CryptoError> {
+    if let SubtleDeriveBitsParams::ParamError(err) = algorithm {
+      return Err(err.into());
+    }
     if !base_key.has_usage("deriveBits") {
       return Err(CryptoError::Other(deno_error::JsErrorBox::new(
         "DOMExceptionInvalidAccessError",
-        "'baseKey' usages does not contain 'deriveBits'",
+        "baseKey does not have deriveBits usage",
       )));
     }
     spawn_blocking(move || run_derive_bits(algorithm, base_key, length)).await?
@@ -258,6 +261,9 @@ impl SubtleCrypto {
     extractable: bool,
     #[webidl] usages: Vec<String>,
   ) -> Result<DerivedKey, CryptoError> {
+    if let SubtleDeriveBitsParams::ParamError(err) = algorithm {
+      return Err(err.into());
+    }
     check_base_key(&algorithm, &base_key)?;
     let derived_length = key_length_for(&derived_key_type)?;
     let bits = spawn_blocking(move || {
@@ -303,16 +309,22 @@ impl SubtleCrypto {
         "internal: imported key is not a CryptoKey",
       ))
     })?;
-    if matches!(
-      key_type,
-      crate::crypto_key::CryptoKeyType::Private
-        | crate::crypto_key::CryptoKeyType::Secret
-    ) && usages.is_empty()
-    {
-      return Err(CryptoError::Other(deno_error::JsErrorBox::new(
-        "DOMExceptionSyntaxError",
-        "Invalid key usage",
-      )));
+    if usages.is_empty() {
+      match key_type {
+        crate::crypto_key::CryptoKeyType::Private => {
+          return Err(CryptoError::Other(deno_error::JsErrorBox::new(
+            "DOMExceptionSyntaxError",
+            "Usages cannot be empty when importing a private key.",
+          )));
+        }
+        crate::crypto_key::CryptoKeyType::Secret => {
+          return Err(CryptoError::Other(deno_error::JsErrorBox::new(
+            "DOMExceptionSyntaxError",
+            "Usages cannot be empty when importing a secret key.",
+          )));
+        }
+        crate::crypto_key::CryptoKeyType::Public => {}
+      }
     }
     Ok(key)
   }
@@ -714,15 +726,27 @@ fn supports_params_valid<'s>(
         }
         true
       }
-      "AES-GCM" | "AES-OCB" => {
+      "AES-GCM" => {
         if let Some(n) = read_buffer_source_byte_length(scope, obj, b"iv")
-          && n != 12
-          && n != 16
+          && n == 0
         {
           return false;
         }
         if let Some(l) = read_u32_member(scope, obj, b"tagLength")
           && !matches!(l, 32 | 64 | 96 | 104 | 112 | 120 | 128)
+        {
+          return false;
+        }
+        true
+      }
+      "AES-OCB" => {
+        if let Some(n) = read_buffer_source_byte_length(scope, obj, b"iv")
+          && !(6..=15).contains(&n)
+        {
+          return false;
+        }
+        if let Some(l) = read_u32_member(scope, obj, b"tagLength")
+          && !matches!(l, 64 | 96 | 128)
         {
           return false;
         }

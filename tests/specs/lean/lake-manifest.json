@@ -1,0 +1,7 @@
+{
+  "version": "1.1.0",
+  "packagesDir": ".lake/packages",
+  "packages": [],
+  "name": "denext_node_specs",
+  "lakeDir": ".lake"
+}

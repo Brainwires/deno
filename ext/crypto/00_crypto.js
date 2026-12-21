@@ -25,12 +25,15 @@ const {
 } = core.ops;
 const {
   FunctionPrototypeCall,
+  MathTrunc,
+  NumberIsFinite,
   ObjectAssign,
   ObjectDefineProperty,
   ObjectPrototypeIsPrototypeOf,
   SafeArrayIterator,
   StringPrototypeSlice,
   SymbolFor,
+  TypeError,
 } = primordials;
 
 const webidl = core.loadExtScript("ext:deno_webidl/00_webidl.js");
@@ -223,6 +226,43 @@ ObjectAssign(SubtleCryptoPrototype, {
   [SymbolFor("Deno.privateCustomInspect")](inspect, inspectOptions) {
     return `${this.constructor.name} ${inspect({}, inspectOptions)}`;
   },
+});
+
+const cppgcSupports = SubtleCrypto.supports;
+const supportsForwarder = {
+  supports(operation, algorithm, lengthOrHash = undefined) {
+    webidl.requiredArguments(
+      arguments.length,
+      2,
+      "Failed to execute 'supports' on 'SubtleCrypto'",
+    );
+    if (lengthOrHash !== undefined && lengthOrHash !== null) {
+      if (typeof lengthOrHash === "number") {
+        const trunc = MathTrunc(lengthOrHash);
+        if (
+          !NumberIsFinite(lengthOrHash) ||
+          trunc < 0 ||
+          trunc > 0xffffffff
+        ) {
+          throw new TypeError(
+            "Failed to execute 'supports' on 'SubtleCrypto': Value is outside the 'unsigned long' value range.",
+          );
+        }
+      } else if (typeof lengthOrHash === "symbol") {
+        throw new TypeError(
+          "Failed to execute 'supports' on 'SubtleCrypto': Cannot convert a Symbol value to a string.",
+        );
+      }
+    }
+    return cppgcSupports(operation, algorithm, lengthOrHash);
+  },
+}.supports;
+ObjectDefineProperty(SubtleCrypto, "supports", {
+  __proto__: null,
+  value: supportsForwarder,
+  writable: true,
+  enumerable: true,
+  configurable: true,
 });
 
 webidl.configureInterface(SubtleCrypto);

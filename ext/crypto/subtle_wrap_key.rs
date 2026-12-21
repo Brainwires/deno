@@ -244,7 +244,7 @@ fn aes_kw_wrap(
   wrapping_key: &SubtleKey,
   data: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
-  if !data.len().is_multiple_of(8) {
+  if data.len() < 16 || !data.len().is_multiple_of(8) {
     return Err(CryptoError::DataInvalidSize);
   }
   let key = wrapping_key.raw.as_secret_key()?;
@@ -262,7 +262,7 @@ fn aes_kw_unwrap(
   unwrapping_key: &SubtleKey,
   data: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
-  if !data.len().is_multiple_of(8) {
+  if data.len() < 24 || !data.len().is_multiple_of(8) {
     return Err(CryptoError::DataInvalidSize);
   }
   let key = unwrapping_key.raw.as_secret_key()?;

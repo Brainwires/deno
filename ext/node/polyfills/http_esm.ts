@@ -25,5 +25,7 @@ export const setMaxIdleHTTPParsers = mod.setMaxIdleHTTPParsers;
 export const STATUS_CODES = mod.STATUS_CODES;
 export const validateHeaderName = mod.validateHeaderName;
 export const validateHeaderValue = mod.validateHeaderValue;
+export const websocketMask = mod.websocketMask;
+export const websocketUnmask = mod.websocketUnmask;
 
 export default mod;

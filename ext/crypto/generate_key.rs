@@ -203,26 +203,28 @@ fn generate_key_hmac(
     ShaHash::Sha3_512 => 72,
   };
 
-  let length = if let Some(length) = length {
-    if length % 8 != 0 {
+  let length_bits = if let Some(length) = length {
+    if length == 0 || length > (1 << 24) {
       return Err(GenerateKeyError::InvalidHMACKeyLength);
     }
-
-    let length = length / 8;
-    if length > aws_lc_rs::digest::MAX_BLOCK_LEN {
-      return Err(GenerateKeyError::InvalidHMACKeyLength);
-    }
-
     length
   } else {
-    default_block_len
+    default_block_len * 8
   };
 
+  let byte_len = length_bits.div_ceil(8);
   let rng = aws_lc_rs::rand::SystemRandom::new();
-  let mut key = vec![0u8; length];
+  let mut key = vec![0u8; byte_len];
   rng
     .fill(&mut key)
     .map_err(|_| GenerateKeyError::FailedKeyGeneration)?;
+
+  let rem = length_bits % 8;
+  if rem != 0
+    && let Some(last) = key.last_mut()
+  {
+    *last &= 0xffu8 << (8 - rem);
+  }
 
   Ok(key)
 }

@@ -8,7 +8,6 @@ use aes_gcm::KeyInit;
 use aes_gcm::Nonce;
 use aes_gcm::aead::generic_array::ArrayLength;
 use aes_gcm::aead::generic_array::typenum::U12;
-use aes_gcm::aead::generic_array::typenum::U16;
 use aes_gcm::aes::Aes128;
 use aes_gcm::aes::Aes192;
 use aes_gcm::aes::Aes256;
@@ -46,7 +45,7 @@ pub enum DecryptError {
   #[class(type)]
   #[error("invalid counter length. Currently supported 32/64/128 bits")]
   InvalidCounterLength,
-  #[class(type)]
+  #[class("DOMExceptionOperationError")]
   #[error("invalid tag length")]
   InvalidTagLength,
   #[class("DOMExceptionOperationError")]
@@ -55,8 +54,8 @@ pub enum DecryptError {
   #[class("DOMExceptionOperationError")]
   #[error("tried to decrypt too much data")]
   TooMuchData,
-  #[class(type)]
-  #[error("iv length not equal to 12 or 16")]
+  #[class("DOMExceptionOperationError")]
+  #[error("Invalid initialization vector length")]
   InvalidIvLength,
   #[class(type)]
   #[error("invalid ChaCha20-Poly1305 nonce length: expected 12 bytes")]
@@ -238,45 +237,44 @@ pub(crate) fn decrypt_aes_gcm(
   additional_data: Option<Vec<u8>>,
   data: &[u8],
 ) -> Result<Vec<u8>, DecryptError> {
+  if !matches!(tag_length, 32 | 64 | 96 | 104 | 112 | 120 | 128) {
+    return Err(DecryptError::InvalidTagLength);
+  }
+  if iv.is_empty() {
+    return Err(DecryptError::InvalidIvLength);
+  }
+  let tag_len = tag_length / 8;
+  if data.len() < tag_len {
+    return Err(DecryptError::Failed);
+  }
   let key = key.as_secret_key()?;
   let additional_data = additional_data.unwrap_or_default();
 
-  // The `aes_gcm` crate only supports 128 bits tag length.
-  //
-  // Note that encryption won't fail, it instead truncates the tag
-  // to the specified tag length as specified in the spec.
-  if tag_length != 128 {
-    return Err(DecryptError::InvalidTagLength);
-  }
-
-  let sep = data.len() - (tag_length / 8);
+  let sep = data.len() - tag_len;
   let tag = &data[sep..];
 
-  // The actual ciphertext, called plaintext because it is reused in place.
-  let mut plaintext = data[..sep].to_vec();
-
-  // Fixed 96-bit or 128-bit nonce
-  match iv.len() {
-    12 => decrypt_aes_gcm_gen::<U12>(
+  if iv.len() == 12 && tag_length == 128 {
+    // Fast path via hardware-accelerated `aes_gcm` crate.
+    let mut plaintext = data[..sep].to_vec();
+    decrypt_aes_gcm_gen::<U12>(
       key,
       tag.into(),
       &iv,
       length,
       additional_data,
       &mut plaintext,
-    )?,
-    16 => decrypt_aes_gcm_gen::<U16>(
-      key,
-      tag.into(),
-      &iv,
-      length,
-      additional_data,
-      &mut plaintext,
-    )?,
-    _ => return Err(DecryptError::InvalidIvLength),
+    )?;
+    return Ok(plaintext);
   }
 
-  Ok(plaintext)
+  crate::encrypt::aes_gcm_decrypt_nist(
+    key,
+    length,
+    &iv,
+    &additional_data,
+    &data[..sep],
+    tag,
+  )
 }
 
 pub(crate) fn decrypt_chacha20_poly1305(

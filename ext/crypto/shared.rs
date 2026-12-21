@@ -15,6 +15,10 @@ use serde::Serialize;
 
 pub const RSA_ENCRYPTION_OID: const_oid::ObjectIdentifier =
   const_oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
+pub const ID_RSAES_OAEP_OID: const_oid::ObjectIdentifier =
+  const_oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.7");
+pub const ID_RSASSA_PSS_OID: const_oid::ObjectIdentifier =
+  const_oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.10");
 
 /// `id-ecPublicKey` (RFC 5480). Kept on const-oid 0.9 (the `spki` 0.7 /
 /// `pkcs8` 0.10 codec this crate's key import and export use).

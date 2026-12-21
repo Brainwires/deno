@@ -189,9 +189,17 @@ pub enum CryptoError {
   #[class(generic)]
   #[error(transparent)]
   Base64Decode(#[from] base64::DecodeError),
-  #[class(type)]
+  #[class("DOMExceptionOperationError")]
   #[error("Data must be multiple of 8 bytes")]
   DataInvalidSize,
+  #[class(type)]
+  #[error("{0}")]
+  #[property("code" = "ERR_MISSING_OPTION")]
+  MissingOption(String),
+  #[class(type)]
+  #[error("{0}")]
+  #[property("code" = "ERR_INVALID_ARG_TYPE")]
+  InvalidArgType(String),
   #[class(type)]
   #[error("Invalid key length")]
   InvalidKeyLength,
@@ -911,17 +919,32 @@ pub(crate) fn derive_bits_sync(
     }
     Algorithm::Hkdf => {
       let salt = salt.ok_or_else(JsErrorBox::not_supported)?;
-      let algorithm = match hash.ok_or_else(JsErrorBox::not_supported)? {
+      let info = info.ok_or(CryptoError::MissingArgumentInfo)?;
+      let secret = key.data;
+      let length = length / 8;
+
+      let hash = hash.ok_or_else(JsErrorBox::not_supported)?;
+      let algorithm = match hash {
         CryptoHash::Sha1 => hkdf::HKDF_SHA1_FOR_LEGACY_USE_ONLY,
         CryptoHash::Sha256 => hkdf::HKDF_SHA256,
         CryptoHash::Sha384 => hkdf::HKDF_SHA384,
         CryptoHash::Sha512 => hkdf::HKDF_SHA512,
-        _ => return Err(CryptoError::UnsupportedAlgorithm),
+        CryptoHash::Sha3_256 => {
+          return hkdf_derive_sha3::<hmac::Hmac<Sha3_256>>(
+            32, &salt, &secret, &info, length,
+          );
+        }
+        CryptoHash::Sha3_384 => {
+          return hkdf_derive_sha3::<hmac::Hmac<Sha3_384>>(
+            48, &salt, &secret, &info, length,
+          );
+        }
+        CryptoHash::Sha3_512 => {
+          return hkdf_derive_sha3::<hmac::Hmac<Sha3_512>>(
+            64, &salt, &secret, &info, length,
+          );
+        }
       };
-
-      let info = info.ok_or(CryptoError::MissingArgumentInfo)?;
-      let secret = key.data;
-      let length = length / 8;
 
       let salt = hkdf::Salt::new(algorithm, &salt);
       let prk = salt.extract(&secret);
@@ -935,6 +958,39 @@ pub(crate) fn derive_bits_sync(
     }
     _ => Err(CryptoError::UnsupportedAlgorithm),
   }
+}
+
+fn hkdf_derive_sha3<M: hmac::Mac + hmac::digest::KeyInit>(
+  hash_len: usize,
+  salt: &[u8],
+  secret: &[u8],
+  info: &[u8],
+  length: usize,
+) -> Result<Vec<u8>, CryptoError> {
+  if length > 255 * hash_len {
+    return Err(CryptoError::HKDFLengthTooLarge);
+  }
+  let zero_salt = [0u8; 64];
+  let salt_bytes = if salt.is_empty() {
+    &zero_salt[..hash_len]
+  } else {
+    salt
+  };
+  let prk = hmac_sign::<M>(salt_bytes, secret)?;
+  let n = length.div_ceil(hash_len);
+  let mut okm = Vec::with_capacity(n * hash_len);
+  let mut t_prev: Vec<u8> = Vec::new();
+  for i in 1..=(n as u8) {
+    let mut mac = <M as hmac::Mac>::new_from_slice(&prk)
+      .map_err(|_| CryptoError::InvalidKeyLength)?;
+    mac.update(&t_prev);
+    mac.update(info);
+    mac.update(&[i]);
+    t_prev = mac.finalize().into_bytes().to_vec();
+    okm.extend_from_slice(&t_prev);
+  }
+  okm.truncate(length);
+  Ok(okm)
 }
 
 fn read_rsa_public_key(key_data: KeyData) -> Result<RsaPublicKey, CryptoError> {

@@ -489,6 +489,27 @@
     "parallel/test-atomics-wake.js": {},
     "parallel/test-bad-unicode.js": {},
     "parallel/test-beforeexit-event-exit.js": {},
+    "parallel/test-bench-auto-run.js": {},
+    "parallel/test-bench-cli-ack.js": {},
+    "parallel/test-bench-cli-backpressure.js": {},
+    "parallel/test-bench-context-control.js": {},
+    "parallel/test-bench-context-errors.js": {},
+    "parallel/test-bench-create-runner.js": {},
+    "parallel/test-bench-custom-reporter.js": {},
+    "parallel/test-bench-default-warmup.js": {},
+    "parallel/test-bench-diagnostic-channels.js": {},
+    "parallel/test-bench-diagnostics.js": {},
+    "parallel/test-bench-errors.js": {},
+    "parallel/test-bench-filtering.js": {},
+    "parallel/test-bench-harness-errors.js": {},
+    "parallel/test-bench-hook-errors.js": {},
+    "parallel/test-bench-module.mjs": {},
+    "parallel/test-bench-reporters.js": {},
+    "parallel/test-bench-run-exit-code.js": {},
+    "parallel/test-bench-run-options.js": {},
+    "parallel/test-bench-run.js": {},
+    "parallel/test-bench-validation.js": {},
+    "parallel/test-bench-yield-between-samples.js": {},
     "parallel/test-benchmark-cli.js": {
       "darwin": false,
       "linux": false,
@@ -965,6 +986,7 @@
     },
     "parallel/test-console-assign-undefined.js": {},
     "parallel/test-console-async-write-error.js": {},
+    "parallel/test-console-clear.js": {},
     "parallel/test-console-formatTime.js": {},
     "parallel/test-console-group.js": {},
     "parallel/test-console-issue-43095.js": {},
@@ -1215,22 +1237,13 @@
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
     },
-    "parallel/test-debugger-auto-resume.mjs": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "parallel/test-debugger-backtrace.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-auto-resume.mjs": {},
+    "parallel/test-debugger-backtrace.js": {},
     "parallel/test-debugger-break.js": {
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
     },
-    "parallel/test-debugger-breakpoint-exists.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-breakpoint-exists.js": {},
     "parallel/test-debugger-clear-breakpoints.js": {
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
@@ -1239,55 +1252,33 @@
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
     },
-    "parallel/test-debugger-exec-scope.mjs": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "parallel/test-debugger-exec.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "parallel/test-debugger-extract-function-name.mjs": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "parallel/test-debugger-heap-profiler.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "parallel/test-debugger-help.mjs": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-exec-scope.mjs": {},
+    "parallel/test-debugger-exec.js": {},
+    "parallel/test-debugger-extract-function-name.mjs": {},
+    "parallel/test-debugger-heap-profiler.js": {},
+    "parallel/test-debugger-help.mjs": {},
+    "parallel/test-debugger-inspect-help-forwarding.mjs": {},
+    "parallel/test-debugger-inspect-help.js": {},
     "parallel/test-debugger-invalid-json.mjs": {},
-    "parallel/test-debugger-list.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "parallel/test-debugger-low-level.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "parallel/test-debugger-object-type-remote-object.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "parallel/test-debugger-pid.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-list.js": {},
+    "parallel/test-debugger-low-level.js": {},
+    "parallel/test-debugger-object-type-remote-object.js": {},
+    "parallel/test-debugger-pid.js": {},
     "parallel/test-debugger-preserve-breaks.js": {
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
     },
-    "parallel/test-debugger-probe-max-hit-invalid.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "parallel/test-debugger-probe-max-hit-miss.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-probe-activation.js": {},
+    "parallel/test-debugger-probe-cond-invalid.js": {},
+    "parallel/test-debugger-probe-cond-max-hit.js": {},
+    "parallel/test-debugger-probe-cond-shared.js": {},
+    "parallel/test-debugger-probe-cond-throws.js": {},
+    "parallel/test-debugger-probe-cond.js": {},
+    "parallel/test-debugger-probe-expression-throws.js": {},
+    "parallel/test-debugger-probe-json-preview.js": {},
+    "parallel/test-debugger-probe-json-special-values.js": {},
+    "parallel/test-debugger-probe-max-hit-invalid.js": {},
+    "parallel/test-debugger-probe-max-hit-miss.js": {},
     "parallel/test-debugger-probe-max-hit-partial.js": {
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
@@ -1304,10 +1295,15 @@
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
     },
-    "parallel/test-debugger-probe-startup-pause.js": {
-      "ignore": true,
-      "reason": "Requires Node's internal `internal/debugger/inspect_probe` module, part of the 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-probe-miss.js": {},
+    "parallel/test-debugger-probe-missing-expr.js": {},
+    "parallel/test-debugger-probe-narrow-suffix.js": {},
+    "parallel/test-debugger-probe-no-column-indent.js": {},
+    "parallel/test-debugger-probe-requires-separator.js": {},
+    "parallel/test-debugger-probe-startup-disconnect.js": {},
+    "parallel/test-debugger-probe-startup-pause.js": {},
+    "parallel/test-debugger-probe-text-special-values.js": {},
+    "parallel/test-debugger-probe-timeout.js": {},
     "parallel/test-debugger-probe-typescript.js": {
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
@@ -1316,63 +1312,34 @@
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
     },
-    "parallel/test-debugger-profile.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "parallel/test-debugger-random-port-with-inspect-port.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "parallel/test-debugger-random-port.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-profile.js": {},
+    "parallel/test-debugger-random-port-with-inspect-port.js": {},
+    "parallel/test-debugger-random-port.js": {},
     "parallel/test-debugger-repeat-last.js": {},
     "parallel/test-debugger-restart-message.js": {
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
     },
-    "parallel/test-debugger-run-after-quit-restart.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "parallel/test-debugger-run-restart-init.js": {
-      "ignore": true,
-      "reason": "Requires Node's internal `internal/debugger/inspect_repl` module, part of the 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "parallel/test-debugger-sb-before-load.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-run-after-quit-restart.js": {},
+    "parallel/test-debugger-run-restart-init.js": {},
+    "parallel/test-debugger-sb-before-load.js": {},
     "parallel/test-debugger-scripts.js": {
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
     },
-    "parallel/test-debugger-set-context-line-number.mjs": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-set-context-line-number.mjs": {},
     "parallel/test-debugger-unavailable-port.js": {
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
     },
-    "parallel/test-debugger-use-strict.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
-    "parallel/test-debugger-watch-validation.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-use-strict.js": {},
+    "parallel/test-debugger-wait-for-debugger.js": {},
+    "parallel/test-debugger-watch-validation.js": {},
     "parallel/test-debugger-watchers.mjs": {
       "ignore": true,
       "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
     },
-    "parallel/test-debugger-websocket-secret-mismatch.js": {
-      "ignore": true,
-      "reason": "Tests 'node inspect' CLI subcommand which Deno does not implement"
-    },
+    "parallel/test-debugger-websocket-secret-mismatch.js": {},
     "parallel/test-delayed-require.js": {},
     "parallel/test-destroy-socket-in-lookup.js": {},
     "parallel/test-dgram-abort-closed.js": {},
@@ -1448,6 +1415,13 @@
     "parallel/test-diagnostic-channel-http-request-created.js": {},
     "parallel/test-diagnostic-channel-http-response-created.js": {},
     "parallel/test-diagnostics-channel-bind-store.js": {},
+    "parallel/test-diagnostics-channel-bounded-channel-run-transform-error.js": {},
+    "parallel/test-diagnostics-channel-bounded-channel-run.js": {},
+    "parallel/test-diagnostics-channel-bounded-channel-scope-error.js": {},
+    "parallel/test-diagnostics-channel-bounded-channel-scope-nested.js": {},
+    "parallel/test-diagnostics-channel-bounded-channel-scope-transform-error.js": {},
+    "parallel/test-diagnostics-channel-bounded-channel-scope.js": {},
+    "parallel/test-diagnostics-channel-bounded-channel.js": {},
     "parallel/test-diagnostics-channel-child-process.js": {},
     "parallel/test-diagnostics-channel-gc-race-condition.js": {},
     "parallel/test-diagnostics-channel-has-subscribers.js": {},
@@ -1481,7 +1455,10 @@
     "parallel/test-diagnostics-channel-tracing-channel-has-subscribers.js": {},
     "parallel/test-diagnostics-channel-tracing-channel-promise-early-exit.js": {},
     "parallel/test-diagnostics-channel-tracing-channel-promise-error.js": {},
+    "parallel/test-diagnostics-channel-tracing-channel-promise-non-thenable.js": {},
     "parallel/test-diagnostics-channel-tracing-channel-promise-run-stores.js": {},
+    "parallel/test-diagnostics-channel-tracing-channel-promise-spoofed-constructor.js": {},
+    "parallel/test-diagnostics-channel-tracing-channel-promise-thenable.js": {},
     "parallel/test-diagnostics-channel-tracing-channel-promise-unhandled.js": {},
     "parallel/test-diagnostics-channel-tracing-channel-promise.js": {},
     "parallel/test-diagnostics-channel-tracing-channel-sync-early-exit.js": {},
@@ -1880,6 +1857,7 @@
     "parallel/test-fs-mkdtemp-prefix-check.js": {},
     "parallel/test-fs-mkdtemp.js": {},
     "parallel/test-fs-mkdtempDisposableSync.js": {},
+    "parallel/test-fs-mkstemp.js": {},
     "parallel/test-fs-negative-zero.js": {},
     "parallel/test-fs-non-number-arguments-throw.js": {},
     "parallel/test-fs-null-bytes.js": {},
@@ -2524,6 +2502,8 @@
     "parallel/test-http-url.parse-path.js": {},
     "parallel/test-http-url.parse-post.js": {},
     "parallel/test-http-url.parse-search.js": {},
+    "parallel/test-http-websocket-mask-fast.js": {},
+    "parallel/test-http-websocket-mask.js": {},
     "parallel/test-http-wget.js": {},
     "parallel/test-http-writable-true-after-close.js": {},
     "parallel/test-http-write-callbacks.js": {},
@@ -3424,6 +3404,7 @@
       "ignore": true,
       "reason": "Deno has its own permission system; Node.js --experimental-permission is not applicable"
     },
+    "parallel/test-permission-has-fast-api.js": {},
     "parallel/test-permission-has.js": {},
     "parallel/test-permission-inspector-brk.js": {
       "ignore": true,
@@ -3672,6 +3653,7 @@
     "parallel/test-readline.js": {},
     "parallel/test-ref-unref-return.js": {},
     "parallel/test-regression-object-prototype.js": {},
+    "parallel/test-repl-harmony.js": {},
     "parallel/test-repl-tab-complete-require.js": {},
     "parallel/test-repl-tab-complete-on-editor-mode.js": {},
     "parallel/test-repl-tab-complete-import.js": {},
@@ -3814,6 +3796,7 @@
     "parallel/test-runner-mock-timers-date.js": {},
     "parallel/test-runner-mock-timers.js": {},
     "parallel/test-runner-mocking.js": {},
+    "parallel/test-runner-no-isolation-load-error.js": {},
     "parallel/test-runner-root-after-with-refed-handles.js": {},
     "parallel/test-runner-snapshot-file-tests.js": {
       "ignore": true,
@@ -4030,6 +4013,7 @@
     "parallel/test-stream-big-packet.js": {},
     "parallel/test-stream-big-push.js": {},
     "parallel/test-stream-catch-rejections.js": {},
+    "parallel/test-stream-compose-tail-error-after-finish.js": {},
     "parallel/test-stream-compose.js": {},
     "parallel/test-stream-construct.js": {},
     "parallel/test-stream-consumers.js": {},
@@ -4606,6 +4590,7 @@
       "expectedSkip": "needs Node's openssl-cli test tool (common.opensslCli)"
     },
     "parallel/test-tls-secure-session.js": {},
+    "parallel/test-tls-session-arraybuffer-view.js": {},
     "parallel/test-tls-session-cache.js": {
       "expectedSkip": "needs Node's openssl-cli test tool (common.opensslCli)"
     },
@@ -4747,6 +4732,7 @@
     "parallel/test-url-urltooptions.js": {},
     "parallel/test-utf8-scripts.js": {},
     "parallel/test-util-convert-signal-to-exit-code.mjs": {},
+    "parallel/test-util-debounce.js": {},
     "parallel/test-util-deprecate-invalid-code.js": {},
     "parallel/test-util-deprecate.js": {},
     "parallel/test-util-emit-experimental-warning.js": {},
@@ -4755,14 +4741,18 @@
     "parallel/test-util-inherits.js": {},
     "parallel/test-util-inspect-getters-accessing-this.js": {},
     "parallel/test-util-isDeepStrictEqual.js": {},
+    "parallel/test-util-isPartialDeepStrictEqual.js": {},
     "parallel/test-util-parse-env.js": {},
     "parallel/test-util-primordial-monkeypatching.js": {},
     "parallel/test-util-promisify-custom-names.mjs": {},
+    "parallel/test-util-sleep.js": {},
     "parallel/test-util-stripvtcontrolcharacters.js": {},
+    "parallel/test-util-styletext-hex.js": {},
     "parallel/test-util-styletext.js": {
       "expectedSkip": "needs a TTY; the runner pipes the output"
     },
     "parallel/test-util-text-decoder.js": {},
+    "parallel/test-util-throttle.js": {},
     "parallel/test-util-types-exists.js": {},
     "parallel/test-util-types.js": {
       "ignore": true,
@@ -4785,6 +4775,16 @@
     "parallel/test-v8-getheapsnapshot-twice.js": {},
     "parallel/test-v8-global-setter.js": {},
     "parallel/test-v8-stats.js": {},
+    "parallel/test-vfs-composable-provider.js": {},
+    "parallel/test-vfs-handle-semantics.js": {},
+    "parallel/test-vfs-lchown-symlink.js": {},
+    "parallel/test-vfs-mkstemp.js": {},
+    "parallel/test-vfs-reserved-root.js": {},
+    "parallel/test-vfs-zip-provider-commit.js": {},
+    "parallel/test-vfs-zip-provider-dispose.js": {},
+    "parallel/test-vfs-zip-provider-handle.js": {},
+    "parallel/test-vfs-zip-provider-readdir-recursive.js": {},
+    "parallel/test-vfs-zip-provider.js": {},
     "parallel/test-vm-access-process-env.js": {},
     "parallel/test-vm-api-handles-getter-errors.js": {},
     "parallel/test-vm-attributes-property-not-on-sandbox.js": {},
@@ -4817,6 +4817,7 @@
     "parallel/test-vm-is-context.js": {},
     "parallel/test-vm-low-stack-space.js": {},
     "parallel/test-vm-module-after-evaluate.js": {},
+    "parallel/test-vm-module-evaluate-while-evaluating.js": {},
     "parallel/test-vm-module-instantiate.js": {},
     "parallel/test-vm-module-link.js": {},
     "parallel/test-vm-module-linkmodulerequests.js": {},
@@ -4857,33 +4858,20 @@
     "parallel/test-wasm.mjs": {},
     "parallel/test-weakref.js": {},
     "parallel/test-web-locks.js": {},
+    "parallel/test-webcrypto-aes-gcm-iv-length.js": {},
+    "parallel/test-webcrypto-aes-kw-short-input.js": {},
     "parallel/test-webcrypto-cryptokey-workers.js": {},
-    "parallel/test-webcrypto-deduplicate-usages.js": {
-      "ignore": true,
-      "reason": "Small gap, not done: CryptoKey.usages keeps Node's first-occurrence order after deduplication only for some algorithms"
-    },
+    "parallel/test-webcrypto-deduplicate-usages.js": {},
     "parallel/test-webcrypto-derivebits-argon2.js": {},
     "parallel/test-webcrypto-derivebits.js": {},
-    "parallel/test-webcrypto-derivekey-ecdh.js": {
-      "ignore": true,
-      "reason": "Larger gap: deriveKey with an HMAC / AES target derives a different key length than Node"
-    },
-    "parallel/test-webcrypto-derivekey-cfrg.js": {
-      "ignore": true,
-      "reason": "Larger gap: Node's ERR_MISSING_OPTION codes for missing deriveKey members and length semantics differ"
-    },
+    "parallel/test-webcrypto-derivekey-ecdh.js": {},
+    "parallel/test-webcrypto-derivekey-cfrg.js": {},
     "parallel/test-webcrypto-derivebits-hkdf.js": {
       "ignore": true,
       "reason": "deriveBits length 0 now conforms to w3c/webcrypto#380 (covered by WPT); remaining failure asserts OpenSSL's 1024-byte HKDF 'info' limit, an OpenSSL implementation quirk (not a WebCrypto spec requirement) that Deno's ring-based HKDF does not impose"
     },
-    "parallel/test-webcrypto-derivebits-cfrg.js": {
-      "ignore": true,
-      "reason": "Medium gap: missing deriveBits members are TypeErrors without Node's ERR_MISSING_OPTION code; the 'derived bit length is too small' message is Node's now"
-    },
-    "parallel/test-webcrypto-derivebits-ecdh.js": {
-      "ignore": true,
-      "reason": "Medium gap: deriveBits with a null length returns a different amount of the shared secret than Node; the 'derived bit length is too small' message is Node's now"
-    },
+    "parallel/test-webcrypto-derivebits-cfrg.js": {},
+    "parallel/test-webcrypto-derivebits-ecdh.js": {},
     "parallel/test-webcrypto-derivekey.js": {
       "ignore": true,
       "reason": "Deno throws TypeError 'Invalid KMAC length: 0' where Node expects its /KmacImportParams.length cannot be 0/ wording"
@@ -4896,40 +4884,16 @@
     "parallel/test-webcrypto-digest-turboshake-rfc.js": {
       "timeoutMs": 30000
     },
-    "parallel/test-webcrypto-encap-decap-ml-kem.js": {
-      "ignore": true,
-      "reason": "Requires Node internals (getCryptoKeyHandle from internal/crypto/keys with --expose-internals); ML-KEM KeyObjects and WebCrypto encapsulation work"
-    },
-    "parallel/test-webcrypto-encrypt-decrypt-aes.js": {
-      "ignore": true,
-      "reason": "Larger gap: AES-GCM takes only 12- and 16-byte IVs here (NotSupportedError); Node takes any length. The usage, algorithm-mismatch, IV and tag-length messages are Node's now"
-    },
-    "parallel/test-webcrypto-encrypt-decrypt-chacha20-poly1305.js": {
-      "ignore": true,
-      "reason": "Medium gap: ChaCha20-Poly1305 JWK import errors use the runtime's wording (\"'k' property of JsonWebKey must be present\") where Node says Invalid keyData, and key-usage messages differ; the encrypt / decrypt and tag-length messages are Node's now"
-    },
+    "parallel/test-webcrypto-encap-decap-ml-kem.js": {},
+    "parallel/test-webcrypto-encrypt-decrypt-aes.js": {},
+    "parallel/test-webcrypto-encrypt-decrypt-chacha20-poly1305.js": {},
     "parallel/test-webcrypto-encrypt-decrypt-rsa.js": {},
     "parallel/test-webcrypto-encrypt-decrypt.js": {},
-    "parallel/test-webcrypto-export-import-cfrg.js": {
-      "ignore": true,
-      "reason": "Deno throws 'Invalid key data' where Node expects its /Invalid key type/ wording"
-    },
-    "parallel/test-webcrypto-export-import-ec.js": {
-      "ignore": true,
-      "reason": "Deno throws 'unsupported algorithm' where Node expects its /Invalid key type/ wording"
-    },
-    "parallel/test-webcrypto-export-import-ml-dsa.js": {
-      "ignore": true,
-      "reason": "Medium gap: invalid ML-DSA key data is 'Invalid key data' here, Node's 'Invalid keyData', and more import-error wording follows; the raw-format and seedless PKCS#8 messages are Node's now"
-    },
-    "parallel/test-webcrypto-export-import-ml-kem.js": {
-      "ignore": true,
-      "reason": "Medium gap: JWK key_ops validation (a duplicate operation is Node's DataError 'Duplicate key operation', a SyntaxError 'Invalid key usage' here) and more import-error wording"
-    },
-    "parallel/test-webcrypto-export-import-rsa.js": {
-      "ignore": true,
-      "reason": "Deno throws 'unsupported algorithm' where Node expects its /Invalid key type/ wording"
-    },
+    "parallel/test-webcrypto-export-import-cfrg.js": {},
+    "parallel/test-webcrypto-export-import-ec.js": {},
+    "parallel/test-webcrypto-export-import-ml-dsa.js": {},
+    "parallel/test-webcrypto-export-import-ml-kem.js": {},
+    "parallel/test-webcrypto-export-import-rsa.js": {},
     "parallel/test-webcrypto-export-import.js": {
       "ignore": true,
       "reason": "Medium gap: HMAC generateKey / importKey length rules differ (Invalid HMAC key length)"
@@ -4961,6 +4925,7 @@
       "ignore": true,
       "reason": "Medium gap: several generateKey failures are TypeErrors here where Node throws OperationError"
     },
+    "parallel/test-webcrypto-rsa-jwk-sha3-alg.js": {},
     "parallel/test-webcrypto-sign-verify-eddsa.js": {
       "ignore": true,
       "reason": "Larger gap: an Ed25519 verify that Node rejects (small-order / non-canonical points) verifies here; the usage messages are Node's now"
@@ -4982,6 +4947,7 @@
       "ignore": true,
       "reason": "Larger gap: ML-DSA with a non-empty context, which aws-lc-rs does not take (NotSupportedError here)"
     },
+    "parallel/test-webcrypto-supports-overloads.js": {},
     "parallel/test-webcrypto-util.js": {
       "ignore": true,
       "reason": "Runs with --expose-internals and requires Node's internal/crypto/util JS module to whitebox-test the internal normalizeAlgorithm() helper; Deno's WebCrypto is implemented in Rust (ext/crypto/) and does not expose this Node-internal module"
@@ -6872,6 +6838,22 @@
     },
     "parallel/test-worker-no-sab.js": {},
     "parallel/test-worker-onmessage-not-a-function.js": {},
+    "parallel/test-zlib-zip-coverage.js": {},
+    "parallel/test-zlib-zip-edgecases.js": {},
+    "parallel/test-zlib-zip-encoding.js": {},
+    "parallel/test-zlib-zip-experimental-warning.js": {},
+    "parallel/test-zlib-zip-file-lifecycle.js": {},
+    "parallel/test-zlib-zip-fuzz.js": {},
+    "parallel/test-zlib-zip-hardening.js": {},
+    "parallel/test-zlib-zip-internals.js": {},
+    "parallel/test-zlib-zip-metadata.js": {},
+    "parallel/test-zlib-zip-property.js": {},
+    "parallel/test-zlib-zip-raw-content.js": {},
+    "parallel/test-zlib-zip-security-hardening.js": {},
+    "parallel/test-zlib-zip-security.js": {},
+    "parallel/test-zlib-zip-vfs.js": {},
+    "parallel/test-zlib-zip-zip64.js": {},
+    "parallel/test-zlib-zip.js": {},
     "pseudo-tty/test-readable-tty-keepalive.js": {
       "windows": false,
       "reason": "not passing"
@@ -6888,6 +6870,7 @@
       "windows": false,
       "reason": "not passing"
     },
+    "pummel/test-blob-large-file-backed.js": {},
     "pummel/test-blob-slice-with-large-size.js": {
       "timeoutMs": 60000,
       "reason": "allocates a 2 GiB buffer and copies it into the blob store, peaking above 4 GiB RSS; faulting that much memory in on a loaded CI runner regularly exceeds the default 10s timeout"
@@ -6909,6 +6892,7 @@
       "timeoutMs": 30000,
       "reason": "Stress test: 100,000 readFileSync calls, 0.5 s on Linux, 1.5 s on macOS arm64, 6.3 s on macOS Intel and 6.5 s on Windows x64 CI (denext tests run 43372954581); over the 10 s default on the Windows arm64 image, where every open is slower"
     },
+    "pummel/test-fs-readfile-tostring-fail.js": {},
     "pummel/test-fs-watch-file-slow.js": {},
     "pummel/test-fs-watch-non-recursive.js": {},
     "pummel/test-heapsnapshot-near-heap-limit-bounded.js": {},
@@ -7346,6 +7330,8 @@
     "parallel/test-zlib-crc32c.js": {},
     "parallel/test-zlib-worker-terminate-stream-construct.js": {},
     "parallel/test-zlib-zstd-reset.js": {},
+    "pummel/test-repl-paste-big-data.js": {},
+    "pummel/test-zlib-zip-slow.js": {},
     "sequential/test-dgram-bind-shared-ports.js": {
       "windows": false,
       "reason": "sending socket handles over IPC is not supported on Windows"

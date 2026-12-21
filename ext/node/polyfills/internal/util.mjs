@@ -15,7 +15,7 @@ const { ERR_UNKNOWN_SIGNAL } = core.loadExtScript(
 const { os } = core.loadExtScript(
   "ext:deno_node/internal_binding/constants.ts",
 );
-const { validateFunction } = core.loadExtScript(
+const { validateFunction, validateUint32 } = core.loadExtScript(
   "ext:deno_node/internal/validators.mjs",
 );
 const { shouldColorize } = core.loadExtScript(
@@ -278,6 +278,7 @@ promisify.custom = kCustomPromisifiedSymbol;
 let _sleepView;
 
 function sleep(msec) {
+  validateUint32(msec, "msec");
   if (_sleepView === undefined) {
     const buffer = new SharedArrayBuffer(4);
     // deno-lint-ignore deno-internal/prefer-primordials

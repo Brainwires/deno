@@ -248,6 +248,25 @@ impl BaseHistogram {
   // Adds counts from another histogram into this one.
   #[fast]
   fn add(&self, #[cppgc] other: &BaseHistogram) {
+    if std::ptr::eq(self, other) {
+      let entries: Vec<(u64, u64)> = self
+        .inner
+        .borrow()
+        .iter_recorded()
+        .map(|v| (v.value_iterated_to(), v.count_at_value()))
+        .collect();
+      let mut h = self.inner.borrow_mut();
+      let mut added_out_of_range = self.added_out_of_range.get();
+      for (val, count) in entries {
+        if val > self.highest || h.record_n(val, count).is_err() {
+          added_out_of_range = added_out_of_range.saturating_add(count);
+        }
+      }
+      self.added_out_of_range.set(added_out_of_range);
+      let cur_exceeds = self.exceeds.get();
+      self.exceeds.set(cur_exceeds.saturating_add(cur_exceeds));
+      return;
+    }
     let other_h = other.inner.borrow();
     let mut h = self.inner.borrow_mut();
     let mut added_out_of_range = self.added_out_of_range.get();

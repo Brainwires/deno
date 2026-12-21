@@ -627,6 +627,31 @@ const kStyleTextEscape = "\x1b[";
 const kStyleTextEscapeEnd = "m";
 const kStyleTextDimCode = 2;
 const kStyleTextBoldCode = 1;
+const kStyleTextHexCloseSeq = kStyleTextEscape + "39" + kStyleTextEscapeEnd;
+const hexColorRegExp = new SafeRegExp(/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/);
+
+function parseHexDigit(code) {
+  if (code >= 48 && code <= 57) return code - 48;
+  if (code >= 65 && code <= 70) return code - 55;
+  return code - 87;
+}
+
+function hexToRgbAnsi24Bit(hex) {
+  let r, g, b;
+  if (hex.length === 4) {
+    r = parseHexDigit(StringPrototypeCharCodeAt(hex, 1)) * 17;
+    g = parseHexDigit(StringPrototypeCharCodeAt(hex, 2)) * 17;
+    b = parseHexDigit(StringPrototypeCharCodeAt(hex, 3)) * 17;
+  } else {
+    r = (parseHexDigit(StringPrototypeCharCodeAt(hex, 1)) << 4) |
+      parseHexDigit(StringPrototypeCharCodeAt(hex, 2));
+    g = (parseHexDigit(StringPrototypeCharCodeAt(hex, 3)) << 4) |
+      parseHexDigit(StringPrototypeCharCodeAt(hex, 4));
+    b = (parseHexDigit(StringPrototypeCharCodeAt(hex, 5)) << 4) |
+      parseHexDigit(StringPrototypeCharCodeAt(hex, 6));
+  }
+  return `38;2;${r};${g};${b}`;
+}
 
 function replaceCloseCode(str, closeSeq, openSeq, keepClose) {
   const closeLen = closeSeq.length;
@@ -689,8 +714,21 @@ function styleText(format, text, options) {
   for (let i = 0; i < formatArray.length; i++) {
     const key = formatArray[i];
     if (key === "none") continue;
-    if (inspect.colors[key] == null) {
-      validateOneOf(key, "format", ObjectKeys(inspect.colors));
+    if (typeof key === "string" && key[0] === "#") {
+      if (!RegExpPrototypeTest(hexColorRegExp, key)) {
+        throw new codes.ERR_INVALID_ARG_VALUE(
+          "format",
+          key,
+          "must be a valid hex color (#RGB or #RRGGBB)",
+        );
+      }
+      continue;
+    }
+    if (
+      !ObjectPrototypeHasOwnProperty(inspect.colors, key) ||
+      inspect.colors[key] == null
+    ) {
+      validateOneOf(key, "format", ObjectGetOwnPropertyNames(inspect.colors));
     }
   }
 
@@ -710,6 +748,20 @@ function styleText(format, text, options) {
   for (let i = 0; i < formatArray.length; i++) {
     const key = formatArray[i];
     if (key === "none") continue;
+
+    if (typeof key === "string" && key[0] === "#") {
+      const hexOpenSeq = kStyleTextEscape + hexToRgbAnsi24Bit(key) +
+        kStyleTextEscapeEnd;
+      openCodes += hexOpenSeq;
+      closeCodes = kStyleTextHexCloseSeq + closeCodes;
+      processedText = replaceCloseCode(
+        processedText,
+        kStyleTextHexCloseSeq,
+        hexOpenSeq,
+        false,
+      );
+      continue;
+    }
 
     const formatCodes = inspect.colors[key];
     const openNum = formatCodes[0];

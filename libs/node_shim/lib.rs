@@ -216,6 +216,14 @@ pub struct EnvironmentOptions {
   pub optional_env_file: String,
   pub has_env_file_string: bool,
   pub test_runner: bool,
+  pub experimental_bench: bool,
+  pub bench_runner: bool,
+  pub bench_isolation: String,
+  pub bench_name_pattern: String,
+  pub bench_reporter: Vec<String>,
+  pub bench_reporter_destination: Vec<String>,
+  pub bench_samples: Option<String>,
+  pub bench_warmup: Option<String>,
   pub test_runner_concurrency: u64,
   pub test_runner_timeout: u64,
   pub test_runner_coverage: bool,
@@ -364,6 +372,14 @@ impl Default for EnvironmentOptions {
       optional_env_file: String::new(),
       has_env_file_string: false,
       test_runner: false,
+      experimental_bench: false,
+      bench_runner: false,
+      bench_isolation: String::new(),
+      bench_name_pattern: String::new(),
+      bench_reporter: Vec::new(),
+      bench_reporter_destination: Vec::new(),
+      bench_samples: None,
+      bench_warmup: None,
       test_runner_concurrency: 0,
       test_runner_timeout: 0,
       test_runner_coverage: false,
@@ -480,6 +496,44 @@ impl EnvironmentOptions {
       )
     {
       errors.push("invalid value for --trace-require-module".to_string());
+    }
+
+    let any_bench_opt = self.bench_runner
+      || !self.bench_isolation.is_empty()
+      || !self.bench_name_pattern.is_empty()
+      || !self.bench_reporter.is_empty()
+      || !self.bench_reporter_destination.is_empty()
+      || self.bench_samples.is_some()
+      || self.bench_warmup.is_some();
+    if any_bench_opt && !self.experimental_bench {
+      errors.push(
+        "--experimental-bench is required to use --bench options".to_string(),
+      );
+    }
+    if self.bench_runner {
+      if !self.bench_isolation.is_empty()
+        && self.bench_isolation != "process"
+        && self.bench_isolation != "none"
+      {
+        errors.push("invalid value for --bench-isolation".to_string());
+      }
+      if self.syntax_check_only {
+        errors
+          .push("either --bench or --check can be used, not both".to_string());
+      }
+      if self.has_eval_string {
+        errors
+          .push("either --bench or --eval can be used, not both".to_string());
+      }
+      if self.force_repl {
+        errors.push(
+          "either --bench or --interactive can be used, not both".to_string(),
+        );
+      }
+      if self.test_runner {
+        errors
+          .push("either --bench or --test can be used, not both".to_string());
+      }
     }
 
     if self.test_runner {
@@ -1530,6 +1584,62 @@ impl OptionsParser {
       false,
     );
     self.add_option(
+      "--experimental-bench",
+      "enable experimental benchmark runner",
+      OptionType::Boolean,
+      OptionEnvvarSettings::AllowedInEnvvar,
+      false,
+    );
+    self.add_option(
+      "--bench",
+      "launch benchmark runner on startup",
+      OptionType::Boolean,
+      OptionEnvvarSettings::DisallowedInEnvvar,
+      false,
+    );
+    self.add_option(
+      "--bench-isolation",
+      "configures the type of isolation used in the benchmark runner",
+      OptionType::String,
+      OptionEnvvarSettings::AllowedInEnvvar,
+      false,
+    );
+    self.add_option(
+      "--bench-name-pattern",
+      "run benchmarks whose name matches this regular expression",
+      OptionType::String,
+      OptionEnvvarSettings::AllowedInEnvvar,
+      false,
+    );
+    self.add_option(
+      "--bench-reporter",
+      "report benchmark output using the given reporter",
+      OptionType::StringList,
+      OptionEnvvarSettings::AllowedInEnvvar,
+      false,
+    );
+    self.add_option(
+      "--bench-reporter-destination",
+      "report given benchmark reporter to the given destination",
+      OptionType::StringList,
+      OptionEnvvarSettings::AllowedInEnvvar,
+      false,
+    );
+    self.add_option(
+      "--bench-samples",
+      "number of samples to collect per benchmark",
+      OptionType::String,
+      OptionEnvvarSettings::AllowedInEnvvar,
+      false,
+    );
+    self.add_option(
+      "--bench-warmup",
+      "number of warmup iterations per benchmark",
+      OptionType::String,
+      OptionEnvvarSettings::AllowedInEnvvar,
+      false,
+    );
+    self.add_option(
       "--test-name-pattern",
       "run tests whose name matches this regular expression",
       OptionType::StringList,
@@ -2544,6 +2654,10 @@ impl OptionsParser {
       "--experimental-default-config-file" => {
         options.per_isolate.per_env.experimental_default_config_file = value
       }
+      "--experimental-bench" => {
+        options.per_isolate.per_env.experimental_bench = value
+      }
+      "--bench" => options.per_isolate.per_env.bench_runner = value,
       "--test" => options.per_isolate.per_env.test_runner = value,
       "--test-force-exit" => {
         options.per_isolate.per_env.test_runner_force_exit = value
@@ -2767,6 +2881,18 @@ impl OptionsParser {
       "--experimental-config-file" => {
         options.per_isolate.per_env.experimental_config_file_path = value
       }
+      "--bench-isolation" => {
+        options.per_isolate.per_env.bench_isolation = value
+      }
+      "--bench-name-pattern" => {
+        options.per_isolate.per_env.bench_name_pattern = value
+      }
+      "--bench-samples" => {
+        options.per_isolate.per_env.bench_samples = Some(value)
+      }
+      "--bench-warmup" => {
+        options.per_isolate.per_env.bench_warmup = Some(value)
+      }
       "--test-isolation" => options.per_isolate.per_env.test_isolation = value,
       "--test-global-setup" => {
         options.per_isolate.per_env.test_global_setup_path = value
@@ -2838,6 +2964,14 @@ impl OptionsParser {
       "--test-name-pattern" => {
         options.per_isolate.per_env.test_name_pattern.push(value)
       }
+      "--bench-reporter" => {
+        options.per_isolate.per_env.bench_reporter.push(value)
+      }
+      "--bench-reporter-destination" => options
+        .per_isolate
+        .per_env
+        .bench_reporter_destination
+        .push(value),
       "--test-reporter" => {
         options.per_isolate.per_env.test_reporter.push(value)
       }
@@ -4007,6 +4141,66 @@ pub fn translate_to_deno_args(
     return result;
   }
 
+  // `--experimental-bench --bench`: Node 26 benchmark runner CLI.
+  if env_opts.bench_runner {
+    if options.use_node_subcommand {
+      deno_args.push("node".to_string());
+    }
+    deno_args.push("run".to_string());
+    push_permission_flags(deno_args, node_options, env_opts);
+    if options.add_unstable_flags {
+      deno_args.push("--unstable-node-errors".to_string());
+      deno_args.push("--unstable-bare-node-builtins".to_string());
+      deno_args.push("--unstable-detect-cjs".to_string());
+      deno_args.push("--unstable-unsafe-proto".to_string());
+    }
+    if options.add_standalone_config {
+      deno_args.push("--node-modules-dir=manual".to_string());
+      deno_args.push("--no-config".to_string());
+    }
+    add_common_flags(deno_args, &parsed_args, env_opts, options);
+    if !env_opts.warnings {
+      deno_args.push("--quiet".to_string());
+      node_options.push("--no-warnings".to_string());
+    }
+    node_options.push("--experimental-bench".to_string());
+    node_options.push("--bench".to_string());
+    if !env_opts.bench_isolation.is_empty() {
+      node_options
+        .push(format!("--bench-isolation={}", env_opts.bench_isolation));
+    }
+    if !env_opts.bench_name_pattern.is_empty() {
+      node_options.push(format!(
+        "--bench-name-pattern={}",
+        env_opts.bench_name_pattern
+      ));
+    }
+    if let Some(ref samples) = env_opts.bench_samples {
+      node_options.push(format!("--bench-samples={samples}"));
+    }
+    if let Some(ref warmup) = env_opts.bench_warmup {
+      node_options.push(format!("--bench-warmup={warmup}"));
+    }
+    for r in &env_opts.bench_reporter {
+      node_options.push(format!("--bench-reporter={r}"));
+    }
+    for d in &env_opts.bench_reporter_destination {
+      node_options.push(format!("--bench-reporter-destination={d}"));
+    }
+    for imp in &env_opts.preload_esm_modules {
+      node_options.push(format!("--import={imp}"));
+    }
+    deno_args.push(data_url(
+      "import b from \"node:bench\";await b[Symbol.for(\"denext.nodeBenchCli\")](Deno.args);",
+    ));
+    append_remaining_args(
+      deno_args,
+      parsed_args.remaining_args,
+      parsed_args.had_double_dash,
+    );
+    return result;
+  }
+
   // `--test --watch`: `deno test --watch`.
   if env_opts.test_runner {
     if options.use_node_subcommand {
@@ -4057,6 +4251,38 @@ pub fn translate_to_deno_args(
         deno_args.push(format!("--v8-flags={}", parsed_args.v8_args.join(",")));
       }
     }
+    return result;
+  }
+
+  // Handle `node inspect ...` / `node debug ...` built-in CLI debugger.
+  if !parsed_args.had_double_dash
+    && matches!(
+      parsed_args.remaining_args.first().map(String::as_str),
+      Some("inspect" | "debug")
+    )
+  {
+    if options.use_node_subcommand {
+      deno_args.push("node".to_string());
+    }
+    deno_args.push("run".to_string());
+    push_permission_flags(deno_args, node_options, env_opts);
+    if options.add_unstable_flags {
+      deno_args.push("--unstable-node-errors".to_string());
+      deno_args.push("--unstable-bare-node-builtins".to_string());
+      deno_args.push("--unstable-detect-cjs".to_string());
+      deno_args.push("--unstable-unsafe-proto".to_string());
+    }
+    if options.add_standalone_config {
+      deno_args.push("--node-modules-dir=manual".to_string());
+      deno_args.push("--no-config".to_string());
+    }
+    add_common_flags(deno_args, &parsed_args, env_opts, options);
+    if !env_opts.warnings {
+      deno_args.push("--quiet".to_string());
+      node_options.push("--no-warnings".to_string());
+    }
+    deno_args.push(data_url(include_str!("./inspect_entry.js")));
+    deno_args.extend(parsed_args.remaining_args);
     return result;
   }
 

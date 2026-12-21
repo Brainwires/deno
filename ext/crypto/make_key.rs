@@ -185,6 +185,37 @@ pub fn build_handle_object<'s>(
   wrapper
 }
 
+const CANONICAL_USAGES: &[&str] = &[
+  "encrypt",
+  "decrypt",
+  "sign",
+  "verify",
+  "deriveKey",
+  "deriveBits",
+  "wrapKey",
+  "unwrapKey",
+  "encapsulateKey",
+  "encapsulateBits",
+  "decapsulateKey",
+  "decapsulateBits",
+];
+
+/// Deduplicate `usages` and return them in the WebCrypto canonical `KeyUsage`
+/// order, matching Node.js and the WebCrypto spec's intersection semantics.
+pub fn normalize_usages<'a>(usages: &[&'a str]) -> Vec<&'a str> {
+  let mut out: Vec<&'a str> = CANONICAL_USAGES
+    .iter()
+    .copied()
+    .filter(|u| usages.contains(u))
+    .collect();
+  for &u in usages {
+    if !CANONICAL_USAGES.contains(&u) && !out.contains(&u) {
+      out.push(u);
+    }
+  }
+  out
+}
+
 /// Construct a fully-stamped CryptoKey cppgc instance reachable from JS.
 /// Mirrors the legacy JS `constructKey` helper.
 #[allow(
@@ -199,18 +230,19 @@ pub fn make_crypto_key<'s>(
   alg: AlgorithmDict,
   data: RawKeyData,
 ) -> v8::Local<'s, v8::Object> {
+  let usages = normalize_usages(usages);
   let key_data_jsval = key_data_to_jsval(scope, &data);
   let host_object_snapshot = build_host_object_snapshot(
     scope,
     key_type,
     extractable,
-    usages,
+    &usages,
     &alg,
     &data,
   );
   let handle = build_handle_object(scope, data);
   let algorithm_obj = build_algorithm_object(scope, &alg);
-  let usages_arr = build_usages_array(scope, usages);
+  let usages_arr = build_usages_array(scope, &usages);
 
   let crypto_key = CryptoKey::from_parts(
     scope,

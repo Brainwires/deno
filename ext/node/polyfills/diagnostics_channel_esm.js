@@ -3,11 +3,13 @@ import { core } from "ext:core/mod.js";
 const mod = core.loadExtScript("ext:deno_node/diagnostics_channel.js");
 
 export const {
+  boundedChannel,
   channel,
   hasSubscribers,
   subscribe,
   tracingChannel,
   unsubscribe,
+  BoundedChannel,
   Channel,
 } = mod;
 

@@ -4,6 +4,7 @@ use base64::Engine;
 use deno_core::JsBuffer;
 use deno_core::ToV8;
 use deno_core::convert::Uint8Array;
+use p256::pkcs8::DecodePrivateKey;
 use p256::pkcs8::EncodePrivateKey;
 use pkcs8::PrivateKeyInfo;
 use rsa::pkcs1::UintRef;
@@ -48,6 +49,8 @@ pub enum ImportKeyError {
   InvalidRSAPrivateKey,
   #[error("unsupported algorithm")]
   UnsupportedAlgorithm,
+  #[error("Invalid key type")]
+  InvalidKeyType,
   #[error("public key is invalid (too long)")]
   PublicKeyTooLong,
   #[error("private key is invalid (too long)")]
@@ -68,7 +71,7 @@ pub enum ImportKeyError {
   CurveMismatch,
   #[error("Unsupported named curve")]
   UnsupportedNamedCurve,
-  #[error("invalid key data")]
+  #[error("Invalid keyData")]
   InvalidKeyData,
   #[error("invalid JWK private key")]
   InvalidJWKPrivateKey,
@@ -372,7 +375,10 @@ fn import_key_rsassa(
 
       // 6-7. (skipped, only support rsaEncryption for interoperability)
       if alg != RSA_ENCRYPTION_OID {
-        return Err(ImportKeyError::UnsupportedAlgorithm);
+        if alg == ID_RSASSA_PSS_OID || alg == ID_RSAES_OAEP_OID {
+          return Err(ImportKeyError::UnsupportedAlgorithm);
+        }
+        return Err(ImportKeyError::InvalidKeyType);
       }
 
       // 8-9.
@@ -410,7 +416,10 @@ fn import_key_rsassa(
 
       // 6-7. (skipped, only support rsaEncryption for interoperability)
       if alg != RSA_ENCRYPTION_OID {
-        return Err(ImportKeyError::UnsupportedAlgorithm);
+        if alg == ID_RSASSA_PSS_OID || alg == ID_RSAES_OAEP_OID {
+          return Err(ImportKeyError::UnsupportedAlgorithm);
+        }
+        return Err(ImportKeyError::InvalidKeyType);
       }
 
       // 8-9.
@@ -456,7 +465,10 @@ fn import_key_rsapss(
 
       // 6-7. (skipped, only support rsaEncryption for interoperability)
       if alg != RSA_ENCRYPTION_OID {
-        return Err(ImportKeyError::UnsupportedAlgorithm);
+        if alg == ID_RSASSA_PSS_OID || alg == ID_RSAES_OAEP_OID {
+          return Err(ImportKeyError::UnsupportedAlgorithm);
+        }
+        return Err(ImportKeyError::InvalidKeyType);
       }
 
       // 8-9.
@@ -494,7 +506,10 @@ fn import_key_rsapss(
 
       // 6-7. (skipped, only support rsaEncryption for interoperability)
       if alg != RSA_ENCRYPTION_OID {
-        return Err(ImportKeyError::UnsupportedAlgorithm);
+        if alg == ID_RSASSA_PSS_OID || alg == ID_RSAES_OAEP_OID {
+          return Err(ImportKeyError::UnsupportedAlgorithm);
+        }
+        return Err(ImportKeyError::InvalidKeyType);
       }
 
       // 8-9.
@@ -540,7 +555,10 @@ fn import_key_rsaoaep(
 
       // 6-7. (skipped, only support rsaEncryption for interoperability)
       if alg != RSA_ENCRYPTION_OID {
-        return Err(ImportKeyError::UnsupportedAlgorithm);
+        if alg == ID_RSASSA_PSS_OID || alg == ID_RSAES_OAEP_OID {
+          return Err(ImportKeyError::UnsupportedAlgorithm);
+        }
+        return Err(ImportKeyError::InvalidKeyType);
       }
 
       // 8-9.
@@ -578,7 +596,10 @@ fn import_key_rsaoaep(
 
       // 6-7. (skipped, only support rsaEncryption for interoperability)
       if alg != RSA_ENCRYPTION_OID {
-        return Err(ImportKeyError::UnsupportedAlgorithm);
+        if alg == ID_RSASSA_PSS_OID || alg == ID_RSAES_OAEP_OID {
+          return Err(ImportKeyError::UnsupportedAlgorithm);
+        }
+        return Err(ImportKeyError::InvalidKeyType);
       }
 
       // 8-9.
@@ -793,6 +814,9 @@ fn import_key_ec(
     KeyData::Pkcs8(data) => {
       let pk = PrivateKeyInfo::from_der(data.as_ref())
         .map_err(|_| ImportKeyError::ExpectedValidPkcs8Data)?;
+      if pk.algorithm.oid != ID_EC_PUBLIC_KEY_OID {
+        return Err(ImportKeyError::InvalidKeyType);
+      }
       let named_curve_alg = pk
         .algorithm
         .parameters
@@ -814,6 +838,21 @@ fn import_key_ec(
         return Err(ImportKeyError::CurveMismatch);
       }
 
+      match named_curve {
+        EcNamedCurve::P256 => {
+          p256::SecretKey::from_pkcs8_der(&data)
+            .map_err(|_| ImportKeyError::InvalidKeyData)?;
+        }
+        EcNamedCurve::P384 => {
+          p384::SecretKey::from_pkcs8_der(&data)
+            .map_err(|_| ImportKeyError::InvalidKeyData)?;
+        }
+        EcNamedCurve::P521 => {
+          p521::SecretKey::from_pkcs8_der(&data)
+            .map_err(|_| ImportKeyError::InvalidKeyData)?;
+        }
+      }
+
       Ok(ImportKeyResult::Ec {
         raw_data: RustRawKeyData::Private(data.to_vec().into()),
       })
@@ -826,7 +865,7 @@ fn import_key_ec(
       let alg = pk_info.algorithm.oid;
       // id-ecPublicKey
       if alg != ID_EC_PUBLIC_KEY_OID {
-        return Err(ImportKeyError::UnsupportedAlgorithm);
+        return Err(ImportKeyError::InvalidKeyType);
       }
 
       // 5-7.

@@ -1,0 +1,10 @@
+name = "denext_node_specs"
+version = "0.1.0"
+defaultTargets = ["node-spec-oracle"]
+
+[[lean_lib]]
+name = "NodeSpecs"
+
+[[lean_exe]]
+name = "node-spec-oracle"
+root = "Main"

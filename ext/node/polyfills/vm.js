@@ -726,8 +726,9 @@ class Module {
     try {
       validateObject(options, "options");
       const status = op_vm_module_get_status(this[kWrap]);
-      // Allow evaluate from linked (2), evaluating (3), evaluated (4), errored (5).
-      if (status < 2) {
+      // Allow evaluate from linked (2), evaluated (4), errored (5);
+      // reject unlinked (0), linking (1), and currently evaluating (3).
+      if (status < 2 || status === 3) {
         throw new ERR_VM_MODULE_STATUS(
           "must be one of linked, evaluated, or errored",
         );

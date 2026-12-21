@@ -17,10 +17,12 @@ const {
   ErrorCaptureStackTrace,
   NumberPrototypeToString,
   ObjectCreate,
+  ObjectDefineProperties,
   ObjectDefineProperty,
   ObjectGetOwnPropertyDescriptor,
   ObjectKeys,
   ObjectSetPrototypeOf,
+  PromisePrototypeThen,
   ReflectApply,
   ReflectConstruct,
   SafeFinalizationRegistry,
@@ -54,7 +56,7 @@ const {
 } = core.loadExtScript("ext:deno_node/internal/util/inspect.mjs");
 const { codes } = core.loadExtScript("ext:deno_node/internal/error_codes.ts");
 const types = core.loadExtScript("ext:deno_node/internal/util/types.ts");
-const { isDeepStrictEqual } = core.loadExtScript(
+const { isDeepStrictEqual, isPartialStrictEqual } = core.loadExtScript(
   "ext:deno_node/internal/util/comparisons.ts",
 );
 const {
@@ -433,7 +435,18 @@ function diff(actual, expected) {
   return ArrayPrototypeReverse(myersDiff(actual, expected));
 }
 
-return {
+function isPartialDeepStrictEqual(a, b) {
+  return isPartialStrictEqual(a, b);
+}
+
+function markPromiseAsHandled(promise) {
+  if (!types.isPromise(promise)) {
+    throw new ERR_INVALID_ARG_TYPE("promise", "Promise", promise);
+  }
+  PromisePrototypeThen(promise, undefined, () => {});
+}
+
+const utilExports = {
   callbackify,
   diff,
   debuglog,
@@ -468,9 +481,34 @@ return {
   getSystemErrorMessage,
   getSystemErrorName,
   isDeepStrictEqual,
+  isPartialDeepStrictEqual,
+  markPromiseAsHandled,
   // Node's undocumented `util._errnoException()` /
   // `util._exceptionWithHostPort()` (`lib/util.js`).
   _errnoException: errnoException,
   _exceptionWithHostPort: exceptionWithHostPort,
 };
+
+ObjectDefineProperties(utilExports, {
+  debounce: {
+    __proto__: null,
+    configurable: true,
+    enumerable: true,
+    get() {
+      return core.loadExtScript("ext:deno_node/internal/util/debounce.js")
+        .debounce;
+    },
+  },
+  throttle: {
+    __proto__: null,
+    configurable: true,
+    enumerable: true,
+    get() {
+      return core.loadExtScript("ext:deno_node/internal/util/throttle.js")
+        .throttle;
+    },
+  },
+});
+
+return utilExports;
 })();

@@ -235,6 +235,15 @@ function keyObjectFromCryptoKey(key: CryptoKey): KeyObject {
   );
 }
 
+// Node.js internal helper exposed on `internal/crypto/keys` to inspect the
+// underlying KeyObject handle of a CryptoKey without triggering DEP0204.
+function getCryptoKeyHandle(key: CryptoKey): KeyObject {
+  if (!isCryptoKey(key)) {
+    throw new ERR_INVALID_ARG_TYPE("key", "CryptoKey", key);
+  }
+  return keyObjectFromCryptoKey(key);
+}
+
 ObjectDefineProperties(KeyObject.prototype, {
   [SymbolToStringTag]: {
     // @ts-expect-error __proto__ is magic
@@ -1301,6 +1310,7 @@ return {
   prepareSecretKey,
   prepareAsymmetricKey,
   getKeyObjectHandle,
+  getCryptoKeyHandle,
   keyObjectFromCryptoKey,
   warnCryptoKeyArgument,
   SecretKeyObject,
@@ -1310,6 +1320,7 @@ return {
     createPrivateKey,
     createPublicKey,
     createSecretKey,
+    getCryptoKeyHandle,
     KeyObject,
     prepareSecretKey,
     SecretKeyObject,

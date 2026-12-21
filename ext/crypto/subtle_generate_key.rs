@@ -435,7 +435,7 @@ pub async fn run(
       let hash_name = sha_name(sha);
       let bytes = generate_hmac(sha, length.map(|l| l as usize))
         .map_err(|e| CryptoError::Other(JsErrorBox::from_err(e)))?;
-      let length_bits = (bytes.len() * 8) as u32;
+      let length_bits = length.unwrap_or((bytes.len() * 8) as u32);
       Ok(GenerateKeyOutput::Symmetric {
         algorithm_name: "HMAC".to_string(),
         length: Some(length_bits),
@@ -635,7 +635,7 @@ fn check_usages(
     if !allowed.contains(&u.as_str()) {
       return Err(CryptoError::Other(JsErrorBox::new(
         "DOMExceptionSyntaxError",
-        "Invalid key usage",
+        "Unsupported key usage",
       )));
     }
   }

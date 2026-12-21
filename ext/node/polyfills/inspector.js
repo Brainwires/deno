@@ -52,8 +52,10 @@ const {
   ArrayPrototypePush,
   ArrayPrototypeShift,
   ObjectAssign,
+  ObjectDefineProperty,
   ObjectPrototypeIsPrototypeOf,
   SymbolDispose,
+  SymbolFor,
   JSONParse,
   JSONStringify,
   SafeMap,
@@ -332,7 +334,7 @@ const DOMStorage = {
 
 const inspectorConsole = op_get_extras_binding_object().console;
 
-return {
+const inspectorExports = {
   close,
   console: inspectorConsole,
   DOMStorage,
@@ -342,4 +344,17 @@ return {
   url,
   waitForDebugger,
 };
+
+ObjectDefineProperty(inspectorExports, SymbolFor("denext.nodeInspectCli"), {
+  __proto__: null,
+  value(argv) {
+    const proc = lazyProcess();
+    const { start } = core.loadExtScript(
+      "ext:deno_node/internal/debugger/inspect.js",
+    );
+    return start(argv, proc.stdin, proc.stdout);
+  },
+});
+
+return inspectorExports;
 })();

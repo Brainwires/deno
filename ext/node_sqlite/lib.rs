@@ -191,6 +191,16 @@ pub enum SqliteError {
   )]
   #[property("code" = self.code())]
   AttachLimitDenied,
+  #[class(generic)]
+  #[error("Cannot create a string longer than 0x1fffffe8 characters")]
+  #[property("code" = self.code())]
+  StringTooLong,
+  #[class(generic)]
+  #[error(
+    "The \"buffer\" argument was resized or detached while reading options"
+  )]
+  #[property("code" = self.code())]
+  BufferResized,
 }
 
 /// An error SQLite itself reported carries its extended result code and that
@@ -230,6 +240,7 @@ enum ErrorCode {
   ERR_INVALID_ARG_TYPE,
   ERR_INVALID_ARG_VALUE,
   ERR_ACCESS_DENIED,
+  ERR_STRING_TOO_LONG,
 }
 
 impl std::fmt::Display for ErrorCode {
@@ -249,6 +260,7 @@ impl ErrorCode {
       Self::ERR_OUT_OF_RANGE => "ERR_OUT_OF_RANGE",
       Self::ERR_LOAD_SQLITE_EXTENSION => "ERR_LOAD_SQLITE_EXTENSION",
       Self::ERR_ACCESS_DENIED => "ERR_ACCESS_DENIED",
+      Self::ERR_STRING_TOO_LONG => "ERR_STRING_TOO_LONG",
     }
   }
 }
@@ -288,10 +300,12 @@ impl SqliteError {
       | Self::SessionInUse
       | Self::SessionInCallback
       | Self::LoadExtensionNotAllowed
-      | Self::LoadExtensionDisabledAtCreation => ErrorCode::ERR_INVALID_STATE,
+      | Self::LoadExtensionDisabledAtCreation
+      | Self::BufferResized => ErrorCode::ERR_INVALID_STATE,
       Self::NumberTooLarge(_) => ErrorCode::ERR_OUT_OF_RANGE,
       Self::LoadExensionFailed(_) => ErrorCode::ERR_LOAD_SQLITE_EXTENSION,
       Self::AttachLimitDenied => ErrorCode::ERR_ACCESS_DENIED,
+      Self::StringTooLong => ErrorCode::ERR_STRING_TOO_LONG,
       _ => ErrorCode::ERR_SQLITE_ERROR,
     }
   }

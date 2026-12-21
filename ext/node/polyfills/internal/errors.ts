@@ -2284,6 +2284,22 @@ class ERR_SOCKET_DGRAM_NOT_RUNNING extends NodeError {
     super("ERR_SOCKET_DGRAM_NOT_RUNNING", `Not running`);
   }
 }
+class ERR_SOCKET_HANDLE_ADOPTED extends NodeError {
+  constructor() {
+    super(
+      "ERR_SOCKET_HANDLE_ADOPTED",
+      "The bound socket has already been adopted by a server or socket",
+    );
+  }
+}
+class ERR_WORKER_HANDLE_NOT_TRANSFERABLE extends NodeError {
+  constructor(name: string) {
+    super(
+      "ERR_WORKER_HANDLE_NOT_TRANSFERABLE",
+      `${name} cannot be transferred in its current state; it must be a freshly created or accepted handle that has not started reading and has no pending writes`,
+    );
+  }
+}
 class ERR_SRI_PARSE extends NodeSyntaxError {
   constructor(name: string, char: string, position: number) {
     super(
@@ -3707,6 +3723,7 @@ return {
   ERR_SOCKET_DGRAM_IS_CONNECTED,
   ERR_SOCKET_DGRAM_NOT_CONNECTED,
   ERR_SOCKET_DGRAM_NOT_RUNNING,
+  ERR_SOCKET_HANDLE_ADOPTED,
   ERR_SRI_PARSE,
   ERR_STREAM_ALREADY_FINISHED,
   ERR_STREAM_CANNOT_PIPE,
@@ -3766,6 +3783,7 @@ return {
   ERR_WORKER_INVALID_EXEC_ARGV,
   ERR_WORKER_MESSAGING_ERRORED,
   ERR_WORKER_MESSAGING_FAILED,
+  ERR_WORKER_HANDLE_NOT_TRANSFERABLE,
   ERR_WORKER_MESSAGING_SAME_THREAD,
   ERR_WORKER_MESSAGING_TIMEOUT,
   ERR_WORKER_NOT_RUNNING,
@@ -4027,6 +4045,7 @@ return {
     ERR_SOCKET_DGRAM_IS_CONNECTED,
     ERR_SOCKET_DGRAM_NOT_CONNECTED,
     ERR_SOCKET_DGRAM_NOT_RUNNING,
+    ERR_SOCKET_HANDLE_ADOPTED,
     ERR_SRI_PARSE,
     ERR_STREAM_ALREADY_FINISHED,
     ERR_STREAM_CANNOT_PIPE,
@@ -4080,6 +4099,7 @@ return {
     ERR_HEAP_PROFILE_HAVE_BEEN_STARTED,
     ERR_WASI_ALREADY_STARTED,
     ERR_WASI_NOT_STARTED,
+    ERR_WORKER_HANDLE_NOT_TRANSFERABLE,
     ERR_WORKER_INIT_FAILED,
     ERR_WORKER_INVALID_EXEC_ARGV,
     ERR_WORKER_MESSAGING_ERRORED,

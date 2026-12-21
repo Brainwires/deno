@@ -2057,22 +2057,20 @@ Deno.test(async function testAesGcmTagLength() {
   );
 
   const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plaintext = new Uint8Array(32);
 
-  // encrypt won't fail, it will simply truncate the tag
-  // as expected.
   const encrypted = await crypto.subtle.encrypt(
     { name: "AES-GCM", iv, tagLength: 96 },
     key,
-    new Uint8Array(32),
+    plaintext,
   );
 
-  await assertRejects(async () => {
-    await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv, tagLength: 96 },
-      key,
-      encrypted,
-    );
-  });
+  const decrypted = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv, tagLength: 96 },
+    key,
+    encrypted,
+  );
+  assertEquals(new Uint8Array(decrypted), plaintext);
 });
 
 Deno.test(async function ecPrivateKeyMaterialExportSpki() {

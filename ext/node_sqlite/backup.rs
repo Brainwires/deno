@@ -59,7 +59,7 @@ impl Drop for BackupJob {
   }
 }
 
-#[op2]
+#[op2(reentrant)]
 #[cppgc]
 pub fn op_node_database_backup_init<'a>(
   state: Rc<RefCell<OpState>>,
@@ -68,6 +68,9 @@ pub fn op_node_database_backup_init<'a>(
   #[string] path: &str,
   options: v8::Local<'a, v8::Value>,
 ) -> Result<BackupJob, SqliteError> {
+  if source_db.conn.borrow().is_none() {
+    return Err(SqliteError::AlreadyClosed);
+  }
   let options = BackupOptions::from_value(scope, options)?;
   let src_conn_ref = source_db.conn.borrow();
   let src_conn = src_conn_ref.as_ref().ok_or(SqliteError::AlreadyClosed)?;
@@ -290,6 +293,9 @@ pub fn op_node_database_backup<'a>(
   use rusqlite::backup::StepResult::Locked;
   use rusqlite::backup::StepResult::More;
 
+  if source_db.conn.borrow().is_none() {
+    return Err(SqliteError::AlreadyClosed);
+  }
   let options = BackupOptions::from_value(scope, options)?;
   let src_conn_ref = source_db.conn.borrow();
   let src_conn = src_conn_ref.as_ref().ok_or(SqliteError::AlreadyClosed)?;

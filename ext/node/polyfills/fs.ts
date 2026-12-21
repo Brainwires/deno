@@ -196,7 +196,7 @@ function fstat(fd, options, callback) {
 function fstatSync(fd, options) {
   const h = vfsState.handlers;
   if (h !== null) {
-    const result = h.fstatSync(fd);
+    const result = h.fstatSync(fd, options);
     if (result !== undefined) return result;
   }
   return fstatSyncImpl(fd, options);
@@ -1948,7 +1948,7 @@ function fchmod(
   callback = makeCallback(callback);
 
   const h = vfsState.handlers;
-  if (h !== null && vfsVoid(h.fchmod(fd), callback)) return;
+  if (h !== null && vfsVoid(h.fchmod(fd, mode), callback)) return;
 
   PromisePrototypeThen(
     op_node_fs_fchmod(fd, mode),
@@ -2064,7 +2064,7 @@ function futimes(
   mtime = _getValidTime(mtime, "mtime");
 
   const h = vfsState.handlers;
-  if (h !== null && vfsVoid(h.futimes(fd), callback)) return;
+  if (h !== null && vfsVoid(h.futimes(fd, atime, mtime), callback)) return;
 
   const atimeSecs = MathTrunc(atime as number);
   const atimeNanos = MathTrunc(
@@ -2085,7 +2085,11 @@ function fchmodSync(fd: number, mode: string | number) {
   validateInteger(fd, "fd", 0, 2147483647);
 
   const h = vfsState.handlers;
-  if (h !== null && h.fchmodSync(fd) !== undefined) return;
+  if (
+    h !== null && h.fchmodSync(fd, parseFileMode(mode, "mode")) !== undefined
+  ) {
+    return;
+  }
 
   try {
     op_node_fs_fchmod_sync(fd, parseFileMode(mode, "mode"));
@@ -2125,7 +2129,7 @@ function futimesSync(
   mtime = _getValidTime(mtime, "mtime");
 
   const h = vfsState.handlers;
-  if (h !== null && h.futimesSync(fd) !== undefined) return;
+  if (h !== null && h.futimesSync(fd, atime, mtime) !== undefined) return;
 
   const atimeSecs = MathTrunc(atime as number);
   const atimeNanos = MathTrunc(
@@ -2880,7 +2884,7 @@ function mkstempSync(
 
   const h = vfsState.handlers;
   if (h !== null && typeof h.mkstempSync === "function") {
-    const result = h.mkstempSync(prefixStr, options);
+    const result = h.mkstempSync(prefix, options);
     if (result !== undefined) return result;
   }
 
@@ -2942,7 +2946,7 @@ function mkstemp(
   const h = vfsState.handlers;
   if (
     h !== null && typeof h.mkstemp === "function" &&
-    vfsResult(h.mkstemp(prefixStr, options), callback)
+    vfsResult(h.mkstemp(prefix, options), callback)
   ) {
     return;
   }

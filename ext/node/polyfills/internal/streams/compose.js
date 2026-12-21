@@ -195,11 +195,13 @@ export default function compose(...streams) {
 
   if (readable) {
     if (isNodeStream(tail)) {
-      tail.on("readable", function () {
-        if (onreadable) {
-          const cb = onreadable;
-          onreadable = null;
-          cb();
+      d._read = function () {
+        tail.resume();
+      };
+
+      tail.on("data", function (chunk) {
+        if (!d.push(chunk)) {
+          tail.pause();
         }
       });
 
@@ -207,19 +209,11 @@ export default function compose(...streams) {
         d.push(null);
       });
 
-      d._read = function () {
-        while (true) {
-          const buf = tail.read();
-          if (buf === null) {
-            onreadable = d._read;
-            return;
-          }
-
-          if (!d.push(buf)) {
-            return;
-          }
+      tail.on("error", function (err) {
+        if (!d.destroyed) {
+          d.destroy(err);
         }
-      };
+      });
     } else if (isWebStream(tail)) {
       const readable = isTransformStream(tail) ? tail.readable : tail;
       const reader = readable.getReader();
@@ -228,12 +222,12 @@ export default function compose(...streams) {
           try {
             const { value, done } = await reader.read();
 
-            if (!d.push(value)) {
+            if (done) {
+              d.push(null);
               return;
             }
 
-            if (done) {
-              d.push(null);
+            if (!d.push(value)) {
               return;
             }
           } catch {
