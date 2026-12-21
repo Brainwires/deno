@@ -116,7 +116,7 @@ function Interface(input, output, completer, terminal) {
     completer,
     terminal,
   );
-  if (op_get_env_no_permission_check("TERM") === "dumb") {
+  if (this.terminal && op_get_env_no_permission_check("TERM") === "dumb") {
     this._ttyWrite = FunctionPrototypeBind(_ttyWriteDumb, this);
   }
 }

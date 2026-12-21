@@ -37,6 +37,7 @@ struct VirtualTableModuleData {
   direct_only: bool,
   use_big_int_arguments: bool,
   ignore_next_sqlite_error: Rc<Cell<bool>>,
+  suppress_trace: Rc<Cell<bool>>,
   callback_depth: Rc<Cell<usize>>,
   in_gc_drop: Rc<Cell<bool>>,
 }
@@ -531,6 +532,10 @@ unsafe extern "C" fn vtab_close(
             // SQLite ignores xClose's return value, so do NOT set
             // `ignore_next_sqlite_error`: doing so would leak to the next
             // unrelated statement or swallow an active SQLite error.
+            // Suppress SQLite's immediately-following SQLITE_TRACE_PROFILE
+            // callback inside sqlite3VdbeHalt so entering V8 for query
+            // tracing does not clobber this pending exception.
+            data.suppress_trace.set(true);
             tc_scope.rethrow();
           }
         }
@@ -1073,6 +1078,7 @@ pub(crate) fn create_module<'a>(
     direct_only,
     use_big_int_arguments,
     ignore_next_sqlite_error: Rc::clone(&db_sync.ignore_next_sqlite_error),
+    suppress_trace: Rc::clone(&db_sync.suppress_trace),
     callback_depth: Rc::clone(&db_sync.callback_depth),
     in_gc_drop: Rc::clone(&db_sync.in_gc_drop),
   }));

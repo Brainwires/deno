@@ -46,6 +46,7 @@ const {
   RegExpPrototypeTest,
   SafeArrayIterator,
   SafeFinalizationRegistry,
+  SafeMap,
   SafeRegExp,
   StringPrototypeCharAt,
   StringPrototypeSlice,
@@ -816,6 +817,8 @@ core.registerCloneableResource("File", (data) => {
   return file;
 });
 
+const fileBackedObjectUrls = new SafeMap();
+
 /**
  * Construct a new Blob object from an object URL.
  *
@@ -831,6 +834,10 @@ core.registerCloneableResource("File", (data) => {
  * @returns {Blob | null}
  */
 function blobFromObjectUrl(url) {
+  const fileBacked = fileBackedObjectUrls.get(url);
+  if (fileBacked !== undefined) {
+    return fileBacked;
+  }
   const blobData = op_blob_from_object_url(url);
   if (blobData === null) {
     return null;
@@ -871,7 +878,11 @@ function createObjectURL(blob) {
   }
   blob = webidl.converters["Blob"](blob, prefix, "Argument 1");
 
-  return op_blob_create_object_url(blob.type, getParts(blob));
+  const url = op_blob_create_object_url(blob.type, getParts(blob));
+  if (blob[_fileBacked]) {
+    fileBackedObjectUrls.set(url, blob);
+  }
+  return url;
 }
 
 /**
@@ -889,6 +900,7 @@ function revokeObjectURL(url) {
   }
   url = webidl.converters["DOMString"](url, prefix, "Argument 1");
 
+  fileBackedObjectUrls.delete(url);
   op_blob_revoke_object_url(url);
 }
 

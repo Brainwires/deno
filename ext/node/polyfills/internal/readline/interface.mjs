@@ -27,9 +27,7 @@ const { core, primordials } = __bootstrap;
 const { op_get_env_no_permission_check } = core.ops;
 
 const {
-  ERR_INVALID_ARG_TYPE,
   ERR_INVALID_ARG_VALUE,
-  ERR_OUT_OF_RANGE,
   ERR_USE_AFTER_CLOSE,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
 const {
@@ -48,6 +46,7 @@ const {
   charLengthLeft,
   commonPrefix,
   kSubstringSearch,
+  reverseString,
 } = core.loadExtScript("ext:deno_node/internal/readline/utils.mjs");
 const {
   clearScreenDown,
@@ -55,12 +54,18 @@ const {
   moveCursor,
 } = core.loadExtScript("ext:deno_node/internal/readline/callbacks.mjs");
 const lazyProcess = core.createLazyLoader("node:process");
+const lazyFs = core.createLazyLoader("node:fs");
+const lazyOs = core.createLazyLoader("node:os");
+const lazyPath = core.createLazyLoader("node:path");
+const lazyTimers = core.createLazyLoader("node:timers");
 
 const { StringDecoder } = core.loadExtScript(
   "ext:deno_node/string_decoder.ts",
 );
 const {
   kAddHistory,
+  kAddNewLineOnTTY,
+  kBeforeEdit,
   kDecoder,
   kDeleteLeft,
   kDeleteLineLeft,
@@ -72,18 +77,31 @@ const {
   kHistoryNext,
   kHistoryPrev,
   kInsertString,
+  kIsMultiline,
+  kLastCommandErrored,
   kLine,
   kLineBuffer,
   kMoveCursor,
+  kMoveDownOrHistoryNext,
+  kMoveUpOrHistoryPrev,
+  kMultilineMove,
+  kMultilinePrompt,
   kNormalWrite,
   kOldPrompt,
   kOnLine,
+  kPreviousCursor,
+  kPreviousCursorCols,
   kPreviousKey,
+  kPreviousLine,
+  kPreviousPrevRows,
   kPrompt,
   kQuestionCallback,
   kRefreshLine,
+  kRestorePreviousState,
+  kSavePreviousState,
   kSawKeyPress,
   kSawReturnAt,
+  kSetLine,
   kSetRawMode,
   kTabComplete,
   kTabCompleter,
@@ -95,6 +113,7 @@ const {
 const {
   validateAbortSignal,
   validateArray,
+  validateNumber,
   validateString,
   validateUint32,
 } = core.loadExtScript("ext:deno_node/internal/validators.mjs");
@@ -107,35 +126,488 @@ const {
   ArrayPrototypeMap,
   ArrayPrototypePop,
   ArrayPrototypePush,
+  ArrayPrototypePushApply,
   ArrayPrototypeReverse,
+  ArrayPrototypeShift,
   ArrayPrototypeSplice,
   ArrayPrototypeUnshift,
+  Boolean,
   DateNow,
+  FunctionPrototypeBind,
   FunctionPrototypeCall,
   MathCeil,
   MathFloor,
   MathMax,
   MathMaxApply,
   NumberIsFinite,
-  NumberIsNaN,
+  ObjectDefineProperties,
   ObjectSetPrototypeOf,
   RegExpPrototypeExec,
+  RegExpPrototypeSymbolSplit,
   SafeRegExp,
   SafeStringIterator,
   StringPrototypeCodePointAt,
   StringPrototypeEndsWith,
+  StringPrototypeIncludes,
   StringPrototypeMatch,
   StringPrototypeRepeat,
   StringPrototypeReplace,
+  StringPrototypeReplaceAll,
   StringPrototypeSlice,
+  StringPrototypeSplit,
   StringPrototypeStartsWith,
   StringPrototypeTrim,
   Symbol,
   SymbolAsyncIterator,
 } = primordials;
 
+const kDebounceHistoryMS = 15;
 const kHistorySize = 30;
 const kMincrlfDelay = 100;
+const kHistorySplitRegex = new SafeRegExp(/\r?\n+/);
+
+// ReplHistory private symbols
+const kTimer = Symbol("_kTimer");
+const kWriting = Symbol("_kWriting");
+const kPending = Symbol("_kPending");
+const kRemoveHistoryDuplicates = Symbol("_kRemoveHistoryDuplicates");
+const kHistoryHandle = Symbol("_kHistoryHandle");
+const kHistoryPath = Symbol("_kHistoryPath");
+const kContext = Symbol("_kContext");
+const kIsFlushing = Symbol("_kIsFlushing");
+const kHistory = Symbol("_kHistory");
+const kSize = Symbol("_kSize");
+const kIndex = Symbol("_kIndex");
+const kNormalizeLineEndings = Symbol("_kNormalizeLineEndings");
+const kWriteHistoryOutput = Symbol("_kWriteHistoryOutput");
+const kHistOnLine = Symbol("_kHistOnLine");
+const kHistOnExit = Symbol("_kHistOnExit");
+const kInitializeHistory = Symbol("_kInitializeHistory");
+const kHandleHistoryInitError = Symbol("_kHandleHistoryInitError");
+const kValidateOptions = Symbol("_kValidateOptions");
+const kResolveHistoryPath = Symbol("_kResolveHistoryPath");
+const kReplHistoryMessage = Symbol("_kReplHistoryMessage");
+const kFlushHistory = Symbol("_kFlushHistory");
+const kGetHistoryPath = Symbol("_kGetHistoryPath");
+const kCloseHandle = Symbol("_kCloseHandle");
+
+class ReplHistory {
+  constructor(context, options) {
+    options = options || { __proto__: null };
+    this[kValidateOptions](options);
+
+    this[kHistoryPath] = ReplHistory[kGetHistoryPath](options);
+    this[kContext] = context;
+    this[kTimer] = null;
+    this[kWriting] = false;
+    this[kPending] = false;
+    this[kRemoveHistoryDuplicates] = options.removeHistoryDuplicates ??
+      context.removeHistoryDuplicates ?? false;
+    this[kHistoryHandle] = null;
+    this[kIsFlushing] = false;
+    this[kSize] = options.size ?? context.historySize ?? kHistorySize;
+    this[kHistory] = options.history ?? [];
+    this[kIndex] = -1;
+    this._boundOnLine = null;
+  }
+
+  initialize(onReadyCallback) {
+    // Empty string disables persistent history
+    if (this[kHistoryPath] === "") {
+      this.historyPrev = this[kContext]._historyPrev;
+      this[kContext]._historyPrev = FunctionPrototypeBind(
+        this[kReplHistoryMessage],
+        this,
+      );
+      return onReadyCallback(null, this[kContext]);
+    }
+
+    const resolvedPath = this[kResolveHistoryPath]();
+    if (!resolvedPath) {
+      ReplHistory[kWriteHistoryOutput](
+        this[kContext],
+        "\nError: Could not get the home directory.\n" +
+          "REPL session history will not be persisted.\n",
+      );
+      this.historyPrev = this[kContext]._historyPrev;
+      this[kContext]._historyPrev = FunctionPrototypeBind(
+        this[kReplHistoryMessage],
+        this,
+      );
+      return onReadyCallback(null, this[kContext]);
+    }
+
+    this[kContext].pause();
+    this[kInitializeHistory](onReadyCallback);
+  }
+
+  addHistory(isMultiline, lastCommandErrored) {
+    const line = this[kContext].line;
+
+    if (line.length === 0) return "";
+    if (this[kSize] === 0) return line;
+    if (StringPrototypeTrim(line).length === 0) return line;
+
+    // Avoid saving intermediate lines while building a multiline command.
+    if (isMultiline && this[kIndex] === -1) {
+      ArrayPrototypeShift(this[kHistory]);
+    } else if (lastCommandErrored) {
+      // Remove the previous broken command when editing history to fix it.
+      ArrayPrototypeShift(this[kHistory]);
+    }
+
+    const normalizedLine = ReplHistory[kNormalizeLineEndings](line, "\n", "\r");
+
+    if (this[kHistory].length === 0 || this[kHistory][0] !== normalizedLine) {
+      if (this[kRemoveHistoryDuplicates]) {
+        const dupIndex = ArrayPrototypeIndexOf(this[kHistory], normalizedLine);
+        if (dupIndex !== -1) ArrayPrototypeSplice(this[kHistory], dupIndex, 1);
+      }
+
+      ArrayPrototypeUnshift(this[kHistory], normalizedLine);
+
+      if (this[kHistory].length > this[kSize]) {
+        ArrayPrototypePop(this[kHistory]);
+      }
+    }
+
+    this[kIndex] = -1;
+
+    const finalLine = isMultiline
+      ? reverseString(this[kHistory][0])
+      : this[kHistory][0];
+
+    this[kContext].emit("history", this[kHistory]);
+
+    return finalLine;
+  }
+
+  canNavigateToNext() {
+    return this[kIndex] > -1 && this[kHistory].length > 0;
+  }
+
+  navigateToNext(substringSearch) {
+    if (!this.canNavigateToNext()) {
+      return null;
+    }
+    const search = substringSearch || "";
+    let index = this[kIndex] - 1;
+
+    while (
+      index >= 0 &&
+      (!StringPrototypeStartsWith(this[kHistory][index], search) ||
+        this[kContext].line === this[kHistory][index])
+    ) {
+      index--;
+    }
+
+    this[kIndex] = index;
+
+    if (index === -1) {
+      return search;
+    }
+
+    return ReplHistory[kNormalizeLineEndings](
+      this[kHistory][index],
+      "\r",
+      "\n",
+    );
+  }
+
+  canNavigateToPrevious() {
+    return this[kHistory].length !== this[kIndex] && this[kHistory].length > 0;
+  }
+
+  navigateToPrevious(substringSearch = "") {
+    if (!this.canNavigateToPrevious()) {
+      return null;
+    }
+    const search = substringSearch || "";
+    let index = this[kIndex] + 1;
+
+    while (
+      index < this[kHistory].length &&
+      (!StringPrototypeStartsWith(this[kHistory][index], search) ||
+        this[kContext].line === this[kHistory][index])
+    ) {
+      index++;
+    }
+
+    this[kIndex] = index;
+
+    if (index === this[kHistory].length) {
+      return search;
+    }
+
+    return ReplHistory[kNormalizeLineEndings](
+      this[kHistory][index],
+      "\r",
+      "\n",
+    );
+  }
+
+  get size() {
+    return this[kSize];
+  }
+  get isFlushing() {
+    return this[kIsFlushing];
+  }
+  get history() {
+    return this[kHistory];
+  }
+  set history(value) {
+    this[kHistory] = value;
+  }
+  get index() {
+    return this[kIndex];
+  }
+  set index(value) {
+    this[kIndex] = value;
+  }
+
+  static [kGetHistoryPath](options) {
+    let historyPath = options.filePath;
+    if (typeof historyPath === "string") {
+      historyPath = StringPrototypeTrim(historyPath);
+    }
+    return historyPath;
+  }
+
+  static [kNormalizeLineEndings](line, from, to) {
+    return reverseString(line, from, to);
+  }
+
+  static [kWriteHistoryOutput](context, message) {
+    if (typeof context._writeToOutput === "function") {
+      context._writeToOutput(message);
+      if (typeof context._refreshLine === "function") {
+        context._refreshLine();
+      }
+    }
+  }
+
+  [kResolveHistoryPath]() {
+    if (!this[kHistoryPath]) {
+      try {
+        const pathMod = lazyPath().default;
+        const osMod = lazyOs().default;
+        const joinPath = pathMod.join;
+        this[kHistoryPath] = joinPath(osMod.homedir(), ".node_repl_history");
+        return this[kHistoryPath];
+      } catch {
+        return null;
+      }
+    }
+    return this[kHistoryPath];
+  }
+
+  [kValidateOptions](options) {
+    if (typeof options.history !== "undefined") {
+      validateArray(options.history, "history");
+    }
+    if (typeof options.size !== "undefined") {
+      validateNumber(options.size, "size", 0);
+    }
+  }
+
+  async [kInitializeHistory](onReadyCallback) {
+    const fs = lazyFs().default;
+    try {
+      const hnd = await fs.promises.open(this[kHistoryPath], "a+", 0o0600);
+      await hnd.close();
+
+      let data;
+      try {
+        data = await fs.promises.readFile(this[kHistoryPath], "utf8");
+      } catch (err) {
+        return this[kHandleHistoryInitError](err, onReadyCallback);
+      }
+
+      const loadedHistory = data
+        ? RegExpPrototypeSymbolSplit(kHistorySplitRegex, data, this[kSize])
+        : [];
+
+      if (this[kHistory].length > 0) {
+        ArrayPrototypePushApply(this[kHistory], loadedHistory);
+        if (this[kHistory].length > this[kSize]) {
+          ArrayPrototypeSplice(this[kHistory], this[kSize]);
+        }
+      } else {
+        this[kHistory] = loadedHistory;
+      }
+
+      validateArray(this[kHistory], "history");
+
+      const handle = await fs.promises.open(this[kHistoryPath], "r+");
+      this[kHistoryHandle] = handle;
+
+      await handle.truncate(0);
+
+      this._boundOnLine = FunctionPrototypeBind(this[kHistOnLine], this);
+      this[kContext].on("line", this._boundOnLine);
+      this[kContext].once(
+        "exit",
+        FunctionPrototypeBind(this[kHistOnExit], this),
+      );
+
+      this[kContext].once("flushHistory", () => {
+        if (!this[kContext].closed) {
+          this[kContext].resume();
+          onReadyCallback(null, this[kContext]);
+        }
+      });
+
+      await this[kFlushHistory]();
+    } catch (err) {
+      await this[kCloseHandle]();
+      return this[kHandleHistoryInitError](err, onReadyCallback);
+    }
+  }
+
+  [kHandleHistoryInitError](_err, onReadyCallback) {
+    ReplHistory[kWriteHistoryOutput](
+      this[kContext],
+      "\nError: Could not open history file.\n" +
+        "REPL session history will not be persisted.\n",
+    );
+    this.historyPrev = this[kContext]._historyPrev;
+    this[kContext]._historyPrev = FunctionPrototypeBind(
+      this[kReplHistoryMessage],
+      this,
+    );
+    this[kContext].resume();
+    return onReadyCallback(null, this[kContext]);
+  }
+
+  [kHistOnLine]() {
+    this[kIsFlushing] = true;
+    const timers = lazyTimers();
+    if (this[kTimer]) {
+      timers.clearTimeout(this[kTimer]);
+    }
+    this[kTimer] = timers.setTimeout(
+      () => this[kFlushHistory](),
+      kDebounceHistoryMS,
+    );
+  }
+
+  async [kFlushHistory]() {
+    this[kTimer] = null;
+    if (this[kWriting]) {
+      this[kPending] = true;
+      return;
+    }
+
+    this[kWriting] = true;
+    const historyData = ArrayPrototypeJoin(this[kHistory], "\n");
+
+    try {
+      await this[kHistoryHandle].write(historyData, 0, "utf8");
+      this[kWriting] = false;
+
+      if (this[kPending]) {
+        this[kPending] = false;
+        this[kHistOnLine]();
+      } else {
+        this[kIsFlushing] = Boolean(this[kTimer]);
+        if (!this[kIsFlushing]) {
+          this[kContext].emit("flushHistory");
+        }
+      }
+    } catch {
+      this[kWriting] = false;
+    }
+  }
+
+  async [kHistOnExit]() {
+    if (this[kIsFlushing]) {
+      this[kContext].once(
+        "flushHistory",
+        FunctionPrototypeBind(this[kHistOnExit], this),
+      );
+      return;
+    }
+    if (this._boundOnLine) {
+      this[kContext].off("line", this._boundOnLine);
+    }
+    await this[kCloseHandle]();
+  }
+
+  async [kCloseHandle]() {
+    if (this[kHistoryHandle] !== null) {
+      const handle = this[kHistoryHandle];
+      this[kHistoryHandle] = null;
+      try {
+        await handle.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+  }
+
+  get hasOpenHandle() {
+    return this[kHistoryHandle] !== null;
+  }
+
+  closeHandle() {
+    return this[kCloseHandle]();
+  }
+
+  [kReplHistoryMessage]() {
+    if (this[kHistory].length === 0) {
+      ReplHistory[kWriteHistoryOutput](
+        this[kContext],
+        "\nPersistent history support disabled. " +
+          "Set the NODE_REPL_HISTORY environment\nvariable to " +
+          "a valid, user-writable path to enable.\n",
+      );
+    }
+    this[kContext]._historyPrev = this.historyPrev;
+    return this[kContext]._historyPrev();
+  }
+}
+
+const kHistoryAccessorDescriptors = {
+  __proto__: null,
+  history: {
+    __proto__: null,
+    configurable: true,
+    enumerable: true,
+    get() {
+      return this.historyManager.history;
+    },
+    set(newHistory) {
+      return (this.historyManager.history = newHistory);
+    },
+  },
+  historyIndex: {
+    __proto__: null,
+    configurable: true,
+    enumerable: true,
+    get() {
+      return this.historyManager.index;
+    },
+    set(historyIndex) {
+      return (this.historyManager.index = historyIndex);
+    },
+  },
+  historySize: {
+    __proto__: null,
+    configurable: true,
+    enumerable: true,
+    get() {
+      return this.historyManager.size;
+    },
+  },
+  isFlushing: {
+    __proto__: null,
+    configurable: true,
+    enumerable: true,
+    get() {
+      return this.historyManager.isFlushing;
+    },
+  },
+};
 
 /**
  * The end of a line is signaled by either one of the following:
@@ -179,20 +651,19 @@ function InterfaceConstructor(input, output, completer, terminal) {
   this.tabSize = 8;
   FunctionPrototypeCall(EventEmitter, this);
 
-  let history;
-  let historySize;
-  let removeHistoryDuplicates = false;
   let crlfDelay;
   let prompt = "> ";
   let signal;
+  let historyOptions;
+  let removeHistoryDuplicates = false;
 
   if (input?.input) {
     // An options object was given
     output = input.output;
     completer = input.completer;
     terminal = input.terminal;
-    history = input.history;
-    historySize = input.historySize;
+    const history = input.history;
+    const historySize = input.historySize;
     signal = input.signal;
     if (input.tabSize !== undefined) {
       validateUint32(input.tabSize, "tabSize", true);
@@ -219,28 +690,20 @@ function InterfaceConstructor(input, output, completer, terminal) {
 
     crlfDelay = input.crlfDelay;
     input = input.input;
+
+    historyOptions = {
+      __proto__: null,
+      size: historySize,
+      history,
+      removeHistoryDuplicates,
+    };
   }
+
+  this.removeHistoryDuplicates = !!removeHistoryDuplicates;
+  this.setupHistoryManager(historyOptions ?? { __proto__: null });
 
   if (completer !== undefined && typeof completer !== "function") {
     throw new ERR_INVALID_ARG_VALUE("completer", completer);
-  }
-
-  if (history === undefined) {
-    history = [];
-  } else {
-    validateArray(history, "history");
-  }
-
-  if (historySize === undefined) {
-    historySize = kHistorySize;
-  }
-
-  if (typeof historySize !== "number") {
-    throw new ERR_INVALID_ARG_TYPE("historySize", "number", historySize);
-  }
-
-  if (NumberIsNaN(historySize) || historySize < 0) {
-    throw new ERR_OUT_OF_RANGE("historySize", ">= 0", historySize);
   }
 
   // Backwards compat; check the isTTY prop of the output stream
@@ -252,12 +715,12 @@ function InterfaceConstructor(input, output, completer, terminal) {
   const self = this;
 
   this.line = "";
+  this[kIsMultiline] = false;
+  this[kLastCommandErrored] = false;
+  this[kPreviousCursorCols] = -1;
   this[kSubstringSearch] = null;
   this.output = output;
   this.input = input;
-  this.history = history;
-  this.historySize = historySize;
-  this.removeHistoryDuplicates = !!removeHistoryDuplicates;
   this.crlfDelay = crlfDelay
     ? MathMax(kMincrlfDelay, crlfDelay)
     : kMincrlfDelay;
@@ -348,8 +811,6 @@ function InterfaceConstructor(input, output, completer, terminal) {
     // Cursor position on the line.
     this.cursor = 0;
 
-    this.historyIndex = -1;
-
     if (output !== null && output !== undefined) {
       output.on("resize", onresize);
     }
@@ -372,7 +833,7 @@ function InterfaceConstructor(input, output, completer, terminal) {
   }
 
   // Current line
-  this.line = "";
+  this[kSetLine]("");
 
   input.resume();
 }
@@ -405,6 +866,25 @@ class Interface extends InterfaceConstructor {
    */
   getPrompt() {
     return this[kPrompt];
+  }
+
+  setupHistoryManager(options) {
+    this.historyManager = new ReplHistory(this, options);
+
+    if (options && options.onHistoryFileLoaded) {
+      this.historyManager.initialize(options.onHistoryFileLoaded);
+    }
+
+    ObjectDefineProperties(this, kHistoryAccessorDescriptors);
+  }
+
+  [kSetLine](line = "") {
+    this.line = line;
+    this[kIsMultiline] = StringPrototypeIncludes(line, "\n");
+  }
+
+  [kBeforeEdit]() {
+    this[kPushToUndoStack]();
   }
 
   [kSetRawMode](mode) {
@@ -474,40 +954,10 @@ class Interface extends InterfaceConstructor {
   }
 
   [kAddHistory]() {
-    if (this.line.length === 0) return "";
-
-    // If the history is disabled then return the line
-    if (this.historySize === 0) return this.line;
-
-    // If the trimmed line is empty then return the line
-    if (StringPrototypeTrim(this.line).length === 0) return this.line;
-
-    if (this.history.length === 0 || this.history[0] !== this.line) {
-      if (this.removeHistoryDuplicates) {
-        // Remove older history line if identical to new one
-        const dupIndex = ArrayPrototypeIndexOf(this.history, this.line);
-        if (dupIndex !== -1) ArrayPrototypeSplice(this.history, dupIndex, 1);
-      }
-
-      ArrayPrototypeUnshift(this.history, this.line);
-
-      // Only store so many
-      if (this.history.length > this.historySize) {
-        ArrayPrototypePop(this.history);
-      }
-    }
-
-    this.historyIndex = -1;
-
-    // The listener could change the history object, possibly
-    // to remove the last added entry if it is sensitive and should
-    // not be persisted in the history, like a password
-    const line = this.history[0];
-
-    // Emit history event to notify listeners of update
-    this.emit("history", this.history);
-
-    return line;
+    return this.historyManager.addHistory(
+      this[kIsMultiline],
+      this[kLastCommandErrored],
+    );
   }
 
   [kRefreshLine]() {
@@ -531,8 +981,18 @@ class Interface extends InterfaceConstructor {
     // erase data
     clearScreenDown(this.output);
 
-    // Write the prompt and the current buffer content.
-    this[kWriteToOutput](line);
+    if (this[kIsMultiline]) {
+      const lines = StringPrototypeSplit(this.line, "\n");
+      this[kWriteToOutput](this[kPrompt] + lines[0]);
+      const kMultilinePromptStr = "| ";
+
+      for (let i = 1; i < lines.length; i++) {
+        this[kWriteToOutput](`\n${kMultilinePromptStr}${lines[i]}`);
+      }
+    } else {
+      // Write the prompt and the current buffer content.
+      this[kWriteToOutput](line);
+    }
 
     // Force terminal to allocate a new line
     if (lineCols === 0) {
@@ -668,6 +1128,22 @@ class Interface extends InterfaceConstructor {
   }
 
   [kInsertString](c) {
+    if (!this.isCompletionEnabled) {
+      if (this.cursor < this.line.length) {
+        const beg = StringPrototypeSlice(this.line, 0, this.cursor);
+        const end = StringPrototypeSlice(
+          this.line,
+          this.cursor,
+          this.line.length,
+        );
+        this.line = beg + c + end;
+      } else {
+        this.line += c;
+      }
+      this.cursor += c.length;
+      this[kWriteToOutput](c);
+      return;
+    }
     if (this.cursor < this.line.length) {
       const beg = StringPrototypeSlice(this.line, 0, this.cursor);
       const end = StringPrototypeSlice(
@@ -675,14 +1151,16 @@ class Interface extends InterfaceConstructor {
         this.cursor,
         this.line.length,
       );
-      this.line = beg + c + end;
+      this[kSetLine](beg + c + end);
       this.cursor += c.length;
       this[kRefreshLine]();
     } else {
+      const oldPos = this.getCursorPos();
       this.line += c;
       this.cursor += c.length;
+      const newPos = this.getCursorPos();
 
-      if (this.getCursorPos().cols === 0) {
+      if (oldPos.rows < newPos.rows) {
         this[kRefreshLine]();
       } else {
         this[kWriteToOutput](c);
@@ -725,10 +1203,11 @@ class Interface extends InterfaceConstructor {
       this[kInsertString](StringPrototypeSlice(prefix, completeOn.length));
       return;
     } else if (!StringPrototypeStartsWith(completeOn, prefix)) {
-      this.line =
+      this[kSetLine](
         StringPrototypeSlice(this.line, 0, this.cursor - completeOn.length) +
-        prefix +
-        StringPrototypeSlice(this.line, this.cursor, this.line.length);
+          prefix +
+          StringPrototypeSlice(this.line, this.cursor, this.line.length),
+      );
       this.cursor = this.cursor - completeOn.length + prefix.length;
       this._refreshLine();
       return;
@@ -872,7 +1351,7 @@ class Interface extends InterfaceConstructor {
   [kDeleteLineLeft]() {
     this[kPushToUndoStack]();
     const killed = StringPrototypeSlice(this.line, 0, this.cursor);
-    this.line = StringPrototypeSlice(this.line, this.cursor);
+    this[kSetLine](StringPrototypeSlice(this.line, this.cursor));
     this.cursor = 0;
     ArrayPrototypePush(this[kKillRing], killed);
     this[kKillRingCursor] = this[kKillRing].length - 1;
@@ -882,7 +1361,7 @@ class Interface extends InterfaceConstructor {
   [kDeleteLineRight]() {
     this[kPushToUndoStack]();
     const killed = StringPrototypeSlice(this.line, this.cursor);
-    this.line = StringPrototypeSlice(this.line, 0, this.cursor);
+    this[kSetLine](StringPrototypeSlice(this.line, 0, this.cursor));
     ArrayPrototypePush(this[kKillRing], killed);
     this[kKillRingCursor] = this[kKillRing].length - 1;
     this[kRefreshLine]();
@@ -930,7 +1409,7 @@ class Interface extends InterfaceConstructor {
         cursor: this.cursor,
       });
       const state = ArrayPrototypePop(this[kUndoStack]);
-      this.line = state.line;
+      this[kSetLine](state.line);
       this.cursor = state.cursor;
       this[kRefreshLine]();
     }
@@ -943,75 +1422,185 @@ class Interface extends InterfaceConstructor {
         cursor: this.cursor,
       });
       const state = ArrayPrototypePop(this[kRedoStack]);
-      this.line = state.line;
+      this[kSetLine](state.line);
       this.cursor = state.cursor;
       this[kRefreshLine]();
     }
   }
 
+  [kSavePreviousState]() {
+    this[kPreviousLine] = this.line;
+    this[kPreviousCursor] = this.cursor;
+    this[kPreviousPrevRows] = this.prevRows;
+  }
+
+  [kRestorePreviousState]() {
+    this[kSetLine](this[kPreviousLine]);
+    this.cursor = this[kPreviousCursor];
+    this.prevRows = this[kPreviousPrevRows];
+  }
+
   clearLine() {
     this[kMoveCursor](+Infinity);
     this[kWriteToOutput]("\r\n");
-    this.line = "";
+    this[kSetLine]("");
     this.cursor = 0;
     this.prevRows = 0;
   }
 
   [kLine]() {
+    this[kSavePreviousState]();
     const line = this[kAddHistory]();
+    this[kUndoStack] = [];
+    this[kRedoStack] = [];
     this.clearLine();
     this[kOnLine](line);
   }
 
-  // TODO(BridgeAR): Add underscores to the search part and a red background in
-  // case no match is found. This should only be the visual part and not the
-  // actual line content!
-  // TODO(BridgeAR): In case the substring based search is active and the end is
-  // reached, show a comment how to search the history as before. E.g., using
-  // <ctrl> + N. Only show this after two/three UPs or DOWNs, not on the first
-  // one.
-  [kHistoryNext]() {
-    if (this.historyIndex >= 0) {
-      const search = this[kSubstringSearch] || "";
-      let index = this.historyIndex - 1;
-      while (
-        index >= 0 &&
-        (!StringPrototypeStartsWith(this.history[index], search) ||
-          this.line === this.history[index])
-      ) {
-        index--;
-      }
-      if (index === -1) {
-        this.line = search;
+  [kAddNewLineOnTTY]() {
+    this[kRestorePreviousState]();
+    const originalLine = this.line;
+
+    const beforeCursor = StringPrototypeSlice(this.line, 0, this.cursor);
+    let afterCursor = StringPrototypeSlice(
+      this.line,
+      this.cursor,
+      this.line.length,
+    );
+
+    this[kSetLine](`${beforeCursor}\n${afterCursor}`);
+    this.cursor += 1;
+
+    const hasContentAfterCursor = afterCursor.length > 0;
+    const cursorIsNotOnFirstLine = this.prevRows > 0;
+    let needsRewriteFirstLine = false;
+
+    if (hasContentAfterCursor) {
+      const splitBeg = StringPrototypeSplit(beforeCursor, "\n");
+      needsRewriteFirstLine = splitBeg.length < 2;
+
+      if (cursorIsNotOnFirstLine) {
+        const splitEnd = StringPrototypeSplit(afterCursor, "\n");
+        const dy = splitEnd.length + 1;
+        const dxEndOfLineAbove = (splitBeg[splitBeg.length - 2] || "").length +
+          2;
+        moveCursor(this.output, dxEndOfLineAbove, -dy);
+        afterCursor = `${splitBeg[splitBeg.length - 1]}\n${afterCursor}`;
       } else {
-        this.line = this.history[index];
+        const dy = StringPrototypeSplit(originalLine, "\n").length;
+        moveCursor(this.output, 0, -dy);
       }
-      this.historyIndex = index;
-      this.cursor = this.line.length; // Set cursor to end of line.
-      this[kRefreshLine]();
+
+      clearScreenDown(this.output);
+
+      if (cursorIsNotOnFirstLine) {
+        this[kWriteToOutput]("\n");
+      }
+    }
+
+    if (needsRewriteFirstLine) {
+      this[kWriteToOutput](
+        `${this[kPrompt]}${beforeCursor}\n| `,
+      );
+    } else {
+      this[kWriteToOutput]("| ");
+    }
+
+    if (hasContentAfterCursor) {
+      const oldCursor = this.getCursorPos();
+      const formattedEndContent = StringPrototypeReplaceAll(
+        afterCursor,
+        "\n",
+        "\n| ",
+      );
+      this[kWriteToOutput](formattedEndContent);
+      const newCursor = this[kGetDisplayPos](this.line);
+      moveCursor(
+        this.output,
+        oldCursor.cols - newCursor.cols,
+        oldCursor.rows - newCursor.rows,
+      );
+      this.prevRows = oldCursor.rows;
+    } else {
+      this.prevRows = StringPrototypeSplit(this.line, "\n").length - 1;
     }
   }
 
-  [kHistoryPrev]() {
-    if (this.historyIndex < this.history.length && this.history.length) {
-      const search = this[kSubstringSearch] || "";
-      let index = this.historyIndex + 1;
-      while (
-        index < this.history.length &&
-        (!StringPrototypeStartsWith(this.history[index], search) ||
-          this.line === this.history[index])
-      ) {
-        index++;
+  [kMultilineMove](direction, splitLines, { rows, cols }) {
+    const curr = splitLines[rows];
+    const down = direction === 1;
+    const adj = splitLines[rows + direction];
+    const promptLen = 2;
+    let amountToMove;
+    const clamp = down
+      ? curr.length - cols + promptLen + adj.length + 1
+      : -cols + 1;
+    const shouldClamp = cols > adj.length + 1;
+
+    if (shouldClamp) {
+      if (this[kPreviousCursorCols] === -1) {
+        this[kPreviousCursorCols] = cols;
       }
-      if (index === this.history.length) {
-        this.line = search;
+      amountToMove = clamp;
+    } else {
+      if (down) {
+        amountToMove = curr.length + 1;
       } else {
-        this.line = this.history[index];
+        amountToMove = -adj.length - 1;
       }
-      this.historyIndex = index;
-      this.cursor = this.line.length; // Set cursor to end of line.
-      this[kRefreshLine]();
+      if (this[kPreviousCursorCols] !== -1) {
+        if (this[kPreviousCursorCols] <= adj.length) {
+          amountToMove += this[kPreviousCursorCols] - cols;
+          this[kPreviousCursorCols] = -1;
+        } else {
+          amountToMove = clamp;
+        }
+      }
     }
+
+    this[kMoveCursor](amountToMove);
+  }
+
+  [kMoveDownOrHistoryNext]() {
+    const cursorPos = this.getCursorPos();
+    const splitLines = StringPrototypeSplit(this.line, "\n");
+    if (this[kIsMultiline] && cursorPos.rows < splitLines.length - 1) {
+      this[kMultilineMove](1, splitLines, cursorPos);
+      return;
+    }
+    this[kPreviousCursorCols] = -1;
+    this[kHistoryNext]();
+  }
+
+  [kHistoryNext]() {
+    if (!this.historyManager.canNavigateToNext()) return;
+
+    this[kBeforeEdit]();
+    this[kSetLine](this.historyManager.navigateToNext(this[kSubstringSearch]));
+    this.cursor = this.line.length;
+    this[kRefreshLine]();
+  }
+
+  [kMoveUpOrHistoryPrev]() {
+    const cursorPos = this.getCursorPos();
+    if (this[kIsMultiline] && cursorPos.rows > 0) {
+      const splitLines = StringPrototypeSplit(this.line, "\n");
+      this[kMultilineMove](-1, splitLines, cursorPos);
+      return;
+    }
+    this[kPreviousCursorCols] = -1;
+    this[kHistoryPrev]();
+  }
+
+  [kHistoryPrev]() {
+    if (!this.historyManager.canNavigateToPrevious()) return;
+
+    this[kBeforeEdit]();
+    this[kSetLine](
+      this.historyManager.navigateToPrevious(this[kSubstringSearch]),
+    );
+    this.cursor = this.line.length;
+    this[kRefreshLine]();
   }
 
   // Returns the last character's display position of the given string
@@ -1024,7 +1613,7 @@ class Interface extends InterfaceConstructor {
       if (char === "\n") {
         // Rows must be incremented by 1 even if offset = 0 or col = +Infinity.
         rows += MathCeil(offset / col) || 1;
-        offset = 0;
+        offset = this[kIsMultiline] ? 2 : 0;
         continue;
       }
       // Tabs must be aligned by an offset of the tab size.
@@ -1094,6 +1683,7 @@ class Interface extends InterfaceConstructor {
     const previousKey = this[kPreviousKey];
     key = key || {};
     this[kPreviousKey] = key;
+    let shouldResetPreviousCursorCols = true;
 
     // Activate or deactivate substring search.
     if (
@@ -1102,7 +1692,7 @@ class Interface extends InterfaceConstructor {
       !key.meta &&
       !key.shift
     ) {
-      if (this[kSubstringSearch] === null) {
+      if (this[kSubstringSearch] === null && !this[kIsMultiline]) {
         this[kSubstringSearch] = StringPrototypeSlice(
           this.line,
           0,
@@ -1332,11 +1922,13 @@ class Interface extends InterfaceConstructor {
           break;
 
         case "up":
-          this[kHistoryPrev]();
+          shouldResetPreviousCursorCols = false;
+          this[kMoveUpOrHistoryPrev]();
           break;
 
         case "down":
-          this[kHistoryNext]();
+          shouldResetPreviousCursorCols = false;
+          this[kMoveDownOrHistoryNext]();
           break;
 
         case "tab":
@@ -1375,6 +1967,9 @@ class Interface extends InterfaceConstructor {
           }
       }
     }
+    if (shouldResetPreviousCursorCols) {
+      this[kPreviousCursorCols] = -1;
+    }
   }
 
   /**
@@ -1406,6 +2001,7 @@ return {
   Interface,
   InterfaceConstructor,
   kAddHistory,
+  kAddNewLineOnTTY,
   kDecoder,
   kDeleteLeft,
   kDeleteLineLeft,
@@ -1417,9 +2013,12 @@ return {
   kHistoryNext,
   kHistoryPrev,
   kInsertString,
+  kIsMultiline,
+  kLastCommandErrored,
   kLine,
   kLineBuffer,
   kMoveCursor,
+  kMultilinePrompt,
   kNormalWrite,
   kOldPrompt,
   kOnLine,
@@ -1431,6 +2030,7 @@ return {
   kRefreshLine,
   kSawKeyPress,
   kSawReturnAt,
+  kSetLine,
   kSetRawMode,
   kTabComplete,
   kTabCompleter,

@@ -299,15 +299,25 @@ const uvException = hideStackFrames(function uvException(ctx) {
   // deno-lint-ignore no-explicit-any
   const err: any = new Error(message);
 
+  // Match Node.js property order: errno, code, syscall, path, dest.
+  if (ctx.errno !== undefined) {
+    err.errno = ctx.errno;
+  }
+  err.code = code;
+
   for (const prop of new SafeArrayIterator(ObjectKeys(ctx))) {
-    if (prop === "message" || prop === "path" || prop === "dest") {
+    if (
+      prop === "errno" ||
+      prop === "code" ||
+      prop === "message" ||
+      prop === "path" ||
+      prop === "dest"
+    ) {
       continue;
     }
 
     err[prop] = ctx[prop];
   }
-
-  err.code = code;
 
   if (path) {
     err.path = path;

@@ -26,6 +26,8 @@ const {
   hasHooks,
   constants: { kInit, kDestroy },
   newAsyncId,
+  registerDestroyFinalizer,
+  unregisterDestroyFinalizer,
 } = core.loadExtScript("ext:deno_node/internal/async_hooks.ts");
 const { kEmptyObject } = core.loadExtScript("ext:deno_node/internal/util.mjs");
 
@@ -36,7 +38,6 @@ const {
   ArrayPrototypeUnshift,
   NumberIsSafeInteger,
   ObjectFreeze,
-  SafeFinalizationRegistry,
   SafeArrayIterator,
   Symbol,
   SymbolDispose,
@@ -47,12 +48,6 @@ const {
   getAsyncContext,
   setAsyncContext,
 } = core;
-
-// FinalizationRegistry to emit the async hook destroy callback when an
-// AsyncResource is garbage collected, matching Node.js behaviour.
-const asyncResourceRegistry = new SafeFinalizationRegistry(
-  (asyncId: number) => emitDestroyHook(asyncId),
-);
 
 // Two distinct sentinels, because `getStore()` has to tell three states apart
 // without allocating a wrapper for ordinary stores: "no store because we are
@@ -106,7 +101,7 @@ class AsyncResource {
     // this object is garbage collected. Pass `this` as the unregister token so
     // emitDestroy() can cancel the finalizer.
     if (!requireManualDestroy && hasHooks(kDestroy)) {
-      asyncResourceRegistry.register(this, this.#asyncId, this);
+      registerDestroyFinalizer(this, this.#asyncId, this);
     }
   }
 
@@ -142,7 +137,7 @@ class AsyncResource {
   }
 
   emitDestroy() {
-    asyncResourceRegistry.unregister(this);
+    unregisterDestroyFinalizer(this);
     emitDestroyHook(this.#asyncId);
     return this;
   }

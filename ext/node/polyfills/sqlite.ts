@@ -16,6 +16,9 @@ const lazyDiagnosticsChannel = core.createLazyLoader(
   "node:diagnostics_channel",
 );
 const { URL } = core.loadExtScript("ext:deno_node/url.ts");
+const { getOptionValue } = core.loadExtScript(
+  "ext:deno_node/internal/options.ts",
+);
 const {
   ERR_INVALID_URL,
   ERR_OUT_OF_RANGE,
@@ -192,6 +195,17 @@ function DatabaseSync(
 ) {
   if (new.target === undefined) {
     throw new ConstructCallRequiredError();
+  }
+  if (
+    options?.allowExtension &&
+    (getOptionValue("--permission") ||
+      getOptionValue("--experimental-permission"))
+  ) {
+    const err = new Error(
+      "Cannot load SQLite extensions when the permission model is enabled",
+    );
+    (err as Error & { code: string }).code = "ERR_LOAD_SQLITE_EXTENSION";
+    throw err;
   }
   const db = ReflectConstruct(
     DatabaseSyncOp,

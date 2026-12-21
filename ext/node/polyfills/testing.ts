@@ -2199,6 +2199,31 @@ async function runFilesInProcess(noneFiles, opts, report) {
         } catch (err) {
           threw = true;
           failure = err;
+          if (
+            err !== null &&
+            typeof err === "object" &&
+            err.name === "TypeError" &&
+            typeof err.message === "string" &&
+            StringPrototypeStartsWith(err.message, "SyntaxError:") &&
+            !RegExpPrototypeTest(new SafeRegExp(/\.[mc]?tsx?$/i), absolute)
+          ) {
+            try {
+              const fs = lazyProcess().default.getBuiltinModule("node:fs");
+              const vm = lazyProcess().default.getBuiltinModule("node:vm");
+              const src = fs.readFileSync(absolute, "utf8");
+              new vm.SourceTextModule(src, {
+                identifier: pathToFileURL(absolute).href,
+              });
+            } catch (v8Err) {
+              if (
+                v8Err !== null &&
+                typeof v8Err === "object" &&
+                v8Err.name === "SyntaxError"
+              ) {
+                failure = v8Err;
+              }
+            }
+          }
         }
         if (threw) {
           const loadErr = testFailure(failure, kTestCodeFailure);
@@ -3909,7 +3934,9 @@ class TestContext {
 
   // A replayed test's recorded subtest (see `applyRerunState`).
   _replay(child) {
-    return this.#addSubtest(replayedChildEntry(child, this.#entryFile));
+    return this.#addSubtest(
+      replayedChildEntry(child, this.#entryFile, this.#entry?.testId ?? 0),
+    );
   }
 
   #addSubtest(entry) {
@@ -4446,8 +4473,30 @@ function createRerunRecorder(previousRuns, filePath, cwd) {
   const path = lazyProcess().default.getBuiltinModule("node:path");
   const obj = { __proto__: null };
   const disambiguator = { __proto__: null };
+  const nodesById = new SafeMap();
   let currentSuite = null;
+  function nodeKey(entryFile, testId) {
+    return `${entryFile ?? ""}#${testId}`;
+  }
   function startTest(data) {
+    if (data.testId !== undefined && data.testId !== 0) {
+      const parent = data.parentId !== undefined && data.parentId !== 0
+        ? MapPrototypeGet(nodesById, nodeKey(data.entryFile, data.parentId)) ??
+          null
+        : null;
+      const node = {
+        __proto__: null,
+        data,
+        parent,
+        children: [],
+        hasFailedDescendant: false,
+      };
+      if (parent !== null) {
+        ArrayPrototypePush(parent.children, node);
+      }
+      MapPrototypeSet(nodesById, nodeKey(data.entryFile, data.testId), node);
+      return node;
+    }
     const originalSuite = currentSuite;
     currentSuite = {
       __proto__: null,
@@ -4459,6 +4508,7 @@ function createRerunRecorder(previousRuns, filePath, cwd) {
     if (originalSuite?.children) {
       ArrayPrototypePush(originalSuite.children, currentSuite);
     }
+    return currentSuite;
   }
   return {
     __proto__: null,
@@ -4468,18 +4518,28 @@ function createRerunRecorder(previousRuns, filePath, cwd) {
         return;
       }
       if (type !== "test:pass" && type !== "test:fail") return;
-      if (currentSuite === null) {
-        startTest({ __proto__: null, name: "root", nesting: 0 });
-      }
-      if (
-        currentSuite.data.name !== data.name ||
-        currentSuite.data.nesting !== data.nesting
-      ) {
-        startTest(data);
-      }
-      const currentTest = currentSuite;
-      if (currentSuite.data.nesting === data.nesting) {
-        currentSuite = currentSuite.parent;
+      let currentTest;
+      if (data.testId !== undefined && data.testId !== 0) {
+        const key = nodeKey(data.entryFile, data.testId);
+        currentTest = MapPrototypeGet(nodesById, key);
+        if (currentTest === undefined) {
+          currentTest = startTest(data);
+        }
+        MapPrototypeDelete(nodesById, key);
+      } else {
+        if (currentSuite === null) {
+          startTest({ __proto__: null, name: "root", nesting: 0 });
+        }
+        if (
+          currentSuite.data.name !== data.name ||
+          currentSuite.data.nesting !== data.nesting
+        ) {
+          startTest(data);
+        }
+        currentTest = currentSuite;
+        if (currentSuite.data.nesting === data.nesting) {
+          currentSuite = currentSuite.parent;
+        }
       }
       if (data.file === undefined) return;
       const base = getRerunTestId(
@@ -4536,6 +4596,8 @@ function rerunEventData(entry, depth, result) {
     entryFile: entry.entryFile,
     line: entry.loc === undefined ? undefined : +entry.loc.line,
     column: entry.loc === undefined ? undefined : +entry.loc.column,
+    testId: entry.testId,
+    parentId: entry.parentId,
   };
   if (result !== undefined) {
     data.details = {
@@ -4613,7 +4675,11 @@ function newRunEntry(
 
 // A replayed test's recorded subtests, as tests with no body (Node creates
 // them with `loc` from the file).
-function replayedChildEntry(child, parentEntryFile = undefined) {
+function replayedChildEntry(
+  child,
+  parentEntryFile = undefined,
+  parentId = 0,
+) {
   return newRunEntry(
     { __proto__: null, name: child.name, fn: noop, options: {} },
     "test",
@@ -4623,6 +4689,7 @@ function replayedChildEntry(child, parentEntryFile = undefined) {
       column: child.column,
     },
     child.entryFile ?? parentEntryFile,
+    parentId,
   );
 }
 
@@ -5410,7 +5477,11 @@ function queueTapSuite(name, options, fn, overrides) {
     // Passed in an earlier attempt: its recorded tests, with no body, in
     // place of what its body registers.
     for (const child of new SafeArrayIterator(entry.replayChildren)) {
-      const childEntry = replayedChildEntry(child, entry.entryFile);
+      const childEntry = replayedChildEntry(
+        child,
+        entry.entryFile,
+        entry.testId,
+      );
       childEntry.childNumber = ArrayPrototypePush(entry.children, childEntry);
     }
     return PromiseResolve();

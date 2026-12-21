@@ -450,6 +450,22 @@ const promiseDestroyRegistry = new SafeFinalizationRegistry(
   (asyncId: number) => emitDestroy(asyncId),
 );
 
+function registerDestroyFinalizer(
+  target: object,
+  asyncId: number,
+  unregisterToken?: object,
+): void {
+  if (unregisterToken !== undefined) {
+    promiseDestroyRegistry.register(target, asyncId, unregisterToken);
+  } else {
+    promiseDestroyRegistry.register(target, asyncId);
+  }
+}
+
+function unregisterDestroyFinalizer(unregisterToken: object): void {
+  promiseDestroyRegistry.unregister(unregisterToken);
+}
+
 // Once an uncaught exception is handled, Node emits the `after` hooks of every
 // callback the throw unwound and empties the id stack.
 function afterUncaughtException(): void {
@@ -1100,6 +1116,8 @@ return {
   hasAsyncIdStack,
   AsyncHook,
   registerDestroyHook,
+  registerDestroyFinalizer,
+  unregisterDestroyFinalizer,
   async_id_symbol,
   trigger_async_id_symbol,
   init_symbol,

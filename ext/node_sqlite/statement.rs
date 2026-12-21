@@ -323,9 +323,7 @@ pub trait StatementExecution {
       let result = v8::Array::new_with_elements(scope, &values);
       Ok(Some(result.into()))
     } else {
-      let null = v8::null(scope).into();
-      let result =
-        v8::Object::with_prototype_and_properties(scope, null, &names, &values);
+      let result = create_null_proto_row_object(scope, &names, &values);
       Ok(Some(result.into()))
     }
   }
@@ -729,9 +727,27 @@ impl Drop for ExecGuard<'_> {
   }
 }
 
+pub(crate) fn create_null_proto_row_object<'a>(
+  scope: &mut v8::PinScope<'a, '_>,
+  names: &[v8::Local<'a, v8::Name>],
+  values: &[v8::Local<'a, v8::Value>],
+) -> v8::Local<'a, v8::Object> {
+  // Build on a normal object via create_data_property and transition its
+  // prototype to null so V8 keeps fast properties and shares a single map
+  // across rows with identical columns.
+  let obj = v8::Object::new(scope);
+  for (name, value) in names.iter().zip(values.iter()) {
+    obj.create_data_property(scope, *name, *value);
+  }
+  let null = v8::null(scope).into();
+  obj.set_prototype(scope, null);
+  obj
+}
+
 struct ResetGuard<'a> {
   stmt: &'a StatementSync,
   suppress_trace: bool,
+  prev_suppress_trace: bool,
 }
 
 impl<'a> ResetGuard<'a> {
@@ -739,6 +755,7 @@ impl<'a> ResetGuard<'a> {
     Self {
       stmt,
       suppress_trace: true,
+      prev_suppress_trace: stmt.suppress_trace.get(),
     }
   }
 
@@ -750,12 +767,12 @@ impl<'a> ResetGuard<'a> {
 impl Drop for ResetGuard<'_> {
   fn drop(&mut self) {
     if self.suppress_trace {
-      let prev = self.stmt.suppress_trace.replace(true);
+      self.stmt.suppress_trace.set(true);
       let _ = self.stmt.reset();
-      self.stmt.suppress_trace.set(prev);
     } else {
       let _ = self.stmt.reset();
     }
+    self.stmt.suppress_trace.set(self.prev_suppress_trace);
   }
 }
 
@@ -799,7 +816,15 @@ impl StatementSync {
     let reset = ResetGuard::new(self);
     self.had_js_exception.set(false);
 
-    let entry = self.read_row(scope)?;
+    let entry = match self.read_row(scope) {
+      Ok(entry) => entry,
+      Err(err) => {
+        drop(reset);
+        drop(_exec_guard);
+        crate::throw_sqlite_error(scope, &err);
+        return Ok(v8::undefined(scope).into());
+      }
+    };
     if !self.had_js_exception.get() {
       reset.finish();
     }
@@ -821,6 +846,7 @@ impl StatementSync {
     if self.authorizer_depth.get() > 0 {
       return Err(SqliteError::InAuthorizerCallback);
     }
+    self.assert_statement_finalized()?;
     if self.db.borrow().is_none() {
       return Err(SqliteError::AlreadyClosed);
     }
@@ -839,7 +865,12 @@ impl StatementSync {
     let reset = ResetGuard::new(self);
     self.had_js_exception.set(false);
 
-    self.step()?;
+    if let Err(err) = self.step() {
+      drop(reset);
+      drop(_exec_guard);
+      crate::throw_sqlite_error(scope, &err);
+      return Ok(v8::undefined(scope).into());
+    }
     if self.had_js_exception.get() {
       drop(reset);
       return Ok(v8::undefined(scope).into());
@@ -889,7 +920,6 @@ impl StatementSync {
     // automatic re-prepare before column metadata is inspected, while still
     // reusing the V8 name strings across all rows.
     let return_arrays = self.return_arrays();
-    let null = v8::null(scope).into();
     let mut num_cols: i32 = 0;
     let mut names: Vec<v8::Local<v8::Name>> = Vec::new();
     let mut cols_initialized = false;
@@ -919,8 +949,7 @@ impl StatementSync {
       let row = if return_arrays {
         v8::Array::new_with_elements(scope, &values).into()
       } else {
-        v8::Object::with_prototype_and_properties(scope, null, &names, &values)
-          .into()
+        create_null_proto_row_object(scope, &names, &values).into()
       };
       arr.push(row);
     }
@@ -1070,9 +1099,11 @@ impl StatementSync {
       statement.is_executing.set(true);
       let _exec_guard = ExecGuard(&statement.is_executing);
       statement.had_js_exception.set(false);
+      let prev_suppress_trace = statement.suppress_trace.get();
 
       match statement.read_row(scope) {
         Ok(Some(row)) => {
+          statement.suppress_trace.set(prev_suppress_trace);
           let values = &[v8::Boolean::new(scope, false).into(), row];
           let null = v8::null(scope).into();
           let result = v8::Object::with_prototype_and_properties(
@@ -1082,12 +1113,12 @@ impl StatementSync {
         }
         Ok(None) => {
           if statement.had_js_exception.get() {
-            let prev = statement.suppress_trace.replace(true);
+            statement.suppress_trace.set(true);
             let _ = statement.reset();
-            statement.suppress_trace.set(prev);
           } else {
             let _ = statement.reset();
           }
+          statement.suppress_trace.set(prev_suppress_trace);
           statement.is_iter_finished.set(true);
           ctx.finished.set(true);
 
@@ -1100,9 +1131,9 @@ impl StatementSync {
           rv.set(result.into());
         }
         Err(err) => {
-          let prev = statement.suppress_trace.replace(true);
+          statement.suppress_trace.set(true);
           let _ = statement.reset();
-          statement.suppress_trace.set(prev);
+          statement.suppress_trace.set(prev_suppress_trace);
           statement.is_iter_finished.set(true);
           ctx.finished.set(true);
           deno_core::error::throw_op_error(scope, &err);
@@ -1171,7 +1202,9 @@ impl StatementSync {
       let _exec_guard = ExecGuard(&statement.is_executing);
       ctx.finished.set(true);
       statement.is_iter_finished.set(true);
+      let prev_suppress_trace = statement.suppress_trace.get();
       let _ = statement.reset();
+      statement.suppress_trace.set(prev_suppress_trace);
 
       let names = &[
         DONE.v8_string(scope).unwrap().into(),

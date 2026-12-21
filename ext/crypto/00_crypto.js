@@ -100,6 +100,21 @@ ObjectDefineProperty(
   {
     __proto__: null,
     value: function (inspect, inspectOptions) {
+      if (!op_crypto_is_crypto_key(this)) {
+        return inspect(
+          createFilteredInspectProxy({
+            object: this,
+            evaluate: false,
+            keys: [
+              "type",
+              "extractable",
+              "algorithm",
+              "usages",
+            ],
+          }),
+          inspectOptions,
+        );
+      }
       const slots = op_crypto_key_inspect_slots(this);
       ObjectDefineProperty(slots, "constructor", {
         __proto__: null,

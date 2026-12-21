@@ -664,7 +664,7 @@ pub struct DatabaseSync {
   pub(crate) ignore_next_sqlite_error: Rc<Cell<bool>>,
   authorizer_data: Rc<RefCell<Option<*mut AuthorizerData>>>,
   query_trace_data: Rc<RefCell<Option<*mut QueryTraceData>>>,
-  suppress_trace: Rc<Cell<bool>>,
+  pub(crate) suppress_trace: Rc<Cell<bool>>,
   // True while DatabaseSync or StatementSync is being dropped by GC so virtual
   // table xClose skips JS iterator cleanup (re-entering V8 during GC is unsafe).
   pub(crate) in_gc_drop: Rc<Cell<bool>>,
@@ -1227,6 +1227,7 @@ impl DatabaseSync {
     // sqlite3_exec(), as Node runs it: every statement steps to completion.
     // rusqlite's execute_batch() steps a statement that returns rows only
     // once, so `SELECT f(x) FROM t` called a user function for one row.
+    let prev_suppress_trace = self.suppress_trace.get();
     // SAFETY: the handle is open for the duration of the borrow, and `sql`
     // is NUL-terminated.
     let r = unsafe {
@@ -1238,6 +1239,7 @@ impl DatabaseSync {
         std::ptr::null_mut(),
       )
     };
+    self.suppress_trace.set(prev_suppress_trace);
     if r != libsqlite3_sys::SQLITE_OK {
       if self.consume_ignore_next_sqlite_error() {
         return Ok(());

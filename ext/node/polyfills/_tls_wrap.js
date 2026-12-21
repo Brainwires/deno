@@ -484,8 +484,18 @@ function buildPeerLegacyCertificate(socket) {
   const chain = getPeerCertificateChain(handle);
   if (chain?.length) {
     let current = cert;
+    const seen = cert.fingerprint256 ? [cert.fingerprint256] : [];
     for (let i = 1; i < chain.length; i++) {
       const issuer = new X509Certificate(chain[i]).toLegacyObject();
+      if (
+        issuer.fingerprint256 &&
+        ArrayPrototypeIncludes(seen, issuer.fingerprint256)
+      ) {
+        continue;
+      }
+      if (issuer.fingerprint256) {
+        ArrayPrototypePush(seen, issuer.fingerprint256);
+      }
       current.issuerCertificate = issuer;
       current = issuer;
     }
@@ -528,6 +538,13 @@ function onerror(err) {
 
   if (owner._hadError) return;
   owner._hadError = true;
+
+  // For JS-stream transports (e.g. duplexPair), flush any pending fatal TLS
+  // alert buffered by rustls before destroying the underlying stream so the
+  // peer receives the alert instead of silently hanging.
+  if (typeof this._flushEncOut === "function") {
+    this._flushEncOut();
+  }
 
   // Snapshot peer address and handle before destroy() clears `_handle` so
   // `remoteAddress`/`remoteFamily`/`remotePort` and `getProtocol()` remain
@@ -1290,22 +1307,35 @@ TLSSocket.prototype._init = function (socket, wrap) {
       }
 
       this.connecting = false;
-      // If the original socket created its own TCP handle during
-      // connect() (because it had no handle when we wrapped it),
-      // re-attach the TLS wrap to the socket's actual TCP handle.
-      if (ssl && socket._handle && ssl._nativeTcpHandle !== socket._handle) {
-        const nativeHandle = socket._handle;
-        ssl._attachNativeHandle(nativeHandle);
-        nativeHandle[ownerSymbol] = this;
-      } else if (ssl && socket._handle) {
-        socket._handle[ownerSymbol] = this;
-        ssl._installNativeOnread?.(socket._handle);
-      }
-      nextTick(() => {
-        if (!this.destroyed) {
-          this.emit("connect");
+      const finishAttach = () => {
+        if (this.destroyed) {
+          return;
         }
-      });
+        // If the original socket created its own TCP handle during
+        // connect() (because it had no handle when we wrapped it),
+        // re-attach the TLS wrap to the socket's actual TCP handle.
+        if (ssl && socket._handle && ssl._nativeTcpHandle !== socket._handle) {
+          const nativeHandle = socket._handle;
+          ssl._attachNativeHandle(nativeHandle);
+          nativeHandle[ownerSymbol] = this;
+        } else if (ssl && socket._handle) {
+          socket._handle[ownerSymbol] = this;
+          ssl._installNativeOnread?.(socket._handle);
+        }
+        nextTick(() => {
+          if (!this.destroyed) {
+            this.emit("connect");
+          }
+        });
+      };
+      // If writes were queued on the plain net.Socket before passing it to
+      // TLSSocket/tls.connect, let those writes drain on the raw TCP handle
+      // before taking over ownerSymbol and sending the TLS ClientHello.
+      if (socket.writableLength > 0) {
+        socket.write(Buffer.alloc(0), finishAttach);
+      } else {
+        finishAttach();
+      }
     });
   } else if (ObjectPrototypeIsPrototypeOf(net.Socket.prototype, socket)) {
     // Wrapped via JSStreamSocket (e.g. TLS-over-TLS inception). Do not
@@ -1673,8 +1703,18 @@ TLSSocket.prototype.getPeerX509Certificate = function getPeerX509Certificate() {
   }
   const leaf = new X509Certificate(chain[0]);
   let current = leaf;
+  const seen = leaf.fingerprint256 ? [leaf.fingerprint256] : [];
   for (let i = 1; i < chain.length; i++) {
     const issuer = new X509Certificate(chain[i]);
+    if (
+      issuer.fingerprint256 &&
+      ArrayPrototypeIncludes(seen, issuer.fingerprint256)
+    ) {
+      continue;
+    }
+    if (issuer.fingerprint256) {
+      ArrayPrototypePush(seen, issuer.fingerprint256);
+    }
     setIssuerCertificate(current, issuer);
     current = issuer;
   }
@@ -1830,6 +1870,19 @@ function tlsConnectionListener(rawSocket) {
     handshakeTimeout: this._handshakeTimeout,
   });
 
+  // Validate PSK identity hint length (OpenSSL/BoringSSL PSK_MAX_IDENTITY_LEN = 128).
+  if (
+    typeof this.pskIdentityHint === "string" &&
+    Buffer.byteLength(this.pskIdentityHint, "utf8") > 128
+  ) {
+    const err = new Error("Failed to set PSK identity hint");
+    err.code = "ERR_TLS_PSK_SET_IDENTITY_HINT_FAILED";
+    this.emit("tlsClientError", err, socket);
+    socket.destroy();
+    rawSocket.destroy();
+    return;
+  }
+
   // TLS init can fail synchronously (e.g. missing cert/key, unsupported
   // protocol).  Emit as tlsClientError like Node does for handshake
   // failures instead of letting it surface as an uncaught exception.
@@ -1870,6 +1923,10 @@ function Server(options, listener) {
   this._contexts = [];
   this.requestCert = options.requestCert === true;
   this.rejectUnauthorized = options.rejectUnauthorized !== false;
+  if (options.pskIdentityHint !== undefined) {
+    validateString(options.pskIdentityHint, "options.pskIdentityHint");
+    this.pskIdentityHint = options.pskIdentityHint;
+  }
 
   if (options.ALPNProtocols) {
     if (options.ALPNCallback) {

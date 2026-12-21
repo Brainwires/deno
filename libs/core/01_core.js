@@ -275,6 +275,7 @@
 
       try {
         const argv = immediate._argv;
+        immediate._argv = null;
         if (!argv) {
           immediate._onImmediate();
         } else {
@@ -282,6 +283,7 @@
         }
       } finally {
         immediate._onImmediate = null;
+        immediate._idlePrev = null;
         emitDestroy(asyncId);
         outstandingQueue.head = immediate = immediate._idleNext;
       }

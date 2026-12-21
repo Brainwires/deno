@@ -81,6 +81,7 @@ const {
   ERR_UNKNOWN_SIGNAL,
   ERR_WORKER_UNSUPPORTED_OPERATION,
   errnoException,
+  NodeError,
   NodeTypeError,
   uvException,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
@@ -1984,7 +1985,23 @@ process.versions = versions;
 process.emitWarning = emitWarning;
 
 process.binding = (name: BindingName) => {
+  if (permModelActive && !permAuditMode) {
+    throw createAccessDeniedError(
+      "Access to this API has been restricted",
+    );
+  }
   return getBinding(name);
+};
+
+process._linkedBinding = (name: string) => {
+  if (permModelActive && !permAuditMode && !permBoolState.addon) {
+    throw createAccessDeniedError(
+      "Access to this API has been restricted. Use --allow-addons to manage permissions.",
+      "Addon",
+      String(name),
+    );
+  }
+  throw new Error(`No such module was linked: ${name}`);
 };
 
 /** https://nodejs.org/api/process.html#processumaskmask */
@@ -2064,6 +2081,14 @@ export function loadEnvFile(path = ".env") {
     path = fsUtilsModule.getValidatedPathToString(path);
   }
 
+  if (permModelActive && !permAuditMode && !permissionHas("fs.read", path)) {
+    throw createAccessDeniedError(
+      "Access to this API has been restricted. Use --allow-fs-read to manage permissions.",
+      "FileSystemRead",
+      pathResolve(path),
+    );
+  }
+
   try {
     return op_node_load_env_file(path);
   } catch (err) {
@@ -2073,7 +2098,15 @@ export function loadEnvFile(path = ".env") {
         `Contents of '${path}' should be a valid string.`,
       );
     }
-    throw accessDeniedOrError(err as Error, { syscall: "open", path });
+    const mapped = accessDeniedOrError(err as Error, {
+      syscall: "open",
+      path,
+    }) as Error & { code?: string; path?: string; syscall?: string };
+    if (mapped && mapped.code === "ENOENT") {
+      if (mapped.path === undefined) mapped.path = path;
+      if (mapped.syscall === undefined) mapped.syscall = "open";
+    }
+    throw mapped;
   }
 }
 
@@ -2324,7 +2357,26 @@ function matchesFsEntries(entries: FsGrantEntry[], target: string): boolean {
   return false;
 }
 
+let permModelActive = false;
 let permAuditMode = false;
+
+function createAccessDeniedError(
+  message: string,
+  permission?: string,
+  resource?: string,
+): Error {
+  const err = new NodeError("ERR_ACCESS_DENIED", message) as Error & {
+    permission?: string;
+    resource?: string;
+  };
+  if (permission !== undefined) {
+    err.permission = permission;
+  }
+  if (resource !== undefined) {
+    err.resource = resource;
+  }
+  return err;
+}
 let permFsRead: FsScopeState = { all: false, entries: [] };
 let permFsWrite: FsScopeState = { all: false, entries: [] };
 const permBoolState: Record<string, boolean> = {
@@ -2634,6 +2686,7 @@ function setupProcessPermission() {
   if (!hasPermission && !hasAudit) {
     return;
   }
+  permModelActive = true;
   permAuditMode = hasAudit && !hasPermission;
 
   const rawFsRead = getOptionValue("--allow-fs-read");

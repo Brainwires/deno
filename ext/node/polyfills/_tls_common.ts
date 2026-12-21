@@ -590,6 +590,57 @@ const PEM_CRL_RE = new SafeRegExp(
   "-----BEGIN X509 CRL-----[\\s\\S]*?-----END X509 CRL-----",
   "g",
 );
+const PEM_CRL_HEADER_FOOTER_RE = new SafeRegExp(
+  "-----BEGIN X509 CRL-----|-----END X509 CRL-----|\\s+",
+  "g",
+);
+
+function validateDerTlv(
+  data: Uint8Array,
+  start: number,
+  end: number,
+): number {
+  if (start >= end) return -1;
+  let pos = start;
+  const tag = data[pos++];
+  // Tag 0x00 (EOC) is illegal in DER.
+  if (tag === 0x00) return -1;
+  if ((tag & 0x1f) === 0x1f) {
+    if (pos >= end) return -1;
+    while ((data[pos] & 0x80) !== 0) {
+      pos++;
+      if (pos >= end) return -1;
+    }
+    pos++;
+  }
+  if (pos >= end) return -1;
+  const firstLen = data[pos++];
+  // Indefinite length (0x80) is illegal in DER.
+  if (firstLen === 0x80) return -1;
+  let length: number;
+  if (firstLen < 0x80) {
+    length = firstLen;
+  } else {
+    const numOctets = firstLen & 0x7f;
+    if (numOctets === 0 || numOctets > 4 || pos + numOctets > end) return -1;
+    length = 0;
+    for (let i = 0; i < numOctets; i++) {
+      length = (length * 256) + data[pos++];
+    }
+  }
+  const contentEnd = pos + length;
+  if (contentEnd > end) return -1;
+  if ((tag & 0x20) !== 0) {
+    let childPos = pos;
+    while (childPos < contentEnd) {
+      const nextPos = validateDerTlv(data, childPos, contentEnd);
+      if (nextPos <= childPos) return -1;
+      childPos = nextPos;
+    }
+    if (childPos !== contentEnd) return -1;
+  }
+  return contentEnd;
+}
 
 function parseAndValidateCrl(crlVal: any): string[] {
   const bytes = toUint8Array(crlVal);
@@ -613,6 +664,16 @@ function parseAndValidateCrl(crlVal: any): string[] {
     }
     const valid: string[] = [];
     for (const block of new SafeArrayIterator(blocks)) {
+      const b64 = StringPrototypeReplace(block, PEM_CRL_HEADER_FOOTER_RE, "");
+      const der = Buffer.from(b64, "base64");
+      if (
+        der.length === 0 ||
+        validateDerTlv(der, 0, der.length) !== der.length
+      ) {
+        const err = new Error("Failed to load CRL") as any;
+        err.code = "ERR_CRYPTO_OPERATION_FAILED";
+        throw err;
+      }
       try {
         op_node_validate_crl(toUint8Array(block));
       } catch {
@@ -623,6 +684,14 @@ function parseAndValidateCrl(crlVal: any): string[] {
       ArrayPrototypePush(valid, block);
     }
     return valid;
+  }
+  if (
+    bytes.length === 0 ||
+    validateDerTlv(bytes, 0, bytes.length) !== bytes.length
+  ) {
+    const err = new Error("Failed to load CRL") as any;
+    err.code = "ERR_CRYPTO_OPERATION_FAILED";
+    throw err;
   }
   try {
     op_node_validate_crl(bytes);

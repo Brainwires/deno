@@ -20,6 +20,7 @@ export const {
   Resolver,
   resolveSoa,
   resolveSrv,
+  resolveTlsa,
   resolveTxt,
   reverse,
   setDefaultResultOrder,

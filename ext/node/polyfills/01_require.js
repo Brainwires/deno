@@ -760,6 +760,19 @@ setupBuiltinModules();
 // every CommonJS entry point pulls it in anyway.
 core.createLazyLoader("node:process")();
 
+function syncExperimentalBuiltinModules() {
+  if (getOptionValue("--experimental-bench")) {
+    if (!ArrayPrototypeIncludes(builtinModules, "node:bench")) {
+      ArrayPrototypePush(
+        builtinModules,
+        "node:bench",
+        "node:bench/reporters",
+      );
+    }
+  }
+}
+syncExperimentalBuiltinModules();
+
 if (isVfsDisabledByFlags()) {
   delete nativeModuleExports["vfs"];
   const vfsIdx = ArrayPrototypeIndexOf(builtinModules, "node:vfs");
@@ -1200,7 +1213,7 @@ function executeEsmLoadHookChain(fileUrl, context) {
       ArrayPrototypePush(loadHooks, hookEntries[i].load);
     }
   }
-  if (loadHooks.length > 0 && asyncHooksEntry?.load) {
+  if (asyncHooksEntry?.load) {
     ArrayPrototypePush(loadHooks, asyncHooksEntry.load);
   }
   if (loadHooks.length === 0 && !vfsEsmHooksActive) return null;
@@ -1829,15 +1842,7 @@ ObjectDefineProperty(Module, "builtinModules", {
   enumerable: true,
   configurable: true,
   get() {
-    if (getOptionValue("--experimental-bench")) {
-      if (!ArrayPrototypeIncludes(builtinModules, "node:bench")) {
-        ArrayPrototypePush(
-          builtinModules,
-          "node:bench",
-          "node:bench/reporters",
-        );
-      }
-    }
+    syncExperimentalBuiltinModules();
     return builtinModules;
   },
 });
@@ -4479,9 +4484,6 @@ function isBuiltin(moduleName) {
   }
 
   if (moduleName === "bench" || moduleName === "bench/reporters") {
-    const { getOptionValue } = core.loadExtScript(
-      "ext:deno_node/internal/options.ts",
-    );
     if (!getOptionValue("--experimental-bench")) {
       return false;
     }
@@ -6070,6 +6072,7 @@ function initialize(args) {
       false,
       runningOnMainThread,
     );
+    syncExperimentalBuiltinModules();
     internals.__initWorkerThreads(
       runningOnMainThread,
       workerId,

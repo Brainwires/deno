@@ -2798,9 +2798,11 @@ class Http2Stream extends Duplex {
     // will destroy if it has been closed and there are no other open or
     // pending streams. Delay with setImmediate so we don't do it on the
     // nghttp2 stack.
-    setImmediate(() => {
-      session[kMaybeDestroy]();
-    });
+    if (!session.destroyed) {
+      setImmediate(() => {
+        session[kMaybeDestroy]();
+      });
+    }
     if (err) {
       if (session[kType] === NGHTTP2_SESSION_CLIENT) {
         if (onClientStreamErrorChannel.hasSubscribers) {
@@ -3899,27 +3901,16 @@ function setupHandle(socket, type, options) {
   }
 
   // Process data on the next tick - a remoteSettings handler may be attached.
-  // Also drain any already-buffered data from the socket.
+  // Since `socket.on("data", socketOnData); socket.resume();` above already
+  // drains any buffered/unshifted data via `socketOnData`, do not call
+  // `handle.receive(buf)` a second time here; just ensure the socket is resumed
+  // if buffered data remains.
   // https://github.com/nodejs/node/issues/35981
   // https://github.com/nodejs/node/issues/35475
   process.nextTick(() => {
     if (this.destroyed || socket.destroyed) return;
     if (socket.readableLength) {
-      let buf;
-      while ((buf = socket.read()) !== null) {
-        if (this.destroyed || socket.destroyed) break;
-        debug(`${buf.length} bytes already in buffer`);
-        handle.receive(buf);
-        if (flushPendingDestroy()) {
-          return;
-        }
-      }
-      if (!this.destroyed && !socket.destroyed) {
-        if (handle.isMemoryPaused()) {
-          socket.pause();
-        }
-        handle.sendPending();
-      }
+      socket.resume();
     }
   });
 

@@ -418,6 +418,7 @@ impl Drop for ExecGuard<'_> {
 struct ResetGuard<'a> {
   stmt: &'a CachedStatement,
   suppress_trace: bool,
+  prev_suppress_trace: bool,
 }
 
 impl<'a> ResetGuard<'a> {
@@ -425,6 +426,7 @@ impl<'a> ResetGuard<'a> {
     Self {
       stmt,
       suppress_trace: true,
+      prev_suppress_trace: stmt.suppress_trace.get(),
     }
   }
 
@@ -436,12 +438,12 @@ impl<'a> ResetGuard<'a> {
 impl Drop for ResetGuard<'_> {
   fn drop(&mut self) {
     if self.suppress_trace {
-      let prev = self.stmt.suppress_trace.replace(true);
+      self.stmt.suppress_trace.set(true);
       let _ = self.stmt.reset();
-      self.stmt.suppress_trace.set(prev);
     } else {
       let _ = self.stmt.reset();
     }
+    self.stmt.suppress_trace.set(self.prev_suppress_trace);
   }
 }
 
@@ -480,7 +482,15 @@ impl SQLTagStore {
 
     let reset = ResetGuard::new(&stmt);
     stmt.had_js_exception.set(false);
-    let entry = stmt.read_row(scope)?;
+    let entry = match stmt.read_row(scope) {
+      Ok(entry) => entry,
+      Err(err) => {
+        drop(reset);
+        drop(_exec_guard);
+        crate::throw_sqlite_error(scope, &err);
+        return Ok(v8::undefined(scope).into());
+      }
+    };
     if !stmt.had_js_exception.get() {
       reset.finish();
     }
@@ -516,7 +526,12 @@ impl SQLTagStore {
 
     let reset = ResetGuard::new(&stmt);
     stmt.had_js_exception.set(false);
-    stmt.step()?;
+    if let Err(err) = stmt.step() {
+      drop(reset);
+      drop(_exec_guard);
+      crate::throw_sqlite_error(scope, &err);
+      return Ok(v8::undefined(scope).into());
+    }
     if stmt.had_js_exception.get() {
       drop(reset);
       return Ok(v8::undefined(scope).into());

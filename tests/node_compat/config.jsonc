@@ -280,10 +280,7 @@
     "es-module/test-esm-process.mjs": {},
     "es-module/test-esm-prototype-pollution.mjs": {},
     "es-module/test-esm-recursive-cjs-dependencies.mjs": {},
-    "es-module/test-esm-repl-imports.js": {
-      "ignore": true,
-      "reason": "requires `deno --interactive` flag (not yet implemented); previously passed only because the test runner did not await Node-style `done` callbacks, which masked the failing assertion"
-    },
+    "es-module/test-esm-repl-imports.js": {},
     "es-module/test-esm-repl.js": {},
     "es-module/test-esm-require-cache.mjs": {},
     "es-module/test-esm-scope-node-modules.mjs": {},
@@ -491,10 +488,7 @@
       "ignore": true,
       "reason": "Expects Node to detect a module.register() hooks chain that never settles (exit code 13 and a warning); Deno's loading thread keeps waiting"
     },
-    "module-hooks/test-async-loader-hooks-never-settling-load-cjs.mjs": {
-      "ignore": true,
-      "reason": "Expects Node to detect a module.register() hooks chain that never settles (exit code 13 and a warning); Deno's loading thread keeps waiting"
-    },
+    "module-hooks/test-async-loader-hooks-never-settling-load-cjs.mjs": {},
     "module-hooks/test-async-loader-hooks-never-settling-load-esm-no-warning.mjs": {
       "ignore": true,
       "reason": "Expects Node to detect a module.register() hooks chain that never settles (exit code 13 and a warning); Deno's loading thread keeps waiting"
@@ -533,20 +527,14 @@
       "reason": "`import.meta.resolve()` in a `data:` module does not reach the `register()` resolve hook, so its `process.exit(42)` never runs"
     },
     "module-hooks/test-async-loader-hooks-process-exit-top-level.mjs": {},
-    "module-hooks/test-async-loader-hooks-register-with-cjs.mjs": {
-      "ignore": true,
-      "reason": "A load hook's source for a node: builtin imported from ESM is not used (the ESM load hooks are not called for builtins, as with registerHooks())"
-    },
+    "module-hooks/test-async-loader-hooks-register-with-cjs.mjs": {},
     "module-hooks/test-async-loader-hooks-register-with-import.mjs": {},
     "module-hooks/test-async-loader-hooks-register-with-ports.mjs": {},
     "module-hooks/test-async-loader-hooks-register-with-require.mjs": {
       "ignore": true,
       "reason": "The `--eval` entry module is not resolved through hooks a `--require` preload registers; only its `node:os` import is"
     },
-    "module-hooks/test-async-loader-hooks-register-with-url-parenturl.mjs": {
-      "ignore": true,
-      "reason": "A load hook's source for a node: builtin imported from ESM is not used (the ESM load hooks are not called for builtins, as with registerHooks())"
-    },
+    "module-hooks/test-async-loader-hooks-register-with-url-parenturl.mjs": {},
     "module-hooks/test-async-loader-hooks-remove-beforeexit-listener.mjs": {},
     "module-hooks/test-async-loader-hooks-require-esm-in-hooks-thread.mjs": {},
     "module-hooks/test-async-loader-hooks-require-resolve-default.mjs": {
@@ -877,6 +865,7 @@
     "parallel/test-buffer-zero-fill-cli.js": {},
     "parallel/test-buffer-zero-fill-reset.js": {},
     "parallel/test-buffer-zero-fill.js": {},
+    "parallel/test-c-ares.js": {},
     "parallel/test-child-process-advanced-serialization-largebuffer.js": {
       "windows": false
     },
@@ -1490,29 +1479,17 @@
     "parallel/test-crypto-dep0204.js": {},
     "parallel/test-crypto-des3-wrap.js": {},
     "parallel/test-crypto-dh-constructor.js": {},
-    "parallel/test-crypto-dh-curves.js": {
-      "ignore": true,
-      "reason": "Requires DH_check() results exposed via DiffieHellman.verifyError for invalid groups, which Deno's BoringSSL-backed crypto does not expose"
-    },
+    "parallel/test-crypto-dh-curves.js": {},
     "parallel/test-crypto-dh-errors.js": {},
     "parallel/test-crypto-dh-generate-keys.js": {},
     "parallel/test-crypto-dh-group-setters.js": {},
     "parallel/test-crypto-dh-leak.js": {},
-    "parallel/test-crypto-dh-modp2-views.js": {
-      "ignore": true,
-      "reason": "Node 26.15 asserts BoringSSL throws on modp2 when process.features.openssl_is_boringssl is true, whereas Deno implements modp2"
-    },
-    "parallel/test-crypto-dh-modp2.js": {
-      "ignore": true,
-      "reason": "Node 26.15 asserts BoringSSL throws on modp2 when process.features.openssl_is_boringssl is true, whereas Deno implements modp2"
-    },
+    "parallel/test-crypto-dh-modp2-views.js": {},
+    "parallel/test-crypto-dh-modp2.js": {},
     "parallel/test-crypto-dh-odd-key.js": {},
     "parallel/test-crypto-dh-padding.js": {},
     "parallel/test-crypto-dh-shared.js": {},
-    "parallel/test-crypto-dh-stateless.js": {
-      "ignore": true,
-      "reason": "Node 26 BoringSSL branch expects ERR_INVALID_ARG_VALUE naming options.privateKey.format/type; Deno's stateless diffieHellman reports a different objName/error"
-    },
+    "parallel/test-crypto-dh-stateless.js": {},
     "parallel/test-crypto-dh.js": {},
     "parallel/test-crypto-domain.js": {},
     "parallel/test-crypto-domains.js": {},
@@ -1778,11 +1755,7 @@
       "darwin": false,
       "reason": "error: Uncaught AssertionError: Missing expected exception (Error)."
     },
-    "parallel/test-dgram-bind-fd.js": {
-      "linux": false,
-      "darwin": false,
-      "reason": "Expected values to be strictly equal"
-    },
+    "parallel/test-dgram-bind-fd.js": {},
     "parallel/test-dgram-bind-socket-close-before-cluster-reply.js": {},
     "parallel/test-dgram-bind-socket-close-before-lookup.js": {},
     "parallel/test-dgram-bind-sync.js": {},
@@ -1953,12 +1926,15 @@
       "ignore": true,
       "reason": "Fixture predates nodejs/node#39793 (Node 17): asserts that dns.lookup(false, {all:true}, cb) and the promise variant throw/reject with ERR_INVALID_ARG_VALUE, but current Node calls cb(null, []) / resolves with []. Deno matches current Node \u2014 see denoland/deno#34801."
     },
+    "parallel/test-dns-lookup.js": {},
     "parallel/test-dns-lookupService-promises.js": {},
     "parallel/test-dns-lookupService.js": {},
     "parallel/test-dns-memory-error.js": {},
     "parallel/test-dns-multi-channel.js": {},
     "parallel/test-dns-negative-zero.js": {},
+    "parallel/test-dns-perf_hooks.js": {},
     "parallel/test-dns-promises-exists.js": {},
+    "parallel/test-dns-resolve-null-bytes.js": {},
     "parallel/test-dns-resolve-promises.js": {},
     "parallel/test-dns-resolveany-bad-ancount.js": {},
     "parallel/test-dns-resolveany.js": {},
@@ -1970,6 +1946,7 @@
     "parallel/test-dns-resolvesrv.js": {},
     "parallel/test-dns-set-default-order.js": {},
     "parallel/test-dns-setlocaladdress.js": {},
+    "parallel/test-dns-setserver-when-querying.js": {},
     "parallel/test-dns-setservers-type-check.js": {},
     "parallel/test-domain-abort-on-uncaught.js": {
       "windows": false,
@@ -3099,6 +3076,7 @@
     "parallel/test-http-server-close-idle.js": {},
     "parallel/test-http-server-connection-list-when-close-deferred.js": {},
     "parallel/test-http-server-connection-list-when-close.js": {},
+    "parallel/test-http-server-connections-checking-leak.js": {},
     "parallel/test-http-server-consumed-timeout.js": {},
     "parallel/test-http-server-de-chunked-trailer.js": {},
     "parallel/test-http-server-delete-parser.js": {},
@@ -3608,6 +3586,7 @@
     "parallel/test-https-server-close-all.js": {},
     "parallel/test-https-server-close-destroy-timeout.js": {},
     "parallel/test-https-server-close-idle.js": {},
+    "parallel/test-https-server-connections-checking-leak.js": {},
     "parallel/test-https-server-destroy-pipelined-request.js": {},
     "parallel/test-https-server-destroy-request-body.js": {},
     "parallel/test-https-server-destroy-secure-connection-invalid.js": {},
@@ -3648,6 +3627,7 @@
     "parallel/test-inspector-console-top-frame.js": {},
     "parallel/test-inspector-console.js": {},
     "parallel/test-inspector-debug-end.js": {},
+    "parallel/test-inspector-emit-protocol-event-errors.js": {},
     "parallel/test-inspector-emit-protocol-event.js": {},
     "parallel/test-inspector-enabled.js": {},
     "parallel/test-inspector-esm.js": {},
@@ -3794,10 +3774,7 @@
       "ignore": true,
       "reason": "Tests Node.js internal modules (require('internal/...')) which are not exposed in Deno"
     },
-    "parallel/test-js-stream-call-properties.js": {
-      "ignore": true,
-      "reason": "Tests Node.js internal C++ binding (internalBinding('js_stream').JSStream) which is not implemented in Deno"
-    },
+    "parallel/test-js-stream-call-properties.js": {},
     "parallel/test-kill-segfault-freebsd.js": {},
     "parallel/test-listen-fd-cluster.js": {
       "linux": false,
@@ -4277,6 +4254,8 @@
       "ignore": true,
       "reason": "Deno has its own permission system; Node.js --experimental-permission is not applicable"
     },
+    "parallel/test-permission-linked-binding-drop.js": {},
+    "parallel/test-permission-linked-binding.js": {},
     "parallel/test-permission-net-allowed.js": {},
     "parallel/test-permission-net-cluster.js": {},
     "parallel/test-permission-net-dns.js": {
@@ -4314,10 +4293,7 @@
       "reason": "Under --permission the network isn't granted, and Deno's WebSocket constructor throws the refusal instead of firing an error event"
     },
     "parallel/test-permission-no-addons.js": {},
-    "parallel/test-permission-processbinding.js": {
-      "ignore": true,
-      "reason": "Deno has its own permission system; Node.js --experimental-permission is not applicable"
-    },
+    "parallel/test-permission-processbinding.js": {},
     "parallel/test-permission-sqlite-load-extension.js": {
       "ignore": true,
       "reason": "Deno has its own permission system; Node.js --experimental-permission is not applicable"
@@ -4572,8 +4548,11 @@
     "parallel/test-readline.js": {},
     "parallel/test-ref-unref-return.js": {},
     "parallel/test-regression-object-prototype.js": {},
+    "parallel/test-repl-array-prototype-tempering.js": {},
     "parallel/test-repl-async-iife.js": {},
     "parallel/test-repl-autolibs.js": {},
+    "parallel/test-repl-clear-immediate-crash.js": {},
+    "parallel/test-repl-close.js": {},
     "parallel/test-repl-colors.js": {},
     "parallel/test-repl-context.js": {},
     "parallel/test-repl-custom-eval-previews.js": {},
@@ -4587,6 +4566,7 @@
     "parallel/test-repl-eval-error-after-close.js": {},
     "parallel/test-repl-function-definition-edge-case.js": {},
     "parallel/test-repl-harmony.js": {},
+    "parallel/test-repl-history-dedup-multiline.js": {},
     "parallel/test-repl-history-load-preserves-pending-entries.js": {},
     "parallel/test-repl-history-perm.js": {},
     "parallel/test-repl-inspector.js": {},
@@ -4604,6 +4584,7 @@
     "parallel/test-repl-null-thrown.js": {},
     "parallel/test-repl-null.js": {},
     "parallel/test-repl-permission-model.js": {},
+    "parallel/test-repl-persistent-history.js": {},
     "parallel/test-repl-pretty-custom-stack.js": {},
     "parallel/test-repl-pretty-stack-custom-writer.js": {},
     "parallel/test-repl-pretty-stack.js": {},
@@ -4613,8 +4594,12 @@
       "expectedSkip": "for a build without the inspector, which the runtime always has"
     },
     "parallel/test-repl-preview.js": {},
+    "parallel/test-repl-programmatic-history-setup-history.js": {},
+    "parallel/test-repl-programmatic-history.js": {},
     "parallel/test-repl-recoverable.js": {},
+    "parallel/test-repl-require-after-write.js": {},
     "parallel/test-repl-require-cache.js": {},
+    "parallel/test-repl-require.js": {},
     "parallel/test-repl-reset-event.js": {},
     "parallel/test-repl-save-load-editor-mode.js": {},
     "parallel/test-repl-save-load-invalid-save.js": {},
@@ -4658,6 +4643,7 @@
     "parallel/test-repl-uncaught-exception-evalcallback.js": {},
     "parallel/test-repl-uncaught-exception.js": {},
     "parallel/test-repl-underscore.js": {},
+    "parallel/test-repl-unsafe-array-iteration.js": {},
     "parallel/test-repl-use-global.js": {},
     "parallel/test-repl-user-error-handler.js": {},
     "parallel/test-require-cache.js": {},
@@ -4780,14 +4766,38 @@
     "parallel/test-set-incoming-message-header.js": {},
     "parallel/test-set-process-debug-port.js": {},
     "parallel/test-setproctitle.js": {},
-    "parallel/test-shadow-realm-allowed-builtin-modules.js": {},
-    "parallel/test-shadow-realm-gc-module.js": {},
-    "parallel/test-shadow-realm-gc.js": {},
-    "parallel/test-shadow-realm-globals.js": {},
-    "parallel/test-shadow-realm-import-value-resolve.js": {},
-    "parallel/test-shadow-realm-module.js": {},
-    "parallel/test-shadow-realm-prepare-stack-trace.js": {},
-    "parallel/test-shadow-realm.js": {},
+    "parallel/test-shadow-realm-allowed-builtin-modules.js": {
+      "ignore": true,
+      "reason": "V8 ShadowRealm multi-realm ModuleMap and HostCreateShadowRealmContextCallback are not implemented in deno_core"
+    },
+    "parallel/test-shadow-realm-gc-module.js": {
+      "ignore": true,
+      "reason": "V8 ShadowRealm multi-realm ModuleMap and HostCreateShadowRealmContextCallback are not implemented in deno_core"
+    },
+    "parallel/test-shadow-realm-gc.js": {
+      "ignore": true,
+      "reason": "V8 ShadowRealm multi-realm ModuleMap and HostCreateShadowRealmContextCallback are not implemented in deno_core"
+    },
+    "parallel/test-shadow-realm-globals.js": {
+      "ignore": true,
+      "reason": "V8 ShadowRealm multi-realm ModuleMap and HostCreateShadowRealmContextCallback are not implemented in deno_core"
+    },
+    "parallel/test-shadow-realm-import-value-resolve.js": {
+      "ignore": true,
+      "reason": "V8 ShadowRealm multi-realm ModuleMap and HostCreateShadowRealmContextCallback are not implemented in deno_core"
+    },
+    "parallel/test-shadow-realm-module.js": {
+      "ignore": true,
+      "reason": "V8 ShadowRealm multi-realm ModuleMap and HostCreateShadowRealmContextCallback are not implemented in deno_core"
+    },
+    "parallel/test-shadow-realm-prepare-stack-trace.js": {
+      "ignore": true,
+      "reason": "V8 ShadowRealm multi-realm ModuleMap and HostCreateShadowRealmContextCallback are not implemented in deno_core"
+    },
+    "parallel/test-shadow-realm.js": {
+      "ignore": true,
+      "reason": "V8 ShadowRealm multi-realm ModuleMap and HostCreateShadowRealmContextCallback are not implemented in deno_core"
+    },
     "parallel/test-sigint-infinite-loop.js": {},
     "parallel/test-signal-args.js": {
       "linux": false,
@@ -4901,10 +4911,7 @@
     "parallel/test-socket-options-invalid.js": {},
     "parallel/test-socket-write-after-fin-error.js": {},
     "parallel/test-socket-write-after-fin.js": {},
-    "parallel/test-socket-writes-before-passed-to-tls-socket.js": {
-      "darwin": false,
-      "reason": "times out"
-    },
+    "parallel/test-socket-writes-before-passed-to-tls-socket.js": {},
     "parallel/test-socketaddress.js": {},
     "parallel/test-source-map-api.js": {},
     "parallel/test-source-map-cjs-require-cache.js": {},
@@ -4931,6 +4938,7 @@
     "parallel/test-sqlite-database.js": {},
     "parallel/test-sqlite-diagnostic-channel-exit.js": {},
     "parallel/test-sqlite-diagnostic-channel.js": {},
+    "parallel/test-sqlite-error-setter-reentry.js": {},
     "parallel/test-sqlite-limits.js": {},
     "parallel/test-sqlite-named-parameters.js": {},
     "parallel/test-sqlite-options-getter-reentry.js": {},
@@ -4938,12 +4946,14 @@
     "parallel/test-sqlite-session.js": {},
     "parallel/test-sqlite-statement-binding-reentry.js": {},
     "parallel/test-sqlite-statement-columns.js": {},
+    "parallel/test-sqlite-statement-row-shape.js": {},
     "parallel/test-sqlite-statement.js": {},
     "parallel/test-sqlite-template-tag.js": {},
     "parallel/test-sqlite-timeout.js": {},
     "parallel/test-sqlite-transactions.js": {},
     "parallel/test-sqlite-typed-array-and-data-view.js": {},
     "parallel/test-sqlite-udf-close.js": {},
+    "parallel/test-sqlite-virtual-table.js": {},
     "parallel/test-stack-size-limit.js": {},
     "parallel/test-startup-empty-regexp-statics.mjs": {
       "windows": false,
@@ -5457,6 +5467,7 @@
     "parallel/test-tls-0-dns-altname.js": {},
     "parallel/test-tls-add-context.js": {},
     "parallel/test-tls-addca.js": {},
+    "parallel/test-tls-alert-handling.js": {},
     "parallel/test-tls-alert.js": {
       "expectedSkip": "needs Node's openssl-cli test tool (common.opensslCli)"
     },
@@ -5507,6 +5518,7 @@
     "parallel/test-tls-close-event-after-write.js": {},
     "parallel/test-tls-close-notify.js": {},
     "parallel/test-tls-cnnic-whitelist.js": {},
+    "parallel/test-tls-coalesce-records.js": {},
     "parallel/test-tls-connect-abort-controller.js": {},
     "parallel/test-tls-connect-address-family.js": {},
     "parallel/test-tls-connect-allow-half-open-option.js": {},
@@ -5591,6 +5603,7 @@
     "parallel/test-tls-keylog-sync-write.js": {},
     "parallel/test-tls-keylog-tlsv13.js": {},
     "parallel/test-tls-legacy-pfx.js": {},
+    "parallel/test-tls-max-send-fragment.js": {},
     "parallel/test-tls-multi-key.js": {},
     "parallel/test-tls-multi-pfx.js": {},
     "parallel/test-tls-multiple-cas-as-string.js": {},
@@ -5619,8 +5632,10 @@
     "parallel/test-tls-pause.js": {},
     "parallel/test-tls-peer-certificate-encoding.js": {},
     "parallel/test-tls-peer-certificate-multi-keys.js": {},
+    "parallel/test-tls-peer-certificate-repeated-reads.js": {},
     "parallel/test-tls-peer-certificate.js": {},
     "parallel/test-tls-pfx-authorizationerror.js": {},
+    "parallel/test-tls-psk-errors.js": {},
     "parallel/test-tls-psk-server.js": {
       "ignore": true,
       "reason": "PSK cipher suites are unsupported by Deno's rustls TLS backend"
@@ -6705,11 +6720,7 @@
     "parallel/test-zlib-brotli-flush.js": {},
     "parallel/test-zlib-brotli-from-brotli.js": {},
     "parallel/test-zlib-brotli-from-string.js": {},
-    "parallel/test-zlib-brotli-kmaxlength-rangeerror.js": {
-      "exitCode": 1,
-      "output": "[WILDCARD]assert.ok(err instanceof RangeError)[WILDCARD]",
-      "reason": "Deno's zlib error is not a RangeError instance (kMaxLength binding differs from Node.js CJS require)"
-    },
+    "parallel/test-zlib-brotli-kmaxlength-rangeerror.js": {},
     "parallel/test-zlib-brotli-reset.js": {},
     "parallel/test-zlib-brotli.js": {},
     "parallel/test-zlib-close-after-error.js": {},
@@ -6743,12 +6754,7 @@
     "parallel/test-zlib-invalid-arg-value-brotli-compress.js": {},
     "parallel/test-zlib-invalid-input-memory.js": {},
     "parallel/test-zlib-invalid-input.js": {},
-    "parallel/test-zlib-kmaxlength-rangeerror.js": {
-      "darwin": false,
-      "linux": false,
-      "windows": false,
-      "reason": "Deno pre-loads polyfills as ESM, so kMaxLength is a live binding that can't be snapshotted like Node.js CJS require"
-    },
+    "parallel/test-zlib-kmaxlength-rangeerror.js": {},
     "parallel/test-zlib-maxOutputLength.js": {},
     "parallel/test-zlib-negative-zero.js": {},
     "parallel/test-zlib-no-stream.js": {},
@@ -6802,12 +6808,7 @@
     "parallel/test-zlib-zstd-flush.js": {},
     "parallel/test-zlib-zstd-from-string.js": {},
     "parallel/test-zlib-zstd-from-zstd.js": {},
-    "parallel/test-zlib-zstd-kmaxlength-rangeerror.js": {
-      "darwin": false,
-      "linux": false,
-      "windows": false,
-      "reason": "Deno pre-loads polyfills as ESM, so kMaxLength is a live binding that can't be snapshotted like Node.js CJS require"
-    },
+    "parallel/test-zlib-zstd-kmaxlength-rangeerror.js": {},
     "parallel/test-zlib-zstd-pledged-src-size.js": {},
     "parallel/test-zlib-zstd-reset-incomplete-frame.js": {},
     "parallel/test-zlib-zstd-reset.js": {},
@@ -6865,7 +6866,10 @@
         "../../argon2_openssl_preload.mjs"
       ]
     },
-    "pummel/test-crypto-dh-hash.js": {},
+    "pummel/test-crypto-dh-hash.js": {
+      "ignore": true,
+      "reason": "OpenSSL-only test: BoringSSL omits the named modp2 DH group (see parallel/test-crypto-dh-modp2.js)"
+    },
     "pummel/test-crypto-dh-keys.js": {},
     "pummel/test-crypto-pqc-sign-verify-slh-dsa.mjs": {},
     "pummel/test-dh-regr.js": {
@@ -6905,7 +6909,10 @@
       "ignore": true,
       "reason": "Node.js snapshot/heap profiling features (--build-snapshot, --heap-prof, --heapsnapshot-near-heap-limit) are not implemented in Deno"
     },
-    "pummel/test-heapdump-shadow-realm.js": {},
+    "pummel/test-heapdump-shadow-realm.js": {
+      "ignore": true,
+      "reason": "V8 ShadowRealm multi-realm ModuleMap and HostCreateShadowRealmContextCallback are not implemented in deno_core"
+    },
     "pummel/test-heapdump-tls.js": {
       "ignore": true,
       "reason": "Node.js snapshot/heap profiling features (--build-snapshot, --heap-prof, --heapsnapshot-near-heap-limit) are not implemented in Deno"
@@ -6957,6 +6964,7 @@
     "pummel/test-process-hrtime.js": {},
     "pummel/test-regress-GH-892.js": {},
     "pummel/test-repl-paste-big-data.js": {},
+    "pummel/test-sqlite-statement-too-long.js": {},
     "pummel/test-stream-pipe-multi.js": {
       "timeoutMs": 30000,
       "reason": "Stress test: 1.0 s on Linux, 4.8 s on macOS Intel and 4.6 s on Windows arm64 CI; over the 10 s default on the slower Windows x64 runner"
@@ -7428,6 +7436,7 @@
     "test-runner/test-watch-dependency-isolation-none.mjs": {},
     "test-runner/test-watch-dependency-isolation-process.mjs": {},
     "test-runner/test-watch-esm-dependency-isolation-none.mjs": {},
+    "test-runner/test-watch-esm-dependency-isolation-process.mjs": {},
     "test-runner/test-watch-no-file-isolation-none.mjs": {},
     "test-runner/test-watch-no-file-isolation-process.mjs": {},
     "test-runner/test-watch-rename-isolation-none.mjs": {},

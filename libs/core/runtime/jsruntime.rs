@@ -2479,11 +2479,19 @@ impl JsRuntime {
     }
     {
       // Drain and run foreground tasks queued by the custom V8 platform.
-      // Uses the local Arc shared with the registry — no global map lookup.
-      let tasks =
-        std::mem::take(&mut *self.inner.state.foreground_tasks.lock().unwrap());
-      for task in tasks {
-        task.run();
+      // Loop (bounded) because V8's FinalizationRegistryCleanupTask cleans one
+      // dirty FinalizationRegistry per task and re-posts itself when multiple
+      // registries are dirty.
+      for _ in 0..64 {
+        let tasks = std::mem::take(
+          &mut *self.inner.state.foreground_tasks.lock().unwrap(),
+        );
+        if tasks.is_empty() {
+          break;
+        }
+        for task in tasks {
+          task.run();
+        }
       }
 
       v8::tc_scope!(let tc_scope, scope);
@@ -2686,7 +2694,10 @@ impl JsRuntime {
       Self::reactor_may_have_events(context_state, &pending_state),
     );
 
-    if !pending_state.is_pending() {
+    let has_pending_foreground_tasks =
+      !self.inner.state.foreground_tasks.lock().unwrap().is_empty();
+
+    if !pending_state.is_pending() && !has_pending_foreground_tasks {
       if has_inspector {
         let inspector = self.inspector();
         let sessions_state = inspector.sessions_state();
@@ -2751,6 +2762,7 @@ impl JsRuntime {
         || pending_state.has_outstanding_immediates
         || context_state.immediate_info.get(IMM_IDX_REF_COUNT) > 0
         || pending_state.has_pending_promise_events
+        || has_pending_foreground_tasks
         || uv_did_io
       {
         self.inner.state.waker.wake();

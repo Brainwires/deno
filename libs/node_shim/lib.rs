@@ -4535,6 +4535,20 @@ pub fn translate_to_deno_args(
 
       deno_args.push("--".to_string());
       deno_args.extend(parsed_args.remaining_args);
+    } else if env_opts.force_repl {
+      // Child process spawned with `-i` / `--interactive`: launch Node's own
+      // `node:repl` rather than Deno's Rust REPL so prompt, error formatting,
+      // and non-TTY piping match Node.js regardless of TERM.
+      deno_args.push("eval".to_string());
+      if !parsed_args.v8_args.is_empty() {
+        deno_args.push(format!("--v8-flags={}", parsed_args.v8_args.join(",")));
+      }
+      add_conditions(deno_args, env_opts);
+      add_inspector_flags(deno_args, env_opts);
+      deno_args.push(
+        "require('node:repl').start({ useGlobal: true, terminal: Boolean(process.stdout.isTTY) })"
+          .to_string(),
+      );
     } else {
       // For child_process, return empty args to trigger REPL behavior
       if !parsed_args.v8_args.is_empty() {

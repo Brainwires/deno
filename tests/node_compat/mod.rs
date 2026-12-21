@@ -984,6 +984,9 @@ impl TestSetup {
     env_vars.insert("NODE_OPTIONS".to_string(), node_options.join(" "));
     env_vars.insert("NO_COLOR".to_string(), "1".to_string());
     env_vars.insert("TEST_SERIAL_ID".to_string(), serial_id.to_string());
+    if std::env::var("TERM").as_deref() == Ok("dumb") {
+      env_vars.insert("TERM".to_string(), "".to_string());
+    }
 
     // Per-test env overrides win over the defaults above.
     if let Some(extra) = test_config.and_then(|c| c.env.as_ref()) {

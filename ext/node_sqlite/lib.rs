@@ -311,3 +311,62 @@ impl SqliteError {
     }
   }
 }
+
+/// Throw a `SqliteError` directly on V8 using `obj.set("code", ...)` so that
+/// any `Error.prototype.code` setter runs with Node.js-compatible semantics
+/// (e.g. closing the database from an error setter during `run()` / `get()`).
+pub(crate) fn throw_sqlite_error(
+  scope: &mut deno_core::v8::PinScope<'_, '_>,
+  err: &SqliteError,
+) {
+  use deno_core::v8;
+  deno_core::v8_static_strings! {
+    CODE = "code",
+    ERRCODE = "errcode",
+    ERRSTR = "errstr",
+  }
+  let msg = v8::String::new(scope, &err.to_string()).unwrap();
+  let js_err = match err {
+    SqliteError::NumberTooLarge(_) => v8::Exception::range_error(scope, msg),
+    SqliteError::InvalidBindType(_)
+    | SqliteError::InvalidBindValue(_)
+    | SqliteError::InvalidConstructor
+    | SqliteError::InvalidCallback(_)
+    | SqliteError::FromNullError(_)
+    | SqliteError::FromUtf8Error(_) => v8::Exception::type_error(scope, msg),
+    _ => v8::Exception::error(scope, msg),
+  };
+  if let Some(obj) = js_err.to_object(scope) {
+    v8::tc_scope!(tc_scope, scope);
+    if let SqliteError::SqliteSysError {
+      errcode, errstr, ..
+    } = err
+    {
+      let errcode_key = ERRCODE.v8_string(tc_scope).unwrap().into();
+      let errcode_val = v8::Number::new(tc_scope, *errcode).into();
+      let _ = obj.set(tc_scope, errcode_key, errcode_val);
+      if tc_scope.has_caught() {
+        tc_scope.rethrow();
+        return;
+      }
+      let errstr_key = ERRSTR.v8_string(tc_scope).unwrap().into();
+      if let Some(errstr_val) = v8::String::new(tc_scope, errstr) {
+        let _ = obj.set(tc_scope, errstr_key, errstr_val.into());
+        if tc_scope.has_caught() {
+          tc_scope.rethrow();
+          return;
+        }
+      }
+    }
+    let code_key = CODE.v8_string(tc_scope).unwrap().into();
+    let code_val = v8::String::new(tc_scope, err.code().as_str())
+      .unwrap()
+      .into();
+    let _ = obj.set(tc_scope, code_key, code_val);
+    if tc_scope.has_caught() {
+      tc_scope.rethrow();
+      return;
+    }
+  }
+  scope.throw_exception(js_err);
+}

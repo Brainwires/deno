@@ -429,7 +429,6 @@ class DiffieHellmanImpl {
 
 const DH_GROUP_NAMES = [
   "modp1",
-  "modp2",
   "modp5",
   "modp14",
   "modp15",
@@ -1566,6 +1565,14 @@ class ECDHImpl {
       throw new Error("Failed to get ECDH public key");
     }
     validateEcdhFormat(format);
+    if (format === "hybrid" && this.#curve.name !== "secp256k1") {
+      // BoringSSL / aws-lc EC_POINT_point2oct rejects POINT_CONVERSION_HYBRID
+      // for NIST curves.
+      throw new NodeError(
+        "ERR_CRYPTO_OPERATION_FAILED",
+        "Failed to get public key length",
+      );
+    }
     const pubbuf = Buffer.from(op_node_ecdh_encode_pubkey(
       this.#curve.name,
       this.#pubbuf,
@@ -1681,6 +1688,30 @@ function statelessDH(
   const privType = op_node_get_asymmetric_key_type(privateKey);
   const pubType = op_node_get_asymmetric_key_type(publicKey);
   if (
+    privType !== undefined &&
+    privType !== "ec" &&
+    privType !== "x25519" &&
+    privType !== "x448" &&
+    privType !== "dh"
+  ) {
+    throw new ERR_CRYPTO_INCOMPATIBLE_KEY(
+      "key type for Diffie-Hellman",
+      privType,
+    );
+  }
+  if (
+    pubType !== undefined &&
+    pubType !== "ec" &&
+    pubType !== "x25519" &&
+    pubType !== "x448" &&
+    pubType !== "dh"
+  ) {
+    throw new ERR_CRYPTO_INCOMPATIBLE_KEY(
+      "key type for Diffie-Hellman",
+      pubType,
+    );
+  }
+  if (
     privType !== undefined && pubType !== undefined && privType !== pubType
   ) {
     throw new ERR_CRYPTO_INCOMPATIBLE_KEY(
@@ -1702,7 +1733,7 @@ function statelessDH(
       } else if (
         StringPrototypeIncludes(e.message, "failed during derivation")
       ) {
-        e.code = "ERR_OSSL_FAILED_DURING_DERIVATION";
+        e.code = "ERR_OSSL_EVP_INVALID_PEER_KEY";
       }
     }
     throw e;

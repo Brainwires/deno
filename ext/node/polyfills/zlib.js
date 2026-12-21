@@ -79,9 +79,11 @@ const { crc32: crc32Native, crc32c: crc32cNative } = binding;
 const assert = core.loadExtScript(
   "ext:deno_node/internal/assert.mjs",
 );
-const { Buffer, kMaxLength } = core.loadExtScript(
+const bufferMod = core.loadExtScript(
   "ext:deno_node/internal/buffer.mjs",
 );
+const Buffer = bufferMod.Buffer;
+const kMaxLength = bufferMod.default.kMaxLength;
 const { ownerSymbol: owner_symbol } = core.loadExtScript(
   "ext:deno_node/internal_binding/symbols.ts",
 );

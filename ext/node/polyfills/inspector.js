@@ -427,13 +427,18 @@ function validateNetworkEventParams(eventName, params) {
     }
     case "Network.dataSent": {
       requireField(params, "requestId", "Missing requestId in event");
-      if (
-        params.data !== undefined &&
-        typeof params.data !== "string" &&
-        TypedArrayPrototypeGetSymbolToStringTag(params.data) !== "Uint8Array" &&
-        !ObjectPrototypeIsPrototypeOf(ArrayBufferPrototype, params.data)
-      ) {
-        throw new TypeError("Expected data to be Uint8Array in event");
+      if (!params.finished) {
+        requireField(params, "timestamp", "Missing timestamp in event");
+        requireField(params, "dataLength", "Missing dataLength in event");
+        requireField(params, "data", "Missing data in event");
+        if (
+          typeof params.data !== "string" &&
+          TypedArrayPrototypeGetSymbolToStringTag(params.data) !==
+            "Uint8Array" &&
+          !ObjectPrototypeIsPrototypeOf(ArrayBufferPrototype, params.data)
+        ) {
+          throw new TypeError("Expected data to be Uint8Array in event");
+        }
       }
       break;
     }

@@ -484,13 +484,40 @@ impl Zlib {
   #[smi]
   pub fn init(
     &self,
+    scope: &mut v8::PinScope<'_, '_>,
     #[smi] window_bits: i32,
     #[smi] level: i32,
     #[smi] mem_level: i32,
     #[smi] strategy: i32,
-    #[scoped] callback: v8::Global<v8::Function>,
+    callback: v8::Local<v8::Value>,
     #[buffer] dictionary: Option<&[u8]>,
   ) -> Result<i32, ZlibError> {
+    let Ok(callback_fn) = v8::Local::<v8::Function>::try_from(callback) else {
+      if dictionary.is_none() {
+        use std::io::Write;
+        #[cfg(windows)]
+        const EOL: &str = "\r\n";
+        #[cfg(not(windows))]
+        const EOL: &str = "\n";
+        let mut stderr = std::io::stderr().lock();
+        let _ = stderr.write_all(
+          format!(
+            "WARNING: You are likely using a version of node-tar or npm that \
+             is incompatible with this version of Node.js.{EOL}\
+             Please use either the version of npm that is bundled with Node.js, or \
+             a version of npm (> 5.5.1 or < 5.4.0) or node-tar (> 4.0.1) that is \
+             compatible with Node.js 9 and above.{EOL}"
+          )
+          .as_bytes(),
+        );
+        let _ = stderr.flush();
+        std::process::abort();
+      }
+      return Err(ZlibError::Other(JsErrorBox::type_error(
+        "callback must be a function",
+      )));
+    };
+    let callback = v8::Global::new(scope, callback_fn);
     let mut zlib = self.inner.borrow_mut();
     let zlib = zlib.as_mut().ok_or(ZlibError::NotInitialized)?;
 

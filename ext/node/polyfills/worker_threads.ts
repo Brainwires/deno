@@ -1488,7 +1488,36 @@ class NodeWorker extends EventEmitter {
       );
     }
     const { transfer } = options;
-    const data = serializeJsMessageData(message, transfer);
+    for (let i = 0; i < transfer.length; i++) {
+      const item = transfer[i];
+      if (
+        item !== null && typeof item === "object" &&
+        ObjectPrototypeIsPrototypeOf(MessagePortPrototype, item) &&
+        getMessagePortId(item) === null
+      ) {
+        throw new DOMException(
+          "MessagePort in transfer list is already detached",
+          "DataCloneError",
+        );
+      }
+    }
+    let data;
+    try {
+      data = serializeJsMessageData(message, transfer);
+    } catch (e) {
+      if (
+        e !== null &&
+        typeof e === "object" &&
+        e.name === "DataCloneError" &&
+        e.message === "Can not transfer disentangled message port"
+      ) {
+        throw new DOMException(
+          "MessagePort in transfer list is already detached",
+          "DataCloneError",
+        );
+      }
+      throw e;
+    }
     op_host_post_message(this.#id, data);
   }
 
@@ -3169,6 +3198,16 @@ function webMessagePortToNodeMessagePort(port: MessagePort) {
                 "DataCloneError",
               );
             }
+            if (
+              item !== null && typeof item === "object" &&
+              ObjectPrototypeIsPrototypeOf(MessagePortPrototype, item) &&
+              getMessagePortId(item) === null
+            ) {
+              throw new DOMException(
+                "MessagePort in transfer list is already detached",
+                "DataCloneError",
+              );
+            }
           }
         }
         // For non-array iterables, pass through unchanged so the
@@ -3210,6 +3249,16 @@ function webMessagePortToNodeMessagePort(port: MessagePort) {
                   "DataCloneError",
                 );
               }
+              if (
+                item !== null && typeof item === "object" &&
+                ObjectPrototypeIsPrototypeOf(MessagePortPrototype, item) &&
+                getMessagePortId(item) === null
+              ) {
+                throw new DOMException(
+                  "MessagePort in transfer list is already detached",
+                  "DataCloneError",
+                );
+              }
             }
           }
         }
@@ -3240,12 +3289,27 @@ function webMessagePortToNodeMessagePort(port: MessagePort) {
       }
     }
 
-    return FunctionPrototypeCall(
-      webPostMessage,
-      port,
-      message,
-      normalized,
-    );
+    try {
+      return FunctionPrototypeCall(
+        webPostMessage,
+        port,
+        message,
+        normalized,
+      );
+    } catch (e) {
+      if (
+        e !== null &&
+        typeof e === "object" &&
+        e.name === "DataCloneError" &&
+        e.message === "Can not transfer disentangled message port"
+      ) {
+        throw new DOMException(
+          "MessagePort in transfer list is already detached",
+          "DataCloneError",
+        );
+      }
+      throw e;
+    }
   };
   port.once = (name: string | symbol, listener) => {
     const fn = (event) => {

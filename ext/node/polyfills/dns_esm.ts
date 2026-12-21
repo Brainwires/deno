@@ -21,6 +21,7 @@ export const {
   resolvePtr,
   resolveNaptr,
   resolveSoa,
+  resolveTlsa,
   resolve,
   Resolver,
   reverse,

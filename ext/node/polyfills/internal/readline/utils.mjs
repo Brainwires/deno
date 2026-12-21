@@ -34,6 +34,7 @@ const {
   StringPrototypeCharCodeAt,
   StringPrototypeCodePointAt,
   StringPrototypeSlice,
+  StringPrototypeSplit,
   StringPrototypeToLowerCase,
   Symbol,
 } = primordials;
@@ -577,6 +578,9 @@ function* emitKeys(stream) {
 
 // This runs in O(n log n).
 function commonPrefix(strings) {
+  if (strings.length === 0) {
+    return "";
+  }
   if (strings.length === 1) {
     return strings[0];
   }
@@ -591,12 +595,23 @@ function commonPrefix(strings) {
   return min;
 }
 
+function reverseString(line, from = "\r", to = "\r") {
+  const parts = StringPrototypeSplit(line, from);
+  let result = "";
+  for (let i = parts.length - 1; i > 0; i--) {
+    result += parts[i] + to;
+  }
+  result += parts[0];
+  return result;
+}
+
 const _defaultExport = {
   CSI,
   charLengthAt,
   charLengthLeft,
   emitKeys,
   commonPrefix,
+  reverseString,
   kSubstringSearch,
 };
 
@@ -606,6 +621,7 @@ return {
   charLengthAt,
   emitKeys,
   commonPrefix,
+  reverseString,
   kSubstringSearch,
   default: _defaultExport,
 };

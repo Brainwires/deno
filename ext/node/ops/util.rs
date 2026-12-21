@@ -250,7 +250,7 @@ fn guess_handle_type(fd: i32) -> HandleType {
   match uv_compat::uv_guess_handle(fd) {
     uv_compat::uv_handle_type::UV_TCP => HandleType::Tcp,
     uv_compat::uv_handle_type::UV_TTY => HandleType::Tty,
-    uv_compat::uv_handle_type::UV_UDP => HandleType::Unknown,
+    uv_compat::uv_handle_type::UV_UDP => HandleType::Udp,
     uv_compat::uv_handle_type::UV_FILE => HandleType::File,
     uv_compat::uv_handle_type::UV_NAMED_PIPE => HandleType::Pipe,
     _ => HandleType::Unknown,
@@ -446,4 +446,16 @@ pub fn op_node_parse_env<'a>(
     env_obj.set(scope, key.into(), value.into());
   });
   env_obj
+}
+
+#[op2]
+pub fn op_node_create_external<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+) -> v8::Local<'s, v8::External> {
+  v8::External::new(scope, std::ptr::null_mut())
+}
+
+#[op2(fast, no_side_effects)]
+pub fn op_node_is_external(value: &v8::Value) -> bool {
+  value.is_external()
 }

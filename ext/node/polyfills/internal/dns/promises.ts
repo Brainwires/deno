@@ -24,11 +24,13 @@
 const { core, primordials } = __bootstrap;
 const {
   ArrayPrototypeMap,
+  ArrayPrototypeToString,
   FunctionPrototypeBind,
   ObjectCreate,
   ObjectDefineProperty,
   Promise,
   ReflectApply,
+  StringPrototypeIncludes,
 } = primordials;
 const {
   validateBoolean,
@@ -51,11 +53,44 @@ const {
 
 const {
   dnsException,
+  ERR_DNS_SET_SERVERS_FAILED,
   ERR_INVALID_ARG_TYPE,
   ERR_INVALID_ARG_VALUE,
   ERR_MISSING_ARGS,
   handleDnsError,
+  NodeError,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
+const { getOptionValue } = core.loadExtScript(
+  "ext:deno_node/internal/options.ts",
+);
+const lazyProcess = core.createLazyLoader("node:process");
+// deno-lint-ignore no-explicit-any
+let perfHooksMod: any;
+function getPerfHooks() {
+  if (perfHooksMod === undefined) {
+    perfHooksMod = core.loadExtScript("ext:deno_node/perf_hooks.js");
+  }
+  return perfHooksMod;
+}
+
+function checkNetPermission(): Error | null {
+  if (
+    !getOptionValue("--permission") &&
+    !getOptionValue("--experimental-permission")
+  ) {
+    return null;
+  }
+  const proc = lazyProcess();
+  if (proc.permission && !proc.permission.has("net")) {
+    const err = new NodeError(
+      "ERR_ACCESS_DENIED",
+      "Access to this API has been restricted. Use --allow-net to manage permissions.",
+    ) as Error & { permission?: string };
+    err.permission = "Net";
+    return err;
+  }
+  return null;
+}
 const {
   default: cares,
   GetAddrInfoReqWrap,
@@ -74,6 +109,24 @@ function onlookup(
   if (err) {
     this.reject(dnsException(err, "getaddrinfo", this.hostname));
     return;
+  }
+
+  if (this._perfStartTime !== undefined) {
+    const perfHooks = getPerfHooks();
+    perfHooks.enqueueNodePerformanceEntry({
+      name: "lookup",
+      entryType: "dns",
+      startTime: this._perfStartTime,
+      duration: perfHooks.performance.now() - this._perfStartTime,
+      detail: {
+        hostname: this.hostname,
+        family: this.family,
+        hints: this._hints,
+        verbatim: this._dnsOrder === "verbatim",
+        order: this._dnsOrder,
+        addresses,
+      },
+    });
   }
 
   const family = this.family || isIP(addresses[0]);
@@ -102,6 +155,24 @@ function onlookupall(
     };
   }
 
+  if (this._perfStartTime !== undefined) {
+    const perfHooks = getPerfHooks();
+    perfHooks.enqueueNodePerformanceEntry({
+      name: "lookup",
+      entryType: "dns",
+      startTime: this._perfStartTime,
+      duration: perfHooks.performance.now() - this._perfStartTime,
+      detail: {
+        hostname: this.hostname,
+        family: this.family,
+        hints: this._hints,
+        verbatim: this._dnsOrder === "verbatim",
+        order: this._dnsOrder,
+        addresses: parsedAddresses,
+      },
+    });
+  }
+
   this.resolve(parsedAddresses);
 }
 
@@ -114,11 +185,7 @@ function createLookupPromise(
 ): Promise<void | LookupAddress | LookupAddress[]> {
   return new Promise((resolve, reject) => {
     if (!hostname) {
-      if (all) {
-        resolve([]);
-      } else {
-        resolve({ address: null, family: family === 6 ? 6 : 4 });
-      }
+      reject(new ERR_INVALID_ARG_VALUE("hostname", hostname));
       return;
     }
 
@@ -131,6 +198,12 @@ function createLookupPromise(
       return;
     }
 
+    const permErr = checkNetPermission();
+    if (permErr) {
+      reject(permErr);
+      return;
+    }
+
     const req = new GetAddrInfoReqWrap();
 
     req.family = family;
@@ -138,6 +211,12 @@ function createLookupPromise(
     req.oncomplete = all ? onlookupall : onlookup;
     req.resolve = resolve;
     req.reject = reject;
+    const perfHooks = getPerfHooks();
+    if (perfHooks.hasNodeObserverForType("dns")) {
+      req._perfStartTime = perfHooks.performance.now();
+      req._hints = hints;
+      req._dnsOrder = dnsOrder;
+    }
 
     const err = cares.getaddrinfo(
       req,
@@ -183,6 +262,13 @@ function lookup(
   // Parse arguments
   if (hostname) {
     validateString(hostname, "hostname");
+    if (StringPrototypeIncludes(hostname, "\0")) {
+      throw new ERR_INVALID_ARG_VALUE(
+        "hostname",
+        hostname,
+        "must be a string without null bytes",
+      );
+    }
   }
 
   if (isFamily(options)) {
@@ -242,6 +328,9 @@ function onresolve(
   records: Records,
   ttls?: number[],
 ) {
+  if (this._resolver && this._resolver._pendingQueries > 0) {
+    this._resolver._pendingQueries--;
+  }
   if (err) {
     this.reject(dnsException(err, this.bindingName, this.hostname));
 
@@ -258,6 +347,21 @@ function onresolve(
     )
     : records;
 
+  if (this._perfStartTime !== undefined) {
+    const perfHooks = getPerfHooks();
+    perfHooks.enqueueNodePerformanceEntry({
+      name: this.bindingName,
+      entryType: "dns",
+      startTime: this._perfStartTime,
+      duration: perfHooks.performance.now() - this._perfStartTime,
+      detail: {
+        host: this.hostname,
+        ttl: this.ttl,
+        result: parsedRecords,
+      },
+    });
+  }
+
   this.resolve(parsedRecords);
 }
 
@@ -272,11 +376,33 @@ function onlookupservice(
     return;
   }
 
+  if (this._perfStartTime !== undefined) {
+    const perfHooks = getPerfHooks();
+    perfHooks.enqueueNodePerformanceEntry({
+      name: "lookupService",
+      entryType: "dns",
+      startTime: this._perfStartTime,
+      duration: perfHooks.performance.now() - this._perfStartTime,
+      detail: {
+        host: this.address,
+        port: this.port,
+        hostname,
+        service,
+      },
+    });
+  }
+
   this.resolve({ hostname: hostname!, service: service! });
 }
 
 function createLookupServicePromise(address: string, port: number) {
   return new Promise((resolve, reject) => {
+    const permErr = checkNetPermission();
+    if (permErr) {
+      reject(permErr);
+      return;
+    }
+
     const req = new GetNameInfoReqWrap();
 
     req.address = address;
@@ -284,6 +410,10 @@ function createLookupServicePromise(address: string, port: number) {
     req.oncomplete = onlookupservice;
     req.resolve = resolve;
     req.reject = reject;
+    const perfHooks = getPerfHooks();
+    if (perfHooks.hasNodeObserverForType("dns")) {
+      req._perfStartTime = perfHooks.performance.now();
+    }
 
     const errCode = cares.getnameinfo(req, address, port);
 
@@ -314,6 +444,12 @@ function createResolverPromise(
   ttl: boolean,
 ) {
   return new Promise((resolve, reject) => {
+    const permErr = checkNetPermission();
+    if (permErr) {
+      reject(permErr);
+      return;
+    }
+
     const req = new QueryReqWrap();
 
     req.bindingName = bindingName;
@@ -322,10 +458,24 @@ function createResolverPromise(
     req.resolve = resolve;
     req.reject = reject;
     req.ttl = ttl;
+    req._resolver = resolver;
+    const perfHooks = getPerfHooks();
+    if (perfHooks.hasNodeObserverForType("dns")) {
+      req._perfStartTime = perfHooks.performance.now();
+    }
 
-    const err = resolver._handle[bindingName](req, toASCII(hostname));
+    resolver._pendingQueries = (resolver._pendingQueries || 0) + 1;
+    let err;
+    try {
+      err = resolver._handle[bindingName](req, toASCII(hostname));
+    } catch (e) {
+      if (resolver._pendingQueries > 0) resolver._pendingQueries--;
+      reject(e);
+      return;
+    }
 
     if (err) {
+      if (resolver._pendingQueries > 0) resolver._pendingQueries--;
       reject(dnsException(err, bindingName, hostname));
     }
   });
@@ -338,6 +488,13 @@ function resolver(bindingName: string) {
     options?: unknown,
   ) {
     validateString(name, "name");
+    if (StringPrototypeIncludes(name, "\0")) {
+      throw new ERR_INVALID_ARG_VALUE(
+        "name",
+        name,
+        "must be a string without null bytes",
+      );
+    }
 
     const ttl = !!(options && (options as ResolveOptions).ttl);
 
@@ -355,8 +512,19 @@ function resolver(bindingName: string) {
 const resolveMap = ObjectCreate(null);
 
 class Resolver extends CallbackResolver {
+  _pendingQueries = 0;
   // deno-lint-ignore no-explicit-any
   [resolveMethod: string]: any;
+
+  setServers(servers: ReadonlyArray<string>) {
+    if (this._pendingQueries > 0) {
+      throw new ERR_DNS_SET_SERVERS_FAILED(
+        "There are pending queries.",
+        ArrayPrototypeToString(servers),
+      );
+    }
+    return super.setServers(servers);
+  }
 }
 
 Resolver.prototype.resolveAny = resolveMap.ANY = resolver("queryAny");
@@ -371,6 +539,7 @@ Resolver.prototype.resolveSrv = resolveMap.SRV = resolver("querySrv");
 Resolver.prototype.resolvePtr = resolveMap.PTR = resolver("queryPtr");
 Resolver.prototype.resolveNaptr = resolveMap.NAPTR = resolver("queryNaptr");
 Resolver.prototype.resolveSoa = resolveMap.SOA = resolver("querySoa");
+Resolver.prototype.resolveTlsa = resolveMap.TLSA = resolver("queryTlsa");
 Resolver.prototype.reverse = resolver("getHostByAddr");
 Resolver.prototype.resolve = _resolve;
 
@@ -383,6 +552,13 @@ function _resolve(
 
   if (typeof hostname !== "string") {
     throw new ERR_INVALID_ARG_TYPE("name", "string", hostname);
+  }
+  if (StringPrototypeIncludes(hostname, "\0")) {
+    throw new ERR_INVALID_ARG_VALUE(
+      "name",
+      hostname,
+      "must be a string without null bytes",
+    );
   }
 
   if (rrtype !== undefined) {
@@ -551,6 +727,15 @@ function resolveSoa(hostname: string) {
   );
 }
 
+function resolveTlsa(hostname: string) {
+  return FunctionPrototypeBind(
+    Resolver.prototype.resolveTlsa,
+    getDefaultResolver() as Resolver,
+  )(
+    hostname,
+  );
+}
+
 function reverse(ip: string) {
   return FunctionPrototypeBind(
     Resolver.prototype.reverse,
@@ -640,6 +825,7 @@ return {
     resolvePtr,
     resolveNaptr,
     resolveSoa,
+    resolveTlsa,
     resolve,
     reverse,
   },
@@ -660,6 +846,7 @@ return {
   resolvePtr,
   resolveNaptr,
   resolveSoa,
+  resolveTlsa,
   resolve,
   reverse,
 };

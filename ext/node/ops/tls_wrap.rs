@@ -1378,6 +1378,7 @@ impl rustls::KeyLog for NodeKeyLog {
 fn rustls_error_to_node_error(
   e: &rustls::Error,
   protocol_version: Option<rustls::ProtocolVersion>,
+  established: bool,
 ) -> (String, String) {
   use rustls::Error as E;
   match e {
@@ -1440,7 +1441,16 @@ fn rustls_error_to_node_error(
         // rustls sends AccessDenied when a server cert resolver returns None
         // (e.g. empty SNI context); BoringSSL sends InternalError.
         AD::AccessDenied => "TLSV1_ALERT_INTERNAL_ERROR",
-        AD::DecodeError => "SSLV3_ALERT_DECODE_ERROR",
+        // rustls sends DecodeError when the peer rejects an invalid record on
+        // an established connection; OpenSSL/BoringSSL send ProtocolVersion /
+        // RecordOverflow / UnexpectedMessage.
+        AD::DecodeError => {
+          if established {
+            "TLSV1_ALERT_PROTOCOL_VERSION"
+          } else {
+            "SSLV3_ALERT_DECODE_ERROR"
+          }
+        }
         AD::DecryptError => "SSLV3_ALERT_DECRYPT_ERROR",
         AD::ProtocolVersion => "TLSV1_ALERT_PROTOCOL_VERSION",
         AD::InsufficientSecurity => "TLSV1_ALERT_INSUFFICIENT_SECURITY",
@@ -1798,8 +1808,27 @@ impl TLSWrapInner {
             if total_consumed > 0 {
               self.enc_in.drain(..total_consumed);
             }
-            let (error_msg, error_code) =
-              rustls_error_to_node_error(&e, conn.protocol_version());
+            // Drain any plaintext decrypted from earlier valid records in the
+            // same deframer batch before surfacing the error (matches Node's
+            // test-tls-coalesce-records.js).
+            {
+              let mut tmp = [0u8; CLEAR_OUT_CHUNK_SIZE];
+              loop {
+                match conn.reader().read(&mut tmp) {
+                  Ok(0) => break,
+                  Ok(n) => {
+                    self.bytes_read += n as u64;
+                    data.extend_from_slice(&tmp[..n]);
+                  }
+                  Err(_) => break,
+                }
+              }
+            }
+            let (error_msg, error_code) = rustls_error_to_node_error(
+              &e,
+              conn.protocol_version(),
+              self.established,
+            );
             self.error = Some(error_msg.clone());
             // Flush the error alert to the underlying stream
             self.enc_out_flush_only();
@@ -3843,7 +3872,8 @@ impl TLSWrap {
         inner.tls_conn = Some(TlsConnection::Server(conn));
       }
       Err((e, mut alert)) => {
-        let (error_msg, error_code) = rustls_error_to_node_error(&e, None);
+        let (error_msg, error_code) =
+          rustls_error_to_node_error(&e, None, false);
         inner.error = Some(error_msg.clone());
         // Flush the TLS alert to the client so it sees a proper
         // handshake_failure instead of ECONNRESET.
@@ -3949,20 +3979,14 @@ impl TLSWrap {
   }
 
   /// Node's `TLSWrap::SetMaxSendFragment`: cap the plaintext carried by one
-  /// TLS record. Returns 1 when set and 0 when `size` is outside OpenSSL's
-  /// accepted range (512..=16384), like SSL_set_max_send_fragment. Protocols
-  /// that frame data inside TLS rely on it: tedious (mssql) sets it to the TDS
-  /// packet size, and SQL Server drops the connection when a record crosses a
-  /// packet boundary.
+  /// TLS record. BoringSSL's `SSL_set_max_send_fragment` clamps out-of-range
+  /// sizes to `512..=16384` and reports success (`1`).
   #[fast]
   fn set_max_send_fragment(&self, size: i32) -> i32 {
-    if !(MAX_SEND_FRAGMENT_MIN..=MAX_SEND_FRAGMENT_DEFAULT as i32)
-      .contains(&size)
-    {
-      return 0;
-    }
+    let clamped =
+      size.clamp(MAX_SEND_FRAGMENT_MIN, MAX_SEND_FRAGMENT_DEFAULT as i32);
     let inner = unsafe { &mut *self.inner.as_mut_ptr() };
-    inner.max_send_fragment = size as usize;
+    inner.max_send_fragment = clamped as usize;
     1
   }
 

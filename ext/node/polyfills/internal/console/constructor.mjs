@@ -817,6 +817,9 @@ Console.prototype.groupCollapsed = Console.prototype.group;
 
 function bindStreamsLazy(console, object) {
   FunctionPrototypeCall(Console.prototype[kBindStreamsLazy], console, object);
+  if (console !== null && typeof console === "object") {
+    console.clear = FunctionPrototypeBind(consoleMethods.clear, console);
+  }
 }
 
 return {

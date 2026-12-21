@@ -8,17 +8,21 @@ const {
   ArrayIsArray,
   ArrayPrototypeFilter,
   ArrayPrototypeForEach,
+  ArrayPrototypeIncludes,
   ArrayPrototypeIndexOf,
   ArrayPrototypeJoin,
   ArrayPrototypeMap,
   ArrayPrototypePop,
   ArrayPrototypePush,
   ArrayPrototypeShift,
+  ArrayPrototypeSlice,
+  ArrayPrototypeSome,
   ArrayPrototypeSort,
   ArrayPrototypeSplice,
   ArrayPrototypeUnshift,
   ArrayBufferIsView,
   Boolean,
+  Error: MainContextError,
   ErrorPrototype,
   FunctionPrototypeBind,
   FunctionPrototypeCall,
@@ -34,6 +38,7 @@ const {
   ObjectKeys,
   ObjectPrototypeHasOwnProperty,
   ObjectPrototypeIsPrototypeOf,
+  PromisePrototypeThen,
   ReflectApply,
   RegExpPrototypeExec,
   RegExpPrototypeTest,
@@ -41,6 +46,7 @@ const {
   SafeRegExp,
   SafeSet,
   SafeSetIterator,
+  SafeStringIterator,
   SetPrototypeAdd,
   SetPrototypeDelete,
   SetPrototypeHas,
@@ -58,15 +64,22 @@ const {
   StringPrototypeStartsWith,
   StringPrototypeToLowerCase,
   StringPrototypeTrim,
+  StringPrototypeTrimStart,
   Symbol,
   SyntaxError,
 } = primordials;
 
 import { Interface } from "ext:deno_node/_readline.mjs";
+const {
+  kAddNewLineOnTTY,
+  kIsMultiline,
+  kLastCommandErrored,
+  kMultilinePrompt: kMultilinePromptSym,
+} = core.loadExtScript("ext:deno_node/internal/readline/symbols.mjs");
 const { commonPrefix } = core.loadExtScript(
   "ext:deno_node/internal/readline/utils.mjs",
 );
-const { inspect } = core.loadExtScript(
+const { getStringWidth, inspect } = core.loadExtScript(
   "ext:deno_node/internal/util/inspect.mjs",
 );
 const {
@@ -75,7 +88,7 @@ const {
   ERR_INVALID_STATE,
   ERR_MISSING_ARGS,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
-const { isProxy } = core.loadExtScript(
+const { isNativeError, isProxy } = core.loadExtScript(
   "ext:deno_node/internal/util/types.ts",
 );
 const { validateFunction } = core.loadExtScript(
@@ -141,14 +154,167 @@ function _removeNewListenerGuard() {
 }
 
 const reAtFrame = new SafeRegExp(/^\s+at\s/);
-const reExtFrame = new SafeRegExp(/\bext:[a-z_]+\//);
-const reNodeParenFrame = new SafeRegExp(/\(node:[a-z_]+:/);
-const reNodeFrame = new SafeRegExp(/\bnode:[a-z_]+:\d+:\d+\)?$/);
+const reInternalDenoFrame = new SafeRegExp(
+  /\b(?:ext:core\/|ext:runtime|ext:deno_node\/internal\/|ext:deno_node\/_|ext:deno_node\/vm\.js|ext:deno_node\/repl\.ts)/,
+);
+const reInternalNodeParenFrame = new SafeRegExp(
+  /\(node:(?:vm|repl|module|domain|process):/,
+);
+const reInternalNodeFrame = new SafeRegExp(
+  /\bnode:(?:vm|repl|module|domain|process):\d+:\d+\)?$/,
+);
 const reOpenParen = new SafeRegExp(/\(/);
 
-// Drop frames that originate from the REPL polyfill / deno_core internals,
-// plus the trailing top-level eval frame, so the stack matches Node's
-// `overrideStackTrace`-filtered output.
+function _isReplEvalBoundaryFile(fileName: string | null | undefined): boolean {
+  if (!fileName) return false;
+  return (
+    fileName === "ext:deno_node/vm.js" ||
+    fileName === "node:vm" ||
+    fileName === "ext:deno_node/repl.ts" ||
+    fileName === "node:repl"
+  );
+}
+
+function _isInternalStackFrame(frame: any): boolean {
+  const fnName = typeof frame.getFunctionName === "function"
+    ? frame.getFunctionName()
+    : null;
+  if (
+    typeof fnName === "string" &&
+    StringPrototypeStartsWith(fnName, "__node_internal_")
+  ) {
+    return true;
+  }
+  const fileName = typeof frame.getFileName === "function"
+    ? frame.getFileName()
+    : null;
+  if (typeof fileName === "string") {
+    if (
+      StringPrototypeStartsWith(fileName, "ext:core/") ||
+      StringPrototypeStartsWith(fileName, "ext:runtime") ||
+      StringPrototypeStartsWith(fileName, "ext:deno_node/internal/") ||
+      StringPrototypeStartsWith(fileName, "ext:deno_node/_") ||
+      _isReplEvalBoundaryFile(fileName)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function _prepareReplErrorStack(e: any, contextError: any): boolean {
+  const userPrepareStackTrace = (MainContextError as any).prepareStackTrace;
+  let hookCalled = false;
+
+  const hook = (error: any, stackFrames: any) => {
+    hookCalled = true;
+    let frames = stackFrames;
+    if (ArrayIsArray(stackFrames)) {
+      let boundIdx = stackFrames.length;
+      for (let i = 0; i < stackFrames.length; i++) {
+        const f = stackFrames[i];
+        const fileName = typeof f?.getFileName === "function"
+          ? f.getFileName()
+          : null;
+        if (_isReplEvalBoundaryFile(fileName)) {
+          boundIdx = i;
+          break;
+        }
+      }
+      frames = ArrayPrototypeSlice(stackFrames, 0, boundIdx);
+      let lastNullIdx = -1;
+      for (let i = frames.length - 1; i >= 0; i--) {
+        const f = frames[i];
+        if (
+          typeof f?.getFunctionName === "function" &&
+          f.getFunctionName() === null
+        ) {
+          lastNullIdx = i;
+          break;
+        }
+      }
+      if (lastNullIdx !== -1) {
+        frames = ArrayPrototypeSlice(frames, 0, lastNullIdx);
+      }
+      frames = ArrayPrototypeFilter(
+        frames,
+        (f: any) => !_isInternalStackFrame(f),
+      );
+    }
+    if (typeof userPrepareStackTrace === "function") {
+      return userPrepareStackTrace(error, frames);
+    }
+    const name = error?.name === undefined ? "Error" : String(error.name);
+    const msg = error?.message === undefined ? "" : String(error.message);
+    let out = msg ? `${name}: ${msg}` : name;
+    if (ArrayIsArray(frames)) {
+      for (const frame of new SafeArrayIterator(frames)) {
+        out += `\n    at ${frame}`;
+      }
+    }
+    return out;
+  };
+
+  const savedMainDesc = ObjectGetOwnPropertyDescriptor(
+    MainContextError,
+    "prepareStackTrace",
+  );
+  const canHookMain = !savedMainDesc || savedMainDesc.configurable;
+  const hasDistinctCtxErr = contextError && contextError !== MainContextError;
+  const savedCtxDesc = hasDistinctCtxErr
+    ? ObjectGetOwnPropertyDescriptor(contextError, "prepareStackTrace")
+    : undefined;
+  const canHookCtx = hasDistinctCtxErr &&
+    (!savedCtxDesc || savedCtxDesc.configurable);
+
+  try {
+    if (canHookMain) {
+      ObjectDefineProperty(MainContextError, "prepareStackTrace", {
+        __proto__: null,
+        value: hook,
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      });
+    }
+    if (canHookCtx) {
+      ObjectDefineProperty(contextError, "prepareStackTrace", {
+        __proto__: null,
+        value: hook,
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      });
+    }
+    // Trigger lazy V8 stack formatting while our hook is active.
+    void e.stack;
+  } finally {
+    if (canHookMain) {
+      if (savedMainDesc === undefined) {
+        delete (MainContextError as any).prepareStackTrace;
+      } else {
+        ObjectDefineProperty(MainContextError, "prepareStackTrace", {
+          __proto__: null,
+          ...savedMainDesc,
+        });
+      }
+    }
+    if (canHookCtx) {
+      if (savedCtxDesc === undefined) {
+        delete contextError.prepareStackTrace;
+      } else {
+        ObjectDefineProperty(contextError, "prepareStackTrace", {
+          __proto__: null,
+          ...savedCtxDesc,
+        });
+      }
+    }
+  }
+  return hookCalled;
+}
+
+// Fallback stack filter when `e.stack` was already materialized before
+// `_handleError` ran.
 function filterReplStack(stack: string): string {
   const rawLines = StringPrototypeSplit(stack, "\n");
   const filtered: string[] = [];
@@ -157,17 +323,11 @@ function filterReplStack(stack: string): string {
       ArrayPrototypePush(filtered, line);
       continue;
     }
-    if (RegExpPrototypeTest(reExtFrame, line)) continue;
-    if (RegExpPrototypeTest(reNodeParenFrame, line)) continue;
-    if (RegExpPrototypeTest(reNodeFrame, line)) continue;
+    if (RegExpPrototypeTest(reInternalDenoFrame, line)) continue;
+    if (RegExpPrototypeTest(reInternalNodeParenFrame, line)) continue;
+    if (RegExpPrototypeTest(reInternalNodeFrame, line)) continue;
     ArrayPrototypePush(filtered, line);
   }
-  // Mirror Node: from the bottom up, drop the last "anonymous" frame
-  // (one without a function name, e.g. "    at FILE:line:col") and
-  // everything below it. That removes the synthetic top-level eval frame
-  // (Node uses overrideStackTrace + ArrayPrototypeFindLastIndex). The
-  // calling code is responsible for dealing with the bracketed inspect
-  // form when this leaves zero frames.
   let lastAnon = -1;
   for (let i = filtered.length - 1; i >= 0; i--) {
     const ln = filtered[i];
@@ -270,46 +430,28 @@ function isObjectLiteral(code: string): boolean {
     !RegExpPrototypeTest(reTrailingSemicolon, trimmed);
 }
 
-function isValidWrappedObjectLiteral(code: string): boolean {
-  const trimmed = StringPrototypeTrim(code);
-  // Make sure the opening `{` matches a closing `}` at the very end, so
-  // expressions like `{}),({}` are not mistakenly wrapped into `({}),({})`.
-  if (!StringPrototypeEndsWith(trimmed, "}")) return false;
-  let depth = 0;
-  let inSingle = false;
-  let inDouble = false;
-  let inTemplate = false;
-  for (let i = 0; i < trimmed.length; i++) {
-    const c = trimmed[i];
-    if (inSingle) {
-      if (c === "\\") i++;
-      else if (c === "'") inSingle = false;
-      continue;
-    }
-    if (inDouble) {
-      if (c === "\\") i++;
-      else if (c === '"') inDouble = false;
-      continue;
-    }
-    if (inTemplate) {
-      if (c === "\\") i++;
-      else if (c === "`") inTemplate = false;
-      continue;
-    }
-    if (c === "'") inSingle = true;
-    else if (c === '"') inDouble = true;
-    else if (c === "`") inTemplate = true;
-    else if (c === "{") depth++;
-    else if (c === "}") {
-      depth--;
-      if (depth === 0 && i < trimmed.length - 1) return false;
+function isValidSyntax(input: string): boolean {
+  try {
+    new vm.Script(input, { filename: "repl" });
+    return true;
+  } catch {
+    try {
+      new vm.Script(`_=${input}`, { filename: "repl" });
+      return true;
+    } catch {
+      return false;
     }
   }
-  return depth === 0;
 }
 
 interface PreviewSession {
   isSafe(expression: string): boolean;
+  evaluate(
+    expression: string,
+    context: any,
+    inspectFn: (v: unknown, isPrimitive: boolean) => string,
+    opts: { hasCompletions: boolean; isStrictMode: boolean },
+  ): { ok: boolean; value: string | null };
   close(): void;
 }
 
@@ -323,8 +465,14 @@ const { createPreviewSession: _createPreviewSession } = core.loadExtScript(
 
 const reUnexpectedEndOfInput = new SafeRegExp(/Unexpected end of input/);
 const reUnexpectedToken = new SafeRegExp(/Unexpected token/);
+const reMissingClosingParen = new SafeRegExp(
+  /^missing \) after argument list/,
+);
 const reUnterminatedString = new SafeRegExp(/Unterminated string/);
 const reUnterminatedTemplate = new SafeRegExp(/Unterminated template/);
+const reTrailingLineContinuation = new SafeRegExp(
+  /\\(?:\r\n?|\n|\u2028|\u2029)$/,
+);
 const reTrailingSemicolon = new SafeRegExp(/;\s*$/);
 const reBlankString = new SafeRegExp(/^\s*$/);
 const reTrailingNewline = new SafeRegExp(/\n$/);
@@ -332,12 +480,27 @@ const reReplCommand = new SafeRegExp(/^\s*\.(\w*)$/);
 const reVarDeclaration = new SafeRegExp(
   /^\s*(?:let|const|var)\s+[a-zA-Z_$][\w$]*$/,
 );
-const reRequireImport = new SafeRegExp(
-  /(?:^|[\s;({,])(require|import)\s*\(\s*(['"`])((?:(?!\2|\\).)*)$/,
+const reImport = new SafeRegExp(
+  /\bimport\s*\(\s*['"`](([\w@./:-]+\/)?(?:[\w@./:-]*))(?![^'"`])$/,
 );
-const reExprChain = new SafeRegExp(
-  /(?:^|[\s;({\[,!~+\-*/&|^%<>?:=])((?:[a-zA-Z_$][\w$]*\??\.)*(?:[a-zA-Z_$][\w$]*)?)\.?$/,
+const reRequire = new SafeRegExp(
+  /\brequire\s*\(\s*['"`](([\w@./:-]+\/)?(?:[\w@./:-]*))(?![^'"`])$/,
 );
+const reFsAutoComplete = new SafeRegExp(
+  /fs(?:\.promises)?\.\s*[a-z][a-zA-Z]+\(\s*["'](.*)/,
+);
+const reVersionedFileNames = new SafeRegExp(/-\d+\.\d+/);
+const reRelativePath = new SafeRegExp(/^\.\.?\//);
+const kImportExtensions = [
+  ".cjs",
+  ".js",
+  ".json",
+  ".mjs",
+  ".wasm",
+  ".ts",
+  ".mts",
+  ".cts",
+];
 const reNewlineChars = new SafeRegExp(/[\r\n\v]/);
 const reLeadingWhitespace = new SafeRegExp(/^\s+/);
 const reReplKeyword = new SafeRegExp(/^\.([^\s]+)\s*(.*)$/);
@@ -347,7 +510,7 @@ const reReplLowerFilename = new SafeRegExp(/^repl:\d+\r?\n/);
 const reUnexpectedTokenName = new SafeRegExp(
   /Unexpected (?:token|identifier|string|number|keyword|reserved\s+word) '(.+?)'/,
 );
-const reErrorBraces = new SafeRegExp(/^\[(.*)\](?: (\{[\s\S]*\}))?$/);
+const reErrorBracesWithProps = new SafeRegExp(/^\[([\s\S]*)\] (\{[\s\S]*\})$/);
 const reLineSplit = new SafeRegExp(/(?<=\n)/);
 const reErrorName = new SafeRegExp(/^\[?([A-Z][a-z0-9_]*)*Error/);
 
@@ -477,7 +640,9 @@ function _findMatchingQuote(str: string, closeIdx: number, q: string): number {
 function _isExprBoundaryBefore(str: string, idx: number): boolean {
   if (idx < 0) return true;
   const c = str[idx];
-  return !_isIdentChar(c) && c !== "." && c !== "]" && c !== ")" && c !== "}";
+  return !_isIdentChar(c) &&
+    c !== "." && c !== "]" && c !== ")" && c !== "}" &&
+    c !== "(" && c !== "[" && c !== "{" && c !== "=" && c !== "," && c !== ":";
 }
 
 function parseCompletionExpression(line: string): ParsedCompletion | null {
@@ -674,6 +839,169 @@ function _safeGetPropertyValue(
 /**
  * Check if a syntax error is recoverable (i.e., the user might continue typing).
  */
+const _nonCallKeywords = new SafeSet([
+  "if",
+  "for",
+  "while",
+  "switch",
+  "return",
+  "throw",
+  "typeof",
+  "void",
+  "delete",
+  "in",
+  "instanceof",
+  "case",
+  "yield",
+  "await",
+  "of",
+]);
+
+function _hasSideEffectSyntax(expr: string): boolean {
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let prevTokenKind: "none" | "ident" | "close" | "other" = "none";
+  let prevIdent = "";
+  for (let i = 0; i < expr.length; i++) {
+    const c = expr[i];
+    if (inSingle) {
+      if (c === "\\") i++;
+      else if (c === "'") {
+        inSingle = false;
+        prevTokenKind = "other";
+      }
+      continue;
+    }
+    if (inDouble) {
+      if (c === "\\") i++;
+      else if (c === '"') {
+        inDouble = false;
+        prevTokenKind = "other";
+      }
+      continue;
+    }
+    if (inTemplate) {
+      if (c === "\\") i++;
+      else if (c === "$" && expr[i + 1] === "{") {
+        // Scan inside template interpolation conservatively: reject any calls/writes.
+        let depth = 1;
+        let j = i + 2;
+        while (j < expr.length && depth > 0) {
+          if (expr[j] === "{") depth++;
+          else if (expr[j] === "}") depth--;
+          j++;
+        }
+        const inner = StringPrototypeSlice(expr, i + 2, j - 1);
+        if (_hasSideEffectSyntax(inner)) return true;
+        i = j - 1;
+      } else if (c === "`") {
+        inTemplate = false;
+        prevTokenKind = "other";
+      }
+      continue;
+    }
+    if (c === " " || c === "\t" || c === "\r" || c === "\n") continue;
+    if (c === "'") {
+      inSingle = true;
+      continue;
+    }
+    if (c === '"') {
+      inDouble = true;
+      continue;
+    }
+    if (c === "`") {
+      if (
+        prevTokenKind === "close" ||
+        (prevTokenKind === "ident" &&
+          !SetPrototypeHas(_nonCallKeywords, prevIdent))
+      ) {
+        return true;
+      }
+      inTemplate = true;
+      continue;
+    }
+    if (c === "(") {
+      if (
+        prevTokenKind === "close" ||
+        (prevTokenKind === "ident" &&
+          !SetPrototypeHas(_nonCallKeywords, prevIdent))
+      ) {
+        return true;
+      }
+      prevTokenKind = "other";
+      continue;
+    }
+    if (c === ")" || c === "]") {
+      prevTokenKind = "close";
+      continue;
+    }
+    if (
+      (c === "+" && expr[i + 1] === "+") || (c === "-" && expr[i + 1] === "-")
+    ) {
+      return true;
+    }
+    if (c === "=") {
+      const prev = i > 0 ? expr[i - 1] : "";
+      const next = expr[i + 1] || "";
+      if (
+        next !== "=" &&
+        next !== ">" &&
+        prev !== "=" &&
+        prev !== "!" &&
+        prev !== "<" &&
+        prev !== ">"
+      ) {
+        return true;
+      }
+      prevTokenKind = "other";
+      continue;
+    }
+    if (_isIdentStart(c)) {
+      let end = i + 1;
+      while (end < expr.length && _isIdentChar(expr[end])) end++;
+      const ident = StringPrototypeSlice(expr, i, end);
+      if (ident === "new" || ident === "delete") return true;
+      prevTokenKind = "ident";
+      prevIdent = ident;
+      i = end - 1;
+      continue;
+    }
+    prevTokenKind = "other";
+  }
+  return false;
+}
+
+function gracefulReaddir(...args: any[]): any {
+  try {
+    return ReflectApply(fs.readdirSync, null, args);
+  } catch {
+    return undefined;
+  }
+}
+
+function completeFSFunctions(match: RegExpExecArray): [string[][], string] {
+  let baseName = "";
+  let filePath = match[1];
+  let fileList = gracefulReaddir(filePath, { withFileTypes: true });
+
+  if (!fileList) {
+    baseName = path.basename(filePath);
+    filePath = path.dirname(filePath);
+    fileList = gracefulReaddir(filePath, { withFileTypes: true }) || [];
+  }
+
+  const completions = ArrayPrototypeMap(
+    ArrayPrototypeFilter(
+      fileList,
+      (dirent: any) => StringPrototypeStartsWith(dirent.name, baseName),
+    ),
+    (d: any) => d.name,
+  );
+
+  return [[completions], baseName];
+}
+
 function isRecoverableError(e: unknown, code: string): boolean {
   if (!e || typeof e !== "object" || (e as Error).name !== "SyntaxError") {
     return false;
@@ -703,6 +1031,28 @@ function isRecoverableError(e: unknown, code: string): boolean {
 
   // Check for common recoverable patterns
   if (RegExpPrototypeTest(reUnexpectedEndOfInput, message)) return true;
+  if (RegExpPrototypeTest(reMissingClosingParen, message)) {
+    try {
+      new vm.Script(`${code})`, { filename: "repl" });
+      return true;
+    } catch (closedErr) {
+      if (
+        closedErr &&
+        typeof closedErr === "object" &&
+        (closedErr as Error).name === "SyntaxError" &&
+        (RegExpPrototypeTest(
+          reUnexpectedEndOfInput,
+          (closedErr as Error).message,
+        ) ||
+          RegExpPrototypeTest(
+            reMissingClosingParen,
+            (closedErr as Error).message,
+          ))
+      ) {
+        return true;
+      }
+    }
+  }
   if (RegExpPrototypeTest(reUnexpectedToken, message)) {
     // Check if the code has unbalanced braces/brackets/parens
     let depth = 0;
@@ -713,7 +1063,9 @@ function isRecoverableError(e: unknown, code: string): boolean {
     }
     if (depth > 0) return true;
   }
-  if (RegExpPrototypeTest(reUnterminatedString, message)) return true;
+  if (RegExpPrototypeTest(reUnterminatedString, message)) {
+    return RegExpPrototypeTest(reTrailingLineContinuation, code);
+  }
   if (RegExpPrototypeTest(reUnterminatedTemplate, message)) return true;
 
   return false;
@@ -1039,6 +1391,7 @@ export class REPLServer extends (Interface as any) {
     this.breakEvalOnSigint = !!options.breakEvalOnSigint;
     this.editorMode = false;
     this[kContextId] = undefined;
+    this[kLastCommandErrored] = false;
     this._initialPrompt = prompt as string;
     // Stable resource name like Node's "REPL1"/"REPL2"/... - used as the
     // filename for compiled scripts so stack traces match Node's output.
@@ -1118,9 +1471,8 @@ export class REPLServer extends (Interface as any) {
       // Empty input
       if (code === "\n") return cb(null);
 
-      // If it looks like a single object literal (starts with { and ends with }
-      // without premature closing), wrap in parens to evaluate as an expression.
-      if (isObjectLiteral(code) && isValidWrappedObjectLiteral(code)) {
+      // If it looks like an object literal, wrap in parens to evaluate as an expression.
+      if (isObjectLiteral(code) && isValidSyntax(code)) {
         code = `(${StringPrototypeTrim(code)})\n`;
         wrappedCmd = true;
       }
@@ -1215,14 +1567,14 @@ export class REPLServer extends (Interface as any) {
       line: string,
       callback: (err: Error | null, result: [string[], string]) => void,
     ) {
-      const completionGroups: string[][] = [];
-      let completeOn = "";
+      let completionGroups: string[][] = [];
+      let completeOn: any;
       let filter = "";
 
-      // Handle REPL commands (.break, .clear, etc.). Node returns command
-      // names without the leading dot and a completeOn matching the typed
-      // suffix (also without the dot), so e.g. completing ".b" produces
-      // [['break'], 'b'].
+      // Ignore left whitespace (matches Node's completion.js).
+      line = StringPrototypeTrimStart(line);
+
+      // Handle REPL commands (.break, .clear, etc.).
       const cmdMatch = RegExpPrototypeExec(reReplCommand, line);
       if (cmdMatch) {
         ArrayPrototypePush(completionGroups, ObjectKeys(self.commands));
@@ -1242,12 +1594,113 @@ export class REPLServer extends (Interface as any) {
       }
 
       // Module-name completions for `require('...` and `import('...`.
-      // Returns the list of public builtin modules (and, for `import(...)`,
-      // their `node:` URL forms). Third-party node_modules-on-disk lookup
-      // is left to a future pass.
-      const modMatch = RegExpPrototypeExec(reRequireImport, line);
+      const reqMatch = RegExpPrototypeExec(reRequire, line);
+      const impMatch = reqMatch === null
+        ? RegExpPrototypeExec(reImport, line)
+        : null;
+      const modMatch = reqMatch || impMatch;
       if (modMatch) {
-        const subject = modMatch[3];
+        const isRequire = reqMatch !== null;
+        completeOn = modMatch[1];
+        filter = completeOn;
+        if (self.allowBlockingCompletions) {
+          const subdir = modMatch[2] || "";
+          const extensions = isRequire
+            ? ObjectKeys(
+              (Module as any)._extensions || { ".js": 1, ".json": 1 },
+            )
+            : kImportExtensions;
+          const indexes = ArrayPrototypeMap(
+            extensions,
+            (ext: string) => `index${ext}`,
+          );
+          if (isRequire) {
+            ArrayPrototypePush(indexes, "package.json", "index");
+          } else {
+            ArrayPrototypePush(indexes, "package.json");
+          }
+
+          let group: string[] = [];
+          let paths: string[] = [];
+          if (completeOn === ".") {
+            group = ["./", "../"];
+          } else if (completeOn === "..") {
+            group = ["../"];
+          } else if (RegExpPrototypeTest(reRelativePath, completeOn)) {
+            paths = [process.cwd()];
+          } else {
+            const modPaths = self.context?.module?.paths;
+            if (ArrayIsArray(modPaths)) {
+              ArrayPrototypePush(paths, ...new SafeArrayIterator(modPaths));
+            } else {
+              try {
+                ArrayPrototypePush(
+                  paths,
+                  ...new SafeArrayIterator(
+                    (Module as any)._nodeModulePaths(process.cwd()),
+                  ),
+                );
+              } catch { /* ignore */ }
+            }
+            if (isRequire && ArrayIsArray((Module as any).globalPaths)) {
+              ArrayPrototypePush(
+                paths,
+                ...new SafeArrayIterator((Module as any).globalPaths),
+              );
+            }
+          }
+
+          ArrayPrototypeForEach(paths, (rawDir: string) => {
+            const dir = path.resolve(rawDir, subdir);
+            const isInNodeModules = path.basename(dir) === "node_modules";
+            const dirents = gracefulReaddir(dir, { withFileTypes: true }) || [];
+            ArrayPrototypeForEach(dirents, (dirent: any) => {
+              const name = dirent.name;
+              if (
+                RegExpPrototypeTest(reVersionedFileNames, name) ||
+                name === ".npm"
+              ) {
+                return;
+              }
+              if (!dirent.isDirectory()) {
+                const extension = path.extname(name);
+                if (ArrayPrototypeIncludes(extensions, extension)) {
+                  if (isRequire) {
+                    const base = StringPrototypeSlice(
+                      name,
+                      0,
+                      -extension.length,
+                    );
+                    if (!subdir || base !== "index") {
+                      ArrayPrototypePush(group, `${subdir}${base}`);
+                    }
+                  } else {
+                    ArrayPrototypePush(group, `${subdir}${name}`);
+                  }
+                }
+                return;
+              }
+              ArrayPrototypePush(group, `${subdir}${name}/`);
+              if (isRequire || (!subdir && isInNodeModules)) {
+                const absolute = path.resolve(dir, name);
+                const subfiles = gracefulReaddir(absolute) || [];
+                if (
+                  ArrayPrototypeSome(
+                    subfiles,
+                    (subfile: string) =>
+                      ArrayPrototypeIncludes(indexes, subfile),
+                  )
+                ) {
+                  ArrayPrototypePush(group, `${subdir}${name}`);
+                }
+              }
+            });
+          });
+          if (group.length) {
+            ArrayPrototypePush(completionGroups, group);
+          }
+        }
+
         const fromModule: string[] =
           ArrayIsArray((Module as any).builtinModules)
             ? (Module as any).builtinModules
@@ -1271,24 +1724,28 @@ export class REPLServer extends (Interface as any) {
             !SetPrototypeHas(knownInModule, m) &&
             !StringPrototypeStartsWith(m, "_"),
         );
-        // Group A: unprefixed builtins + user-pushed extras. Pushing a
-        // single new entry must produce only one extra completion (no extra
-        // group separator), so merge replExtras into this group.
         ArrayPrototypePush(completionGroups, [
           ...new SafeArrayIterator(unprefixed),
           ...new SafeArrayIterator(replExtras),
         ]);
-        // Group B: every `node:` URL form. Includes both the originally-
-        // prefixed names from `Module.builtinModules` (e.g. `node:sqlite`)
-        // and the `node:`-prefixed forms of the unprefixed builtins.
         ArrayPrototypePush(completionGroups, [
           ...new SafeArrayIterator(
             ArrayPrototypeMap(unprefixed, (m: string) => `node:${m}`),
           ),
           ...new SafeArrayIterator(alreadyPrefixed),
         ]);
-        completeOn = subject;
-        filter = subject;
+        completionGroupsLoaded();
+        return;
+      }
+
+      // File/directory completions for `fs.readFileSync("...` etc.
+      const fsMatch = self.allowBlockingCompletions
+        ? RegExpPrototypeExec(reFsAutoComplete, line)
+        : null;
+      if (fsMatch !== null) {
+        const res = completeFSFunctions(fsMatch);
+        completionGroups = res[0];
+        completeOn = res[1];
         completionGroupsLoaded();
         return;
       }
@@ -1297,7 +1754,7 @@ export class REPLServer extends (Interface as any) {
       // simple global identifier completions.
       const parsed = parseCompletionExpression(line);
       if (parsed === null) {
-        callback(null, [[], line]);
+        callback(null, [[], undefined as any]);
         return;
       }
       completeOn = parsed.completeOn;
@@ -1351,6 +1808,11 @@ export class REPLServer extends (Interface as any) {
             if (step.kind === "prop") {
               propName = step.name;
             } else {
+              // Bail out if the computed key expression contains potential
+              // side effects (function calls, assignments, updates).
+              if (_hasSideEffectSyntax(step.expr)) {
+                return { ok: false, value: undefined };
+              }
               // If the computed key expression itself looks like a member
               // access (e.g. `keys['foo key']`), resolve it getter-safely too.
               const nestedKey = parseCompletionExpression(`${step.expr}.`);
@@ -1581,6 +2043,7 @@ export class REPLServer extends (Interface as any) {
     let inputPreview: string | null = null;
     let completionPreview: string | null = null;
     let previewCompletionCounter = 0;
+    let hasCompletions = false;
     let escaped: string | null = null;
 
     function _getDisplayPosHelper(str: string) {
@@ -1603,10 +2066,12 @@ export class REPLServer extends (Interface as any) {
     }
 
     function isCursorAtInputEnd() {
-      return self.cursor === self.line.length;
+      const { cursorPos, displayPos } = getPreviewPos();
+      return cursorPos.rows === displayPos.rows &&
+        cursorPos.cols === displayPos.cols;
     }
 
-    function showCompletionPreview(line: string) {
+    function showCompletionPreview(line: string, insertPreview = false) {
       previewCompletionCounter++;
       const count = previewCompletionCounter;
 
@@ -1618,6 +2083,8 @@ export class REPLServer extends (Interface as any) {
         const completeOn = data[1];
         if (!rawCompletions || rawCompletions.length === 0) return;
 
+        hasCompletions = true;
+
         const completions = ArrayPrototypeFilter(rawCompletions, Boolean);
         if (completions.length === 0) return;
 
@@ -1625,6 +2092,10 @@ export class REPLServer extends (Interface as any) {
         if (prefix.length <= completeOn.length) return;
 
         const suffix = StringPrototypeSlice(prefix, completeOn.length);
+        if (insertPreview) {
+          self._insertString(suffix);
+          return;
+        }
         completionPreview = suffix;
 
         const result = self.useColors
@@ -1648,14 +2119,22 @@ export class REPLServer extends (Interface as any) {
 
     function showPreview(showCompletion = true) {
       if (!usePreview) return;
-      if (inputPreview !== null || !self.isCompletionEnabled) return;
+      if (
+        inputPreview !== null ||
+        self[kIsMultiline] ||
+        !self.isCompletionEnabled
+      ) {
+        return;
+      }
 
       const line = StringPrototypeTrim(self.line);
       if (line === "") return;
 
+      hasCompletions = false;
+
       // Show completion preview (inline dim suffix)
       if (showCompletion) {
-        showCompletionPreview(self.line);
+        showCompletionPreview(self.line, false);
       }
 
       // Don't show eval preview in multiline mode
@@ -1664,80 +2143,83 @@ export class REPLServer extends (Interface as any) {
       // Evaluate for input preview
       let previewLine = line;
       if (
-        completionPreview !== null && isCursorAtInputEnd() &&
+        completionPreview !== null &&
+        isCursorAtInputEnd() &&
         escaped !== self.line
       ) {
         previewLine += completionPreview;
       }
 
-      let previewCode = previewLine + "\n";
-      // Apply object literal wrapping for preview too
-      if (
-        isObjectLiteral(previewCode) &&
-        !RegExpPrototypeTest(
-          reTrailingSemicolon,
-          StringPrototypeTrim(previewCode),
-        )
-      ) {
-        previewCode = `(${StringPrototypeTrim(previewCode)})\n`;
-      }
-
-      // Probe via the inspector first: if v8 reports a side effect
-      // (or a syntax/reference error / runtime throw / timeout), don't
-      // preview. This is what stops typed input like `console.log("hi")`
-      // from printing "hi" before the user presses Enter.
-      if (!previewSession!.isSafe(previewCode)) return;
-
-      // Probe passed -- safe to evaluate normally for the actual value
-      // so `inspect()` below sees the real JS object (with prototype,
-      // class info, getters, etc.) rather than the CDP wire shape.
-      let result;
-      try {
-        const script = new vm.Script(previewCode, { filename: "repl" });
-        if (self.useGlobal) {
-          result = script.runInThisContext({
-            displayErrors: false,
-            timeout: 500,
-          });
-        } else {
-          result = script.runInContext(self.context, {
-            displayErrors: false,
-            timeout: 500,
-          });
+      let wrapped = false;
+      const evalPreviewOnce = (input: string): string | null => {
+        if (
+          !wrapped &&
+          input[0] === "{" &&
+          input[input.length - 1] !== ";" &&
+          isValidSyntax(input)
+        ) {
+          input = `(${input})`;
+          wrapped = true;
         }
-      } catch {
-        // Probe says safe but the actual eval threw -- e.g. the probe
-        // ran against globalThis and the expression references a REPL
-        // var that only exists in `self.context`. Silently skip.
+        const res = previewSession!.evaluate(
+          input,
+          self.useGlobal ? globalThis : self.context,
+          (v: unknown, isPrimitive: boolean) =>
+            isPrimitive
+              ? inspect(v, { colors: false, depth: 1, showHidden: false })
+              : inspect(v, {
+                ...self.writer.options,
+                colors: false,
+                depth: 1,
+                compact: true,
+                breakLength: Infinity,
+              }),
+          {
+            hasCompletions,
+            isStrictMode: self.replMode === REPL_MODE_STRICT,
+          },
+        );
+        if (!res.ok || res.value == null) return null;
+        wrapped = false;
+        return res.value;
+      };
+
+      let inspected = evalPreviewOnce(previewLine);
+      if (inspected === null && wrapped) {
+        inspected = evalPreviewOnce(previewLine);
+      }
+      wrapped = false;
+
+      if (inspected === null) return;
+      if (inspected === line) return;
+      if (
+        inspected === "undefined" &&
+        (!self.useColors || self.ignoreUndefined)
+      ) {
         return;
       }
 
-      if (result === undefined && self.ignoreUndefined) return;
+      inputPreview = inspected;
 
-      let inspected = inspect(result, {
-        colors: false,
-        showProxy: true,
-        breakLength: Infinity,
-        compact: true,
-        maxArrayLength: 10,
-        depth: 1,
-      });
-      if (inspected === line) return;
-
-      // Truncate at newline
-      const nlIdx = StringPrototypeSearch(inspected, reNewlineChars);
-      if (nlIdx !== -1) inspected = StringPrototypeSlice(inspected, 0, nlIdx);
-
-      // Limit length
-      const maxCols = MathMin(
-        (self as any).columns || 80,
-        250,
-      );
-      if (inspected.length > maxCols) {
-        inspected = StringPrototypeSlice(inspected, 0, maxCols - 4) + "...";
+      // Limit length using visual display width (matches Node's setupPreview)
+      let maxCols = MathMin((self as any).columns || 80, 250);
+      if (
+        inspected.length * 2 >= maxCols &&
+        getStringWidth(inspected) > maxCols
+      ) {
+        maxCols -= 4 + (self.useColors ? 0 : 3);
+        let res = "";
+        for (const char of new SafeStringIterator(inspected)) {
+          maxCols -= getStringWidth(char);
+          if (maxCols < 0) break;
+          res += char;
+        }
+        inspected = `${res}...`;
       }
 
-      inputPreview = inspected;
+      // Truncate at newline (e.g. error messages with line breaks)
+      const nlIdx = StringPrototypeSearch(inspected, reNewlineChars);
+      if (nlIdx !== -1) inspected = StringPrototypeSlice(inspected, 0, nlIdx);
 
       const preview = self.useColors
         ? `\x1b[90m${inspected}\x1b[39m`
@@ -1749,6 +2231,36 @@ export class REPLServer extends (Interface as any) {
       self.output.write(`\n${preview}`);
       _cursorTo(self.output, cursorPos.cols);
       _moveCursor(self.output, 0, -rows - 1);
+    }
+
+    if (usePreview) {
+      const originalRefresh = FunctionPrototypeBind(self._refreshLine, self);
+      self._refreshLine = () => {
+        inputPreview = null;
+        originalRefresh();
+        showPreview();
+      };
+
+      let insertCompletionPreview = true;
+      const originalMoveCursor = FunctionPrototypeBind(self._moveCursor, self);
+      self._moveCursor = (dx: number) => {
+        const currentCursor = self.cursor;
+        originalMoveCursor(dx);
+        if (
+          currentCursor + dx > self.line.length &&
+          typeof self.completer === "function" &&
+          insertCompletionPreview
+        ) {
+          showCompletionPreview(self.line, true);
+        }
+      };
+
+      const originalClearLine = FunctionPrototypeBind(self.clearLine, self);
+      self.clearLine = () => {
+        insertCompletionPreview = false;
+        originalClearLine();
+        insertCompletionPreview = true;
+      };
     }
 
     function clearPreview(key: any) {
@@ -1978,14 +2490,18 @@ export class REPLServer extends (Interface as any) {
         if (
           ObjectPrototypeIsPrototypeOf(Recoverable.prototype, e) && !sawCtrlD
         ) {
-          // Start multiline
-          self[kBufferedCommandSymbol] += cmd + "\n";
-          self.displayPrompt();
+          if (self.terminal) {
+            self[kAddNewLineOnTTY]();
+          } else {
+            self[kBufferedCommandSymbol] += cmd + "\n";
+            self.displayPrompt();
+          }
           return;
         }
 
         if (e !== null && e !== undefined) {
           self._handleError((e as Recoverable).err || e);
+          self[kLastCommandErrored] = true;
         }
 
         // Clear buffer if no SyntaxErrors
@@ -2004,7 +2520,8 @@ export class REPLServer extends (Interface as any) {
           self.output.write(self.writer(ret) + "\n");
         }
 
-        if (!self.closed && !e) {
+        if (!self.closed && (e === null || e === undefined)) {
+          self[kLastCommandErrored] = false;
           self.displayPrompt();
         }
       }
@@ -2090,17 +2607,16 @@ export class REPLServer extends (Interface as any) {
   }
 
   setupHistory(
-    arg1?: any,
+    historyConfig: any = undefined,
     cb?: (err: Error | null, repl: REPLServer) => void,
   ) {
-    // Newer API: setupHistory({ filePath, size, onHistoryFileLoaded })
-    let onLoaded = cb;
-    if (typeof arg1 === "object" && arg1 !== null) {
-      onLoaded = arg1.onHistoryFileLoaded;
+    const options = typeof historyConfig === "string"
+      ? { __proto__: null, filePath: historyConfig }
+      : (historyConfig ?? { __proto__: null });
+    if (typeof cb === "function") {
+      options.onHistoryFileLoaded = cb;
     }
-    if (typeof onLoaded === "function") {
-      onLoaded(null, this);
-    }
+    this.setupHistoryManager(options);
   }
 
   clearBufferedCommand() {
@@ -2139,55 +2655,58 @@ export class REPLServer extends (Interface as any) {
     let errStack = "";
 
     if (typeof e === "object" && e !== null) {
-      const isError = ObjectPrototypeIsPrototypeOf(ErrorPrototype, e) ||
+      // Check error status without triggering lazy `e.stack` getters before
+      // `_prepareReplErrorStack` installs our `Error.prepareStackTrace` hook.
+      const isError = isNativeError(e) ||
+        ObjectPrototypeIsPrototypeOf(ErrorPrototype, e) ||
+        (this._contextError !== undefined &&
+          ObjectPrototypeIsPrototypeOf(this._contextError.prototype, e)) ||
         (typeof (e as any).name === "string" &&
-          typeof (e as any).stack === "string");
-      if (isError && (e as any).stack) {
+          ObjectGetOwnPropertyDescriptor(e, "stack") !== undefined);
+      if (isError) {
         if (e.name === "SyntaxError") {
-          // Remove stack trace
-          errStack = StringPrototypeReplace(
-            StringPrototypeReplace(
-              StringPrototypeReplace(e.stack, reStackFrames, ""),
-              reReplFilename,
+          if ((e as any).stack) {
+            // Remove stack trace
+            errStack = StringPrototypeReplace(
+              StringPrototypeReplace(
+                StringPrototypeReplace(e.stack, reStackFrames, ""),
+                reReplFilename,
+                "",
+              ),
+              reReplLowerFilename,
               "",
-            ),
-            reReplLowerFilename,
-            "",
-          );
-
-          // Deno's V8 doesn't include source context in SyntaxError stacks
-          // like Node.js does. Add it if we have the source code attached.
-          if ((e as any)._replSourceCode) {
-            const srcLine = (e as any)._replSourceCode;
-            // Try to determine caret position from the error message.
-            // Node.js uses V8's Message.GetStartColumn() which we don't have.
-            let col = 0;
-            const tokenMatch = RegExpPrototypeExec(
-              reUnexpectedTokenName,
-              e.message,
             );
-            if (tokenMatch) {
-              const idx = StringPrototypeIndexOf(srcLine, tokenMatch[1]);
-              if (idx !== -1) col = idx;
+
+            // Deno's V8 doesn't include source context in SyntaxError stacks
+            // like Node.js does. Add it if we have the source code attached.
+            if ((e as any)._replSourceCode) {
+              const srcLine = (e as any)._replSourceCode;
+              let col = 0;
+              const tokenMatch = RegExpPrototypeExec(
+                reUnexpectedTokenName,
+                e.message,
+              );
+              if (tokenMatch) {
+                const idx = StringPrototypeIndexOf(srcLine, tokenMatch[1]);
+                if (idx !== -1) col = idx;
+              }
+              const caret = StringPrototypeRepeat(" ", col) + "^";
+              errStack = `${srcLine}\n${caret}\n\n${errStack}`;
             }
-            const caret = StringPrototypeRepeat(" ", col) + "^";
-            errStack = `${srcLine}\n${caret}\n\n${errStack}`;
           }
         } else {
-          // For non-syntax errors, keep user stack frames but drop frames
-          // that originate from the REPL/runtime internals, plus the trailing
-          // top-level eval frame, so the trace matches Node's output
-          // (which uses overrideStackTrace). Mutate `e.stack` so the
-          // subsequent `writer(e)` call (inspect) renders the filtered stack
-          // alongside any custom Error properties.
-          (e as any).stack = filterReplStack(e.stack);
-        }
-        if (e.name !== "SyntaxError") {
-          // Some node-style Errors (NodeTypeError etc.) install `toString`
-          // as an own property; inspect would render that as a noisy
-          // `[Function]` entry inside the `{ ... }` block AND wrap the
-          // whole error in `[ ... ]`. Temporarily hide it (and any
-          // similarly own-shadowed prototype methods) for the inspect call.
+          // Prepare the stack via a temporary Error.prepareStackTrace hook
+          // (honoring any user-defined Error.prepareStackTrace on the main
+          // realm, and filtering REPL/internal frames cleanly). If the error's
+          // stack was already materialized before reaching _handleError, fall
+          // back to string filtering.
+          const preparedViaHook = _prepareReplErrorStack(e, this._contextError);
+          if (!preparedViaHook && typeof (e as any).stack === "string") {
+            (e as any).stack = filterReplStack(e.stack);
+          }
+
+          // Some node-style Errors install `toString` as an own property;
+          // temporarily hide it during `writer(e)` so inspect stays clean.
           const hidden: { key: string; desc: PropertyDescriptor }[] = [];
           for (const key of new SafeArrayIterator(["toString"])) {
             const desc = ObjectGetOwnPropertyDescriptor(e, key);
@@ -2210,15 +2729,15 @@ export class REPLServer extends (Interface as any) {
         errStack = this.writer(e);
       }
 
-      // Remove one line error braces to keep the old style in place. inspect
-      // wraps an Error with no `at` frames in `[ErrorName: msg]`, optionally
-      // followed by ` { extra: props }` when the Error has own enumerable
-      // props. Node's REPL only strips the outer `[...]`, leaving the props
-      // section intact.
+      // Remove one line error braces to keep the old style in place.
       if (errStack[0] === "[") {
-        const m = RegExpPrototypeExec(reErrorBraces, errStack);
-        if (m) {
-          errStack = m[2] ? `${m[1]} ${m[2]}` : m[1];
+        if (errStack[errStack.length - 1] === "]") {
+          errStack = StringPrototypeSlice(errStack, 1, -1);
+        } else {
+          const m = RegExpPrototypeExec(reErrorBracesWithProps, errStack);
+          if (m) {
+            errStack = `${m[1]} ${m[2]}`;
+          }
         }
       }
     }
@@ -2264,6 +2783,27 @@ export class REPLServer extends (Interface as any) {
 
   close() {
     if (this.closed || this._closing) return;
+    if (
+      this.terminal &&
+      this.historyManager?.isFlushing &&
+      !this._closingOnFlush
+    ) {
+      this._closingOnFlush = true;
+      this.once("flushHistory", () => this.close());
+      return;
+    }
+    if (
+      this.terminal &&
+      this.historyManager?.hasOpenHandle &&
+      !this._historyHandleClosed
+    ) {
+      this._historyHandleClosed = true;
+      PromisePrototypeThen(
+        this.historyManager.closeHandle(),
+        () => this.close(),
+      );
+      return;
+    }
     this._closing = true;
     // Drop the `newListener` guard synchronously so user code can register
     // its own `uncaughtException` listener on the closed REPL (matches
@@ -2291,8 +2831,16 @@ export class REPLServer extends (Interface as any) {
     let context: any;
     if (this.useGlobal) {
       context = globalThis;
+      this._contextError = MainContextError;
     } else {
       context = vm.createContext();
+      try {
+        this._contextError = vm.runInContext("Error", context, {
+          displayErrors: false,
+        });
+      } catch {
+        this._contextError = undefined;
+      }
       // Match Node: copy non-builtin own properties from globalThis into the
       // new context so user-defined globals are visible at REPL start.
       const builtinNames = new SafeSet(

@@ -364,6 +364,12 @@ function pipelineImpl(streams, callback, opts) {
         const pt = new PassThrough({
           objectMode: true,
         });
+        if (opts !== undefined) {
+          // stream/promises.pipeline discards the returned PassThrough, so
+          // resume it so backpressure does not stall an async generator
+          // destination when nothing reads from it.
+          pt.resume();
+        }
 
         // Handle Promises/A+ spec, `then` could be a getter that throws on
         // second use.

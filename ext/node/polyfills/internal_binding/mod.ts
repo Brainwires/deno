@@ -2,6 +2,7 @@
 
 import { core, primordials } from "ext:core/mod.js";
 import {
+  op_node_create_external,
   op_node_start_sigint_watchdog,
   op_node_stop_sigint_watchdog,
   op_node_watchdog_has_pending_sigint,
@@ -67,6 +68,7 @@ const http2Binding = core.loadExtScript(
 const inspectorBinding = core.loadExtScript(
   "ext:deno_node/internal_binding/inspector.js",
 );
+const zlibBinding = core.loadExtScript("ext:deno_node/_zlib_binding.mjs");
 
 // Mutable shallow copy so callers can replace properties (e.g. wrap
 // `errname` with a deprecation warning when --pending-deprecation is set).
@@ -118,7 +120,14 @@ const modules = {
   "http2": http2Binding,
   icu: {},
   inspector: inspectorBinding,
-  "js_stream": {},
+  "js_stream": {
+    JSStream: class JSStream {
+      _externalStream: unknown;
+      constructor() {
+        this._externalStream = op_node_create_external();
+      }
+    },
+  },
   messaging: {},
   "module_wrap": {},
   "native_module": {},
@@ -156,7 +165,7 @@ const modules = {
   uv,
   v8: {},
   worker: {},
-  zlib: {},
+  zlib: zlibBinding.default,
 };
 
 export type BindingName = keyof typeof modules;

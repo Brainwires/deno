@@ -18,6 +18,7 @@ const {
   MapPrototypeDelete,
   MapPrototypeGet,
   MapPrototypeSet,
+  ObjectDefineProperty,
   SafeArrayIterator,
   SafeMap,
 } = primordials;
@@ -135,6 +136,91 @@ function createPreviewSession() {
       // "don't preview".
       if (result.exceptionDetails) return false;
       return true;
+    },
+
+    evaluate(expression, context, inspectFn, opts) {
+      const hasCustomCtx = context !== undefined && context !== globalThis;
+      let expr = expression;
+      if (hasCustomCtx) {
+        ObjectDefineProperty(globalThis, "__denext_repl_preview_ctx__", {
+          __proto__: null,
+          value: context,
+          configurable: true,
+          enumerable: false,
+          writable: true,
+        });
+        expr =
+          `with (globalThis.__denext_repl_preview_ctx__) {\n${expression}\n}`;
+      }
+      let res;
+      try {
+        res = call("Runtime.evaluate", {
+          expression: expr,
+          throwOnSideEffect: true,
+          timeout: 333,
+          contextId: mainContextId,
+          returnByValue: false,
+          generatePreview: false,
+        });
+      } finally {
+        if (hasCustomCtx) {
+          delete globalThis.__denext_repl_preview_ctx__;
+        }
+      }
+      if (!res || res.error || !res.result) return { ok: false, value: null };
+      const { result, exceptionDetails } = res.result;
+      if (!result) return { ok: false, value: null };
+      if (result.value !== undefined) {
+        return {
+          ok: true,
+          value: inspectFn(result.value, true),
+        };
+      }
+      if (
+        exceptionDetails &&
+        (result.className === "EvalError" ||
+          result.className === "SyntaxError" ||
+          (result.className === "ReferenceError" &&
+            (opts.hasCompletions || !opts.isStrictMode)))
+      ) {
+        return { ok: false, value: null };
+      }
+      if (result.objectId) {
+        let inspected;
+        ObjectDefineProperty(globalThis, "__denext_repl_preview_inspect__", {
+          __proto__: null,
+          value: (v) => inspectFn(v, false),
+          configurable: true,
+          enumerable: false,
+          writable: true,
+        });
+        try {
+          const callRes = call("Runtime.callFunctionOn", {
+            functionDeclaration:
+              "(v) => globalThis.__denext_repl_preview_inspect__(v)",
+            objectId: result.objectId,
+            arguments: [result],
+          });
+          if (
+            callRes &&
+            !callRes.error &&
+            callRes.result &&
+            callRes.result.result
+          ) {
+            inspected = callRes.result.result.value;
+          }
+        } finally {
+          delete globalThis.__denext_repl_preview_inspect__;
+        }
+        if (typeof inspected === "string") {
+          return { ok: true, value: inspected };
+        }
+        return { ok: false, value: null };
+      }
+      return {
+        ok: true,
+        value: result.unserializableValue || result.type,
+      };
     },
 
     close() {

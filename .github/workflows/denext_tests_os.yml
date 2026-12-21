@@ -449,6 +449,78 @@ jobs:
           cargo test --locked --lib -p deno_webrtc -p deno_v8 --
           --ignored --exact tests::mdns_host_candidates_resolve_between_peers
 
+  # Formal Lean 4 specification proofs & differential oracle against the freshly
+  # built Denext-Deno binary (tests/specs/lean/). Proves 62 machine-checked
+  # theorems (0 sorry, 0 axiom, 0 native_decide) across Node path/VFS, HTTP
+  # framing/headers/H2 FSM, package.json exports, net.BlockList, permission
+  # shim, and WebSocket masking/Buffer bounds, then tests 3,000+ randomized
+  # edge-case inputs against the live runtime.
+  lean-node-spec:
+    name: lean formal node spec
+    needs: [build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && inputs.os == 'ubuntu-22.04' && inputs.only == '' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Configure git
+        run: git config --global core.symlinks true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          submodules: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: debug-bins-${{ inputs.os }}
+      - name: Unpack binaries
+        run: |
+          set -euo pipefail
+          mkdir -p target/debug
+          tar -xf bins.tar -C target/debug
+          rm bins.tar
+          chmod +x target/debug/* || true
+          target/debug/deno --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.elan
+            tests/specs/lean/.lake
+          key: lean-node-spec-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/specs/lean/lean-toolchain', 'tests/specs/lean/lakefile.toml', 'tests/specs/lean/lake-manifest.json', 'tests/specs/lean/**/*.lean') }}
+          restore-keys: |
+            lean-node-spec-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/specs/lean/lean-toolchain', 'tests/specs/lean/lakefile.toml', 'tests/specs/lean/lake-manifest.json') }}-
+            lean-node-spec-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/specs/lean/lean-toolchain') }}-
+      - name: Install pinned Lean 4 toolchain
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.elan/bin:$PATH"
+          if ! command -v elan >/dev/null 2>&1; then
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 120 \
+              https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+              | sh -s -- -y --default-toolchain none --no-modify-path ||
+              { echo "::error::failed to install elan"; exit 1; }
+          fi
+          echo "$HOME/.elan/bin" >>"$GITHUB_PATH"
+          tc=$(tr -d '\r\n' < tests/specs/lean/lean-toolchain)
+          if [ -z "$tc" ]; then
+            echo "::error::tests/specs/lean/lean-toolchain is empty" >&2
+            exit 1
+          fi
+          elan toolchain install "$tc"
+          (cd tests/specs/lean && lean --version && lake --version)
+      - name: Audit proofs and build Lean 4 oracle
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.elan/bin:$PATH"
+          if grep -rnE '\b(sorry|axiom|native_decide)\b' tests/specs/lean/Main.lean tests/specs/lean/NodeSpecs.lean tests/specs/lean/NodeSpecs/; then
+            echo "::error::Lean 4 spec contains forbidden sorry, axiom, or native_decide" >&2
+            exit 1
+          fi
+          (cd tests/specs/lean && lake build)
+      - name: Run Lean 4 differential oracle against Denext-Deno
+        run: target/debug/deno test -A tests/specs/lean/verify_differential.ts
+
   # Where the leg's picked jobs run: on a node_suites leg (macOS, Windows) its
   # unit_node and node_compat jobs (and on Windows x64 unit and specs), on a
   # pick_all leg (Linux x64, macOS) libs and every test job. Our pool
