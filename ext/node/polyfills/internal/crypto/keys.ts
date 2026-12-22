@@ -16,6 +16,7 @@ const {
   DataViewPrototypeGetByteLength,
   DataViewPrototypeGetByteOffset,
   ObjectDefineProperties,
+  ObjectDefineProperty,
   ObjectHasOwn,
   ObjectPrototypeIsPrototypeOf,
   SafeWeakMap,
@@ -274,7 +275,12 @@ function toOpBytes(val: any): Uint8Array | undefined {
   return val;
 }
 
-function getCryptoKeyRawHandle(key: CryptoKey): any {
+// Node.js internal helper exposed on `internal/crypto/keys` to inspect the
+// underlying KeyObject handle of a CryptoKey without triggering DEP0204.
+// Both `prepareAsymmetricKey(key, ctx).data` and `getCryptoKeyHandle(key)`
+// must return the exact same cached handle object, and the handle exposes
+// `.export()` matching Node's `KeyObjectHandle.prototype.export`.
+function getCryptoKeyHandle(key: CryptoKey): any {
   if (!isCryptoKey(key)) {
     throw new ERR_INVALID_ARG_TYPE("key", "CryptoKey", key);
   }
@@ -288,6 +294,17 @@ function getCryptoKeyRawHandle(key: CryptoKey): any {
     } else {
       handle = op_node_create_private_key(data, "der", "pkcs8", undefined);
     }
+    ObjectDefineProperty(handle, "export", {
+      __proto__: null,
+      configurable: true,
+      writable: true,
+      value() {
+        if (op_node_key_type(handle) === "secret") {
+          return Buffer.from(op_node_export_secret_key(handle));
+        }
+        return keyObjectFromCryptoKey(key).export();
+      },
+    });
     WeakMapPrototypeSet(cryptoKeyHandles, key, handle);
   }
   return handle;
@@ -296,7 +313,7 @@ function getCryptoKeyRawHandle(key: CryptoKey): any {
 // The KeyObject for a CryptoKey, without KeyObject.from()'s DEP0204 warning
 // (the node:crypto functions that take a CryptoKey warn DEP0203 instead).
 function keyObjectFromCryptoKey(key: CryptoKey): KeyObject {
-  const handle = getCryptoKeyRawHandle(key);
+  const handle = getCryptoKeyHandle(key);
   const keyType = op_node_key_type(handle);
   if (keyType === "secret") {
     return new SecretKeyObject(handle);
@@ -304,12 +321,6 @@ function keyObjectFromCryptoKey(key: CryptoKey): KeyObject {
     return new PublicKeyObject(handle);
   }
   return new PrivateKeyObject(handle);
-}
-
-// Node.js internal helper exposed on `internal/crypto/keys` to inspect the
-// underlying KeyObject handle of a CryptoKey without triggering DEP0204.
-function getCryptoKeyHandle(key: CryptoKey): KeyObject {
-  return keyObjectFromCryptoKey(key);
 }
 
 function getCryptoKeyHandleForContext(key: CryptoKey, ctx: number) {
@@ -332,7 +343,7 @@ function getCryptoKeyHandleForContext(key: CryptoKey, ctx: number) {
       );
     }
   }
-  return getCryptoKeyRawHandle(key);
+  return getCryptoKeyHandle(key);
 }
 
 ObjectDefineProperties(KeyObject.prototype, {
