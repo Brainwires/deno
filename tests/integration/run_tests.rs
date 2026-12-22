@@ -3661,9 +3661,13 @@ async fn listen_tls_alpn() {
     .unwrap();
   let mut root_store = rustls::RootCertStore::empty();
   root_store.add_parsable_certificates(certs);
-  let mut cfg = rustls::ClientConfig::builder()
-    .with_root_certificates(root_store)
-    .with_no_client_auth();
+  let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+    rustls::crypto::aws_lc_rs::default_provider(),
+  ))
+  .with_safe_default_protocol_versions()
+  .unwrap()
+  .with_root_certificates(root_store)
+  .with_no_client_auth();
   cfg.alpn_protocols.push(b"foobar".to_vec());
   let cfg = Arc::new(cfg);
 
@@ -3718,9 +3722,13 @@ async fn listen_tls_alpn_fail() {
     .unwrap();
   let mut root_store = rustls::RootCertStore::empty();
   root_store.add_parsable_certificates(certs);
-  let mut cfg = rustls::ClientConfig::builder()
-    .with_root_certificates(root_store)
-    .with_no_client_auth();
+  let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+    rustls::crypto::aws_lc_rs::default_provider(),
+  ))
+  .with_safe_default_protocol_versions()
+  .unwrap()
+  .with_root_certificates(root_store)
+  .with_no_client_auth();
   cfg.alpn_protocols.push(b"boofar".to_vec());
   let cfg = Arc::new(cfg);
 
