@@ -535,7 +535,7 @@ if (import.meta.main) {
 
   // 6. no gap is silent
   {
-    const tests = read("cli/sandbox/policy/tests.rs") ?? "";
+    const tests = read("cli/lib/kernel_policy/tests.rs") ?? "";
     const warn = read("cli/sandbox/warn.rs") ?? "";
     const ok = tests.includes("fatal_gaps") &&
       warn.includes("fn fatal_gaps_are_the_fail_open_ones");
