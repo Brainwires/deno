@@ -549,6 +549,13 @@ function buildPeerLegacyCertificate(socket) {
   if (!cert) {
     return {};
   }
+  if (cert.raw && !Buffer.isBuffer(cert.raw)) {
+    cert.raw = Buffer.from(
+      getViewBuffer(cert.raw),
+      getViewByteOffset(cert.raw),
+      getViewByteLength(cert.raw),
+    );
+  }
 
   const chain = getPeerCertificateChain(handle);
   if (chain?.length) {

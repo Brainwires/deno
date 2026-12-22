@@ -534,7 +534,7 @@ class NodeSystemError extends Error {
       message += ` => ${context.dest}`;
     }
 
-    ErrorCaptureStackTrace(this);
+    ErrorCaptureStackTrace(this, new.target);
 
     ObjectDefineProperties(this, {
       [kIsNodeError]: {
@@ -593,7 +593,7 @@ class NodeSystemError extends Error {
       ObjectDefineProperty(this, "path", {
         __proto__: null,
         get() {
-          return context.path;
+          return context.path ? `${context.path}` : context.path;
         },
         set: (value) => {
           context.path = value;
@@ -607,12 +607,26 @@ class NodeSystemError extends Error {
       ObjectDefineProperty(this, "dest", {
         __proto__: null,
         get() {
-          return context.dest;
+          return context.dest ? `${context.dest}` : context.dest;
         },
         set: (value) => {
           context.dest = value;
         },
         enumerable: true,
+        configurable: true,
+      });
+    }
+
+    const stack = this.stack;
+    if (
+      typeof stack === "string" &&
+      StringPrototypeStartsWith(stack, "SystemError")
+    ) {
+      ObjectDefineProperty(this, "stack", {
+        __proto__: null,
+        value: `SystemError [${key}]${StringPrototypeSlice(stack, 11)}`,
+        enumerable: false,
+        writable: true,
         configurable: true,
       });
     }
@@ -3858,6 +3872,7 @@ return {
   hideStackFrames,
   isErrorStackTraceLimitWritable,
   isStackOverflowError,
+  kIsNodeError,
   uvException,
   uvExceptionWithHostPort,
   default: {
@@ -4173,6 +4188,7 @@ return {
     hideStackFrames,
     isErrorStackTraceLimitWritable,
     isStackOverflowError,
+    kIsNodeError,
     uvException,
     uvExceptionWithHostPort,
   },

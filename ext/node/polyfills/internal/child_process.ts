@@ -39,10 +39,12 @@ const {
   StringPrototypeIndexOf,
   StringPrototypeMatch,
   StringPrototypeReplace,
+  StringPrototypeReplaceAll,
   StringPrototypeSubstring,
   StringPrototypeTrimStart,
   Symbol,
   SymbolDispose,
+  SymbolFor,
   TypeErrorPrototype,
   TypedArrayPrototypeGetBuffer,
   TypedArrayPrototypeGetByteLength,
@@ -2039,6 +2041,59 @@ function buildCommand(
       ? op_node_in_npm_package(firstNonFlagArg)
       : false;
 
+    // Preserve --tls-keylog from pre-script Node flags via NODE_OPTIONS so
+    // node:tls in the child process sees it via getOptionValue("--tls-keylog").
+    let tlsKeylog = null;
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      if (arg === "--" || !StringPrototypeStartsWith(arg, "-")) {
+        break;
+      }
+      if (
+        StringPrototypeStartsWith(arg, "--tls-keylog=") ||
+        StringPrototypeStartsWith(arg, "--tls_keylog=")
+      ) {
+        tlsKeylog = StringPrototypeSlice(arg, "--tls-keylog=".length);
+      } else if (
+        (arg === "--tls-keylog" || arg === "--tls_keylog") &&
+        i + 1 < args.length
+      ) {
+        tlsKeylog = args[++i];
+      } else if (
+        arg === "-e" || arg === "--eval" ||
+        arg === "-p" || arg === "--print" ||
+        arg === "-r" || arg === "--require" ||
+        arg === "-C" || arg === "--conditions" ||
+        arg === "-c" || arg === "--check" ||
+        arg === "--import" ||
+        arg === "--loader" ||
+        arg === "--experimental-loader"
+      ) {
+        i++;
+      }
+    }
+    if (tlsKeylog !== null) {
+      let token;
+      if (
+        StringPrototypeIncludes(tlsKeylog, " ") ||
+        StringPrototypeIncludes(tlsKeylog, "\t") ||
+        StringPrototypeIncludes(tlsKeylog, '"') ||
+        StringPrototypeIncludes(tlsKeylog, "'")
+      ) {
+        const escaped = StringPrototypeReplaceAll(
+          StringPrototypeReplaceAll(tlsKeylog, "\\", "\\\\"),
+          '"',
+          '\\"',
+        );
+        token = `--tls-keylog="${escaped}"`;
+      } else {
+        token = `--tls-keylog=${tlsKeylog}`;
+      }
+      env.NODE_OPTIONS = env.NODE_OPTIONS
+        ? env.NODE_OPTIONS + " " + token
+        : token;
+    }
+
     // Use the Rust parser to translate Node.js args to Deno args
     // The parser handles Deno-style args (e.g., "run -A script.js") by passing them through unchanged
     if (ArrayPrototypeIncludes(args, "--use-env-proxy")) {
@@ -2535,6 +2590,8 @@ let hasSetBufferConstructor = false;
 
 const IPC_HANDLE_NET_SOCKET = "net.Socket";
 const IPC_HANDLE_NET_SERVER = "net.Server";
+const IPC_HANDLE_NET_BOUND_SOCKET = "net.BoundSocket";
+const kDeserialize = SymbolFor("nodejs.messaging.kDeserialize");
 // node:cluster sends raw TCP/Pipe wraps (without a Socket/Server wrapper) for
 // connection handoffs (RoundRobinHandle) and shared listening sockets
 // (SharedHandle). Mirrors Node's `handleConversion["net.Native"]`.
@@ -2715,9 +2772,30 @@ function rawFdFromTcpHandle(tcpHandle) {
 }
 
 function getIpcHandleInfo(handle, options, target) {
-  const { Socket } = lazyNet();
-  const { Server: NetServer } = lazyNet();
+  const { BoundSocket, Socket, Server: NetServer } = lazyNet();
   const { Socket: DgramSocket } = lazyDgram();
+  if (
+    BoundSocket &&
+    ObjectPrototypeIsPrototypeOf(BoundSocket.prototype, handle)
+  ) {
+    if (handle.isPipe) {
+      throw new ERR_INVALID_HANDLE_TYPE();
+    }
+    const { fd: rawFd, address } = handle._extractForTransfer();
+    return {
+      rawFd,
+      message: {
+        cmd: "NODE_HANDLE",
+        type: IPC_HANDLE_NET_BOUND_SOCKET,
+        address,
+        msg: undefined,
+      },
+      // _extractForTransfer() already consumed and closed the sender's handle
+      // and returned an owned dup'd fd that IPC write takes ownership of.
+      closeAfterSend: false,
+      close() {},
+    };
+  }
   if (ObjectPrototypeIsPrototypeOf(Socket.prototype, handle)) {
     const inner = handle._handle;
     // Match Node's handleConversion["net.Socket"].send, which returns the
@@ -2891,9 +2969,13 @@ function getIpcHandleInfo(handle, options, target) {
 }
 
 function createIpcHandle(message, rawFd) {
-  const { Socket } = lazyNet();
-  const { Server: NetServer } = lazyNet();
+  const { Socket, Server: NetServer, _TransferredBoundSocket } = lazyNet();
   const { Socket: DgramSocket } = lazyDgram();
+  if (message.type === IPC_HANDLE_NET_BOUND_SOCKET) {
+    const bound = _TransferredBoundSocket();
+    bound[kDeserialize]({ fd: rawFd, address: message.address });
+    return bound;
+  }
   if (message.type === IPC_HANDLE_NET_SOCKET) {
     const inner = message.nativeKind === "pipe"
       ? new Pipe(socketType.SOCKET)

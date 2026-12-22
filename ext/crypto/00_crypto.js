@@ -28,17 +28,22 @@ const {
   SubtleCrypto,
 } = core.ops;
 const {
+  ArrayBufferPrototype,
   FunctionPrototypeCall,
   MathTrunc,
   NumberIsFinite,
   ObjectAssign,
   ObjectDefineProperty,
+  ObjectGetOwnPropertyDescriptor,
   ObjectPrototypeIsPrototypeOf,
   Promise,
   SafeArrayIterator,
   StringPrototypeSlice,
   SymbolFor,
   TypeError,
+  TypedArrayPrototypeGetBuffer,
+  TypedArrayPrototypeGetByteLength,
+  TypedArrayPrototypeGetSymbolToStringTag,
 } = primordials;
 
 const webidl = core.loadExtScript("ext:deno_webidl/00_webidl.js");
@@ -380,7 +385,58 @@ function getSubtleSingleton() {
 // `randomUUID` path batches complete UUID strings so calls after a refill stay
 // in JS; seeded runtimes use the native method to preserve exact RNG call order.
 const CryptoPrototype = Crypto.prototype;
+const cppgcGetRandomValues = CryptoPrototype.getRandomValues;
 const cppgcRandomUUID = CryptoPrototype.randomUUID;
+
+let arrayBufferGetImmutable;
+let checkedImmutableGetter = false;
+
+function getRandomValues(typedArray) {
+  if (arguments.length === 0) {
+    return FunctionPrototypeCall(cppgcGetRandomValues, this);
+  }
+  if (this === cryptoSingleton && core.isTypedArray(typedArray)) {
+    if (!checkedImmutableGetter) {
+      checkedImmutableGetter = true;
+      arrayBufferGetImmutable = ObjectGetOwnPropertyDescriptor(
+        ArrayBufferPrototype,
+        "immutable",
+      )?.get;
+    }
+    if (arrayBufferGetImmutable !== undefined) {
+      const byteLength = TypedArrayPrototypeGetByteLength(typedArray);
+      if (byteLength > 0 && byteLength <= 65536) {
+        const tag = TypedArrayPrototypeGetSymbolToStringTag(typedArray);
+        if (
+          tag !== "Float16Array" &&
+          tag !== "Float32Array" &&
+          tag !== "Float64Array"
+        ) {
+          const buffer = TypedArrayPrototypeGetBuffer(typedArray);
+          if (
+            core.isArrayBuffer(buffer) &&
+            FunctionPrototypeCall(arrayBufferGetImmutable, buffer)
+          ) {
+            const err = new TypeError(
+              "The 'buf' argument must not be backed by an immutable ArrayBuffer",
+            );
+            err.code = "ERR_INVALID_ARG_VALUE";
+            throw err;
+          }
+        }
+      }
+    }
+  }
+  return FunctionPrototypeCall(cppgcGetRandomValues, this, typedArray);
+}
+
+ObjectDefineProperty(CryptoPrototype, "getRandomValues", {
+  __proto__: null,
+  value: getRandomValues,
+  writable: true,
+  enumerable: true,
+  configurable: true,
+});
 
 const UUID_STRING_BYTES = 36;
 const UUID_BATCH_SIZE = 128;

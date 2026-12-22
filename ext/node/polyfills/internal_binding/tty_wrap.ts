@@ -8,5 +8,6 @@ TTY.prototype.isStreamBase = true;
 
 return {
   TTY,
+  isTTY: TTY.isTTY,
 };
 })();

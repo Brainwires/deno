@@ -758,6 +758,7 @@ pub struct Serializer<'a> {
 
 struct SerializerDelegateState {
   obj: v8::TracedReference<v8::Object>,
+  host_object_brand: v8::TracedReference<v8::Symbol>,
 }
 
 pub struct SerializerDelegate {
@@ -768,6 +769,7 @@ pub struct SerializerDelegate {
 unsafe impl v8::cppgc::GarbageCollected for Serializer<'_> {
   fn trace(&self, visitor: &mut deno_core::v8::cppgc::Visitor) {
     visitor.trace(&self.delegate_state.obj);
+    visitor.trace(&self.delegate_state.host_object_brand);
   }
 
   fn get_name(&self) -> &'static std::ffi::CStr {
@@ -805,7 +807,7 @@ impl v8::ValueSerializerImpl for SerializerDelegate {
     None
   }
   fn has_custom_host_object(&self, _isolate: &v8::Isolate) -> bool {
-    false
+    true
   }
   fn throw_data_clone_error<'s>(
     &self,
@@ -853,11 +855,18 @@ impl v8::ValueSerializerImpl for SerializerDelegate {
 
   fn is_host_object<'s>(
     &self,
-    _scope: &mut v8::PinScope<'s, '_>,
-    _object: v8::Local<'s, v8::Object>,
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
   ) -> Option<bool> {
-    // should never be called because has_custom_host_object returns false
-    None
+    if object.internal_field_count() > 0 {
+      return Some(true);
+    }
+    if let Some(brand) = self.state.host_object_brand.get(scope)
+      && object.has(scope, brand.into())?
+    {
+      return Some(true);
+    }
+    Some(false)
   }
 }
 
@@ -867,8 +876,13 @@ pub fn op_v8_new_serializer(
   scope: &mut v8::PinScope<'_, '_>,
   obj: v8::Local<v8::Object>,
 ) -> Serializer<'static> {
+  let host_object_key = FastString::from_static("Deno.core.hostObject")
+    .v8_string(scope)
+    .unwrap();
+  let host_object_brand = v8::Symbol::for_key(scope, host_object_key);
   let delegate_state = Rc::new(SerializerDelegateState {
     obj: v8::TracedReference::new(scope, obj),
+    host_object_brand: v8::TracedReference::new(scope, host_object_brand),
   });
   let inner = v8::ValueSerializer::new(
     scope,

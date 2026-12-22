@@ -62,6 +62,10 @@ fn ln_gamma(z: f64) -> f64 {
   }
 }
 
+#[allow(
+  clippy::excessive_precision,
+  reason = "exact Cody (1969) published constants"
+)]
 fn erfc_approx(x: f64) -> f64 {
   // W. J. Cody (1969) rational Chebyshev approximation for erfc(x),
   // accurate to ~2e-16 relative across the entire f64 domain.

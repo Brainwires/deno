@@ -741,6 +741,7 @@ pub struct PerProcessOptions {
   pub icu_data_dir: String,
   pub openssl_config: String,
   pub tls_cipher_list: String,
+  pub tls_cipher_list_explicit: bool,
   pub secure_heap: i64,
   pub secure_heap_min: i64,
   pub ssl_openssl_cert_store: bool,
@@ -787,6 +788,7 @@ impl Default for PerProcessOptions {
       tls_cipher_list:
         "ECDHE+AESGCM:ECDHE+CHACHA20:DHE+AESGCM:DHE+CHACHA20:!aNULL:!MD5:!DSS"
           .to_string(),
+      tls_cipher_list_explicit: false,
       secure_heap: 0,
       secure_heap_min: 2,
       ssl_openssl_cert_store: false,
@@ -3028,7 +3030,10 @@ impl OptionsParser {
       "--run" => options.run = value,
       "--icu-data-dir" => options.icu_data_dir = value,
       "--openssl-config" => options.openssl_config = value,
-      "--tls-cipher-list" => options.tls_cipher_list = value,
+      "--tls-cipher-list" => {
+        options.tls_cipher_list = value;
+        options.tls_cipher_list_explicit = true;
+      }
       "--report-dir" => options.report_directory = value,
       "--report-filename" => options.report_filename = value,
       "--use-largepages" => options.use_largepages = value,
@@ -3632,13 +3637,16 @@ pub fn wrap_eval_code(source_code: &str) -> String {
 
   format!(
     r#"(
+    (process.argv.length > 1 && (/(?:^|[\\/])\$deno\$eval\.m?[jt]s$/.test(process.argv[1]) || process.argv[1].startsWith("data:")) && process.argv.splice(1, 1)),
     globalThis.__dirname = (() => {{ try {{ return process.cwd(); }} catch {{ return "."; }} }})(),
     globalThis.__filename = "[eval]",
     globalThis.require = process.getBuiltinModule("module").createRequire(import.meta.url),
     ((load, define, has) => load("module").builtinModules
-      .filter((m) => !/\/|crypto|process|_tls_common/.test(m))
+      .filter((m) => !/\/|process|_tls_common/.test(m))
       .forEach((m) => {{
-        if (has(globalThis, m)) {{ globalThis[m] = load(m); return; }}
+        if (m !== "crypto") {{
+          if (has(globalThis, m)) {{ globalThis[m] = load(m); return; }}
+        }}
         const set = (value) => {{
           delete globalThis[m];
           globalThis[m] = value;
@@ -3964,6 +3972,12 @@ pub fn translate_to_deno_args(
   let env_opts = &opts.per_isolate.per_env;
 
   add_tls_node_options(node_options, env_opts);
+  if opts.tls_cipher_list_explicit {
+    node_options.push(node_options_token(&format!(
+      "--tls-cipher-list={}",
+      opts.tls_cipher_list
+    )));
+  }
   add_http_node_options(node_options, env_opts);
   add_module_node_options(node_options, env_opts);
 
@@ -4105,6 +4119,20 @@ pub fn translate_to_deno_args(
     return result;
   }
 
+  // Node rejects `--input-type` when starting the REPL (`-i` / `--interactive`).
+  if env_opts.force_repl && !env_opts.input_type.is_empty() {
+    if options.use_node_subcommand {
+      deno_args.push("node".to_string());
+    }
+    deno_args.push("eval".to_string());
+    deno_args.push("--no-config".to_string());
+    deno_args.push(
+      "Deno.stderr.writeSync(new TextEncoder().encode(\"Cannot specify --input-type for REPL\\n\"));Deno.exit(1);"
+        .to_string(),
+    );
+    return result;
+  }
+
   // Handle -e/--eval or -p/--print
   // Note: -p/--print alone (without -e) uses the first remaining arg as eval code
   let eval_string_for_print = if !env_opts.has_eval_string
@@ -4116,7 +4144,9 @@ pub fn translate_to_deno_args(
     None
   };
 
-  if env_opts.has_eval_string || eval_string_for_print.is_some() {
+  if !env_opts.force_repl
+    && (env_opts.has_eval_string || eval_string_for_print.is_some())
+  {
     if options.use_node_subcommand {
       deno_args.push("node".to_string());
     }
@@ -4553,15 +4583,47 @@ pub fn translate_to_deno_args(
       // `node:repl` rather than Deno's Rust REPL so prompt, error formatting,
       // and non-TTY piping match Node.js regardless of TERM.
       deno_args.push("eval".to_string());
+      if options.add_unstable_flags {
+        deno_args.push("--unstable-node-errors".to_string());
+        deno_args.push("--unstable-bare-node-builtins".to_string());
+        deno_args.push("--unstable-detect-cjs".to_string());
+        deno_args.push("--unstable-unsafe-proto".to_string());
+      }
       if !parsed_args.v8_args.is_empty() {
         deno_args.push(format!("--v8-flags={}", parsed_args.v8_args.join(",")));
       }
       add_conditions(deno_args, env_opts);
       add_inspector_flags(deno_args, env_opts);
-      deno_args.push(
-        "require('node:repl').start({ useGlobal: true, terminal: Boolean(process.stdout.isTTY) })"
-          .to_string(),
+      add_preload_flags(deno_args, env_opts, options);
+      let repl_launcher = concat!(
+        "{const _r=process.getBuiltinModule(\"repl\");",
+        "process.stdout.write(`Welcome to Node.js ${process.version}.\\nType \".help\" for more information.\\n`);",
+        "_r.repl=_r.start({",
+        "useGlobal:true,",
+        "terminal:Boolean(process.stdout.isTTY),",
+        "[Symbol.for(\"nodejs.repl.kStandaloneREPL\")]:true,",
+        "handleError(e){",
+        "if(process.listenerCount(\"uncaughtException\")>0){",
+        "process.emit(\"uncaughtException\",e);",
+        "return \"ignore\";",
+        "}",
+        "return \"print\";",
+        "}",
+        "});}",
       );
+      if env_opts.has_eval_string || eval_string_for_print.is_some() {
+        let raw_eval_code = eval_string_for_print
+          .as_ref()
+          .unwrap_or(&env_opts.eval_string);
+        let eval_part = if env_opts.print_eval {
+          wrap_print_eval(&wrap_eval_code(raw_eval_code))
+        } else {
+          wrap_eval_code(raw_eval_code)
+        };
+        deno_args.push(format!("{eval_part};{repl_launcher}"));
+      } else {
+        deno_args.push(repl_launcher.to_string());
+      }
     } else {
       // For child_process, return empty args to trigger REPL behavior
       if !parsed_args.v8_args.is_empty() {

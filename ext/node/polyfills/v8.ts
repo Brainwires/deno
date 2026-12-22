@@ -30,6 +30,7 @@ const {
   Error,
   Float32Array,
   Float64Array,
+  FunctionPrototypeCall,
   Int16Array,
   Int32Array,
   Int8Array,
@@ -98,6 +99,7 @@ const lazyFs = core.createLazyLoader("node:fs");
 const lazyStream = core.createLazyLoader("node:stream");
 const lazyPath = core.createLazyLoader("node:path");
 const lazyProcess = core.createLazyLoader("node:process");
+const lazyUtil = core.createLazyLoader("node:util");
 
 const { isArrayBufferView, isDataView } = core.loadExtScript(
   "ext:deno_node/internal/util/types.ts",
@@ -646,6 +648,11 @@ function arrayBufferViewTypeToIndex(abView: ArrayBufferView) {
   if (type === "[object Float16Array]") return 13;
   return -1;
 }
+// Tag for Deno serializable host objects (`[core.hostObjectBrand]()`),
+// chosen as u32::MAX so it never collides with Node's ArrayBufferView
+// type indices (0..13).
+const kHostObjectTag = 0xFFFFFFFF;
+
 class DefaultSerializer extends Serializer {
   constructor() {
     super();
@@ -661,23 +668,41 @@ class DefaultSerializer extends Serializer {
     // serialization. Because a) those may contain sensitive data and the user
     // may not be aware of that and b) they are often much larger than the
     // `Buffer` itself, custom serialization is applied.
-    let i = 10; // FastBuffer
-    if (abView.constructor !== Buffer) {
-      i = arrayBufferViewTypeToIndex(abView);
-      if (i === -1) {
-        throw new this._getDataCloneError(
-          `Unserializable host object: ${abView}`,
-        );
+    if (isArrayBufferView(abView)) {
+      let i = 10; // FastBuffer
+      if (abView.constructor !== Buffer) {
+        i = arrayBufferViewTypeToIndex(abView);
+        if (i === -1) {
+          throw new this._getDataCloneError(
+            `Unserializable host object: ${lazyUtil().inspect(abView)}`,
+          );
+        }
       }
+      this.writeUint32(i);
+      this.writeUint32(getViewByteLength(abView));
+      this.writeRawBytes(
+        new Uint8Array(
+          getViewBuffer(abView),
+          getViewByteOffset(abView),
+          getViewByteLength(abView),
+        ),
+      );
+      return;
     }
-    this.writeUint32(i);
-    this.writeUint32(getViewByteLength(abView));
-    this.writeRawBytes(
-      new Uint8Array(
-        getViewBuffer(abView),
-        getViewByteOffset(abView),
-        getViewByteLength(abView),
-      ),
+
+    // Serializable Deno host objects (e.g. X509Certificate, KeyObject,
+    // Histogram) implement `[core.hostObjectBrand]()` returning a plain
+    // payload with a registered `type`.
+    const brand = abView?.[core.hostObjectBrand];
+    if (typeof brand === "function") {
+      const data = FunctionPrototypeCall(brand, abView);
+      this.writeUint32(kHostObjectTag);
+      this.writeValue(data);
+      return;
+    }
+
+    throw new this._getDataCloneError(
+      `Unserializable host object: ${lazyUtil().inspect(abView)}`,
     );
   }
 }
@@ -804,7 +829,25 @@ class DefaultDeserializer extends Deserializer {
 
   _readHostObject() {
     const typeIndex = this.readUint32();
+    if (typeIndex === kHostObjectTag) {
+      // deno-lint-ignore no-explicit-any
+      const data = this.readValue() as any;
+      const deserializers = core.getCloneableDeserializers();
+      const ty = data?.type;
+      const deserializeFn = typeof ty === "string"
+        ? deserializers[ty]
+        : undefined;
+      if (typeof deserializeFn !== "function") {
+        throw new Error(
+          `Cannot deserialize an object of type "${ty}": it has no deserializer`,
+        );
+      }
+      return deserializeFn(data);
+    }
     const ctor = arrayBufferViewIndexToType(typeIndex);
+    if (ctor === undefined) {
+      throw new Error(`Unknown host object type index: ${typeIndex}`);
+    }
     const byteLength = this.readUint32();
     const byteOffset = this._readRawBytes(byteLength);
     const BYTES_PER_ELEMENT = ctor?.BYTES_PER_ELEMENT ?? 1;

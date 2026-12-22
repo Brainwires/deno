@@ -70,8 +70,48 @@ const {
   SafeSet,
   SetPrototypeHas,
   String,
+  StringPrototypeIncludes,
+  StringPrototypeReplaceAll,
   StringPrototypeSlice,
+  StringPrototypeStartsWith,
 } = primordials;
+
+function extractTlsKeylogOption(args: string[]): string | null {
+  let keylog: string | null = null;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--") break;
+    if (
+      StringPrototypeStartsWith(arg, "--tls-keylog=") ||
+      StringPrototypeStartsWith(arg, "--tls_keylog=")
+    ) {
+      keylog = StringPrototypeSlice(arg, "--tls-keylog=".length);
+    } else if (
+      (arg === "--tls-keylog" || arg === "--tls_keylog") &&
+      i + 1 < args.length
+    ) {
+      keylog = args[++i];
+    }
+  }
+  return keylog;
+}
+
+function formatNodeOptionToken(flag: string, value: string): string {
+  if (
+    StringPrototypeIncludes(value, " ") ||
+    StringPrototypeIncludes(value, "\t") ||
+    StringPrototypeIncludes(value, '"') ||
+    StringPrototypeIncludes(value, "'")
+  ) {
+    const escaped = StringPrototypeReplaceAll(
+      StringPrototypeReplaceAll(value, "\\", "\\\\"),
+      '"',
+      '\\"',
+    );
+    return `${flag}="${escaped}"`;
+  }
+  return `${flag}=${value}`;
+}
 
 const MAX_BUFFER = 1024 * 1024;
 
@@ -236,13 +276,28 @@ function fork(
       ];
     }
 
-    // Handle NODE_OPTIONS if the parser returned any
-    if (result.nodeOptions.length > 0) {
-      const nodeOptionsStr = ArrayPrototypeJoin(result.nodeOptions, " ");
+    // Handle NODE_OPTIONS if the parser returned any, plus --tls-keylog
+    // from execArgv (which the CLI translator accepts but does not forward
+    // into nodeOptions).
+    const extraNodeOptions = ArrayPrototypeSlice(result.nodeOptions, 0);
+    const tlsKeylog = extractTlsKeylogOption(
+      ArrayPrototypeMap([...new SafeArrayIterator(execArgv || [])], String),
+    );
+    if (tlsKeylog !== null) {
+      ArrayPrototypePush(
+        extraNodeOptions,
+        formatNodeOptionToken("--tls-keylog", tlsKeylog),
+      );
+    }
+    if (extraNodeOptions.length > 0) {
+      const nodeOptionsStr = ArrayPrototypeJoin(extraNodeOptions, " ");
       if (options.env) {
-        options.env.NODE_OPTIONS = options.env.NODE_OPTIONS
-          ? options.env.NODE_OPTIONS + " " + nodeOptionsStr
-          : nodeOptionsStr;
+        options.env = {
+          ...options.env,
+          NODE_OPTIONS: options.env.NODE_OPTIONS
+            ? options.env.NODE_OPTIONS + " " + nodeOptionsStr
+            : nodeOptionsStr,
+        };
       } else {
         options.env = {
           ...lazyProcess().default.env,

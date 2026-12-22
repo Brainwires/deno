@@ -780,6 +780,9 @@ fn parse_flags(source: &str) -> TestFlags {
           "--js-immutable-arraybuffer" => {
             v8_flags.push("--js-immutable-arraybuffer".to_string());
           }
+          "--minor-ms" => {
+            v8_flags.push("--minor-ms".to_string());
+          }
           "--no-concurrent-array-buffer-sweeping" => {
             v8_flags.push("--no-concurrent-array-buffer-sweeping".to_string());
           }

@@ -48,6 +48,18 @@ const {
 // This allows parser.consume(socket._handle) to detect it as consumable.
 TCPWrap.prototype.isStreamBase = true;
 
+// Node's TCPWrap::Listen accepts an optional backlog argument (e.g.
+// `handle.listen()` with no arguments in internal dgram/net tests), whereas
+// the Rust op expects an i32 SMI.
+const nativeListen = TCPWrap.prototype.listen;
+TCPWrap.prototype.listen = function (backlog?: number) {
+  return FunctionPrototypeCall(
+    nativeListen,
+    this,
+    backlog === undefined ? 511 : backlog | 0,
+  );
+};
+
 // Fallback `.fd` getter when Rust TCPWrap does not yet define a native
 // `#[getter] fn fd`. Uses `fdForIpc()` once per bound/opened handle and
 // resets on close. If Rust defines `TCPWrap.prototype.fd`, this is skipped.

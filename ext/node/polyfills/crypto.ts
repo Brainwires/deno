@@ -420,7 +420,11 @@ function getFipsForced() {
 
 ObjectDefineProperty(constants, "defaultCipherList", {
   __proto__: null,
-  value: getOptionValue("--tls-cipher-list"),
+  enumerable: true,
+  get() {
+    return getOptionValue("--tls-cipher-list") ||
+      constants.defaultCoreCipherList;
+  },
 });
 
 function toUint8View(val: ArrayBufferLike | ArrayBufferView): Uint8Array {

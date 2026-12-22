@@ -435,6 +435,8 @@ impl Drop for JsRuntimeInspector {
     // deleted, however InspectorSession also has a drop handler that cleans
     // up after itself. To avoid a double free, make sure the inspector is
     // dropped last.
+    self.state.established.borrow_mut().clear();
+    self.state.established_count.set(0);
     self.state.sessions.borrow_mut().drop_sessions();
 
     // Notify counterparty that this instance is being destroyed. Ignoring
@@ -453,6 +455,8 @@ struct JsRuntimeInspectorState {
   flags: Rc<RefCell<InspectorFlags>>,
   waker: Arc<InspectorWaker>,
   sessions: Rc<RefCell<SessionContainer>>,
+  established: Rc<RefCell<FuturesUnordered<InspectorSessionPumpMessages>>>,
+  established_count: Rc<Cell<usize>>,
   active_session_count: Rc<Cell<usize>>,
   is_dispatching_message: Rc<RefCell<bool>>,
   pending_worker_messages: Arc<Mutex<Vec<(String, String)>>>,
@@ -473,8 +477,22 @@ struct JsRuntimeInspectorClient(Rc<JsRuntimeInspectorState>);
 impl v8::inspector::V8InspectorClientImpl for JsRuntimeInspectorClient {
   fn run_message_loop_on_pause(&self, context_group_id: i32) {
     assert_eq!(context_group_id, JsRuntimeInspector::CONTEXT_GROUP_ID);
+    // Only enter the blocking pause loop when an external/remote session
+    // (WebSocket or worker proxy) or a Blocking local session is attached.
+    // When only same-thread NonBlocking local sessions (`inspector.Session`)
+    // are connected, parking this thread would deadlock because no other
+    // thread can send `Debugger.resume`.
+    let has_external_or_blocking = self.0.established_count.get() > 0
+      || self.0.sessions.try_borrow().is_ok_and(|s| {
+        s.handshake.is_some() || s.sessions_state().has_blocking
+      });
+    if !has_external_or_blocking {
+      return;
+    }
     self.0.flags.borrow_mut().on_pause = true;
-    let _ = self.0.poll_sessions(None);
+    if self.0.poll_sessions(None).is_err() {
+      self.0.flags.borrow_mut().on_pause = false;
+    }
   }
 
   fn quit_message_loop_on_pause(&self) {
@@ -527,7 +545,11 @@ impl JsRuntimeInspectorState {
     // However it is can happen that poll_sessions() gets re-entered, e.g.
     // when an interrupt request is honored while the inspector future is polled
     // by the task executor. We let the caller know by returning some error.
-    let Ok(mut sessions) = self.sessions.try_borrow_mut() else {
+    // Borrowing `established` rather than `sessions` keeps `self.sessions`
+    // unborrowed while polling CDP message pumps, so JS evaluated during
+    // `Debugger.evaluateOnCallFrame` / `Runtime.evaluate` can safely open,
+    // dispatch to, and close local `inspector.Session` instances.
+    let Ok(mut established) = self.established.try_borrow_mut() else {
       return Err(());
     };
 
@@ -546,9 +568,14 @@ impl JsRuntimeInspectorState {
     loop {
       loop {
         // Do one "handshake" with a newly connected session at a time.
-        if let Some(session) = sessions.handshake.take() {
-          let id = sessions.next_local_id;
-          sessions.next_local_id += 1;
+        let handshake = self.sessions.borrow_mut().handshake.take();
+        if let Some(session) = handshake {
+          let id = {
+            let mut sessions = self.sessions.borrow_mut();
+            let id = sessions.next_local_id;
+            sessions.next_local_id += 1;
+            id
+          };
           let mut fut =
             pump_inspector_session_messages(session.clone(), id).boxed_local();
           // Only add to established if the future is still pending.
@@ -559,7 +586,9 @@ impl JsRuntimeInspectorState {
           // already dead and would never be cleaned up (no established future
           // to yield back its ID).
           if fut.poll_unpin(cx).is_pending() {
-            sessions.established.push(fut);
+            established.push(fut);
+            self.established_count.set(established.len());
+            let mut sessions = self.sessions.borrow_mut();
             sessions.insert_local_session(id, session);
 
             // Track the first session as the main session for Target events
@@ -572,89 +601,102 @@ impl JsRuntimeInspectorState {
         }
 
         // Accept new connections.
-        if let Poll::Ready(Some(session_proxy)) =
-          sessions.session_rx.poll_next_unpin(cx)
-        {
+        let next_session =
+          self.sessions.borrow_mut().session_rx.poll_next_unpin(cx);
+        if let Poll::Ready(Some(session_proxy)) = next_session {
           match session_proxy.channels {
             InspectorSessionChannels::Worker {
               main_to_worker_tx,
               worker_to_main_rx,
               worker_url,
             } => {
-              // Get the next local ID for this worker
-              let worker_id = sessions.next_local_id;
-              sessions.next_local_id += 1;
-
-              sessions.register_worker_session(worker_id, worker_url.clone());
-
-              // Register the worker channels
-              sessions.register_worker_channels(
-                worker_id,
-                main_to_worker_tx,
-                worker_to_main_rx,
-              );
-
-              // Notify the main session about worker target creation/attachment.
-              //
-              // discover_targets_enabled: Set to true when the debugger calls
-              // Target.setDiscoverTargets. When enabled, the inspector sends
-              // Target.targetCreated events for new workers.
-              //
-              // auto_attach_enabled: Set to true when the debugger calls
-              // Target.setAutoAttach. When enabled, the inspector automatically
-              // attaches to new workers and sends Target.attachedToTarget events.
-              if let Some(main_id) = sessions.main_session_id
-                && let Some(main_session) = sessions.local.get(&main_id)
-                && let Some(ts) =
-                  sessions.target_sessions.get(&format!("{}", worker_id))
+              let mut notifications: Vec<(
+                Rc<InspectorSessionSend>,
+                InspectorMsg,
+              )> = Vec::new();
               {
-                if self.discover_targets_enabled.get() {
-                  (main_session.state.send)(InspectorMsg::notification(
-                    json!({
-                      "method": "Target.targetCreated",
-                      "params": { "targetInfo": ts.target_info(false) }
-                    }),
-                  ));
-                }
+                let mut sessions = self.sessions.borrow_mut();
+                // Get the next local ID for this worker
+                let worker_id = sessions.next_local_id;
+                sessions.next_local_id += 1;
 
-                if self.auto_attach_enabled.get() {
-                  ts.attached.set(true);
-                  let waiting_for_debugger =
-                    self.auto_attach_wait_for_debugger_on_start.get();
-                  (main_session.state.send)(InspectorMsg::notification(
-                    json!({
-                      "method": "Target.attachedToTarget",
-                      "params": {
-                        "sessionId": ts.session_id,
-                        "targetInfo": ts.target_info(true),
-                        "waitingForDebugger": waiting_for_debugger
-                      }
-                    }),
-                  ));
-                }
+                sessions.register_worker_session(worker_id, worker_url.clone());
 
-                if self.nodeworker_enabled.get() {
-                  let waiting_for_debugger =
-                    self.nodeworker_wait_for_debugger_on_start.get();
-                  (main_session.state.send)(InspectorMsg::notification(
-                    json!({
-                      "method": "NodeWorker.attachedToWorker",
-                      "params": {
-                        "sessionId": ts.session_id,
-                        "workerInfo": ts.worker_info(),
-                        "waitingForDebugger": waiting_for_debugger
-                      }
-                    }),
-                  ));
+                // Register the worker channels
+                sessions.register_worker_channels(
+                  worker_id,
+                  main_to_worker_tx,
+                  worker_to_main_rx,
+                );
+
+                // Notify the main session about worker target creation/attachment.
+                if let Some(main_id) = sessions.main_session_id
+                  && let Some(main_session) = sessions.local.get(&main_id)
+                  && let Some(ts) =
+                    sessions.target_sessions.get(&format!("{}", worker_id))
+                {
+                  let send = main_session.state.send.clone();
+                  if self.discover_targets_enabled.get() {
+                    notifications.push((
+                      send.clone(),
+                      InspectorMsg::notification(json!({
+                        "method": "Target.targetCreated",
+                        "params": { "targetInfo": ts.target_info(false) }
+                      })),
+                    ));
+                  }
+
+                  if self.auto_attach_enabled.get() {
+                    ts.attached.set(true);
+                    let waiting_for_debugger =
+                      self.auto_attach_wait_for_debugger_on_start.get();
+                    notifications.push((
+                      send.clone(),
+                      InspectorMsg::notification(json!({
+                        "method": "Target.attachedToTarget",
+                        "params": {
+                          "sessionId": ts.session_id,
+                          "targetInfo": ts.target_info(true),
+                          "waitingForDebugger": waiting_for_debugger
+                        }
+                      })),
+                    ));
+                  }
+
+                  if self.nodeworker_enabled.get() {
+                    let waiting_for_debugger =
+                      self.nodeworker_wait_for_debugger_on_start.get();
+                    notifications.push((
+                      send,
+                      InspectorMsg::notification(json!({
+                        "method": "NodeWorker.attachedToWorker",
+                        "params": {
+                          "sessionId": ts.session_id,
+                          "workerInfo": ts.worker_info(),
+                          "waitingForDebugger": waiting_for_debugger
+                        }
+                      })),
+                    ));
+                  }
                 }
+              }
+              for (send, msg) in notifications {
+                (send)(msg);
               }
 
               continue;
             }
             InspectorSessionChannels::Regular { tx, rx } => {
               // Normal session (not a worker)
+              let v8_inspector = self
+                .sessions
+                .borrow()
+                .v8_inspector
+                .as_ref()
+                .unwrap()
+                .clone();
               let session = InspectorSession::new(
-                sessions.v8_inspector.as_ref().unwrap().clone(),
+                v8_inspector,
                 self.is_dispatching_message.clone(),
                 Box::new(move |msg| {
                   let _ = tx.unbounded_send(msg);
@@ -672,7 +714,7 @@ impl JsRuntimeInspectorState {
                 self.network_data.clone(),
               );
 
-              let prev = sessions.handshake.replace(session);
+              let prev = self.sessions.borrow_mut().handshake.replace(session);
               assert!(prev.is_none());
               continue;
             }
@@ -680,13 +722,16 @@ impl JsRuntimeInspectorState {
         }
 
         // Poll worker message channels - forward messages from workers to main session
-        if let Some(main_id) = sessions.main_session_id {
-          // Get main session send function before mutably iterating over target_sessions
-          let main_session_send =
-            sessions.local.get(&main_id).map(|s| s.state.send.clone());
+        let (worker_send, worker_msgs, has_worker_message) = {
+          let mut sessions = self.sessions.borrow_mut();
+          let mut outgoing: Vec<InspectorMsg> = Vec::new();
+          let mut has_worker_message = false;
+          let main_session_send = sessions
+            .main_session_id
+            .and_then(|main_id| sessions.local.get(&main_id))
+            .map(|s| s.state.send.clone());
 
-          if let Some(send) = main_session_send {
-            let mut has_worker_message = false;
+          if main_session_send.is_some() {
             let mut terminated_workers = Vec::new();
 
             for target_session in sessions.target_sessions.values() {
@@ -711,14 +756,14 @@ impl JsRuntimeInspectorState {
                         let flattened_msg = parsed.to_string();
 
                         // Send the flattened response with sessionId at top level
-                        send(InspectorMsg {
+                        outgoing.push(InspectorMsg {
                           kind: msg.kind,
                           content: flattened_msg,
                         });
                       }
                     } else {
                       // Fallback: send as-is if not valid JSON
-                      send(msg);
+                      outgoing.push(msg);
                     }
                   } else {
                     let wrapped_nodeworker = json!({
@@ -730,7 +775,7 @@ impl JsRuntimeInspectorState {
                       }
                     });
 
-                    send(InspectorMsg {
+                    outgoing.push(InspectorMsg {
                       kind: InspectorMsgKind::Notification,
                       content: wrapped_nodeworker.to_string(),
                     });
@@ -743,7 +788,7 @@ impl JsRuntimeInspectorState {
                   // Notify debugger based on which protocol is in use
                   if self.nodeworker_enabled.get() {
                     // VSCode / Node.js style
-                    send(InspectorMsg::notification(json!({
+                    outgoing.push(InspectorMsg::notification(json!({
                       "method": "NodeWorker.detachedFromWorker",
                       "params": {
                         "sessionId": target_session.session_id
@@ -753,7 +798,7 @@ impl JsRuntimeInspectorState {
                     || self.discover_targets_enabled.get()
                   {
                     // Chrome DevTools style
-                    send(InspectorMsg::notification(json!({
+                    outgoing.push(InspectorMsg::notification(json!({
                       "method": "Target.targetDestroyed",
                       "params": {
                         "targetId": target_session.target_id
@@ -771,19 +816,27 @@ impl JsRuntimeInspectorState {
               sessions.target_sessions.remove(&session_id);
               has_worker_message = true; // Trigger re-poll
             }
-
-            if has_worker_message {
-              continue;
-            }
           }
+          (main_session_send, outgoing, has_worker_message)
+        };
+
+        if let Some(send) = worker_send {
+          for msg in worker_msgs {
+            (send)(msg);
+          }
+        }
+        if has_worker_message {
+          continue;
         }
 
         // Poll established sessions.
-        match sessions.established.poll_next_unpin(cx) {
+        match established.poll_next_unpin(cx) {
           Poll::Ready(Some(completed_id)) => {
+            self.established_count.set(established.len());
             // A session's pump future completed (WS disconnected).
             // Remove it from local so sessions_state() no longer
             // reports it as active.
+            let mut sessions = self.sessions.borrow_mut();
             sessions.remove_local_session(completed_id);
             // If this was the main session, promote another session
             // or clear, so new connections can become main and
@@ -797,12 +850,20 @@ impl JsRuntimeInspectorState {
             continue;
           }
           Poll::Ready(None) => {
+            self.established_count.set(0);
             break;
           }
           Poll::Pending => {
             break;
           }
         };
+      }
+
+      if self.waker.is_execution_terminating() {
+        let mut flags = self.flags.borrow_mut();
+        flags.on_pause = false;
+        flags.waiting_for_session = false;
+        flags.paused_on_start = false;
       }
 
       let should_block = {
@@ -817,10 +878,14 @@ impl JsRuntimeInspectorState {
         queue.drain(..).collect()
       };
 
-      for (session_id, message) in pending_messages {
-        if let Some(target_session) = sessions.target_sessions.get(&session_id)
-        {
-          target_session.send_to_worker(message);
+      if !pending_messages.is_empty() {
+        let sessions = self.sessions.borrow();
+        for (session_id, message) in pending_messages {
+          if let Some(target_session) =
+            sessions.target_sessions.get(&session_id)
+          {
+            target_session.send_to_worker(message);
+          }
         }
       }
 
@@ -867,6 +932,7 @@ impl JsRuntimeInspectorState {
           PollState::Parked => {
             if !should_block {
               w.poll_state = PollState::Idle;
+              w.parked_thread.take();
             }
           }
           _ => {
@@ -874,6 +940,7 @@ impl JsRuntimeInspectorState {
               w.parked_thread.replace(thread::current());
               PollState::Parked
             } else {
+              w.parked_thread.take();
               PollState::Idle
             };
           }
@@ -881,9 +948,20 @@ impl JsRuntimeInspectorState {
         w.poll_state
       });
       match new_state {
-        PollState::Idle => break,            // Yield to task.
-        PollState::Polling => continue,      // Poll the session handler again.
-        PollState::Parked => thread::park(), // Park the thread.
+        PollState::Idle => break,       // Yield to task.
+        PollState::Polling => continue, // Poll the session handler again.
+        PollState::Parked => {
+          // Park with a short timeout so isolate termination (e.g.
+          // `worker.terminate()` while blocked in `inspector.waitForDebugger()`)
+          // wakes promptly and unwinds without deadlocking.
+          thread::park_timeout(std::time::Duration::from_millis(50));
+          self.waker.update(|w| {
+            if matches!(w.poll_state, PollState::Parked | PollState::Woken) {
+              w.poll_state = PollState::Polling;
+              w.parked_thread.take();
+            }
+          });
+        }
         _ => unreachable!(),
       };
     }
@@ -917,6 +995,8 @@ impl JsRuntimeInspector {
       sessions: Rc::new(RefCell::new(SessionContainer::temporary_placeholder(
         active_session_count.clone(),
       ))),
+      established: Rc::new(RefCell::new(FuturesUnordered::new())),
+      established_count: Rc::new(Cell::new(0)),
       active_session_count,
       is_dispatching_message: Default::default(),
       pending_worker_messages: Arc::new(Mutex::new(Vec::new())),
@@ -1031,12 +1111,17 @@ impl JsRuntimeInspector {
   /// are skipped here — they receive `NodeRuntime.waitingForDisconnect`
   /// instead, via `broadcast_waiting_for_disconnect`.
   pub fn broadcast_context_destroyed(&self) {
-    let sessions = self.state.sessions.borrow();
-    for session in sessions.local.values() {
-      if session.state.notify_waiting_for_disconnect.get() {
-        continue;
-      }
-      (session.state.send)(InspectorMsg::notification(json!({
+    let sends: Vec<Rc<InspectorSessionSend>> = {
+      let sessions = self.state.sessions.borrow();
+      sessions
+        .local
+        .values()
+        .filter(|s| !s.state.notify_waiting_for_disconnect.get())
+        .map(|s| s.state.send.clone())
+        .collect()
+    };
+    for send in sends {
+      (send)(InspectorMsg::notification(json!({
         "method": "Runtime.executionContextDestroyed",
         "params": { "executionContextId": Self::CONTEXT_GROUP_ID }
       })));
@@ -1048,12 +1133,17 @@ impl JsRuntimeInspector {
   /// during the process-exit handler before blocking for disconnect, so
   /// debugger clients can close cleanly instead of waiting for a TCP RST.
   pub fn broadcast_waiting_for_disconnect(&self) {
-    let sessions = self.state.sessions.borrow();
-    for session in sessions.local.values() {
-      if !session.state.notify_waiting_for_disconnect.get() {
-        continue;
-      }
-      (session.state.send)(InspectorMsg::notification(json!({
+    let sends: Vec<Rc<InspectorSessionSend>> = {
+      let sessions = self.state.sessions.borrow();
+      sessions
+        .local
+        .values()
+        .filter(|s| s.state.notify_waiting_for_disconnect.get())
+        .map(|s| s.state.send.clone())
+        .collect()
+    };
+    for send in sends {
+      (send)(InspectorMsg::notification(json!({
         "method": "NodeRuntime.waitingForDisconnect"
       })));
     }
@@ -1075,7 +1165,8 @@ impl JsRuntimeInspector {
     loop {
       {
         let sessions = self.state.sessions.borrow();
-        if sessions.local.is_empty() && sessions.established.is_empty() {
+        if sessions.local.is_empty() && self.state.established_count.get() == 0
+        {
           break;
         }
       }
@@ -1085,7 +1176,13 @@ impl JsRuntimeInspector {
 
   pub fn sessions_state(&self) -> SessionsState {
     match self.state.sessions.try_borrow() {
-      Ok(sessions) => sessions.sessions_state(),
+      Ok(sessions) => {
+        let mut state = sessions.sessions_state();
+        if self.state.established_count.get() > 0 {
+          state.has_active = true;
+        }
+        state
+      }
       Err(_) => SessionsState {
         has_active: true,
         has_blocking: false,
@@ -1103,6 +1200,10 @@ impl JsRuntimeInspector {
   /// established a websocket connection.
   pub fn wait_for_session(&self) {
     loop {
+      if self.state.waker.is_execution_terminating() {
+        self.state.flags.borrow_mut().waiting_for_session = false;
+        break;
+      }
       if let Some(_session) =
         self.state.sessions.borrow_mut().local.values().next()
       {
@@ -1144,11 +1245,20 @@ impl JsRuntimeInspector {
     // messages before returning, paused_on_start will be false when
     // poll_sessions returns (if the message was received).
     loop {
-      if !self.state.flags.borrow().paused_on_start {
+      let done = !self.state.flags.borrow().paused_on_start
+        || self.state.waker.is_execution_terminating();
+      if done {
+        let mut flags = self.state.flags.borrow_mut();
+        flags.paused_on_start = false;
+        flags.waiting_for_session = false;
         break;
       }
       self.state.flags.borrow_mut().waiting_for_session = true;
       let _ = self.state.poll_sessions(None).unwrap();
+    }
+    if self.state.waker.is_execution_terminating() {
+      self.state.flags.borrow_mut().resumed_by_session_id = None;
+      return;
     }
     // Schedule a V8 debugger break on the next statement. By this point
     // the frontend has sent Debugger.enable (enabling the debugger agent)
@@ -1208,7 +1318,12 @@ impl JsRuntimeInspector {
       }
     }
     loop {
-      if !self.state.flags.borrow().paused_on_start {
+      let done = !self.state.flags.borrow().paused_on_start
+        || self.state.waker.is_execution_terminating();
+      if done {
+        let mut flags = self.state.flags.borrow_mut();
+        flags.paused_on_start = false;
+        flags.waiting_for_session = false;
         break;
       }
       self.state.flags.borrow_mut().waiting_for_session = true;
@@ -1230,6 +1345,14 @@ impl JsRuntimeInspector {
 
     let deadline = std::time::Instant::now() + PAGE_WAIT_GRACE_PERIOD;
     loop {
+      if self.state.waker.is_execution_terminating() {
+        let mut flags = self.state.flags.borrow_mut();
+        flags.paused_on_start = false;
+        flags.waiting_for_session = false;
+        flags.page_wait_for_debugger_received = false;
+        flags.resumed_by_session_id = None;
+        return;
+      }
       {
         let flags = self.state.flags.borrow();
         if !flags.paused_on_start || flags.page_wait_for_debugger_received {
@@ -1251,7 +1374,12 @@ impl JsRuntimeInspector {
 
     if self.state.flags.borrow().paused_on_start {
       loop {
-        if !self.state.flags.borrow().paused_on_start {
+        let done = !self.state.flags.borrow().paused_on_start
+          || self.state.waker.is_execution_terminating();
+        if done {
+          let mut flags = self.state.flags.borrow_mut();
+          flags.paused_on_start = false;
+          flags.waiting_for_session = false;
           break;
         }
         self.state.flags.borrow_mut().waiting_for_session = true;
@@ -1436,23 +1564,29 @@ impl JsRuntimeInspector {
     })
     .to_string();
 
-    let sessions = self.state.sessions.borrow();
+    let sends: Vec<Rc<InspectorSessionSend>> = {
+      let sessions = self.state.sessions.borrow();
 
-    // `sessions.local` contains all active sessions — both programmatic
-    // (created via create_local_session) and WebSocket-based (added during
-    // handshake). The `established` field only holds their pump futures.
-    for session in sessions.local.values() {
-      let enabled = match domain {
-        "Network" => session.state.network_enabled.get(),
-        "DOMStorage" => session.state.dom_storage_enabled.get(),
-        _ => false,
-      };
-      if enabled {
-        (session.state.send)(InspectorMsg {
-          kind: InspectorMsgKind::Notification,
-          content: notification.clone(),
-        });
-      }
+      // `sessions.local` contains all active sessions — both programmatic
+      // (created via create_local_session) and WebSocket-based (added during
+      // handshake).
+      sessions
+        .local
+        .values()
+        .filter(|session| match domain {
+          "Network" => session.state.network_enabled.get(),
+          "DOMStorage" => session.state.dom_storage_enabled.get(),
+          _ => false,
+        })
+        .map(|session| session.state.send.clone())
+        .collect()
+    };
+
+    for send in sends {
+      (send)(InspectorMsg {
+        kind: InspectorMsgKind::Notification,
+        content: notification.clone(),
+      });
     }
   }
 
@@ -1536,7 +1670,6 @@ pub struct SessionContainer {
   v8_inspector: Option<Rc<v8::inspector::V8Inspector>>,
   session_rx: UnboundedReceiver<InspectorSessionProxy>,
   handshake: Option<Rc<InspectorSession>>,
-  established: FuturesUnordered<InspectorSessionPumpMessages>,
   next_local_id: i32,
   local: HashMap<i32, Rc<InspectorSession>>,
   active_session_count: Rc<Cell<usize>>,
@@ -1607,7 +1740,6 @@ impl SessionContainer {
       v8_inspector: Some(v8_inspector),
       session_rx: new_session_rx,
       handshake: None,
-      established: FuturesUnordered::new(),
       next_local_id: 1,
       local: HashMap::new(),
       active_session_count,
@@ -1625,7 +1757,6 @@ impl SessionContainer {
   fn drop_sessions(&mut self) {
     self.v8_inspector = Default::default();
     self.handshake.take();
-    self.established.clear();
     self.local.clear();
     self.active_session_count.set(0);
   }
@@ -1656,9 +1787,7 @@ impl SessionContainer {
 
   fn sessions_state(&self) -> SessionsState {
     SessionsState {
-      has_active: !self.established.is_empty()
-        || self.handshake.is_some()
-        || !self.local.is_empty(),
+      has_active: self.handshake.is_some() || !self.local.is_empty(),
       has_blocking: self
         .local
         .values()
@@ -1687,7 +1816,6 @@ impl SessionContainer {
       v8_inspector: Default::default(),
       session_rx: rx,
       handshake: None,
-      established: FuturesUnordered::new(),
       next_local_id: 1,
       local: HashMap::new(),
       active_session_count,
@@ -1703,52 +1831,8 @@ impl SessionContainer {
     session_id: i32,
     message: String,
   ) {
-    let session = self.local.get(&session_id).unwrap();
-
-    // Try custom-domain dispatch before sending to V8. For methods we own
-    // (Network.*, DOMStorage.enable/disable), generate the response here
-    // and skip V8 entirely.
-    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&message)
-      && let Some(method) = parsed.get("method").and_then(|m| m.as_str())
-    {
-      match method {
-        "Debugger.enable" => session.set_debugger_enabled(true),
-        "Debugger.disable" => session.set_debugger_enabled(false),
-        _ => {}
-      }
-
-      if method == "Page.waitForDebugger" {
-        session.wait_for_debugger();
-        if let Some(id) = parsed.get("id") {
-          let call_id = id.as_i64().unwrap_or(0) as i32;
-          (session.state.send)(InspectorMsg {
-            kind: InspectorMsgKind::Message(call_id),
-            content: make_cdp_ok_response(id, json!({})),
-          });
-        }
-        return;
-      }
-
-      if let Some(outcome) = dispatch_custom_domain(method, &parsed, session) {
-        if let Some(id) = parsed.get("id") {
-          let call_id = id.as_i64().unwrap_or(0) as i32;
-          let content = match outcome {
-            CustomDomainOutcome::Empty => make_cdp_ok_response(id, json!({})),
-            CustomDomainOutcome::Result(v) => make_cdp_ok_response(id, v),
-            CustomDomainOutcome::Error(err) => {
-              make_cdp_error_response(id, &err)
-            }
-          };
-          (session.state.send)(InspectorMsg {
-            kind: InspectorMsgKind::Message(call_id),
-            content,
-          });
-        }
-        return;
-      }
-    }
-
-    session.dispatch_message(message);
+    let session = self.local.get(&session_id).unwrap().clone();
+    dispatch_session_message_from_frontend(&session, message);
   }
 
   /// Register a worker session and return the assigned worker ID
@@ -1847,6 +1931,58 @@ impl InspectorWaker {
     let mut g = self.0.lock();
     update_fn(&mut g)
   }
+
+  fn is_execution_terminating(&self) -> bool {
+    self.0.lock().isolate_handle.is_execution_terminating()
+  }
+}
+
+fn dispatch_session_message_from_frontend(
+  session: &InspectorSession,
+  message: String,
+) {
+  // Try custom-domain dispatch before sending to V8. For methods we own
+  // (Network.*, DOMStorage.enable/disable), generate the response here
+  // and skip V8 entirely.
+  if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&message)
+    && let Some(method) = parsed.get("method").and_then(|m| m.as_str())
+  {
+    match method {
+      "Debugger.enable" => session.set_debugger_enabled(true),
+      "Debugger.disable" => session.set_debugger_enabled(false),
+      _ => {}
+    }
+
+    if method == "Page.waitForDebugger" {
+      session.wait_for_debugger();
+      if let Some(id) = parsed.get("id") {
+        let call_id = id.as_i64().unwrap_or(0) as i32;
+        (session.state.send)(InspectorMsg {
+          kind: InspectorMsgKind::Message(call_id),
+          content: make_cdp_ok_response(id, json!({})),
+        });
+      }
+      return;
+    }
+
+    if let Some(outcome) = dispatch_custom_domain(method, &parsed, session) {
+      if let Some(id) = parsed.get("id") {
+        let call_id = id.as_i64().unwrap_or(0) as i32;
+        let content = match outcome {
+          CustomDomainOutcome::Empty => make_cdp_ok_response(id, json!({})),
+          CustomDomainOutcome::Result(v) => make_cdp_ok_response(id, v),
+          CustomDomainOutcome::Error(err) => make_cdp_error_response(id, &err),
+        };
+        (session.state.send)(InspectorMsg {
+          kind: InspectorMsgKind::Message(call_id),
+          content,
+        });
+      }
+      return;
+    }
+  }
+
+  session.dispatch_message(message);
 }
 
 impl task::ArcWake for InspectorWaker {
@@ -2397,10 +2533,12 @@ impl LocalInspectorSession {
   }
 
   pub fn dispatch(&mut self, msg: String) {
-    self
-      .sessions
-      .borrow_mut()
-      .dispatch_message_from_frontend(self.session_id, msg);
+    let Some(session) =
+      self.sessions.borrow().local.get(&self.session_id).cloned()
+    else {
+      return;
+    };
+    dispatch_session_message_from_frontend(&session, msg);
   }
 
   pub fn post_message<T: serde::Serialize>(

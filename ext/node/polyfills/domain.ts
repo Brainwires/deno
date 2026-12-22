@@ -32,6 +32,7 @@ const {
   SetPrototypeDelete,
   StringPrototypeEndsWith,
   Symbol,
+  WeakMapPrototypeGet,
   WeakMapPrototypeSet,
   WeakRefPrototypeDeref,
 } = primordials;
@@ -527,6 +528,31 @@ function patchEventEmitter() {
 
     return ret;
   };
+
+  if (typeof globalThis.addEventListener === "function") {
+    globalThis.addEventListener("unhandledrejection", (event) => {
+      const proc = getProcess();
+      if (proc.listenerCount("unhandledRejection") > 0) {
+        return;
+      }
+      const promise = event.promise;
+      if (promise === null || promise === undefined) {
+        return;
+      }
+      const domain = promise.domain ?? WeakMapPrototypeGet(vmPromises, promise);
+      if (
+        !domain ||
+        !ObjectPrototypeIsPrototypeOf(Domain.prototype, domain) ||
+        domain._disposed ||
+        domain.listenerCount("error") === 0
+      ) {
+        return;
+      }
+      if (domainUncaughtExceptionHandler(event.reason, domain)) {
+        event.preventDefault();
+      }
+    });
+  }
 }
 
 patchEventEmitter();

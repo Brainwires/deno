@@ -36,6 +36,7 @@ const {
   ObjectKeys,
   ObjectValues,
   SafeMap,
+  SafeSet,
 } = primordials;
 
 const SCHED_NONE = 1;
@@ -201,12 +202,23 @@ function init(cluster: any) {
     }
   }
 
+  function deleteHandle(targetHandle: any) {
+    for (const [k, h] of handles) {
+      if (h === targetHandle) {
+        handles.delete(k);
+      }
+    }
+  }
+
   function removeHandlesForWorker(worker: any) {
     if (!worker) return;
 
-    for (const [key, handle] of handles) {
+    const visited = new SafeSet();
+    for (const [, handle] of handles) {
+      if (visited.has(handle)) continue;
+      visited.add(handle);
       if (handle.remove(worker)) {
-        handles.delete(key);
+        deleteHandle(handle);
       }
     }
   }
@@ -352,11 +364,35 @@ function init(cluster: any) {
     handle.add(worker, (errno: any, reply: any, serverHandle: any) => {
       if (!errno) {
         handles.set(key, handle);
+        // When a worker binds port 0, also index the handle under its
+        // OS-assigned port so another worker explicitly binding that
+        // assigned port can share the same handle.
+        if (message.port === 0) {
+          let boundPort = reply?.sockname?.port;
+          if (
+            boundPort === undefined &&
+            handle.handle &&
+            typeof handle.handle.getsockname === "function"
+          ) {
+            const out: any = {};
+            if (handle.handle.getsockname(out) === 0) {
+              boundPort = out.port;
+            }
+          }
+          if (typeof boundPort === "number" && boundPort > 0) {
+            const assignedKey =
+              `${message.address}:${boundPort}:${message.addressType}:` +
+              `${message.fd}`;
+            if (!handles.has(assignedKey)) {
+              handles.set(assignedKey, handle);
+            }
+          }
+        }
       }
       const cur = handles.get(key);
       const data = cur ? cur.data : undefined;
       if (!cachedHandle && errno) {
-        handles.delete(key);
+        deleteHandle(handle);
       }
 
       send(worker, {
@@ -387,7 +423,7 @@ function init(cluster: any) {
     const handle = handles.get(key);
 
     if (handle && handle.remove(worker)) {
-      handles.delete(key);
+      deleteHandle(handle);
     }
   }
 

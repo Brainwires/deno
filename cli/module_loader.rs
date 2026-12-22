@@ -161,6 +161,43 @@ impl deno_error::JsErrorClass for NodeCodedTypeError {
   }
 }
 
+#[derive(Debug, Clone)]
+struct NodeCodedError {
+  class: Cow<'static, str>,
+  code: String,
+  message: String,
+}
+
+impl std::fmt::Display for NodeCodedError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(&self.message)
+  }
+}
+
+impl std::error::Error for NodeCodedError {}
+
+impl deno_error::JsErrorClass for NodeCodedError {
+  fn get_class(&self) -> Cow<'static, str> {
+    self.class.clone()
+  }
+
+  fn get_message(&self) -> Cow<'static, str> {
+    Cow::Owned(self.message.clone())
+  }
+
+  fn get_additional_properties(&self) -> deno_error::AdditionalProperties {
+    let code = self.code.clone();
+    Box::new(std::iter::once((
+      Cow::Borrowed("code"),
+      deno_error::PropertyValue::String(Cow::Owned(code)),
+    )))
+  }
+
+  fn get_ref(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+    self
+  }
+}
+
 fn validate_data_url_format(
   specifier: &ModuleSpecifier,
   requested_module_type: &RequestedModuleType,
@@ -247,6 +284,18 @@ fn wrap_module_load_error(err: CliModuleLoaderError) -> ModuleLoaderError {
       message: msg,
     });
   }
+  if msg.contains("identified a Unknown module") {
+    let message =
+      if deno_runtime::fmt_errors::NODE_ERROR_FORMAT.load(Ordering::Relaxed) {
+        format!("[ERR_UNKNOWN_FILE_EXTENSION] {msg}")
+      } else {
+        msg
+      };
+    return JsErrorBox::from_err(NodeCodedTypeError {
+      code: "ERR_UNKNOWN_FILE_EXTENSION",
+      message,
+    });
+  }
   JsErrorBox::from_err(err)
 }
 
@@ -256,6 +305,18 @@ fn enrich_dir_import_error(
   err: JsErrorBox,
 ) -> JsErrorBox {
   let msg = err.to_string();
+  if msg.contains("identified a Unknown module") {
+    let message =
+      if deno_runtime::fmt_errors::NODE_ERROR_FORMAT.load(Ordering::Relaxed) {
+        format!("[ERR_UNKNOWN_FILE_EXTENSION] {msg}")
+      } else {
+        msg
+      };
+    return JsErrorBox::from_err(NodeCodedTypeError {
+      code: "ERR_UNKNOWN_FILE_EXTENSION",
+      message,
+    });
+  }
   if !msg.contains("[ERR_UNSUPPORTED_DIR_IMPORT]")
     || msg.contains("Did you mean")
     || specifier.scheme() != "file"
@@ -1891,31 +1952,42 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
     // default loader which invokes the sync load hook chain
     // (executeLoadHookChain) in Module._load. Going through both
     // the ESM bridge AND the CJS path would call hooks twice.
-    if self.0.hook_registry.load_active.get()
-      && !options.is_synchronous
-      && !{
-        let media_type = deno_media_type::MediaType::from_specifier(&specifier);
-        self
+    let media_type = deno_media_type::MediaType::from_specifier(&specifier);
+    let skip_for_cjs =
+      !matches!(media_type, deno_media_type::MediaType::Unknown)
+        && self
           .0
           .shared
           .cjs_tracker
           .is_maybe_cjs(&specifier, media_type)
           .unwrap_or(false)
-      }
+        && deno_path_util::url_to_file_path(&specifier)
+          .is_ok_and(|p| self.0.shared.sys.fs_metadata(&p).is_ok());
+    if self.0.hook_registry.load_active.get()
+      && !options.is_synchronous
+      && !skip_for_cjs
     {
       let import_attributes = hook_load_import_attributes(
         &self.0.hook_registry,
         specifier.as_str(),
         &options.requested_module_type,
       );
+      let format_hint =
+        if matches!(options.requested_module_type, RequestedModuleType::None)
+          && matches!(media_type, deno_media_type::MediaType::Unknown)
+        {
+          String::new()
+        } else {
+          module_format_from_requested_type(
+            &options.requested_module_type,
+            media_type,
+            false,
+          )
+        };
       let receiver = self.0.hook_registry.push_load(
         specifier.to_string(),
         // maybe-CommonJS modules took the CommonJS path above.
-        module_format_from_requested_type(
-          &options.requested_module_type,
-          deno_media_type::MediaType::from_specifier(&specifier),
-          false,
-        ),
+        format_hint,
         import_attributes,
       );
       return deno_core::ModuleLoadResponse::Async(
@@ -1934,6 +2006,24 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
                   deno_core::ModuleSourceCode::String(
                     hooked_commonjs_module_source(&specifier, &source).into(),
                   ),
+                  &specifier,
+                  None,
+                ));
+              }
+              if format.as_deref() == Some("text")
+                && matches!(
+                  options.requested_module_type,
+                  RequestedModuleType::None
+                )
+              {
+                let js_source = format!(
+                  "export default {};\n",
+                  serde_json::to_string(&source)
+                    .unwrap_or_else(|_| "\"\"".into())
+                );
+                return Ok(deno_core::ModuleSource::new(
+                  deno_core::ModuleType::JavaScript,
+                  deno_core::ModuleSourceCode::String(js_source.into()),
                   &specifier,
                   None,
                 ));
@@ -2052,20 +2142,39 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
               line: referrer.line_number as usize - 1,
               character: referrer.column_number as usize - 1,
             };
-            JsErrorBox::new(
-              err.get_class(),
-              format!(
-                "{err}\n    at {}",
-                format_range_with_colors(&deno_graph::Range {
-                  specifier: referrer.specifier,
-                  range: deno_graph::PositionRange {
-                    start: position,
-                    end: position
-                  },
-                  resolution_mode: None
-                })
-              ),
-            )
+            let formatted = format!(
+              "{err}\n    at {}",
+              format_range_with_colors(&deno_graph::Range {
+                specifier: referrer.specifier,
+                range: deno_graph::PositionRange {
+                  start: position,
+                  end: position
+                },
+                resolution_mode: None
+              })
+            );
+            let maybe_code =
+              err.get_additional_properties().find_map(|(k, v)| {
+                if k == "code" {
+                  match v {
+                    deno_error::PropertyValue::String(s) => {
+                      Some(s.into_owned())
+                    }
+                    _ => None,
+                  }
+                } else {
+                  None
+                }
+              });
+            if let Some(code) = maybe_code {
+              JsErrorBox::from_err(NodeCodedError {
+                class: err.get_class(),
+                code,
+                message: formatted,
+              })
+            } else {
+              JsErrorBox::new(err.get_class(), formatted)
+            }
           })
       }
       .boxed_local(),
@@ -2121,7 +2230,9 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
     // graph builder cannot fetch; in that case the load itself will be
     // serviced entirely by hooks, so failure here is fine and must not
     // abort the load.
-    if self.0.hook_registry.load_active.get() {
+    if self.0.hook_registry.load_active.get()
+      || self.0.hook_registry.resolve_active()
+    {
       self.0.shared.has_js_execution_started_flag.raise();
       let specifier = specifier.clone();
       let inner = self.0.clone();
@@ -2206,16 +2317,20 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
             log::debug!("Skipping prepare module load.");
             // roots are already validated so we can skip those
             if did_reload || !graph.roots.contains(&specifier) {
-              module_load_preparer.graph_roots_valid(
-                &graph,
-                &[specifier],
-                GraphRootsValidOptions {
-                  allow_unknown_media_types: false,
-                  allow_unknown_jsr_exports: false,
-                  allow_sloppy_imports_hints_for_unreferenced_roots:
-                    has_prepared_dynamic_import,
-                },
-              )?;
+              module_load_preparer
+                .graph_roots_valid(
+                  &graph,
+                  std::slice::from_ref(&specifier),
+                  GraphRootsValidOptions {
+                    allow_unknown_media_types: false,
+                    allow_unknown_jsr_exports: false,
+                    allow_sloppy_imports_hints_for_unreferenced_roots:
+                      has_prepared_dynamic_import,
+                  },
+                )
+                .map_err(|err| {
+                  enrich_dir_import_error(&inner.shared.sys, &specifier, err)
+                })?;
             }
             return Ok(());
           }

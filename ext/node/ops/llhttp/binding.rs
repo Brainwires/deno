@@ -50,6 +50,10 @@ const K_ON_EXECUTE: u32 = 5;
 /// flushing to JS via the kOnHeaders callback (matches Node.js).
 const MAX_HEADER_PAIRS: usize = 32;
 
+/// Maximum size in bytes of chunk extensions per chunk (16 KiB, matching
+/// Node.js's `kMaxChunkExtensionsSize` in `src/node_http_parser.cc`).
+const MAX_CHUNK_EXTENSIONS_SIZE: usize = 16 * 1024;
+
 /// Mutable inner state of the HTTPParser, accessed via UnsafeCell.
 struct Inner {
   parser: sys::llhttp_t,
@@ -83,6 +87,15 @@ struct Inner {
   /// request, checked against the JS parser's `maxHeaderPairs` (Node's
   /// TrackHeaderPair()).
   header_pairs: u32,
+  /// Cached `maxHeaderPairs` value for the current header section (`None`
+  /// means not yet fetched; `Some(0.0)` means unlimited). Reset for each
+  /// independent header section (main headers, trailers, next pipelined
+  /// message, reinitialized parser).
+  cached_max_header_pairs: Option<f64>,
+  /// Bytes of chunk extension names/values seen in the current chunk.
+  chunk_extensions_nread: usize,
+  /// Set to true when chunk extensions exceed `MAX_CHUNK_EXTENSIONS_SIZE`.
+  chunk_extensions_overflow: bool,
   initialized: bool,
 
   /// Bytes consumed up to (but not including) the parse error position
@@ -154,6 +167,9 @@ impl HTTPParser {
         header_nread: 0,
         header_overflow: false,
         header_pairs: 0,
+        cached_max_header_pairs: None,
+        chunk_extensions_nread: 0,
+        chunk_extensions_overflow: false,
         initialized: false,
         last_bytes_parsed: 0,
         last_errno: 0,
@@ -185,10 +201,13 @@ impl Inner {
     self.settings.on_status = Some(on_status);
     self.settings.on_header_field = Some(on_header_field);
     self.settings.on_header_value = Some(on_header_value);
+    self.settings.on_chunk_extension_name = Some(on_chunk_extension_name);
+    self.settings.on_chunk_extension_value = Some(on_chunk_extension_value);
     self.settings.on_headers_complete = Some(on_headers_complete);
     self.settings.on_body = Some(on_body);
     self.settings.on_message_complete = Some(on_message_complete);
     self.settings.on_header_value_complete = Some(on_header_value_complete);
+    self.settings.on_chunk_header = Some(on_chunk_header);
 
     unsafe {
       sys::llhttp_init(&mut self.parser, parser_type, &self.settings);
@@ -247,6 +266,9 @@ impl Inner {
     self.last_errno = sys::HPE_OK;
     self.header_overflow = false;
     self.header_pairs = 0;
+    self.cached_max_header_pairs = None;
+    self.chunk_extensions_nread = 0;
+    self.chunk_extensions_overflow = false;
     self.initialized = true;
   }
 
@@ -308,22 +330,56 @@ unsafe fn get_ctx<'a>(parser: *mut sys::llhttp_t) -> &'a mut ExecuteContext {
 /// parser's `maxHeaderPairs` (`server.maxHeadersCount * 2`), as Node's
 /// TrackHeaderPair() does: past it the request fails with
 /// HPE_HEADER_OVERFLOW. A missing or non-positive limit means none.
+/// Cached once per header section (main headers, trailers, next pipelined
+/// message, reinitialized parser).
 fn check_header_pairs(ctx: &mut ExecuteContext, inner: &mut Inner) -> c_int {
   if inner.parser.type_ as sys::llhttp_type_t != sys::HTTP_REQUEST {
     return 0;
   }
   inner.header_pairs += 2;
-  let (scope, cb_obj) = unsafe { ctx.scope_and_callbacks() };
-  let key = v8::String::new(scope, "maxHeaderPairs").unwrap();
-  let Some(limit) = cb_obj.get(scope, key.into()) else {
-    return 0;
-  };
-  let Some(limit) = limit.number_value(scope).filter(|_| limit.is_number())
-  else {
-    return 0;
+  let limit = match inner.cached_max_header_pairs {
+    Some(cached) => cached,
+    None => {
+      let (scope, cb_obj) = unsafe { ctx.scope_and_callbacks() };
+      v8::tc_scope!(tc, scope);
+      let key = v8::String::new(tc, "maxHeaderPairs").unwrap();
+      let Some(val) = cb_obj.get(tc, key.into()) else {
+        if tc.has_caught() {
+          if let Some(exc) = tc.exception() {
+            let exc_key = v8::String::new(tc, "__lastException").unwrap();
+            cb_obj.set(tc, exc_key.into(), exc);
+          }
+          tc.reset();
+        }
+        inner.got_exception = true;
+        return -1;
+      };
+      let parsed = if val.is_number() {
+        match val.number_value(tc) {
+          Some(n) if n > 0.0 => n,
+          _ => 0.0,
+        }
+      } else {
+        0.0
+      };
+      inner.cached_max_header_pairs = Some(parsed);
+      parsed
+    }
   };
   if limit > 0.0 && f64::from(inner.header_pairs) > limit {
     inner.header_overflow = true;
+    return -1;
+  }
+  0
+}
+
+/// Track chunk extension bytes for the current chunk and reject with
+/// HPE_CHUNK_EXTENSIONS_OVERFLOW once the 16 KiB limit is exceeded.
+fn check_chunk_extensions_overflow(inner: &mut Inner, length: usize) -> c_int {
+  inner.chunk_extensions_nread =
+    inner.chunk_extensions_nread.saturating_add(length);
+  if inner.chunk_extensions_nread > MAX_CHUNK_EXTENSIONS_SIZE {
+    inner.chunk_extensions_overflow = true;
     return -1;
   }
   0
@@ -356,6 +412,9 @@ unsafe extern "C" fn on_message_begin(parser: *mut sys::llhttp_t) -> c_int {
   inner.header_nread = 0;
   inner.header_overflow = false;
   inner.header_pairs = 0;
+  inner.cached_max_header_pairs = None;
+  inner.chunk_extensions_nread = 0;
+  inner.chunk_extensions_overflow = false;
 
   let (scope, cb_obj) = unsafe { ctx.scope_and_callbacks() };
   let cb = cb_obj.get_index(scope, K_ON_MESSAGE_BEGIN);
@@ -446,6 +505,33 @@ unsafe extern "C" fn on_header_value(
   check_header_overflow(inner)
 }
 
+unsafe extern "C" fn on_chunk_extension_name(
+  parser: *mut sys::llhttp_t,
+  _at: *const c_char,
+  length: usize,
+) -> c_int {
+  let ctx = unsafe { get_ctx(parser) };
+  let inner = unsafe { &mut *ctx.inner };
+  check_chunk_extensions_overflow(inner, length)
+}
+
+unsafe extern "C" fn on_chunk_extension_value(
+  parser: *mut sys::llhttp_t,
+  _at: *const c_char,
+  length: usize,
+) -> c_int {
+  let ctx = unsafe { get_ctx(parser) };
+  let inner = unsafe { &mut *ctx.inner };
+  check_chunk_extensions_overflow(inner, length)
+}
+
+unsafe extern "C" fn on_chunk_header(parser: *mut sys::llhttp_t) -> c_int {
+  let ctx = unsafe { get_ctx(parser) };
+  let inner = unsafe { &mut *ctx.inner };
+  inner.chunk_extensions_nread = 0;
+  0
+}
+
 unsafe extern "C" fn on_header_value_complete(
   parser: *mut sys::llhttp_t,
 ) -> c_int {
@@ -497,6 +583,7 @@ unsafe extern "C" fn on_headers_complete(parser: *mut sys::llhttp_t) -> c_int {
   let inner = unsafe { &mut *inner_ptr };
   // Trailers are a new header block, counted afresh as in Node.
   inner.header_pairs = 0;
+  inner.cached_max_header_pairs = None;
   let (scope, cb_obj) = unsafe { ctx.scope_and_callbacks() };
 
   let Some(cb) = cb_obj.get_index(scope, K_ON_HEADERS_COMPLETE) else {
@@ -713,6 +800,8 @@ unsafe extern "C" fn on_body(
 unsafe extern "C" fn on_message_complete(parser: *mut sys::llhttp_t) -> c_int {
   let ctx = unsafe { get_ctx(parser) };
   let inner = unsafe { &mut *ctx.inner };
+  inner.header_pairs = 0;
+  inner.cached_max_header_pairs = None;
   let (scope, cb_obj) = unsafe { ctx.scope_and_callbacks() };
 
   // Deliver any coalesced body bytes before trailers / message completion.
@@ -775,6 +864,12 @@ enum ParseError {
   #[property("reason" = "Header overflow")]
   #[property("bytesParsed" = self.bytes_parsed())]
   HeaderOverflow { bytes_parsed: i32 },
+  #[class(generic)]
+  #[error("Parse Error: Chunk extensions overflow")]
+  #[property("code" = "HPE_CHUNK_EXTENSIONS_OVERFLOW")]
+  #[property("reason" = "Chunk extensions overflow")]
+  #[property("bytesParsed" = self.bytes_parsed())]
+  ChunkExtensionsOverflow { bytes_parsed: i32 },
   // Surface the HTTP/2 client preface detection (24 bytes of
   // `PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n`) as the same `HPE_PAUSED_H2_UPGRADE`
   // error Node.js raises so the consume-path server's clientError listener
@@ -805,6 +900,7 @@ impl ParseError {
   fn bytes_parsed(&self) -> i32 {
     match self {
       ParseError::HeaderOverflow { bytes_parsed } => *bytes_parsed,
+      ParseError::ChunkExtensionsOverflow { bytes_parsed } => *bytes_parsed,
       ParseError::PausedH2Upgrade { bytes_parsed } => *bytes_parsed,
       ParseError::Generic { bytes_parsed, .. } => *bytes_parsed,
     }
@@ -910,7 +1006,9 @@ unsafe fn consume_read_callback(
     {
       v8::tc_scope!(tc, scope);
       let nread_val = v8::Integer::new(tc, nread as i32);
-      let _ = func.call(tc, cb_obj.into(), &[nread_val.into()]);
+      if func.call(tc, cb_obj.into(), &[nread_val.into()]).is_some() {
+        deno_core::JsRuntime::drain_ticks_after_native_callback(tc);
+      }
       if tc.has_caught() {
         tc.reset();
       }
@@ -1010,6 +1108,8 @@ unsafe fn consume_read_callback(
       let bytes_parsed = nread_result.max(0);
       let parse_err = if inner.header_overflow {
         ParseError::HeaderOverflow { bytes_parsed }
+      } else if inner.chunk_extensions_overflow {
+        ParseError::ChunkExtensionsOverflow { bytes_parsed }
       } else if err == sys::HPE_PAUSED_H2_UPGRADE {
         ParseError::PausedH2Upgrade { bytes_parsed }
       } else if inner.got_exception {
@@ -1059,9 +1159,14 @@ unsafe fn consume_read_callback(
           v8::Uint8Array::new(scope, v8::ArrayBuffer::new(scope, 0), 0, 0)
             .unwrap()
         });
-      let _ = func.call(scope, cb_obj.into(), &[result_val, u8a.into()]);
-    } else {
-      let _ = func.call(scope, cb_obj.into(), &[result_val]);
+      if func
+        .call(scope, cb_obj.into(), &[result_val, u8a.into()])
+        .is_some()
+      {
+        deno_core::JsRuntime::drain_ticks_after_native_callback(scope);
+      }
+    } else if func.call(scope, cb_obj.into(), &[result_val]).is_some() {
+      deno_core::JsRuntime::drain_ticks_after_native_callback(scope);
     }
   }
 }
@@ -1270,7 +1375,11 @@ impl HTTPParser {
   /// error is recorded.
   #[string]
   fn get_last_error_code(&self) -> String {
-    let errno = self.inner().last_errno;
+    let inner = self.inner();
+    if inner.chunk_extensions_overflow {
+      return String::from("HPE_CHUNK_EXTENSIONS_OVERFLOW");
+    }
+    let errno = inner.last_errno;
     let name_ptr = unsafe { sys::llhttp_errno_name(errno) };
     if name_ptr.is_null() {
       return String::from("HPE_ERROR");
@@ -1285,6 +1394,9 @@ impl HTTPParser {
   #[string]
   fn get_last_error_reason(&self) -> String {
     let inner = self.inner();
+    if inner.chunk_extensions_overflow {
+      return String::from("Chunk extensions overflow");
+    }
     let reason_ptr = unsafe { sys::llhttp_get_error_reason(&inner.parser) };
     if reason_ptr.is_null() {
       return String::new();
