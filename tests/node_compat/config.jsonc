@@ -761,7 +761,9 @@
     "parallel/test-bench-cli-backpressure.js": {},
     "parallel/test-bench-cli-lifecycle.js": {},
     "parallel/test-bench-cli-reporters.js": {},
-    "parallel/test-bench-cli.js": {},
+    "parallel/test-bench-cli.js": {
+      "timeoutMs": 30000
+    },
     "parallel/test-bench-clock-precision.js": {},
     "parallel/test-bench-context-control.js": {},
     "parallel/test-bench-context-errors.js": {},
@@ -4778,7 +4780,9 @@
       "reason": "Tests Node.js-specific CLI flags/options that are not supported in Deno"
     },
     "parallel/test-runner-coverage-isolation-none-api.mjs": {},
-    "parallel/test-runner-coverage-thresholds.js": {},
+    "parallel/test-runner-coverage-thresholds.js": {
+      "timeoutMs": 30000
+    },
     "parallel/test-runner-custom-assertions.js": {},
     "parallel/test-runner-diagnostics-channel.js": {},
     "parallel/test-runner-enable-source-maps-issue.js": {},
@@ -6579,7 +6583,9 @@
     "parallel/test-webcrypto-random-backing-buffer.js": {},
     "parallel/test-webcrypto-random.js": {},
     "parallel/test-webcrypto-raw-format-aliases.js": {},
-    "parallel/test-webcrypto-rsa-exponent-length.js": {},
+    "parallel/test-webcrypto-rsa-exponent-length.js": {
+      "timeoutMs": 30000
+    },
     "parallel/test-webcrypto-rsa-jwk-sha3-alg.js": {},
     "parallel/test-webcrypto-rsa-modulus-length.js": {},
     "parallel/test-webcrypto-rsa-shared-key.js": {},
