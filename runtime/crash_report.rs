@@ -1000,10 +1000,14 @@ mod tests {
     let _ =
       deno_tls::rustls::crypto::aws_lc_rs::default_provider().install_default();
     let config = std::sync::Arc::new(
-      deno_tls::rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .unwrap(),
+      deno_tls::rustls::ServerConfig::builder_with_provider(
+        deno_tls::default_crypto_provider(),
+      )
+      .with_safe_default_protocol_versions()
+      .unwrap()
+      .with_no_client_auth()
+      .with_single_cert(certs, key)
+      .unwrap(),
     );
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();

@@ -215,8 +215,8 @@ async-compression = "0.4"
 async-once-cell = "0.5.4"
 async-stream = "0.3"
 async-trait = "0.1.73"
-aws-lc-rs = { version = "1.19.0" }
-aws-lc-sys = { version = "0.47.0", features = ["prebuilt-nasm"] }
+aws-lc-rs = { version = "1.20.0" }
+aws-lc-sys = { version = "0.48.0", features = ["prebuilt-nasm"] }
 # No `zstd` feature: backhand 0.25's own zstd is on zstd 0.13 / zstd-safe 7
 # (RUSTSEC-2026-0391, -0398, -0403). cli/tools/desktop.rs does the AppImage's
 # zstd blocks on the workspace zstd through backhand's `CompressionAction`
@@ -339,13 +339,13 @@ rstest = "0"
 # permission gate over PermissionsContainer, the kernel sandbox's routed
 # sockets); `rtci-ffi`, a dynamic library over the same crate, is front end
 # B for runtimes that load WebRTC through FFI. A semver requirement, so later
-# 0.6.x releases come in with `cargo update -p rtci-host`. Pre-1.0 and not
+# 0.8.x releases come in with `cargo update -p rtci-host`. Pre-1.0 and not
 # externally audited. The engine underneath is the sans-I/O `rtci` crates
 # (ICE, DTLS, SCTP, data channels, SRTP, RTP / RTCP, JSEP; DENEXT.md item
 # 370), published on crates.io from Brainwires/rtci (our fork of webrtc-rs's
-# `rtc`); rtci-host pins `rtci` 0.8 on the aws-lc-rs crypto provider, the one
-# Deno's rustls already uses, so this workspace names no `rtci` itself.
-rtci-host = "0.6"
+# `rtc`); rtci-host 0.8 resolves `rtci` 1.3 on the aws-lc-rs crypto provider,
+# the one Deno's rustls already uses, so this workspace names no `rtci` itself.
+rtci-host = "0.8"
 rusqlite = { version = "0.41.1", features = ["unlock_notify", "bundled", "session", "modern_sqlite", "limits", "backup", "fallible_uint"] } # "modern_sqlite": need sqlite >= 3.49.0 for some db configs; "fallible_uint": ToSql for u64/usize (needed when crates like deno_cache are published/built standalone, not just feature-unified via denokv_sqlite)
 rustix = "1.1.5"
 rustls = { version = "0.23.48", default-features = false, features = ["logging", "std", "tls12", "aws_lc_rs"] }
