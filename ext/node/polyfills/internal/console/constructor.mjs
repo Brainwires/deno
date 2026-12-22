@@ -51,6 +51,7 @@ const {
   StringPrototypeSlice,
   StringPrototypeSplit,
   Symbol,
+  SymbolFor,
   SymbolHasInstance,
   SymbolToStringTag,
   WeakMapPrototypeGet,
@@ -69,6 +70,10 @@ const trace = (phase, category, name, id, data) => {
 const { channel: createDiagnosticsChannel } = core.loadExtScript(
   "ext:deno_node/diagnostics_channel.js",
 );
+const kWorkerInternalStdioWrite = SymbolFor(
+  "denext.workerInternalStdioWrite",
+);
+
 const onConsoleLog = createDiagnosticsChannel("console.log");
 const onConsoleInfo = createDiagnosticsChannel("console.info");
 const onConsoleDebug = createDiagnosticsChannel("console.debug");
@@ -934,6 +939,9 @@ function shouldUseNodeStream(consoleObj, state, useStdout) {
     if (!ObjectHasOwn(stream, "write")) {
       return false;
     }
+    if (stream.write?.[kWorkerInternalStdioWrite]) {
+      return false;
+    }
     const proto = ObjectGetPrototypeOf(stream);
     return proto === null || stream.write !== proto.write;
   }
@@ -952,6 +960,9 @@ function shouldUseNodeStream(consoleObj, state, useStdout) {
     return false;
   }
   if (!ObjectHasOwn(stream, "write")) {
+    return false;
+  }
+  if (stream.write?.[kWorkerInternalStdioWrite]) {
     return false;
   }
   const proto = ObjectGetPrototypeOf(stream);

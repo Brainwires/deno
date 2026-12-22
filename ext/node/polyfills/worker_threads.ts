@@ -2167,11 +2167,14 @@ internals.__initWorkerThreads = (
 
         // Forward stdout writes to the parent so worker.stdout
         // is readable from the host side.
+        const kWorkerInternalStdioWrite = SymbolFor(
+          "denext.workerInternalStdioWrite",
+        );
         const origStdoutWrite = FunctionPrototypeBind(
           lazyProcess().default.stdout.write,
           lazyProcess().default.stdout,
         );
-        lazyProcess().default.stdout.write = function (
+        const wrappedStdoutWrite = function (
           chunk,
           encoding,
           callback,
@@ -2194,6 +2197,10 @@ internals.__initWorkerThreads = (
             callback,
           );
         };
+        if (!metadata.pipeStdout) {
+          wrappedStdoutWrite[kWorkerInternalStdioWrite] = true;
+        }
+        lazyProcess().default.stdout.write = wrappedStdoutWrite;
 
         // Forward stderr writes to the parent so worker.stderr
         // is readable from the host side.
@@ -2201,7 +2208,7 @@ internals.__initWorkerThreads = (
           lazyProcess().default.stderr.write,
           lazyProcess().default.stderr,
         );
-        lazyProcess().default.stderr.write = function (
+        const wrappedStderrWrite = function (
           chunk,
           encoding,
           callback,
@@ -2221,6 +2228,10 @@ internals.__initWorkerThreads = (
             callback,
           );
         };
+        if (!metadata.pipeStderr) {
+          wrappedStderrWrite[kWorkerInternalStdioWrite] = true;
+        }
+        lazyProcess().default.stderr.write = wrappedStderrWrite;
 
         // In Node, `console` in a worker writes to the worker's
         // `process.stdout` / `process.stderr`, so with `stdout: true` /

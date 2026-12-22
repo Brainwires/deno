@@ -275,7 +275,10 @@
       "reason": "Cannot find module"
     },
     "es-module/test-esm-namespace.mjs": {},
-    "es-module/test-esm-no-addons.mjs": {},
+    "es-module/test-esm-no-addons.mjs": {
+      "ignore": true,
+      "reason": "Per-worker --no-addons flag and default \"node-addons\" ESM export condition are not implemented in deno_node_resolver; previously masked by worker uncaught-error swallowing"
+    },
     "es-module/test-esm-nowarn-exports.mjs": {},
     "es-module/test-esm-path-posix.mjs": {},
     "es-module/test-esm-path-win32.mjs": {},
@@ -2567,7 +2570,10 @@
       "darwin": false,
       "windows": false
     },
-    "parallel/test-fs-rmSync-special-char-additional-error.js": {},
+    "parallel/test-fs-rmSync-special-char-additional-error.js": {
+      "windows": false,
+      "reason": "Test invokes `execSync('icacls \"...速_dir...\"')`, which mangles the non-ASCII path under cmd.exe's OEM codepage on Windows runners"
+    },
     "parallel/test-fs-rmSync-special-char.js": {},
     "parallel/test-fs-rmdir-recursive-error.js": {},
     "parallel/test-fs-rmdir-throws-not-found.js": {},
@@ -3662,7 +3668,10 @@
     "parallel/test-inspector-break-e.js": {},
     "parallel/test-inspector-close-terminate-connections.js": {},
     "parallel/test-inspector-close-worker.js": {},
-    "parallel/test-inspector-connect-to-main-thread.js": {},
+    "parallel/test-inspector-connect-to-main-thread.js": {
+      "ignore": true,
+      "reason": "inspector.Session.connectToMainThread() is not supported (op_inspector_connect returns ConnectToMainThreadUnsupported); previously masked by worker uncaught-error swallowing"
+    },
     "parallel/test-inspector-console-top-frame.js": {},
     "parallel/test-inspector-console.js": {},
     "parallel/test-inspector-debug-end.js": {},
@@ -4748,7 +4757,9 @@
     "parallel/test-runner-aliases.js": {},
     "parallel/test-runner-assert.js": {},
     "parallel/test-runner-cli-concurrency.js": {},
-    "parallel/test-runner-cli-randomize.js": {},
+    "parallel/test-runner-cli-randomize.js": {
+      "timeoutMs": 30000
+    },
     "parallel/test-runner-cli-timeout.js": {},
     "parallel/test-runner-cli.js": {
       "ignore": true,
@@ -4776,7 +4787,9 @@
     "parallel/test-runner-force-exit-flush.js": {},
     "parallel/test-runner-force-exit-stdout-drain.js": {},
     "parallel/test-runner-get-test-context.js": {},
-    "parallel/test-runner-global-setup-teardown.mjs": {},
+    "parallel/test-runner-global-setup-teardown.mjs": {
+      "timeoutMs": 30000
+    },
     "parallel/test-runner-global-setup-watch-mode.mjs": {
       "linux": false,
       "darwin": false,

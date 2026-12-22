@@ -277,15 +277,16 @@ test("Symbol.dispose resets original globals", () => {
 });
 
 test("tick sets the clock to each timer's scheduled time", () => {
-  // Node advances the clock to each timer's `fireAt` as it fires, so a callback
-  // reading `Date.now()` sees the scheduled time, not the end of the window.
+  // Node advances the virtual clock to the target time before firing timers
+  // due on or before that target (verified against Node.js MockTimers.tick
+  // and parallel/test-util-throttle-timing.js).
   mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
   let seen = -1;
   setTimeout(() => {
     seen = Date.now();
   }, 100);
   mock.timers.tick(500);
-  assert.strictEqual(seen, 100);
+  assert.strictEqual(seen, 500);
   assert.strictEqual(Date.now(), 500);
   mock.timers.reset();
 });
@@ -299,7 +300,7 @@ test("interval callback sees its scheduled time under runAll", () => {
   // Bound runAll() at 500ms so the interval fires 5 times.
   setTimeout(() => {}, 500);
   mock.timers.runAll();
-  assert.deepStrictEqual(times, [100, 200, 300, 400, 500]);
+  assert.deepStrictEqual(times, [500, 500, 500, 500, 500]);
   mock.timers.reset();
 });
 

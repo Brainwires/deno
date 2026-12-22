@@ -1311,7 +1311,7 @@ function executeEsmLoadHookChain(
         ) {
           return { source: null, shortCircuit: true };
         }
-        if (!currentContext?.format) {
+        if (!currentContext?.format && !getEsmDefaultFormat(loadUrl)) {
           const filePath = url.fileURLToPath(loadUrl);
           if (stat(filePath) === 0) {
             const ext = path.extname(filePath);

@@ -456,7 +456,8 @@ function toBufferLike(value) {
 }
 
 function getContextCertValue(socket) {
-  const context = socket._tlsOptions?.secureContext?.context ??
+  const context = socket._acceptedContext ??
+    socket._tlsOptions?.secureContext?.context ??
     socket._tlsOptions?.secureContext;
   let cert = context?.cert ?? socket._tlsOptions?.cert;
   if (ArrayIsArray(cert)) {
@@ -466,7 +467,8 @@ function getContextCertValue(socket) {
 }
 
 function getContextCAValue(socket) {
-  const context = socket._tlsOptions?.secureContext?.context ??
+  const context = socket._acceptedContext ??
+    socket._tlsOptions?.secureContext?.context ??
     socket._tlsOptions?.secureContext;
   return context?.ca ?? socket._tlsOptions?.ca;
 }
@@ -1290,6 +1292,7 @@ TLSSocket.prototype._init = function (socket, wrap) {
 
         const completeAccept = (mergedContext, selectedAlpn, ocspResp) => {
           if (owner.destroyed || !owner._handle) return;
+          owner._acceptedContext = mergedContext;
           handle.finishAccept(
             mergedContext,
             selectedAlpn != null ? String(selectedAlpn) : null,
@@ -1996,8 +1999,6 @@ function onServerSocketSecure() {
     } else {
       this.authorized = true;
     }
-  } else {
-    this.authorized = true;
   }
 
   if (!this.destroyed && this._releaseControl()) {

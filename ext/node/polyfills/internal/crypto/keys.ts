@@ -7,6 +7,7 @@
 const { core, primordials } = __bootstrap;
 
 const {
+  ArrayBufferIsView,
   ArrayPrototypeIncludes,
   ArrayPrototypeSlice,
   ArrayPrototypeSome,
@@ -22,8 +23,11 @@ const {
   StringPrototypeStartsWith,
   SymbolToStringTag,
   TypeError,
+  TypedArrayPrototypeGetBuffer,
   TypedArrayPrototypeGetByteLength,
+  TypedArrayPrototypeGetByteOffset,
   Uint8Array,
+  Uint8ArrayPrototype,
   WeakMapPrototypeGet,
   WeakMapPrototypeSet,
 } = primordials;
@@ -37,6 +41,7 @@ const {
   op_node_create_public_key,
   op_node_create_rsa_jwk,
   op_node_create_secret_key,
+  op_crypto_key_inspect_slots,
   op_node_derive_public_key_from_private_key,
   op_node_export_private_key_der,
   op_node_export_private_key_jwk,
@@ -195,7 +200,8 @@ class KeyObject {
     if (!isCryptoKey(key)) {
       throw new ERR_INVALID_ARG_TYPE("key", "CryptoKey", key);
     }
-    if (!key.extractable && !warnedNonExtractableFrom) {
+    const { extractable } = op_crypto_key_inspect_slots(key);
+    if (!extractable && !warnedNonExtractableFrom) {
       warnedNonExtractableFrom = true;
       lazyProcess().default.emitWarning(
         "Passing a non-extractable CryptoKey to KeyObject.from() is deprecated.",
@@ -255,6 +261,16 @@ function toOpBytes(val: any): Uint8Array | undefined {
       DataViewPrototypeGetByteLength(val),
     );
   }
+  if (
+    ArrayBufferIsView(val) &&
+    !ObjectPrototypeIsPrototypeOf(Uint8ArrayPrototype, val)
+  ) {
+    return new Uint8Array(
+      TypedArrayPrototypeGetBuffer(val),
+      TypedArrayPrototypeGetByteOffset(val),
+      TypedArrayPrototypeGetByteLength(val),
+    );
+  }
   return val;
 }
 
@@ -283,9 +299,10 @@ function getCryptoKeyHandle(key: CryptoKey): any {
 // (the node:crypto functions that take a CryptoKey warn DEP0203 instead).
 function keyObjectFromCryptoKey(key: CryptoKey): KeyObject {
   const handle = getCryptoKeyHandle(key);
-  if (key.type === "secret") {
+  const keyType = op_node_key_type(handle);
+  if (keyType === "secret") {
     return new SecretKeyObject(handle);
-  } else if (key.type === "public") {
+  } else if (keyType === "public") {
     return new PublicKeyObject(handle);
   }
   return new PrivateKeyObject(handle);
@@ -299,7 +316,7 @@ function getCryptoKeyHandleForContext(key: CryptoKey, ctx: number) {
       key,
     );
   }
-  const keyType = key.type;
+  const { type: keyType } = op_crypto_key_inspect_slots(key);
   if (keyType !== "private") {
     if (ctx === kConsumePrivate || ctx === kCreatePublic) {
       throw new ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE(keyType, "private");
@@ -1286,7 +1303,7 @@ class PrivateKeyObject extends AsymmetricKeyObject {
         slot.handle,
         type,
         cipher ?? null,
-        passphrase ?? null,
+        toOpBytes(passphrase) ?? null,
       );
     } else {
       return Buffer.from(
@@ -1294,7 +1311,7 @@ class PrivateKeyObject extends AsymmetricKeyObject {
           slot.handle,
           type,
           cipher ?? null,
-          passphrase ?? null,
+          toOpBytes(passphrase) ?? null,
         ),
       );
     }

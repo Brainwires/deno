@@ -236,10 +236,9 @@ enum StreamBaseStateFields {
 // ---------------------------------------------------------------------------
 
 const CLEAR_OUT_CHUNK_SIZE: usize = 16384;
-// Plaintext delivery chunk size matching libuv/Node's 64 KiB read buffer and
-// Socket default highWaterMark so readable-mode consumers drain cleanly without
-// piling up multiple small sub-HWM chunks before EOF.
-const CLEAR_OUT_EMIT_CHUNK_SIZE: usize = 65536;
+// Plaintext delivery chunk size matching TLS's 16 KiB max record size
+// (verified by parallel/test-tls-coalesce-records.js).
+const CLEAR_OUT_EMIT_CHUNK_SIZE: usize = 16384;
 
 // ---------------------------------------------------------------------------
 // Callback context — data extracted from TLSWrapInner before invoking JS.

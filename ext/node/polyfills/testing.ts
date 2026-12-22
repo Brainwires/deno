@@ -6773,50 +6773,18 @@ class TestSuite {
   }
 
   async execute() {
-    const limit = this.concurrency === true
-      ? Infinity
-      : (typeof this.concurrency === "number" && this.concurrency > 0
-        ? this.concurrency
-        : 1);
-    if (limit <= 1) {
-      for (const entry of new SafeArrayIterator(this.entries)) {
-        await this.#denoTestContext.step({
-          name: entry.name,
-          fn: entry.fn,
-          ignore: entry.ignore,
-          sanitizeExit: false,
-          sanitizeOps: false,
-          sanitizeResources: false,
-        });
-      }
-      return;
-    }
-    let nextIdx = 0;
-    const active = new SafeSet();
-    const runNext = () => {
-      while (
-        nextIdx < this.entries.length && SetPrototypeGetSize(active) < limit
-      ) {
-        const entry = this.entries[nextIdx++];
-        const raw = this.#denoTestContext.step({
-          name: entry.name,
-          fn: entry.fn,
-          ignore: entry.ignore,
-          sanitizeExit: false,
-          sanitizeOps: false,
-          sanitizeResources: false,
-        });
-        const cleanup = () => {
-          SetPrototypeDelete(active, tracked);
-        };
-        const tracked = PromisePrototypeThen(raw, cleanup, cleanup);
-        SetPrototypeAdd(active, tracked);
-      }
-    };
-    runNext();
-    while (SetPrototypeGetSize(active) > 0) {
-      await SafePromiseRace(active);
-      runNext();
+    // Deno's `TestContext.step()` cannot overlap concurrently on the same
+    // parent test context; execute suite entries sequentially in `deno test`
+    // mode (TAP / `node --test` mode handles concurrency via TestContext).
+    for (const entry of new SafeArrayIterator(this.entries)) {
+      await this.#denoTestContext.step({
+        name: entry.name,
+        fn: entry.fn,
+        ignore: entry.ignore,
+        sanitizeExit: false,
+        sanitizeOps: false,
+        sanitizeResources: false,
+      });
     }
   }
 }
@@ -7023,9 +6991,8 @@ function prepareDenoTest(name, options, fn, overrides) {
   return PromiseResolve();
 }
 
-// Builds the Deno test/step function for a suite, evaluating `fn`
-// synchronously at registration time (matching Node's `describe()`/`suite()`
-// order where nested suite bodies run before any tests execute).
+// Builds the Deno test/step function for a suite, executing `fn` inside the
+// Deno test body so output and side effects are attributed to the suite test.
 function buildDenoSuiteFn(
   fn,
   resolve,
@@ -7036,39 +7003,22 @@ function buildDenoSuiteFn(
   concurrency,
 ) {
   const isTopLevel = parentNodeContext === undefined;
-  const suiteNodeContext = new NodeTestContext(
-    null,
-    parentNodeContext,
-    name,
-    tags,
-  );
-  const suite = new TestSuite(
-    null,
-    suiteNodeContext,
-    parentSuite,
-    concurrency,
-  );
-  suiteNodeContext._suite = suite;
-  let buildError;
-  let hasBuildError = false;
-  let buildPromise = null;
-  const prevSuite = currentSuite;
-  currentSuite = suite;
-  try {
-    const ret = runInTestContext(suiteNodeContext, () => fn(suiteNodeContext));
-    if (isThenable(ret)) {
-      buildPromise = ret;
-    }
-  } catch (err) {
-    hasBuildError = true;
-    buildError = err;
-  } finally {
-    currentSuite = prevSuite;
-  }
   return async function (t) {
     nodeTestsStarted = true;
     if (isTopLevel) await runRootBeforeOnce();
-    suite._bindDenoContext(t);
+    const suiteNodeContext = new NodeTestContext(
+      t,
+      parentNodeContext,
+      name,
+      tags,
+    );
+    const suite = new TestSuite(
+      t,
+      suiteNodeContext,
+      parentSuite,
+      concurrency,
+    );
+    suiteNodeContext._suite = suite;
     const tc = getTestTracingChannel();
     const hasTracing = tc.start.hasSubscribers || tc.end.hasSubscribers ||
       tc.error.hasSubscribers;
@@ -7091,8 +7041,17 @@ function buildDenoSuiteFn(
     };
     const runSuite = async () => {
       try {
-        if (hasBuildError) throw buildError;
-        if (buildPromise !== null) await buildPromise;
+        const prevSuite = currentSuite;
+        currentSuite = suite;
+        let ret;
+        try {
+          ret = runInTestContext(suiteNodeContext, () => fn(suiteNodeContext));
+        } finally {
+          currentSuite = prevSuite;
+        }
+        if (isThenable(ret)) {
+          await ret;
+        }
         // Suite-level before()/after() hooks run in the suite's context and
         // receive it as their argument, matching Node.
         for (const hook of new SafeArrayIterator(suite.beforeAllHooks)) {

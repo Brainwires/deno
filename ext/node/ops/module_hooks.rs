@@ -200,11 +200,15 @@ impl LoaderHookRegistry {
     referrer: &str,
     import_attributes: &HashMap<String, String>,
   ) -> Result<Option<String>, JsErrorBox> {
-    let callbacks = self.resolve_callback.borrow();
-    let Some(callback) = callbacks.as_ref() else {
-      return Ok(None);
+    // Drop the RefCell borrow before invoking JS, because the resolve hook
+    // can re-enter `op_module_hooks_register` (e.g. registering nested hooks).
+    let callback = {
+      let callbacks = self.resolve_callback.borrow();
+      let Some(callback) = callbacks.as_ref() else {
+        return Ok(None);
+      };
+      v8::Local::new(scope, callback)
     };
-    let callback = v8::Local::new(scope, callback);
     let recv = v8::undefined(scope).into();
     let specifier = v8::String::new(scope, specifier)
       .ok_or_else(|| JsErrorBox::generic("failed to allocate specifier"))?;
