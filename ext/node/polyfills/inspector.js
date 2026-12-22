@@ -127,6 +127,11 @@ function encodeNetworkData(data) {
 let networkEnabledCount = 0;
 let domStorageEnabledCount = 0;
 
+if (internals.__inspectorNetwork) {
+  internals.__inspectorNetwork.isEnabled = () =>
+    networkEnabledCount > 0 || op_inspector_enabled();
+}
+
 class Session extends EventEmitter {
   #connection = null;
   #nextId = 1;

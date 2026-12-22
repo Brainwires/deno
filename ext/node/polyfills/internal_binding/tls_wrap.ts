@@ -132,7 +132,7 @@ function wrap(
       writeInFlight = true;
       jsStreamOwner.stream.write(new Uint8Array(data), () => {
         writeInFlight = false;
-        pump();
+        flushEncOut();
       });
     };
     const flushEncOut = () => {

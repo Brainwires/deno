@@ -66,6 +66,7 @@ const {
   StringPrototypeTrim,
   StringPrototypeTrimStart,
   Symbol,
+  SymbolFor,
   SyntaxError,
 } = primordials;
 
@@ -111,7 +112,14 @@ export const REPL_MODE_STRICT = Symbol("repl-strict");
 const kBufferedCommandSymbol = Symbol("bufferedCommand");
 const kLoadingSymbol = Symbol("loading");
 const kContextId = Symbol("contextId");
-const kStandaloneREPL = Symbol("standaloneREPL");
+const kStandaloneREPL = SymbolFor("nodejs.repl.kStandaloneREPL");
+function _isV8StrictMode(): boolean {
+  const execArgv = (process as any).execArgv;
+  return ArrayIsArray(execArgv) && (
+    ArrayPrototypeIncludes(execArgv, "--use-strict") ||
+    ArrayPrototypeIncludes(execArgv, "--use_strict")
+  );
+}
 
 // Multiline prompt indicator (matches Node's `| `).
 const kMultilinePrompt = "| ";
@@ -344,8 +352,40 @@ function filterReplStack(stack: string): string {
 }
 
 // This is the default "writer" value
-const writer = (obj: unknown) => inspect(obj, writer.options);
-writer.options = { ...inspect.defaultOptions, showProxy: true };
+const writer: any = (obj: unknown) => inspect(obj, writer.options);
+const replDefaultInspectOptions: Record<string, any> = {
+  ...inspect.defaultOptions,
+  showProxy: true,
+};
+if ((inspect as any).replDefaults === undefined) {
+  ObjectDefineProperty(inspect, "replDefaults", {
+    __proto__: null,
+    get() {
+      return replDefaultInspectOptions;
+    },
+    set(options: Record<string, any>) {
+      if (options !== null && typeof options === "object") {
+        const keys = ObjectKeys(options);
+        for (let i = 0; i < keys.length; i++) {
+          replDefaultInspectOptions[keys[i]] = options[keys[i]];
+        }
+      }
+    },
+    enumerable: true,
+    configurable: true,
+  });
+}
+ObjectDefineProperty(writer, "options", {
+  __proto__: null,
+  get() {
+    return (inspect as any).replDefaults;
+  },
+  set(value: Record<string, any>) {
+    (inspect as any).replDefaults = value;
+  },
+  enumerable: true,
+  configurable: true,
+});
 
 // ANSI cursor control helpers for preview
 function _cursorTo(stream: any, x: number) {
@@ -1002,6 +1042,82 @@ function completeFSFunctions(match: RegExpExecArray): [string[][], string] {
   return [[completions], baseName];
 }
 
+function _endsInContinuedString(code: string): boolean {
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let endedWithContinuation = false;
+  for (let i = 0; i < code.length; i++) {
+    const c = code[i];
+    endedWithContinuation = false;
+    if (inLineComment) {
+      if (c === "\n" || c === "\r" || c === "\u2028" || c === "\u2029") {
+        inLineComment = false;
+      }
+      continue;
+    }
+    if (inBlockComment) {
+      if (c === "*" && code[i + 1] === "/") {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (inSingle || inDouble) {
+      const q = inSingle ? "'" : '"';
+      if (c === "\\") {
+        const next = code[i + 1];
+        if (next === undefined) {
+          endedWithContinuation = true;
+          break;
+        }
+        if (next === "\r" && code[i + 2] === "\n") {
+          i += 2;
+          if (i === code.length - 1) endedWithContinuation = true;
+        } else if (
+          next === "\n" || next === "\r" || next === "\u2028" ||
+          next === "\u2029"
+        ) {
+          i++;
+          if (i === code.length - 1) endedWithContinuation = true;
+        } else {
+          i++;
+        }
+        continue;
+      }
+      if (c === "\n" || c === "\r") {
+        return false;
+      }
+      if (c === q) {
+        inSingle = false;
+        inDouble = false;
+      }
+      continue;
+    }
+    if (inTemplate) {
+      if (c === "\\") i++;
+      else if (c === "`") inTemplate = false;
+      continue;
+    }
+    if (c === "/" && code[i + 1] === "/") {
+      inLineComment = true;
+      i++;
+    } else if (c === "/" && code[i + 1] === "*") {
+      inBlockComment = true;
+      i++;
+    } else if (c === "'") {
+      inSingle = true;
+    } else if (c === '"') {
+      inDouble = true;
+    } else if (c === "`") {
+      inTemplate = true;
+    }
+  }
+  return (inSingle || inDouble) && endedWithContinuation;
+}
+
 function isRecoverableError(e: unknown, code: string): boolean {
   if (!e || typeof e !== "object" || (e as Error).name !== "SyntaxError") {
     return false;
@@ -1063,8 +1179,17 @@ function isRecoverableError(e: unknown, code: string): boolean {
     }
     if (depth > 0) return true;
   }
-  if (RegExpPrototypeTest(reUnterminatedString, message)) {
-    return RegExpPrototypeTest(reTrailingLineContinuation, code);
+  if (
+    RegExpPrototypeTest(reUnterminatedString, message) ||
+    message === "Invalid or unexpected token"
+  ) {
+    if (
+      RegExpPrototypeTest(reUnterminatedString, message) &&
+      RegExpPrototypeTest(reTrailingLineContinuation, code)
+    ) {
+      return true;
+    }
+    return _endsInContinuedString(code);
   }
   if (RegExpPrototypeTest(reUnterminatedTemplate, message)) return true;
 
@@ -1533,6 +1658,18 @@ export class REPLServer extends (Interface as any) {
             }
             _recordTopLevelLexicals(input, self._lexicalNames);
           } catch (e) {
+            const activeDomain = (process as any).domain;
+            if (activeDomain && activeDomain !== self._domain) {
+              while (
+                (process as any).domain &&
+                (process as any).domain !== self._domain
+              ) {
+                (process as any).domain.exit();
+              }
+              self.clearBufferedCommand();
+              activeDomain.emit("error", e);
+              return;
+            }
             // Runtime errors (including runtime SyntaxErrors from eval() or
             // JSON.parse()) are never recoverable and do not get source caret
             // preambles.
@@ -1819,9 +1956,16 @@ export class REPLServer extends (Interface as any) {
               }
               // If the computed key expression itself looks like a member
               // access (e.g. `keys['foo key']`), resolve it getter-safely too.
-              const nestedKey = parseCompletionExpression(`${step.expr}.`);
+              // Only treat it as a nested chain when the parsed expression
+              // spans the entire computed key (not just a trailing operand of
+              // a binary expression like `'f' + 'oo'`).
+              const trimmedKey = StringPrototypeTrim(step.expr);
+              const nestedKey = parseCompletionExpression(`${trimmedKey}.`);
               let keyRes: { ok: boolean; value: any };
-              if (nestedKey !== null && nestedKey.expr) {
+              if (
+                nestedKey !== null &&
+                nestedKey.expr === trimmedKey
+              ) {
                 keyRes = resolveObjectChain(nestedKey.root, nestedKey.steps);
               } else {
                 keyRes = evalSafeInContext(step.expr);
@@ -2180,7 +2324,8 @@ export class REPLServer extends (Interface as any) {
               }),
           {
             hasCompletions,
-            isStrictMode: self.replMode === REPL_MODE_STRICT,
+            isStrictMode: self.replMode === REPL_MODE_STRICT ||
+              _isV8StrictMode(),
           },
         );
         if (!res.ok || res.value == null) return null;

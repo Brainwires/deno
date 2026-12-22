@@ -31,7 +31,7 @@ const {
   ObjectFromEntries,
   ObjectPrototypeIsPrototypeOf,
   ObjectSetPrototypeOf,
-  PromiseResolve,
+  PromisePrototypeThen,
   queueMicrotask,
   ReflectApply,
   ReflectConstruct,
@@ -42,6 +42,7 @@ const {
   StringPrototypeStartsWith,
   Symbol,
   SymbolDispose,
+  SymbolFor,
   SymbolToStringTag,
   Uint8ArrayPrototype,
 } = primordials;
@@ -528,6 +529,16 @@ ObjectDefineProperties(PerformanceResourceTiming.prototype, {
     writable: false,
     value: "PerformanceResourceTiming",
   },
+  // PerformanceEntry.prototype defines Deno.privateCustomInspect, which
+  // shadows nodejs.util.inspect.custom. Setting it to undefined cancels the
+  // shadowing so util.inspect() invokes our customInspectSymbol method.
+  [SymbolFor("Deno.privateCustomInspect")]: {
+    __proto__: null,
+    value: undefined,
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  },
 });
 
 let resourceTimingBuffer = [];
@@ -966,8 +977,13 @@ performance.measure = function measure(
   }
   let arg2 = startOrOptions;
   let arg3 = endMark;
+  let resolvedPositional = false;
   if (typeof arg2 === "string") {
-    arg2 = resolveMilestone(arg2);
+    const resolved = resolveMilestone(arg2);
+    if (resolved !== arg2) {
+      arg2 = resolved;
+      resolvedPositional = true;
+    }
   } else if (typeof arg2 === "object" && arg2 !== null) {
     const hasStart = arg2.start !== undefined;
     const hasEnd = arg2.end !== undefined;
@@ -981,7 +997,17 @@ performance.measure = function measure(
     }
   }
   if (typeof arg3 === "string") {
-    arg3 = resolveMilestone(arg3);
+    const resolved = resolveMilestone(arg3);
+    if (resolved !== arg3) {
+      arg3 = resolved;
+      resolvedPositional = true;
+    }
+  }
+  if (resolvedPositional) {
+    const opts = { __proto__: null };
+    if (arg2 !== undefined) opts.start = arg2;
+    if (arg3 !== undefined) opts.end = arg3;
+    return ReflectApply(webMeasure, this, [name, opts]);
   }
   if (arg3 !== undefined) {
     return ReflectApply(webMeasure, this, [name, arg2, arg3]);
@@ -1104,6 +1130,9 @@ const _isEld = Symbol("[[isEld]]");
 const _recordable = Symbol("[[recordable]]");
 const _cloneId = Symbol("[[cloneId]]");
 const _slidingState = Symbol("[[slidingState]]");
+const _samplePerIteration = Symbol("[[samplePerIteration]]");
+const _sampleImmediate = Symbol("[[sampleImmediate]]");
+const _sampleEnabled = Symbol("[[sampleEnabled]]");
 
 let nextHistogramCloneId = 1;
 const histogramCloneRegistry = new SafeMap();
@@ -1618,20 +1647,26 @@ class Histogram {
 
     const h = this[_handle];
     if (h == null) return undefined;
-    // Compute synchronously on the snapshot state at call time, then resolve
-    // asynchronously as a Promise (matches Node.js snapshot semantics).
-    const res = h.qrdeCompute(boundaries, mode, cache);
-    const result = {
-      __proto__: null,
-      probabilities: boundaries,
-      quantiles: new Float64Array(res[0]),
-      densities: new Float64Array(res[1]),
-      count: BigInt(res[2]),
-      bucketCount: res[3],
-      corrections: res[4],
-      dequantize,
-    };
-    return PromiseResolve(result);
+    // Snapshot synchronously at call time, then run QRDE off-thread so large
+    // histograms do not block the event loop (e.g. worker termination).
+    const boundariesArr = [];
+    for (let i = 0; i < boundaries.length; i++) {
+      ArrayPrototypePush(boundariesArr, boundaries[i]);
+    }
+    const snap = h.prepareQrde(cache);
+    return PromisePrototypeThen(
+      snap.qrdeCompute(boundariesArr, mode),
+      (res) => ({
+        __proto__: null,
+        probabilities: boundaries,
+        quantiles: new Float64Array(res[0]),
+        densities: new Float64Array(res[1]),
+        count: BigInt(res[2]),
+        bucketCount: res[3],
+        corrections: res[4],
+        dequantize,
+      }),
+    );
   }
 
   export() {
@@ -1808,21 +1843,46 @@ class RecordableHistogram extends Histogram {
 }
 
 class EventLoopDelayHistogram extends Histogram {
-  constructor(handle) {
+  constructor(handle, samplePerIteration = false) {
     super(handle);
     this[_isEld] = true;
+    this[_samplePerIteration] = samplePerIteration;
+    this[_sampleImmediate] = null;
+    this[_sampleEnabled] = false;
   }
 
   enable() {
     if (!this[_isEld]) {
       throw new ERR_INVALID_THIS("ELDHistogram");
     }
-    return this[_handle].enable();
+    const started = this[_handle].enable();
+    if (started && this[_samplePerIteration]) {
+      const { setImmediate } = core.loadExtScript("ext:deno_node/timers.ts");
+      this[_sampleEnabled] = true;
+      const scheduleSample = () => {
+        if (!this[_sampleEnabled]) return;
+        const imm = setImmediate(() => {
+          if (!this[_sampleEnabled]) return;
+          this[_handle].recordSample();
+          scheduleSample();
+        });
+        imm.unref();
+        this[_sampleImmediate] = imm;
+      };
+      scheduleSample();
+    }
+    return started;
   }
 
   disable() {
     if (!this[_isEld]) {
       throw new ERR_INVALID_THIS("ELDHistogram");
+    }
+    this[_sampleEnabled] = false;
+    if (this[_sampleImmediate] !== null) {
+      const { clearImmediate } = core.loadExtScript("ext:deno_node/timers.ts");
+      clearImmediate(this[_sampleImmediate]);
+      this[_sampleImmediate] = null;
     }
     return this[_handle].disable();
   }
@@ -2092,6 +2152,7 @@ function monitorEventLoopDelay(options = kEmptyObject) {
   try {
     return new EventLoopDelayHistogram(
       new EldHistogram(resolution, samplePerIteration, loBig, hiBig, figures),
+      samplePerIteration,
     );
   } catch (err) {
     rethrowNativeError(err, "options", options);

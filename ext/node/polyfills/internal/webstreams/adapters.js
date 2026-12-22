@@ -30,6 +30,7 @@ const {
   AbortError,
   ERR_INVALID_ARG_VALUE,
   ERR_INVALID_ARG_TYPE,
+  ERR_STREAM_PREMATURE_CLOSE,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
 const lazyProcess = core.createLazyLoader("node:process");
 const { Buffer } = core.loadExtScript("ext:deno_node/internal/buffer.mjs");
@@ -37,6 +38,14 @@ const { isAnyArrayBuffer } = core.loadExtScript(
   "ext:deno_node/internal/util/types.ts",
 );
 const lazyStream = core.createLazyLoader("node:stream");
+
+function onErrorNoop() {}
+
+function ensureErrorListener(stream) {
+  if (!stream.listeners("error").includes(onErrorNoop)) {
+    stream.on("error", onErrorNoop);
+  }
+}
 
 function isWritableStream(object) {
   return object instanceof WritableStream;
@@ -505,15 +514,38 @@ function newReadableStreamFromStreamReadable(
     validateOneOf(options.type, "options.type", ["bytes", undefined]);
   }
 
-  if (isDestroyed(streamReadable) || !isReadable(streamReadable)) {
-    const readable = new ReadableStream();
-    readable.cancel();
-    return readable;
+  const isByteStream = options?.type === "bytes";
+  const rState = streamReadable._readableState;
+
+  if (
+    rState.closeEmitted ||
+    rState.endEmitted ||
+    (!isReadable(streamReadable) && !rState.destroyed)
+  ) {
+    ensureErrorListener(streamReadable);
+    const underlyingSource = {
+      start(c) {
+        if (rState.errored) {
+          c.error(rState.errored);
+        } else if (rState.ended || !rState.destroyed) {
+          c.close();
+        } else {
+          c.error(
+            new AbortError(undefined, {
+              cause: new ERR_STREAM_PREMATURE_CLOSE(),
+            }),
+          );
+        }
+      },
+    };
+    if (isByteStream) {
+      underlyingSource.type = "bytes";
+    }
+    return new ReadableStream(underlyingSource);
   }
 
   const objectMode = streamReadable.readableObjectMode;
   const highWaterMark = streamReadable.readableHighWaterMark;
-  const isByteStream = options?.type === "bytes";
 
   const evaluateStrategyOrFallback = (strategy) => {
     // A byte stream already measures its queue in bytes and the spec forbids
@@ -587,7 +619,7 @@ function newReadableStreamFromStreamReadable(
     cleanup();
     // This is a protection against non-standard, legacy streams
     // that happen to emit an error event again after finished is called.
-    streamReadable.on("error", () => {});
+    ensureErrorListener(streamReadable);
     if (isCanceled) {
       return;
     }
@@ -596,6 +628,7 @@ function newReadableStreamFromStreamReadable(
       return controller.error(error);
     }
     controller.close();
+    controller.byobRequest?.respond(0);
   });
 
   streamReadable.on("data", onData);
@@ -651,8 +684,10 @@ function newWritableStreamFromStreamWritable(streamWritable) {
   let controller;
   let backpressurePromise;
   let closed;
+  let drained = false;
 
   function onDrain() {
+    drained = true;
     if (backpressurePromise !== undefined) {
       backpressurePromise.resolve();
     }
@@ -708,7 +743,10 @@ function newWritableStreamFromStreamWritable(streamWritable) {
       if (!streamWritable.writableObjectMode && isAnyArrayBuffer(chunk)) {
         chunk = new Uint8Array(chunk);
       }
-      if (streamWritable.writableNeedDrain || !streamWritable.write(chunk)) {
+      drained = false;
+      const needDrain = streamWritable.writableNeedDrain ||
+        !streamWritable.write(chunk);
+      if (needDrain && !drained) {
         backpressurePromise = Promise.withResolvers();
         return backpressurePromise.promise.finally(() => {
           backpressurePromise = undefined;

@@ -41,6 +41,8 @@ use deno_core::op2;
 use deno_core::uv_compat;
 use deno_core::uv_compat::UV_EBADF;
 use deno_core::uv_compat::UV_ECANCELED;
+use deno_core::uv_compat::UV_EINVAL;
+use deno_core::uv_compat::UV_ENOBUFS;
 use deno_core::uv_compat::UV_EOF;
 use deno_core::uv_compat::uv_buf_t;
 use deno_core::uv_compat::uv_stream_t;
@@ -234,6 +236,10 @@ enum StreamBaseStateFields {
 // ---------------------------------------------------------------------------
 
 const CLEAR_OUT_CHUNK_SIZE: usize = 16384;
+// Plaintext delivery chunk size matching libuv/Node's 64 KiB read buffer and
+// Socket default highWaterMark so readable-mode consumers drain cleanly without
+// piling up multiple small sub-HWM chunks before EOF.
+const CLEAR_OUT_EMIT_CHUNK_SIZE: usize = 65536;
 
 // ---------------------------------------------------------------------------
 // Callback context — data extracted from TLSWrapInner before invoking JS.
@@ -341,6 +347,70 @@ enum WriteCompletion {
 // These do NOT borrow TLSWrapInner — they work entirely with EmitCtx + args.
 // ---------------------------------------------------------------------------
 
+enum TlsUserBuffer {
+  Active(crate::ops::stream_wrap::UserBuffer),
+  Empty,
+  Detached,
+}
+
+/// Check whether a registered `onread.buffer` Uint8Array view has been
+/// detached (e.g. via `ArrayBuffer.prototype.transferToImmutable()`).
+///
+/// # Safety
+/// EmitCtx must contain valid pointers. No TLSWrapInner reference may be held.
+unsafe fn is_user_buffer_detached(
+  ctx: &EmitCtx,
+  handle: &v8::Global<v8::Uint8Array>,
+  expected_len: usize,
+) -> bool {
+  unsafe {
+    if ctx.loop_ptr.is_null() {
+      return true;
+    }
+    let ctx_ptr = (*ctx.loop_ptr).data;
+    if ctx_ptr.is_null() {
+      return true;
+    }
+    let mut isolate = v8::Isolate::from_raw_isolate_ptr(ctx.isolate_ptr);
+    let context_global = clone_context_global(&mut isolate, ctx_ptr);
+    v8::scope!(let handle_scope, &mut isolate);
+    let context = v8::Local::new(handle_scope, context_global);
+    let scope = &mut v8::ContextScope::new(handle_scope, context);
+    let view = v8::Local::new(scope, handle);
+    if view.byte_length() < expected_len {
+      return true;
+    }
+    match view.buffer(scope) {
+      Some(ab) => ab.was_detached(),
+      None => true,
+    }
+  }
+}
+
+/// Invoke a JS callback inside a TryCatch and report any thrown exception as
+/// uncaught (matching Node's MakeCallback -> FatalException).
+fn call_js_callback(
+  scope: &mut v8::PinScope,
+  func: v8::Local<v8::Function>,
+  recv: v8::Local<v8::Value>,
+  args: &[v8::Local<v8::Value>],
+) {
+  let caught_exception = {
+    v8::tc_scope!(tc, scope);
+    let result = func.call(tc, recv, args);
+    if result.is_none() && tc.has_caught() {
+      let exc = tc.exception();
+      tc.reset();
+      exc
+    } else {
+      None
+    }
+  };
+  if let Some(exception) = caught_exception {
+    call_fatal_exception(scope, exception);
+  }
+}
+
 /// Copy `data` through the user buffer registered on the TLSWrap
 /// (Node's `onread.buffer` option), chunking into `user_buffer.len`
 /// slices so the JS callback only ever sees up to that many bytes per
@@ -358,17 +428,28 @@ unsafe fn do_emit_read_through_user_buffer(
   state: Option<&v8::Global<v8::Int32Array>>,
   data: &[u8],
 ) -> usize {
+  enum UserBufAction {
+    None,
+    Empty,
+    Detached,
+    Active(v8::Global<v8::Uint8Array>, *mut u8, usize),
+  }
+
   let mut offset = 0;
   while offset < data.len() {
     // SAFETY: caller upholds that `inner_ptr` is live on entry; re-check
     // `alive` after each JS callback in case the callback closed the wrap.
-    let (alive, onread_cur, user_buf) = unsafe {
+    let (alive, onread_cur, user_buf_action) = unsafe {
       let inner = &*inner_ptr;
-      (
-        inner.alive.get(),
-        inner.onread.clone(),
-        inner.user_buffer.as_ref().map(|ub| (ub.ptr, ub.len)),
-      )
+      let action = match inner.user_buffer.as_ref() {
+        Some(TlsUserBuffer::Active(ub)) => {
+          UserBufAction::Active(ub.handle.clone(), ub.ptr, ub.len)
+        }
+        Some(TlsUserBuffer::Empty) => UserBufAction::Empty,
+        Some(TlsUserBuffer::Detached) => UserBufAction::Detached,
+        None => UserBufAction::None,
+      };
+      (inner.alive.get(), inner.onread.clone(), action)
     };
     if !alive {
       return offset;
@@ -378,57 +459,106 @@ unsafe fn do_emit_read_through_user_buffer(
       // `data[offset..]` in `pending_clear_out`.
       return offset;
     };
-    let Some((ptr, len)) = user_buf else {
-      // User buffer was cleared mid-emit — fall back to the
-      // ArrayBuffer-allocating path chunk-by-chunk while respecting readStop.
-      while offset < data.len() {
-        let (alive, onread_fallback) =
-          unsafe { ((*inner_ptr).alive.get(), (*inner_ptr).onread.clone()) };
-        if !alive || onread_fallback.is_none() {
-          return offset;
+    match user_buf_action {
+      UserBufAction::None => {
+        // User buffer was cleared mid-emit -- fall back to the
+        // ArrayBuffer-allocating path chunk-by-chunk while respecting readStop.
+        while offset < data.len() {
+          let (alive, onread_fallback) =
+            unsafe { ((*inner_ptr).alive.get(), (*inner_ptr).onread.clone()) };
+          if !alive || onread_fallback.is_none() {
+            return offset;
+          }
+          let end = (offset + CLEAR_OUT_EMIT_CHUNK_SIZE).min(data.len());
+          // SAFETY: `ctx` is valid while `alive` is true and no TLSWrapInner
+          // borrow is held across the JS callback.
+          unsafe {
+            do_emit_read(
+              ctx,
+              onread_fallback.as_ref(),
+              state,
+              (end - offset) as isize,
+              Some(&data[offset..end]),
+            );
+          }
+          offset = end;
         }
-        let end = (offset + MAX_SEND_FRAGMENT_DEFAULT).min(data.len());
-        // SAFETY: `ctx` is valid while `alive` is true and no TLSWrapInner
-        // borrow is held across the JS callback.
+        return offset;
+      }
+      UserBufAction::Empty => {
         unsafe {
-          do_emit_read(
+          (*inner_ptr).onread = None;
+          do_emit_read_undefined_arg(
             ctx,
-            onread_fallback.as_ref(),
+            Some(&onread_cur),
             state,
-            (end - offset) as isize,
-            Some(&data[offset..end]),
+            UV_ENOBUFS as isize,
           );
         }
-        offset = end;
+        return offset;
       }
-      return offset;
-    };
-    if len == 0 {
-      // Zero-length buffer can't make progress; stop to avoid spinning.
-      return offset;
-    }
-    let chunk_len = std::cmp::min(data.len() - offset, len);
-    // SAFETY: `ptr` references at least `len >= chunk_len` writable
-    // bytes (the registered user buffer's backing store, held alive by
-    // its retained `SharedRef<BackingStore>`). `data[offset..offset+chunk_len]`
-    // is in-bounds. Source and destination are distinct allocations.
-    unsafe {
-      std::ptr::copy_nonoverlapping(
-        data[offset..offset + chunk_len].as_ptr(),
-        ptr,
-        chunk_len,
-      );
-    }
-    offset += chunk_len;
-    // SAFETY: caller upholds the EmitCtx invariants; we hand off to a
-    // free function that does not borrow TLSWrapInner.
-    unsafe {
-      do_emit_read_undefined_arg(
-        ctx,
-        Some(&onread_cur),
-        state,
-        chunk_len as isize,
-      );
+      UserBufAction::Detached => {
+        unsafe {
+          (*inner_ptr).onread = None;
+          do_emit_read_undefined_arg(
+            ctx,
+            Some(&onread_cur),
+            state,
+            UV_EINVAL as isize,
+          );
+        }
+        return offset;
+      }
+      UserBufAction::Active(ub_handle, ptr, len) => {
+        if len == 0 {
+          unsafe {
+            (*inner_ptr).onread = None;
+            do_emit_read_undefined_arg(
+              ctx,
+              Some(&onread_cur),
+              state,
+              UV_ENOBUFS as isize,
+            );
+          }
+          return offset;
+        }
+        if unsafe { is_user_buffer_detached(ctx, &ub_handle, len) } {
+          unsafe {
+            (*inner_ptr).user_buffer = Some(TlsUserBuffer::Detached);
+            (*inner_ptr).onread = None;
+            do_emit_read_undefined_arg(
+              ctx,
+              Some(&onread_cur),
+              state,
+              UV_EINVAL as isize,
+            );
+          }
+          return offset;
+        }
+        let chunk_len = std::cmp::min(data.len() - offset, len);
+        // SAFETY: `ptr` references at least `len >= chunk_len` live writable
+        // bytes (verified non-detached above and held alive by the retained
+        // `SharedRef<BackingStore>`). `data[offset..offset+chunk_len]` is
+        // in-bounds and distinct from `ptr`.
+        unsafe {
+          std::ptr::copy_nonoverlapping(
+            data[offset..offset + chunk_len].as_ptr(),
+            ptr,
+            chunk_len,
+          );
+        }
+        offset += chunk_len;
+        // SAFETY: caller upholds the EmitCtx invariants; we hand off to a
+        // free function that does not borrow TLSWrapInner.
+        unsafe {
+          do_emit_read_undefined_arg(
+            ctx,
+            Some(&onread_cur),
+            state,
+            chunk_len as isize,
+          );
+        }
+      }
     }
   }
   offset
@@ -485,7 +615,7 @@ unsafe fn do_emit_read_undefined_arg(
     };
     let onread_fn = v8::Local::new(scope, onread);
     let undef = v8::undefined(scope);
-    onread_fn.call(scope, recv.into(), &[undef.into()]);
+    call_js_callback(scope, onread_fn, recv.into(), &[undef.into()]);
   }
 }
 
@@ -552,10 +682,10 @@ unsafe fn do_emit_read(
         .make_shared();
       let ab: v8::Local<v8::Value> =
         v8::ArrayBuffer::with_backing_store(scope, &store).into();
-      onread_fn.call(scope, recv.into(), &[ab]);
+      call_js_callback(scope, onread_fn, recv.into(), &[ab]);
     } else {
       let undef = v8::undefined(scope);
-      onread_fn.call(scope, recv.into(), &[undef.into()]);
+      call_js_callback(scope, onread_fn, recv.into(), &[undef.into()]);
     }
   }
 }
@@ -613,7 +743,7 @@ unsafe fn do_emit_error(ctx: &EmitCtx, error_msg: &str, error_code: &str) {
     if let Some(val) = this.get(scope, key.into())
       && let Ok(func) = v8::Local::<v8::Function>::try_from(val)
     {
-      func.call(scope, this.into(), &[error]);
+      call_js_callback(scope, func, this.into(), &[error]);
     }
   }
 }
@@ -647,7 +777,7 @@ unsafe fn do_emit_handshake_done(ctx: &EmitCtx) {
     if let Some(val) = this.get(scope, key.into())
       && let Ok(func) = v8::Local::<v8::Function>::try_from(val)
     {
-      func.call(scope, this.into(), &[]);
+      call_js_callback(scope, func, this.into(), &[]);
     }
   }
 }
@@ -681,16 +811,20 @@ unsafe fn do_emit_client_hello(ctx: &EmitCtx) {
     if let Some(val) = this.get(scope, key.into())
       && let Ok(func) = v8::Local::<v8::Function>::try_from(val)
     {
-      func.call(scope, this.into(), &[]);
+      call_js_callback(scope, func, this.into(), &[]);
     }
   }
 }
 
-/// Emit a new client session (onnewsession) to JS with `(sessionId, session)`.
+/// Emit a new session (onnewsession) to JS with `(sessionId, session)`.
 ///
 /// # Safety
 /// EmitCtx must contain valid pointers. No TLSWrapInner reference may be held by the caller.
-unsafe fn do_emit_new_session(ctx: &EmitCtx, session: &[u8]) {
+unsafe fn do_emit_new_session(
+  ctx: &EmitCtx,
+  session_id: &[u8],
+  session: &[u8],
+) {
   unsafe {
     let mut isolate = v8::Isolate::from_raw_isolate_ptr(ctx.isolate_ptr);
 
@@ -714,10 +848,11 @@ unsafe fn do_emit_new_session(ctx: &EmitCtx, session: &[u8]) {
       && let Ok(func) = v8::Local::<v8::Function>::try_from(val)
     {
       let id_store =
-        v8::ArrayBuffer::new_backing_store_from_vec(session.to_vec())
+        v8::ArrayBuffer::new_backing_store_from_vec(session_id.to_vec())
           .make_shared();
       let id_ab = v8::ArrayBuffer::with_backing_store(scope, &id_store);
-      let Some(id_view) = v8::Uint8Array::new(scope, id_ab, 0, session.len())
+      let Some(id_view) =
+        v8::Uint8Array::new(scope, id_ab, 0, session_id.len())
       else {
         return;
       };
@@ -727,7 +862,12 @@ unsafe fn do_emit_new_session(ctx: &EmitCtx, session: &[u8]) {
       let Some(view) = v8::Uint8Array::new(scope, ab, 0, session.len()) else {
         return;
       };
-      func.call(scope, this.into(), &[id_view.into(), view.into()]);
+      call_js_callback(
+        scope,
+        func,
+        this.into(),
+        &[id_view.into(), view.into()],
+      );
     }
   }
 }
@@ -765,7 +905,7 @@ unsafe fn do_emit_keylog(ctx: &EmitCtx, line: &[u8]) {
       let Some(view) = v8::Uint8Array::new(scope, ab, 0, line.len()) else {
         return;
       };
-      func.call(scope, this.into(), &[view.into()]);
+      call_js_callback(scope, func, this.into(), &[view.into()]);
     }
   }
 }
@@ -810,7 +950,7 @@ unsafe fn do_emit_ocsp_response(ctx: &EmitCtx, resp: Option<&[u8]>) {
       } else {
         v8::null(scope).into()
       };
-      func.call(scope, this.into(), &[arg]);
+      call_js_callback(scope, func, this.into(), &[arg]);
     }
   }
 }
@@ -1337,14 +1477,26 @@ struct TLSWrapInner {
   /// the stream pointer (which may become dangling) to get the loop.
   cached_loop_ptr: *mut uv_compat::uv_loop_t,
 
-  // Acceptor-based server handshake (when SNICallback or ALPNCallback is set).
+  // Acceptor-based server handshake (when SNICallback, ALPNCallback,
+  // OCSPRequest, newSession, or resumeSession is active).
   // Instead of creating ServerConnection immediately in start(), we use
   // an Acceptor to intercept the ClientHello and call back to JS.
   use_acceptor: bool,
   acceptor: Option<rustls::server::Acceptor>,
   accepted: Option<rustls::server::Accepted>,
+  client_hello_raw: Vec<u8>,
+  client_hello_session_id: Vec<u8>,
   client_hello_servername: Option<String>,
   client_hello_alpn: Vec<Vec<u8>>,
+  /// Optional session `(session_id, raw_session_bytes)` supplied by JS
+  /// `resumeSession` callback before `finishAccept`.
+  resumed_server_session: Option<(Vec<u8>, Vec<u8>)>,
+  /// Per-connection server session store capturing newly issued TLS 1.2
+  /// sessions (`newSession`) and serving any JS-supplied resumed session.
+  server_session_store: Option<Arc<NodeServerSessionStore>>,
+  /// True while an async server `newSession` listener has not yet called its
+  /// completion callback; holds deferred `shutdown` / post-handshake flush.
+  new_session_pending: bool,
 
   /// Client connections: which session to offer and which new sessions
   /// arrived (see `tls_session`). Node.js clients only resume when
@@ -1355,7 +1507,7 @@ struct TLSWrapInner {
   /// When set, decrypted data is copied into this buffer rather than
   /// emitted via a fresh ArrayBuffer; the JS callback receives the same
   /// Uint8Array each time. Updated by `TLSWrap::useUserBuffer`.
-  user_buffer: Option<crate::ops::stream_wrap::UserBuffer>,
+  user_buffer: Option<TlsUserBuffer>,
 
   /// Same-thread task spawner used to defer the JS write-completion
   /// callback out of ops that hold the `OpState` borrow (see
@@ -1379,12 +1531,102 @@ struct TLSWrapInner {
 }
 
 #[derive(Debug)]
+struct NodeServerSessionStore {
+  can_cache: bool,
+  resumed: std::sync::Mutex<Option<(Vec<u8>, Vec<u8>)>>,
+  stored: std::sync::Mutex<Option<(Vec<u8>, Vec<u8>)>>,
+}
+
+impl NodeServerSessionStore {
+  fn new(can_cache: bool, resumed: Option<(Vec<u8>, Vec<u8>)>) -> Self {
+    Self {
+      can_cache,
+      resumed: std::sync::Mutex::new(resumed),
+      stored: std::sync::Mutex::new(None),
+    }
+  }
+
+  fn take_stored(&self) -> Option<(Vec<u8>, Vec<u8>)> {
+    self.stored.lock().unwrap_or_else(|e| e.into_inner()).take()
+  }
+}
+
+impl rustls::server::StoresServerSessions for NodeServerSessionStore {
+  fn put(&self, key: Vec<u8>, value: Vec<u8>) -> bool {
+    if !self.can_cache {
+      return false;
+    }
+    *self.stored.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, value));
+    true
+  }
+
+  fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
+    let guard = self.resumed.lock().unwrap_or_else(|e| e.into_inner());
+    match guard.as_ref() {
+      Some((id, data)) if id.as_slice() == key => Some(data.clone()),
+      _ => None,
+    }
+  }
+
+  fn take(&self, key: &[u8]) -> Option<Vec<u8>> {
+    let mut guard = self.resumed.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.as_ref().is_some_and(|(id, _)| id.as_slice() == key) {
+      guard.take().map(|(_, data)| data)
+    } else {
+      None
+    }
+  }
+
+  fn can_cache(&self) -> bool {
+    self.can_cache
+  }
+}
+
+/// Extract `legacy_session_id` from one or more concatenated TLS handshake
+/// records carrying a ClientHello (handling fragmentation across records).
+fn parse_client_hello_session_id(raw: &[u8]) -> Vec<u8> {
+  let mut handshake = Vec::new();
+  let mut pos = 0usize;
+  while pos + 5 <= raw.len() {
+    let content_type = raw[pos];
+    let rec_len = u16::from_be_bytes([raw[pos + 3], raw[pos + 4]]) as usize;
+    if pos + 5 + rec_len > raw.len() {
+      break;
+    }
+    if content_type == 0x16 {
+      handshake.extend_from_slice(&raw[pos + 5..pos + 5 + rec_len]);
+      if handshake.len() >= 71 {
+        break;
+      }
+    }
+    pos += 5 + rec_len;
+  }
+  // ClientHello handshake message layout:
+  // [0] msg_type == 0x01, [1..4] length, [4..6] legacy_version,
+  // [6..38] random (32 bytes), [38] legacy_session_id_len, [39..] session_id.
+  if handshake.len() < 39 || handshake[0] != 0x01 {
+    return Vec::new();
+  }
+  let sid_len = handshake[38] as usize;
+  if sid_len == 0 || 39 + sid_len > handshake.len() {
+    return Vec::new();
+  }
+  handshake[39..39 + sid_len].to_vec()
+}
+
+#[derive(Debug)]
 struct NodeKeyLog {
   lines: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
 }
 
 impl rustls::KeyLog for NodeKeyLog {
   fn log(&self, label: &str, client_random: &[u8], secret: &[u8]) {
+    // rustls derives and logs CLIENT_EARLY_TRAFFIC_SECRET on every TLS 1.3
+    // server resumption even when 0-RTT early data is disabled. Node/OpenSSL
+    // never emit it without early data.
+    if label == "CLIENT_EARLY_TRAFFIC_SECRET" {
+      return;
+    }
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut line = Vec::with_capacity(
       label.len() + 2 + (client_random.len() + secret.len()) * 2 + 1,
@@ -1577,8 +1819,13 @@ impl TLSWrapInner {
       use_acceptor: false,
       acceptor: None,
       accepted: None,
+      client_hello_raw: Vec::new(),
+      client_hello_session_id: Vec::new(),
       client_hello_servername: None,
       client_hello_alpn: Vec::new(),
+      resumed_server_session: None,
+      server_session_store: None,
+      new_session_pending: false,
       session_link: None,
       user_buffer: None,
       task_spawner,
@@ -1682,14 +1929,18 @@ impl TLSWrapInner {
       None => return false,
     };
 
-    // Feed buffered encrypted data to the acceptor.
-    if !self.enc_in.is_empty() {
+    // Feed buffered encrypted data to the acceptor. Loop so multiple
+    // fragmented TLS records in a single TCP read are all ingested.
+    while !self.enc_in.is_empty() {
       let mut cursor = std::io::Cursor::new(&self.enc_in[..]);
       match acceptor.read_tls(&mut cursor) {
+        Ok(0) => break,
         Ok(n) => {
+          self.client_hello_raw.extend_from_slice(&self.enc_in[..n]);
           self.enc_in.drain(..n);
         }
         Err(_) => {
+          self.client_hello_raw.clear();
           self.error = Some("TLS acceptor read error".to_string());
           return false;
         }
@@ -1708,6 +1959,9 @@ impl TLSWrapInner {
           .alpn()
           .map(|iter| iter.map(|p| p.to_vec()).collect())
           .unwrap_or_default();
+        self.client_hello_session_id =
+          parse_client_hello_session_id(&self.client_hello_raw);
+        self.client_hello_raw.clear();
         // Acceptor is consumed on success, remove it.
         self.acceptor = None;
         self.accepted = Some(accepted);
@@ -1718,6 +1972,7 @@ impl TLSWrapInner {
         false
       }
       Err((err, _alert)) => {
+        self.client_hello_raw.clear();
         self.acceptor = None;
         self.error = Some(format!("TLS accept error: {err}"));
         false
@@ -2065,7 +2320,7 @@ impl TLSWrapInner {
       if (*ptr).user_buffer.is_some() {
         let written =
           do_emit_read_through_user_buffer(&ctx, ptr, state.as_ref(), data);
-        if alive.get() && written < data.len() {
+        if alive.get() && !(*ptr).closing && written < data.len() {
           TLSWrapInner::prepend_pending_clear_out(ptr, &data[written..]);
         }
         return;
@@ -2080,7 +2335,7 @@ impl TLSWrapInner {
           TLSWrapInner::prepend_pending_clear_out(ptr, &data[offset..]);
           return;
         }
-        let end = (offset + MAX_SEND_FRAGMENT_DEFAULT).min(data.len());
+        let end = (offset + CLEAR_OUT_EMIT_CHUNK_SIZE).min(data.len());
         do_emit_read(
           &ctx,
           onread.as_ref(),
@@ -2207,6 +2462,20 @@ impl TLSWrapInner {
         }
       }
 
+      // Emit server-side newSession before surfacing any trailing record error
+      // in the same packet batch (matches OpenSSL/Node, where the session
+      // callback runs as Finished completes even if an invalid record follows).
+      if let Some(store) = (*ptr).server_session_store.clone()
+        && let Some((session_id, session_data)) = store.take_stored()
+      {
+        if let Some(ctx) = extract_emit_ctx(ptr) {
+          do_emit_new_session(&ctx, &session_id, &session_data);
+        }
+        if !(*ptr).alive.get() {
+          return;
+        }
+      }
+
       if let Some((ref error_msg, ref error_code)) = result.tls_error {
         // Deliver any plaintext decrypted from earlier valid records in the
         // same read batch before emitting the TLS error, without jumping ahead
@@ -2257,7 +2526,7 @@ impl TLSWrapInner {
             continue;
           }
           if let Some(ctx) = extract_emit_ctx(ptr) {
-            do_emit_new_session(&ctx, &issued.buffer);
+            do_emit_new_session(&ctx, &issued.buffer, &issued.buffer);
           }
           if !(*ptr).alive.get() {
             return;
@@ -2291,21 +2560,38 @@ impl TLSWrapInner {
           return;
         }
 
-        // If shutdown was requested before handshake completed, execute
-        // the deferred close_notify + underlying shutdown now.
-        if (*ptr).shutdown {
-          if let Some(ref mut conn) = (*ptr).tls_conn {
-            conn.send_close_notify();
+        // Flush any cleartext queued before handshake completion (e.g. written
+        // synchronously inside a `resumeSession` callback) and any deferred
+        // shutdown, unless an async server `newSession` callback is still
+        // pending (in which case `new_session_done` flushes them).
+        if !(*ptr).closing && !(*ptr).new_session_pending {
+          if !(*ptr).pending_cleartext.is_empty() {
+            (*ptr).clear_in();
+            let enc_action = (*ptr).enc_out_collect();
+            TLSWrapInner::do_enc_out_action(
+              ptr,
+              enc_action,
+              WriteCompletion::Sync,
+            );
+            if !(*ptr).alive.get() {
+              return;
+            }
           }
-          let enc_action = (*ptr).enc_out_collect();
-          // Reached from cycle()'s callback phase, which never holds the
-          // OpState borrow — dispatch synchronously (see cycle()).
-          TLSWrapInner::do_enc_out_action(
-            ptr,
-            enc_action,
-            WriteCompletion::Sync,
-          );
-          (*ptr).underlying.shutdown();
+          if (*ptr).shutdown {
+            (*ptr).shutdown = false;
+            if let Some(ref mut conn) = (*ptr).tls_conn {
+              conn.send_close_notify();
+            }
+            let enc_action = (*ptr).enc_out_collect();
+            // Reached from cycle()'s callback phase, which never holds the
+            // OpState borrow -- dispatch synchronously (see cycle()).
+            TLSWrapInner::do_enc_out_action(
+              ptr,
+              enc_action,
+              WriteCompletion::Sync,
+            );
+            (*ptr).underlying.shutdown();
+          }
         }
       }
 
@@ -2331,12 +2617,13 @@ impl TLSWrapInner {
           }
           (*ptr).flushing_pending = false;
           if (*ptr).onread.is_some()
+            && !(*ptr).closing
             && (!(*ptr).pending_clear_out.is_empty() || (*ptr).pending_eof)
           {
             TLSWrapInner::schedule_pending_flush(ptr);
           }
         }
-        if !(*ptr).alive.get() || (*ptr).tls_conn.is_none() {
+        if !(*ptr).alive.get() || (*ptr).closing || (*ptr).tls_conn.is_none() {
           return;
         }
       }
@@ -2852,13 +3139,13 @@ impl TLSWrap {
   #[constructor]
   #[cppgc]
   fn new(
-    #[smi] kind: i32,
-    #[smi] _underlying_provider: i32,
+    #[smi] kind: Option<i32>,
+    #[smi] _underlying_provider: Option<i32>,
     op_state: &mut OpState,
   ) -> TLSWrap {
-    // Create a placeholder — the actual TLS connection is set up later
+    // Create a placeholder -- the actual TLS connection is set up later
     // via initTls() once we have the secure context and underlying stream.
-    let kind = if kind == 1 {
+    let kind = if kind.unwrap_or(0) == 1 {
       Kind::Server
     } else {
       Kind::Client
@@ -2952,25 +3239,31 @@ impl TLSWrap {
     op_state: &mut OpState,
   ) -> i32 {
     let inner = unsafe { &mut *self.inner.as_mut_ptr() };
-    let (server_config, client_cert_verify_error, client_cert_verifier) =
-      match build_server_config(
-        scope,
-        context,
-        op_state,
-        inner.keylog_lines.clone(),
-        None,
-      ) {
-        Some(c) => c,
-        None => {
-          return -1;
-        }
-      };
+    let (
+      server_config,
+      client_cert_verify_error,
+      client_cert_verifier,
+      server_session_store,
+    ) = match build_server_config(
+      scope,
+      context,
+      op_state,
+      inner.keylog_lines.clone(),
+      None,
+      None,
+    ) {
+      Some(c) => c,
+      None => {
+        return -1;
+      }
+    };
 
     inner.pending_server_config = Some(Arc::new(server_config));
     // Share the client cert verify error store with the TLSWrap so that
     // `verifyError()` on the server side returns client cert errors.
     inner.verify_error = client_cert_verify_error;
     inner.server_client_cert_verifier = client_cert_verifier;
+    inner.server_session_store = Some(server_session_store);
     0
   }
 
@@ -3037,8 +3330,16 @@ impl TLSWrap {
     scope: &mut v8::PinScope,
   ) {
     let inner = unsafe { &mut *self.inner.as_mut_ptr() };
-    inner.user_buffer =
-      crate::ops::stream_wrap::UserBuffer::from_view(scope, buffer);
+    let is_detached = buffer.buffer(scope).is_some_and(|ab| ab.was_detached());
+    if is_detached {
+      inner.user_buffer = Some(TlsUserBuffer::Detached);
+    } else if buffer.byte_length() == 0 {
+      inner.user_buffer = Some(TlsUserBuffer::Empty);
+    } else {
+      inner.user_buffer =
+        crate::ops::stream_wrap::UserBuffer::from_view(scope, buffer)
+          .map(TlsUserBuffer::Active);
+    }
   }
 
   /// Start the TLS handshake.
@@ -3887,6 +4188,75 @@ impl TLSWrap {
       .collect()
   }
 
+  /// Get the ClientHello legacy_session_id bytes (non-empty when client
+  /// offered a session ID or TLS 1.3 middlebox compatibility session ID).
+  #[buffer]
+  fn get_client_hello_session_id(&self) -> Box<[u8]> {
+    let inner = unsafe { &*self.inner.as_mut_ptr() };
+    inner.client_hello_session_id.clone().into_boxed_slice()
+  }
+
+  /// Supply a resumed server session returned by JS `resumeSession` callback
+  /// before calling `finishAccept`.
+  #[fast]
+  fn set_resumed_session(
+    &self,
+    #[buffer] session_id: &[u8],
+    #[buffer] session_data: &[u8],
+  ) {
+    let inner = unsafe { &mut *self.inner.as_mut_ptr() };
+    inner.resumed_server_session =
+      Some((session_id.to_vec(), session_data.to_vec()));
+  }
+
+  /// Track whether an async server `newSession` listener is still pending so
+  /// deferred shutdown / post-handshake flush waits for `newSessionDone()`.
+  #[fast]
+  fn set_new_session_pending(&self, pending: bool) {
+    let inner = unsafe { &mut *self.inner.as_mut_ptr() };
+    inner.new_session_pending = pending;
+  }
+
+  /// Called when the server `newSession` callback completes; flushes any
+  /// cleartext or shutdown that was deferred while `newSession` was pending.
+  #[fast]
+  #[reentrant]
+  fn new_session_done(&self) {
+    let inner = unsafe { &mut *self.inner.as_mut_ptr() };
+    inner.new_session_pending = false;
+    if inner.closing || !inner.established {
+      return;
+    }
+    let inner_ptr = inner as *mut TLSWrapInner;
+    unsafe {
+      if !(*inner_ptr).pending_cleartext.is_empty() {
+        (*inner_ptr).clear_in();
+        let enc_action = (*inner_ptr).enc_out_collect();
+        TLSWrapInner::do_enc_out_action(
+          inner_ptr,
+          enc_action,
+          WriteCompletion::Sync,
+        );
+        if !(*inner_ptr).alive.get() || (*inner_ptr).closing {
+          return;
+        }
+      }
+      if (*inner_ptr).shutdown {
+        (*inner_ptr).shutdown = false;
+        if let Some(ref mut conn) = (*inner_ptr).tls_conn {
+          conn.send_close_notify();
+        }
+        let enc_action = (*inner_ptr).enc_out_collect();
+        TLSWrapInner::do_enc_out_action(
+          inner_ptr,
+          enc_action,
+          WriteCompletion::Sync,
+        );
+        (*inner_ptr).underlying.shutdown();
+      }
+    }
+  }
+
   /// Complete the Acceptor-based handshake after JS has processed
   /// SNICallback and ALPNCallback. Builds a per-connection ServerConfig
   /// from the provided SecureContext and ALPN selection, then creates
@@ -3929,7 +4299,13 @@ impl TLSWrap {
     // any reentrant V8 calls (cycle / do_emit_error) which may trigger
     // prepare_stack_trace_callback, which also borrows op_state.
     let op_state_rc = deno_core::JsRuntime::op_state_from(scope);
-    let (mut server_config, client_cert_verify_error, client_cert_verifier) = {
+    let resumed_session = inner.resumed_server_session.take();
+    let (
+      mut server_config,
+      client_cert_verify_error,
+      client_cert_verifier,
+      server_session_store,
+    ) = {
       let mut op_state = op_state_rc.borrow_mut();
       match build_server_config(
         scope,
@@ -3937,6 +4313,7 @@ impl TLSWrap {
         &mut op_state,
         inner.keylog_lines.clone(),
         ocsp_bytes,
+        resumed_session,
       ) {
         Some(c) => c,
         None => {
@@ -3947,6 +4324,7 @@ impl TLSWrap {
     };
     inner.verify_error = client_cert_verify_error;
     inner.server_client_cert_verifier = client_cert_verifier;
+    inner.server_session_store = Some(server_session_store);
 
     // Determine ALPN protocols
     if let Ok(s) = v8::Local::<v8::String>::try_from(alpn_protocol) {
@@ -6613,17 +6991,27 @@ fn build_client_config(
     } else {
       root_cert_store.clone()
     };
+    let root_store_arc = Arc::new(verifier_root_store);
     let mut verifier_builder =
       rustls::client::WebPkiServerVerifier::builder_with_provider(
-        Arc::new(verifier_root_store),
-        verifier_provider,
+        root_store_arc.clone(),
+        verifier_provider.clone(),
       );
     if !crls.is_empty() {
       verifier_builder = verifier_builder
         .with_crls(crls)
         .allow_unknown_revocation_status();
     }
-    let verifier_result = verifier_builder.build();
+    let verifier_result = verifier_builder.build().or_else(|_| {
+      // webpki rejects X.509v1 CRLs (e.g. Node's ca2-crl.pem fixture).
+      // Fall back to building without webpki CRLs; NodeServerCertVerifier
+      // still enforces all CRLs (v1 and v2) via `chain_revoked_by_crls`.
+      rustls::client::WebPkiServerVerifier::builder_with_provider(
+        root_store_arc,
+        verifier_provider,
+      )
+      .build()
+    });
     let v: Option<Arc<dyn rustls::client::danger::ServerCertVerifier>> =
       verifier_result.ok().map(|inner| {
         Arc::new(NodeServerCertVerifier {
@@ -6974,18 +7362,20 @@ type BuiltServerConfig = (
   rustls::ServerConfig,
   VerifyErrorStore,
   Option<Arc<dyn rustls::server::danger::ClientCertVerifier>>,
+  Arc<NodeServerSessionStore>,
 );
 
 /// Build a rustls ServerConfig from a SecureContext JS object.
-/// Returns `(config, verify_error_store, client_cert_verifier)` where the
-/// store is shared with `NodeClientCertVerifier` so server-side JS can read
-/// client cert errors (including on resumed handshakes).
+/// Returns `(config, verify_error_store, client_cert_verifier, session_store)`
+/// where the store is shared with `NodeClientCertVerifier` so server-side JS
+/// can read client cert errors (including on resumed handshakes).
 fn build_server_config(
   scope: &mut v8::PinScope,
   context: v8::Local<v8::Object>,
   op_state: &mut OpState,
   keylog_lines: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
   ocsp_response: Option<Vec<u8>>,
+  resumed_session: Option<(Vec<u8>, Vec<u8>)>,
 ) -> Option<BuiltServerConfig> {
   let allowed_sigalgs = get_js_string(scope, context, "sigalgs")
     .filter(|s| !s.is_empty())
@@ -7136,10 +7526,11 @@ fn build_server_config(
           Some(verifier),
         )
       } else {
+        let root_store_arc = Arc::new(root_cert_store);
         let mut verifier_builder =
           rustls::server::WebPkiClientVerifier::builder_with_provider(
-            Arc::new(root_cert_store),
-            verifier_provider,
+            root_store_arc.clone(),
+            verifier_provider.clone(),
           );
         if !reject_unauthorized {
           verifier_builder = verifier_builder.allow_unauthenticated();
@@ -7149,7 +7540,21 @@ fn build_server_config(
             .with_crls(crls)
             .allow_unknown_revocation_status();
         }
-        match verifier_builder.build() {
+        let built_verifier = verifier_builder.build().or_else(|_| {
+          // webpki rejects X.509v1 CRLs (e.g. Node's ca2-crl.pem fixture).
+          // Fall back to building without webpki CRLs; NodeClientCertVerifier
+          // still enforces all CRLs (v1 and v2) via `chain_revoked_by_crls`.
+          let mut fallback =
+            rustls::server::WebPkiClientVerifier::builder_with_provider(
+              root_store_arc,
+              verifier_provider,
+            );
+          if !reject_unauthorized {
+            fallback = fallback.allow_unauthenticated();
+          }
+          fallback.build()
+        });
+        match built_verifier {
           Ok(inner) => {
             let verifier: Arc<dyn rustls::server::danger::ClientCertVerifier> =
               Arc::new(NodeClientCertVerifier {
@@ -7186,7 +7591,15 @@ fn build_server_config(
     cfg.key_log = Arc::new(NodeKeyLog {
       lines: keylog_lines,
     });
-    return Some((cfg, client_cert_verify_error, client_cert_verifier));
+    let server_session_store =
+      Arc::new(NodeServerSessionStore::new(false, None));
+    cfg.session_storage = server_session_store.clone();
+    return Some((
+      cfg,
+      client_cert_verify_error,
+      client_cert_verifier,
+      server_session_store,
+    ));
   };
 
   // `with_single_cert` runs `CertifiedKey::keys_match()`, which parses the
@@ -7255,16 +7668,19 @@ fn build_server_config(
       server_config.ticketer = t;
     }
   }
-  // Stateful TLS 1.2 session-ID resumption fallback.  TLS 1.3 uses the
-  // ticketer above, so this only matters for TLS 1.2 peers.
-  if !disable_session_cache {
-    server_config.session_storage =
-      rustls::server::ServerSessionMemoryCache::new(256);
-  }
+  // Stateful TLS 1.2 session-ID resumption store. Captures newly issued
+  // sessions (for server `newSession` events) and serves any session returned
+  // by JS `resumeSession` callbacks.
+  let server_session_store = Arc::new(NodeServerSessionStore::new(
+    !disable_session_cache,
+    resumed_session,
+  ));
+  server_config.session_storage = server_session_store.clone();
   Some((
     server_config,
     client_cert_verify_error,
     client_cert_verifier,
+    server_session_store,
   ))
 }
 

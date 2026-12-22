@@ -110,6 +110,7 @@ const {
   ArrayPrototypeShift,
   ArrayPrototypeSlice,
   ArrayPrototypeSplice,
+  BigInt,
   encodeURIComponent,
   Error,
   ErrorPrototype,
@@ -117,7 +118,9 @@ const {
   FunctionPrototypeApply,
   FunctionPrototypeBind,
   FunctionPrototypeCall,
+  JSONParse,
   MapPrototypeKeys,
+  Number,
   NumberIsFinite,
   NumberIsNaN,
   NumberParseFloat,
@@ -135,6 +138,7 @@ const {
   queueMicrotask,
   RangeError,
   ReferenceError,
+  RegExpPrototypeExec,
   RegExpPrototypeTest,
   SafeMap,
   SafeMapIterator,
@@ -142,10 +146,12 @@ const {
   SafeSet,
   SafeSetIterator,
   String,
+  StringPrototypeEndsWith,
   StringPrototypeIndexOf,
+  StringPrototypeReplace,
+  StringPrototypeReplaceAll,
   StringPrototypeSlice,
   StringPrototypeSplit,
-  StringPrototypeReplaceAll,
   StringPrototypeStartsWith,
   StringPrototypeTrim,
   Symbol,
@@ -170,6 +176,91 @@ const nativeErrorConstructors: Record<string, ErrorConstructor> = {
   TypeError,
   URIError,
 };
+
+const kAnsiEscapeRe = new SafeRegExp("\\x1b\\[[0-9;]*m", "g");
+const kBigIntLiteralRe = new SafeRegExp("^-?\\d+n$");
+const kNumberLiteralRe = new SafeRegExp(
+  "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
+);
+const kSymbolLiteralRe = new SafeRegExp("^Symbol\\((.*)\\)$");
+
+function decodeThrownPrimitiveError(message: string): unknown {
+  const stripped = StringPrototypeReplace(message, kAnsiEscapeRe, "");
+  if (StringPrototypeStartsWith(stripped, "Uncaught ")) {
+    const raw = StringPrototypeTrim(
+      StringPrototypeSlice(stripped, "Uncaught ".length),
+    );
+    if (raw === "undefined") return undefined;
+    if (raw === "null") return null;
+    if (raw === "true") return true;
+    if (raw === "false") return false;
+    if (raw === "NaN") return NaN;
+    if (raw === "Infinity") return Infinity;
+    if (raw === "-Infinity") return -Infinity;
+    if (RegExpPrototypeTest(kBigIntLiteralRe, raw)) {
+      return BigInt(StringPrototypeSlice(raw, 0, -1));
+    }
+    if (RegExpPrototypeTest(kNumberLiteralRe, raw)) {
+      return Number(raw);
+    }
+    if (
+      raw.length >= 2 &&
+      StringPrototypeStartsWith(raw, '"') &&
+      StringPrototypeEndsWith(raw, '"')
+    ) {
+      try {
+        return JSONParse(raw);
+      } catch {
+        // Fall through to Error fallback
+      }
+    }
+    const symMatch = RegExpPrototypeExec(kSymbolLiteralRe, raw);
+    if (symMatch !== null) {
+      return SymbolFor(symMatch[1]);
+    }
+  }
+  const fallback = new Error(message);
+  fallback.stack = undefined;
+  return fallback;
+}
+
+function splitWorkerNodeOptions(input: string): string[] {
+  const args: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  let quoteChar = "";
+  let hasToken = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inQuotes) {
+      if (quoteChar === '"' && ch === "\\" && i + 1 < input.length) {
+        current += input[++i];
+      } else if (ch === quoteChar) {
+        inQuotes = false;
+        quoteChar = "";
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"' || ch === "'") {
+      inQuotes = true;
+      quoteChar = ch;
+      hasToken = true;
+    } else if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
+      if (hasToken) {
+        ArrayPrototypePush(args, current);
+        current = "";
+        hasToken = false;
+      }
+    } else {
+      current += ch;
+      hasToken = true;
+    }
+  }
+  if (hasToken) {
+    ArrayPrototypePush(args, current);
+  }
+  return args;
+}
 
 const workerCpuUsageBuffer = new Float64Array(2);
 
@@ -655,6 +746,7 @@ const workerExecArgvOptionList = [
   "--use-env-proxy",
   "--use-system-ca",
   "--verify-base-objects",
+  "--vfs-load",
   "--warnings",
   "--watch",
   "--watch-kill-signal",
@@ -993,12 +1085,25 @@ class NodeWorker extends EventEmitter {
 
     const resourceLimits_ = options?.resourceLimits ?? undefined;
 
+    let effectiveExecArgv: string[];
+    if (options?.execArgv !== undefined) {
+      const dashDashIdx = ArrayPrototypeIndexOf(options.execArgv, "--");
+      effectiveExecArgv = dashDashIdx === -1
+        ? ArrayPrototypeSlice(options.execArgv)
+        : ArrayPrototypeSlice(options.execArgv, 0, dashDashIdx);
+    } else {
+      const parentExecArgv = lazyProcess().default.execArgv;
+      effectiveExecArgv = ArrayIsArray(parentExecArgv)
+        ? ArrayPrototypeSlice(parentExecArgv)
+        : [];
+    }
+
     const serializedWorkerMetadata = serializeJsMessageData({
       workerData: options?.workerData,
       environmentData: environmentData,
       env: env_,
       argv: argv_,
-      execArgv: options?.execArgv ?? [],
+      execArgv: effectiveExecArgv,
       // denext: the `name` option, which the worker reads back as
       // `threadName` (`this.#name` is only set further down).
       name: StringPrototypeTrim(options?.name ?? ""),
@@ -1320,14 +1425,20 @@ class NodeWorker extends EventEmitter {
       switch (type) {
         case 1: { // TerminalError
           this.#status = "CLOSED";
-          if (this.listenerCount("error") > 0) {
+          let err: unknown;
+          const isRawPrimitive = data.name == null &&
+            data.errorMessage == null &&
+            typeof data.message === "string";
+          if (isRawPrimitive) {
+            err = decodeThrownPrimitiveError(data.message);
+          } else {
             const errMsg = data.errorMessage ?? data.message;
             const errName = data.name;
-            let err;
             if (errName === "ERR_WORKER_OUT_OF_MEMORY") {
-              err = new Error(errMsg);
-              err.code = errName;
-              err.name = "Error";
+              const oomErr = new Error(errMsg);
+              oomErr.code = errName;
+              oomErr.name = "Error";
+              err = oomErr;
             } else {
               // Use the correct native error constructor so that
               // err.constructor matches (e.g. SyntaxError, TypeError).
@@ -1336,7 +1447,10 @@ class NodeWorker extends EventEmitter {
             }
             // Stack is unavailable from the worker context (e.g. prepareStackTrace
             // may have thrown). Match Node.js behavior of setting stack to undefined.
-            err.stack = undefined;
+            (err as Error).stack = undefined;
+          }
+          const hasErrorListener = this.listenerCount("error") > 0;
+          if (hasErrorListener) {
             this.emit("error", err);
           }
           // Drain pending messages before closing stdio and emitting exit:
@@ -1348,6 +1462,11 @@ class NodeWorker extends EventEmitter {
           this.#closeStdio();
           this.#failPendingControls();
           this.#finishExit(data.exitCode ?? 1);
+          if (!hasErrorListener) {
+            lazyProcess().default.nextTick(() => {
+              this.emit("error", err);
+            });
+          }
           return;
         }
         case 2: { // Error
@@ -1516,13 +1635,20 @@ class NodeWorker extends EventEmitter {
       if (
         e !== null &&
         typeof e === "object" &&
-        e.name === "DataCloneError" &&
-        e.message === "Can not transfer disentangled message port"
+        e.name === "DataCloneError"
       ) {
-        throw new DOMException(
-          "MessagePort in transfer list is already detached",
-          "DataCloneError",
-        );
+        if (e.message === "Can not transfer disentangled message port") {
+          throw new DOMException(
+            "MessagePort in transfer list is already detached",
+            "DataCloneError",
+          );
+        }
+        if (e.message === "[object Object] could not be cloned.") {
+          throw new DOMException(
+            "Cannot clone object of unsupported type.",
+            "DataCloneError",
+          );
+        }
       }
       throw e;
     }
@@ -1882,17 +2008,74 @@ internals.__initWorkerThreads = (
         }
 
         // Set lazyProcess().default.execArgv for worker threads.
+        const preloadModules: string[] = [];
+        const vfsLoadSources: string[] = [];
         if (metadata.execArgv) {
           lazyProcess().default.execArgv = metadata.execArgv;
-          core.loadExtScript(
+          const nodeOptionsBinding = core.loadExtScript(
             "ext:deno_node/internal_binding/node_options.ts",
-          ).setOptionSourceExecArgv(metadata.execArgv);
+          );
+          nodeOptionsBinding.setOptionSourceExecArgv(metadata.execArgv);
+
+          // Apply worker-local env.NODE_OPTIONS flags (node_options.ts reads
+          // process-wide OS env, which does not reflect an isolated worker env).
+          if (
+            metadata.env &&
+            typeof metadata.env.NODE_OPTIONS === "string" &&
+            metadata.env.NODE_OPTIONS.length > 0
+          ) {
+            const envTokens = splitWorkerNodeOptions(metadata.env.NODE_OPTIONS);
+            for (let i = 0; i < envTokens.length; i++) {
+              const tok = envTokens[i];
+              if (tok === "--trace-exit") {
+                nodeOptionsBinding.setOptionValue("--trace-exit", true);
+              } else if (tok === "--no-trace-exit") {
+                nodeOptionsBinding.setOptionValue("--trace-exit", false);
+              } else if (tok === "--trace-warnings") {
+                nodeOptionsBinding.setOptionValue("--trace-warnings", true);
+                lazyProcess().default.traceProcessWarnings = true;
+              } else if (tok === "--no-trace-warnings") {
+                nodeOptionsBinding.setOptionValue("--trace-warnings", false);
+                lazyProcess().default.traceProcessWarnings = false;
+              } else if (tok === "--no-warnings") {
+                nodeOptionsBinding.setOptionValue("--warnings", false);
+              } else if (tok === "--pending-deprecation") {
+                nodeOptionsBinding.setOptionValue(
+                  "--pending-deprecation",
+                  true,
+                );
+              } else if (tok === "--no-deprecation") {
+                nodeOptionsBinding.setOptionValue("--deprecation", false);
+              } else if (tok === "--throw-deprecation") {
+                nodeOptionsBinding.setOptionValue("--throw-deprecation", true);
+              } else if (tok === "-r" || tok === "--require") {
+                if (i + 1 < envTokens.length) {
+                  ArrayPrototypePush(preloadModules, envTokens[++i]);
+                }
+              } else if (StringPrototypeStartsWith(tok, "--require=")) {
+                ArrayPrototypePush(
+                  preloadModules,
+                  StringPrototypeSlice(tok, "--require=".length),
+                );
+              }
+            }
+          }
+
           for (let i = 0; i < metadata.execArgv.length; i++) {
-            if (metadata.execArgv[i] === "--trace-warnings") {
+            const arg = String(metadata.execArgv[i]);
+            if (arg === "--") {
+              break;
+            }
+            if (arg === "--trace-warnings") {
               lazyProcess().default.traceProcessWarnings = true;
+            } else if (arg === "--no-trace-warnings") {
+              lazyProcess().default.traceProcessWarnings = false;
+            } else if (arg === "--trace-exit") {
+              nodeOptionsBinding.setOptionValue("--trace-exit", true);
+            } else if (arg === "--no-trace-exit") {
+              nodeOptionsBinding.setOptionValue("--trace-exit", false);
             }
             // denext: the worker's own `--heapsnapshot-near-heap-limit`.
-            const arg = String(metadata.execArgv[i]);
             if (
               StringPrototypeStartsWith(arg, "--heapsnapshot-near-heap-limit=")
             ) {
@@ -1906,20 +2089,35 @@ internals.__initWorkerThreads = (
               if (limit > 0) {
                 lazyV8().setHeapSnapshotNearHeapLimit(limit);
               }
-            } else if (StringPrototypeStartsWith(arg, "--vfs-load=")) {
+            } else if (
+              StringPrototypeStartsWith(arg, "--vfs-load=") ||
+              StringPrototypeStartsWith(arg, "--vfs_load=")
+            ) {
               const vfsSource = StringPrototypeSlice(arg, "--vfs-load=".length);
               if (vfsSource.length > 0) {
-                const vfsMod = core.loadExtScript("ext:deno_node/vfs.js");
-                vfsMod[SymbolFor("denext.vfsLoadWorker")](vfsSource);
+                ArrayPrototypePush(vfsLoadSources, vfsSource);
               }
             } else if (
-              arg === "--vfs-load" && i + 1 < metadata.execArgv.length
+              (arg === "--vfs-load" || arg === "--vfs_load") &&
+              i + 1 < metadata.execArgv.length
             ) {
               const vfsSource = String(metadata.execArgv[++i]);
               if (vfsSource.length > 0) {
-                const vfsMod = core.loadExtScript("ext:deno_node/vfs.js");
-                vfsMod[SymbolFor("denext.vfsLoadWorker")](vfsSource);
+                ArrayPrototypePush(vfsLoadSources, vfsSource);
               }
+            } else if (
+              (arg === "-r" || arg === "--require") &&
+              i + 1 < metadata.execArgv.length
+            ) {
+              ArrayPrototypePush(
+                preloadModules,
+                String(metadata.execArgv[++i]),
+              );
+            } else if (StringPrototypeStartsWith(arg, "--require=")) {
+              ArrayPrototypePush(
+                preloadModules,
+                StringPrototypeSlice(arg, "--require=".length),
+              );
             }
           }
         }
@@ -2034,6 +2232,17 @@ internals.__initWorkerThreads = (
             !!metadata.pipeStdout,
             !!metadata.pipeStderr,
           );
+        }
+
+        if (preloadModules.length > 0) {
+          lazyModule()._preloadModules(preloadModules);
+        }
+
+        if (vfsLoadSources.length > 0) {
+          const vfsMod = core.loadExtScript("ext:deno_node/vfs.js");
+          for (let i = 0; i < vfsLoadSources.length; i++) {
+            vfsMod[SymbolFor("denext.vfsLoadWorker")](vfsLoadSources[i]);
+          }
         }
 
         // denext: answer the Worker object's requests (see `kWorkerControl`)
@@ -2579,7 +2788,7 @@ function postMessageToThread(
   if (result === 0 || result === 1) {
     const targetWorker = activeWorkersById.get(targetThreadId);
     const shouldRetry = targetWorker !== undefined && (
-      (result === 0 && !targetWorker[kWorkerOnline]) ||
+      !targetWorker[kWorkerHasReceivedMessage] ||
       (timeout !== undefined && timeout > 0)
     );
     if (!shouldRetry) {
@@ -2634,7 +2843,7 @@ function postMessageToThread(
       }
       if (
         !(timeout !== undefined && timeout > 0) &&
-        targetWorker[kWorkerOnline]
+        targetWorker[kWorkerHasReceivedMessage]
       ) {
         onTargetExit();
         return;
@@ -2923,6 +3132,14 @@ function receiveMessageOnPort(port: MessagePort): object | undefined {
     throw err;
   }
   port[MessagePortReceiveMessageOnPortSymbol] = true;
+  // deno-lint-ignore no-explicit-any
+  const pausedQueue = (port as any)[kPausedMessageEvents];
+  if (pausedQueue && pausedQueue.length > 0) {
+    const ev = ArrayPrototypeShift(pausedQueue);
+    const msg = ev.data;
+    patchMessagePortIfFound(msg);
+    return { message: msg };
+  }
   const portId = getMessagePortId(port);
   if (portId === null) return undefined;
   const data = op_message_port_recv_message_sync(portId);
@@ -2995,11 +3212,25 @@ function NodeMessageChannel(this: any) {
         // see above
       }
     };
+
+    if (enabledHooksExist()) {
+      const triggerAsyncId = executionAsyncId();
+      const id1 = newAsyncId();
+      const id2 = newAsyncId();
+      // deno-lint-ignore no-explicit-any
+      (port1 as any)[kPortAsyncId] = id1;
+      // deno-lint-ignore no-explicit-any
+      (port2 as any)[kPortAsyncId] = id2;
+      emitInit(id1, "MESSAGEPORT", triggerAsyncId, port1);
+      emitInit(id2, "MESSAGEPORT", triggerAsyncId, port2);
+    }
   }
 }
 
 const nodePortListenersSymbol = Symbol("nodePortListeners");
 const kPeerPort = Symbol("kPeerPort");
+const kPortAsyncId = Symbol("kPortAsyncId");
+const kPausedMessageEvents = Symbol("kPausedMessageEvents");
 // Reuse the web MessageChannel's prototype so `instanceof MessageChannel`
 // still works regardless of whether the user got the global MessageChannel
 // (NodeMessageChannel) or the web one. Port1/port2 own properties on each
@@ -3051,6 +3282,123 @@ function webMessagePortToNodeMessagePort(port: MessagePort) {
     enumerable: false,
     configurable: false,
   });
+  let portRefed = false;
+  let explicitlyUnrefed = false;
+  const webMessageListeners = new SafeSet();
+  const pausedEvents: MessageEvent[] = [];
+  let pausedBufferActive = false;
+  // deno-lint-ignore no-explicit-any
+  (port as any)[kPausedMessageEvents] = pausedEvents;
+
+  ObjectDefineProperty(port, SymbolFor("Deno.privateCustomInspect"), {
+    __proto__: null,
+    value(
+      inspectFn: (v: unknown, o: unknown) => string,
+      inspectOptions: unknown,
+    ) {
+      return `MessagePort ${
+        inspectFn(
+          {
+            active: getMessagePortId(port) !== null,
+            refed: portRefed,
+          },
+          inspectOptions,
+        )
+      }`;
+    },
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  });
+
+  const origAddEventListener = FunctionPrototypeBind(
+    port.addEventListener,
+    port,
+  );
+  const origRemoveEventListener = FunctionPrototypeBind(
+    port.removeEventListener,
+    port,
+  );
+  const getMessageListenerTotal = (): number => {
+    const nodeCount = portListeners["message"]?.size ?? 0;
+    return nodeCount + webMessageListeners.size;
+  };
+  const pauseCaptureListener = (ev: MessageEvent) => {
+    if (getMessageListenerTotal() === 0 && port.onmessage === null) {
+      ArrayPrototypePush(pausedEvents, ev);
+    }
+  };
+  const resumeFromPaused = () => {
+    if (pausedBufferActive) {
+      pausedBufferActive = false;
+      origRemoveEventListener("message", pauseCaptureListener);
+      if (!explicitlyUnrefed) {
+        port[refMessagePort](true);
+        portRefed = true;
+      }
+      if (pausedEvents.length > 0) {
+        queueMicrotask(() => {
+          while (pausedEvents.length > 0 && getMessageListenerTotal() > 0) {
+            const ev = ArrayPrototypeShift(pausedEvents);
+            port.dispatchEvent(
+              new MessageEvent("message", {
+                data: ev.data,
+                ports: ev.ports,
+              }),
+            );
+          }
+        });
+      }
+    }
+  };
+  const maybePauseWhenEmpty = () => {
+    if (
+      getMessageListenerTotal() === 0 &&
+      port.onmessage === null &&
+      !pausedBufferActive &&
+      getMessagePortId(port) !== null
+    ) {
+      pausedBufferActive = true;
+      origAddEventListener("message", pauseCaptureListener);
+      port[refMessagePort](false);
+      portRefed = false;
+    }
+  };
+  port.addEventListener = function (
+    this: MessagePort,
+    name: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions,
+  ) {
+    origAddEventListener(name, listener, options);
+    if (name === "message" && typeof listener === "function") {
+      webMessageListeners.add(listener);
+      resumeFromPaused();
+      PromisePrototypeThen(PromiseResolve(undefined), () => {
+        if (
+          getMessageListenerTotal() > 0 &&
+          !explicitlyUnrefed &&
+          getMessagePortId(port) !== null
+        ) {
+          portRefed = true;
+        }
+        port.start();
+      });
+    }
+  };
+  port.removeEventListener = function (
+    this: MessagePort,
+    name: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | EventListenerOptions,
+  ) {
+    origRemoveEventListener(name, listener, options);
+    if (name === "message" && webMessageListeners.has(listener)) {
+      webMessageListeners.delete(listener);
+      maybePauseWhenEmpty();
+    }
+  };
+
   port.on = port.addListener = function (this: MessagePort, name, listener) {
     if (!isWebEvent(name)) {
       // EventEmitter-like dispatch path for arbitrary event names.
@@ -3079,8 +3427,9 @@ function webMessagePortToNodeMessagePort(port: MessagePort) {
       listener(ev.data);
     };
     map.set(listener, _listener);
-    port.addEventListener(name, _listener);
+    origAddEventListener(name, _listener);
     if (name === "message") {
+      resumeFromPaused();
       // Mirror the auto-start behavior of `port.onmessage = fn` so Node
       // code that does `port.on('message', ...)` without an explicit
       // `port.start()` still receives messages. Deferred via a
@@ -3091,7 +3440,16 @@ function webMessagePortToNodeMessagePort(port: MessagePort) {
       // was attached are still picked up by the next iteration of the
       // recv loop (or by `MessagePort.close()`'s drain when the paired
       // port closes in the same turn).
-      PromisePrototypeThen(PromiseResolve(undefined), () => port.start());
+      PromisePrototypeThen(PromiseResolve(undefined), () => {
+        if (
+          getMessageListenerTotal() > 0 &&
+          !explicitlyUnrefed &&
+          getMessagePortId(port) !== null
+        ) {
+          portRefed = true;
+        }
+        port.start();
+      });
     }
     return this;
   };
@@ -3111,8 +3469,11 @@ function webMessagePortToNodeMessagePort(port: MessagePort) {
     const map = getListenerMap(name);
     const wrapper = map.get(listener);
     if (wrapper !== undefined) {
-      port.removeEventListener(name, wrapper);
+      origRemoveEventListener(name, wrapper);
       map.delete(listener);
+      if (name === "message") {
+        maybePauseWhenEmpty();
+      }
     }
     return this;
   };
@@ -3155,6 +3516,12 @@ function webMessagePortToNodeMessagePort(port: MessagePort) {
     // MessagePort, where close events fire on the next tick.
     queueMicrotask(() => {
       port[refMessagePort](false);
+      portRefed = false;
+      if (pausedBufferActive) {
+        pausedBufferActive = false;
+        origRemoveEventListener("message", pauseCaptureListener);
+      }
+      pausedEvents.length = 0;
       // Mark the port as detached so `util.inspect(port)` shows
       // `active: false` after the close event has fired. The underlying
       // resource may already be closed (recv loop saw end-of-stream);
@@ -3168,13 +3535,24 @@ function webMessagePortToNodeMessagePort(port: MessagePort) {
         }
         setMessagePortId(port, null);
       }
+      // deno-lint-ignore no-explicit-any
+      const asyncId = (port as any)[kPortAsyncId];
+      if (typeof asyncId === "number" && asyncId > 0) {
+        // deno-lint-ignore no-explicit-any
+        (port as any)[kPortAsyncId] = -1;
+        emitDestroy(asyncId);
+      }
       port.dispatchEvent(new Event("close"));
     });
   };
   port.unref = () => {
+    explicitlyUnrefed = true;
+    portRefed = false;
     port[refMessagePort](false);
   };
   port.ref = () => {
+    explicitlyUnrefed = false;
+    portRefed = true;
     port[refMessagePort](true);
   };
   const webPostMessage = port.postMessage;
@@ -3319,13 +3697,20 @@ function webMessagePortToNodeMessagePort(port: MessagePort) {
       if (
         e !== null &&
         typeof e === "object" &&
-        e.name === "DataCloneError" &&
-        e.message === "Can not transfer disentangled message port"
+        e.name === "DataCloneError"
       ) {
-        throw new DOMException(
-          "MessagePort in transfer list is already detached",
-          "DataCloneError",
-        );
+        if (e.message === "Can not transfer disentangled message port") {
+          throw new DOMException(
+            "MessagePort in transfer list is already detached",
+            "DataCloneError",
+          );
+        }
+        if (e.message === "[object Object] could not be cloned.") {
+          throw new DOMException(
+            "Cannot clone object of unsupported type.",
+            "DataCloneError",
+          );
+        }
       }
       throw e;
     }
@@ -3541,6 +3926,20 @@ class BroadcastChannel extends WebBroadcastChannel {
     }`;
   }
 }
+
+// Shadow WebBroadcastChannel's `Deno.privateCustomInspect` so Node's
+// `util.inspect` falls through to `BroadcastChannel.prototype[customInspectSymbol]`.
+ObjectDefineProperty(
+  BroadcastChannel.prototype,
+  SymbolFor("Deno.privateCustomInspect"),
+  {
+    __proto__: null,
+    value: undefined,
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  },
+);
 
 const { locks } = core.createLazyLoader("ext:deno_web/locks.js")();
 

@@ -12,6 +12,7 @@ const {
   ArrayPrototypeMap,
   ArrayPrototypePop,
   ArrayPrototypePush,
+  ArrayPrototypeShift,
   ArrayPrototypeSlice,
   ArrayPrototypeSome,
   ArrayPrototypeSort,
@@ -1669,6 +1670,56 @@ function createBridge(kind, sink) {
 async function runTestCli(config) {
   const runner = getFileRunner();
   const process = lazyProcess().default;
+  const { validateInteger } = core.loadExtScript(
+    "ext:deno_node/internal/validators.mjs",
+  );
+  if (config.randomSeed != null) {
+    validateInteger(config.randomSeed, "--test-random-seed", 0, 0xFFFF_FFFF);
+  }
+  if (config.coverageLines !== undefined) {
+    validateInteger(config.coverageLines, "--test-coverage-lines", 0, 100);
+  }
+  if (config.coverageBranches !== undefined) {
+    validateInteger(
+      config.coverageBranches,
+      "--test-coverage-branches",
+      0,
+      100,
+    );
+  }
+  if (config.coverageFunctions !== undefined) {
+    validateInteger(
+      config.coverageFunctions,
+      "--test-coverage-functions",
+      0,
+      100,
+    );
+  }
+  if (config.watch === true) {
+    if (config.randomize === true || config.randomSeed != null) {
+      throw new ERR_INVALID_ARG_VALUE(
+        config.randomize === true ? "options.randomize" : "options.randomSeed",
+        config.randomize === true ? config.randomize : config.randomSeed,
+        "is not supported with watch mode",
+      );
+    }
+    if (config.rerunFailuresFilePath) {
+      throw new ERR_INVALID_ARG_VALUE(
+        "options.rerunFailuresFilePath",
+        config.rerunFailuresFilePath,
+        "is not supported with watch mode",
+      );
+    }
+  }
+  if (config.rerunFailuresFilePath) {
+    if (config.randomize === true || config.randomSeed != null) {
+      throw new ERR_INVALID_ARG_VALUE(
+        config.randomize === true ? "options.randomize" : "options.randomSeed",
+        config.randomize === true ? config.randomize : config.randomSeed,
+        "is not supported with rerun failures mode",
+      );
+    }
+  }
   warnOfTagFilters();
   const cwd = process.cwd();
   const patterns = ArrayPrototypeSlice(process.argv, 2);
@@ -1833,6 +1884,16 @@ async function runTestCli(config) {
     },
   }, report);
   report("end", {});
+  for (const stream of new SafeArrayIterator(streams)) {
+    if (
+      stream !== process.stdout && stream !== process.stderr &&
+      typeof stream.end === "function"
+    ) {
+      await new Promise((resolve) => {
+        stream.end(resolve);
+      });
+    }
+  }
   const failed = result.counters.failed > 0 ||
     result.counters.cancelled > 0 || result.counters.thresholdFailed === true ||
     result.counters.exitFailed === true;
@@ -1942,6 +2003,7 @@ async function importFilesInOneProcess(files) {
     }
   } finally {
     finishBootstrap();
+    scheduleTapRun();
   }
 }
 
@@ -1984,6 +2046,7 @@ class InProcessEventReporter {
       file: data.file,
       testId: data.testId,
       parentId: data.parentId,
+      type: entry.kind,
     });
     this.#report("test:dequeue", {
       __proto__: null,
@@ -1993,6 +2056,7 @@ class InProcessEventReporter {
       file: data.file,
       testId: data.testId,
       parentId: data.parentId,
+      type: entry.kind,
     });
     this.#report("test:start", data);
   }
@@ -2010,11 +2074,14 @@ class InProcessEventReporter {
       c.topLevel++;
       testNumber = c.topLevel;
     }
+    const isForbidOnly = entry.forbiddenOnlyError !== null;
     if (result.isSuite) {
       c.suites++;
+      if (isForbidOnly) c.failed++;
     } else {
       c.tests++;
-      if (skip !== undefined && skip !== false) c.skipped++;
+      if (isForbidOnly) c.failed++;
+      else if (skip !== undefined && skip !== false) c.skipped++;
       else if (todo !== undefined && todo !== false) c.todo++;
       else if (this.#kCancelled.has(result.error?.failureType)) c.cancelled++;
       else if (result.failed) c.failed++;
@@ -2029,8 +2096,8 @@ class InProcessEventReporter {
       file: entry.loc?.file,
       line: entry.loc === undefined ? undefined : +entry.loc.line,
       column: entry.loc === undefined ? undefined : +entry.loc.column,
-      skip: skip ? skip : undefined,
-      todo: todo ? todo : undefined,
+      skip: !isForbidOnly && skip ? skip : undefined,
+      todo: !isForbidOnly && todo ? todo : undefined,
       expectFailure: expectFailure ? expectFailure : undefined,
       testId: entry.testId,
       parentId: entry.parentId,
@@ -2241,6 +2308,7 @@ async function runFilesInProcess(noneFiles, opts, report) {
         }
       }
       await runPendingRootBeforeHooks();
+      await awaitSuiteBuilds(tapTopEntries);
       applyRootOnlyFilters();
       const topState = { onlyWarningEmitted: false };
       const rootRandom = createSubtestQueueRandom();
@@ -2616,6 +2684,7 @@ function nowMs() {
 const kTestCodeFailure = "testCodeFailure";
 const kHookFailure = "hookFailed";
 const kSubtestsFailed = "subtestsFailed";
+const kForbidOnlyFailure = Symbol("kForbidOnlyFailure");
 
 // A test's error as Node reports it: an `ERR_TEST_FAILURE` whose `cause` is
 // what the test threw.
@@ -3712,6 +3781,11 @@ class TestContext {
   #pendingScheduled = false;
   #dequeuing = null;
   #reportOrder = 0;
+  #maxConcurrency = 1;
+  #runningSubtests = 0;
+  #concurrencyWaiters = [];
+  #reportTail = PromiseResolve();
+  #concurrentPromises = [];
 
   #tags;
 
@@ -3737,6 +3811,10 @@ class TestContext {
     this.#attempt = attempt;
     this.#entryFile = entryFile;
     this.#entry = entry;
+    const conc = entry?.options?.concurrency;
+    this.#maxConcurrency = conc === true
+      ? Infinity
+      : (typeof conc === "number" && conc > 1 ? conc : 1);
   }
 
   // Node's: the earlier attempts of `--test-rerun-failures` (0 without it).
@@ -3886,10 +3964,12 @@ class TestContext {
   // are serialized through the parent's subtest tail.
   runOnly(value) {
     if (value && isTestForbidOnlySet()) {
-      throw testFailure(
+      const err = testFailure(
         "runOnly() is not allowed when forbidOnly is enabled",
         kTestCodeFailure,
       );
+      err[kForbidOnlyFailure] = true;
+      throw err;
     }
     this.#runOnly = !!value;
     return null;
@@ -3960,10 +4040,58 @@ class TestContext {
       }
       return deferred.promise;
     }
+    if (this.#maxConcurrency > 1) {
+      this.#reportOrder++;
+      const p = this.#runConcurrentSubtest(entry, this.#reportOrder);
+      ArrayPrototypePush(this.#concurrentPromises, p);
+      return p;
+    }
     this.#reportOrder++;
     const p = this.#runSubtest(entry, this.#reportOrder);
     this.#subtestTail = PromisePrototypeThen(p, () => {}, () => {});
     return p;
+  }
+
+  #runConcurrentSubtest(entry, n) {
+    // deno-lint-ignore no-this-alias
+    const parentState = this;
+    const ancestors = ArrayPrototypeSlice(this.#ancestors);
+    ArrayPrototypePush(ancestors, this);
+    const childDepth = this.#depth + 1;
+    const prevReport = this.#reportTail;
+    const { promise: reportDone, resolve: resolveReport } =
+      PromiseWithResolvers();
+    this.#reportTail = reportDone;
+    return (async () => {
+      if (parentState.#runningSubtests >= parentState.#maxConcurrency) {
+        await new Promise((resolve) => {
+          ArrayPrototypePush(parentState.#concurrencyWaiters, resolve);
+        });
+      }
+      parentState.#runningSubtests++;
+      try {
+        if (!parentState.#beforeRan) {
+          parentState.#beforeRan = true;
+          await runHooks(parentState.beforeAllHooks, parentState);
+        }
+        const failed = await runTapEntry(
+          entry,
+          childDepth,
+          n,
+          parentState,
+          ancestors,
+          { prev: prevReport, done: resolveReport },
+        );
+        if (failed) parentState.#failedSubtests++;
+      } finally {
+        resolveReport();
+        parentState.#runningSubtests--;
+        if (parentState.#concurrencyWaiters.length > 0) {
+          const next = ArrayPrototypeShift(parentState.#concurrencyWaiters);
+          next();
+        }
+      }
+    })();
   }
 
   #runSubtest(entry, n) {
@@ -4037,6 +4165,14 @@ class TestContext {
       if (this.#pending.length > 0 && this.#dequeuing === null) {
         this.#processPending();
       }
+    }
+    if (this.#concurrentPromises.length > 0) {
+      const pending = ArrayPrototypeSplice(
+        this.#concurrentPromises,
+        0,
+        this.#concurrentPromises.length,
+      );
+      await SafePromiseAll(pending);
     }
     return this.#subtestTail;
   }
@@ -4807,8 +4943,34 @@ function applyRootOnlyFilters() {
   markTree(tapTopEntries, "", false);
 }
 
+async function awaitSuiteBuilds(entries) {
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.bodyPromise !== null) {
+      try {
+        await entry.bodyPromise;
+      } catch (err) {
+        entry.bodyError = err;
+      }
+      entry.bodyPromise = null;
+    }
+    if (entry.children.length > 0) {
+      await awaitSuiteBuilds(entry.children);
+    }
+  }
+}
+
 function scheduleTapRun() {
   if (tapRunScheduled) return;
+  if (
+    !inIsolationNoneMode &&
+    StringPrototypeIncludes(
+      globalThis.Deno?.mainModule ?? "",
+      "denext.nodeTestIsolationNone",
+    )
+  ) {
+    return;
+  }
   tapRunScheduled = true;
   // Defer to the macrotask queue so synchronous top-level test() calls finish
   // queueing before we start running.
@@ -4843,6 +5005,7 @@ async function runTapTop() {
   // By index: a test registered while the run is going (after a top-level
   // `await`) runs too, as in Node.
   const runPending = async () => {
+    await awaitSuiteBuilds(tapTopEntries);
     applyRootOnlyFilters();
     // Hold the event loop open while tests run so that fixtures using
     // unref'd timers (Node's runner keeps itself alive internally) don't
@@ -4861,7 +5024,22 @@ async function runTapTop() {
       clearInterval(keepAlive);
     }
   };
+  let standaloneGlobalTeardown;
   const executeTop = async () => {
+    const globalSetupPaths = nodeOptionValues("--test-global-setup");
+    const globalSetupPath = globalSetupPaths.length > 0
+      ? globalSetupPaths[globalSetupPaths.length - 1]
+      : undefined;
+    if (globalSetupPath) {
+      const process = lazyProcess().default;
+      const path = process.getBuiltinModule("node:path");
+      const { pathToFileURL } = process.getBuiltinModule("node:url");
+      const mod = await import(
+        pathToFileURL(path.resolve(process.cwd(), globalSetupPath)).href
+      );
+      standaloneGlobalTeardown = mod.globalTeardown;
+      if (mod.globalSetup) await mod.globalSetup();
+    }
     // Match Node's ordering: top-level `before()` callbacks fire before the
     // `TAP version 13` line, so any console output they produce appears
     // before the reporter header in the captured stream.
@@ -4888,6 +5066,7 @@ async function runTapTop() {
     } finally {
       clearInterval(keepAlive);
     }
+    if (standaloneGlobalTeardown) await standaloneGlobalTeardown();
     publishRootEnd();
     const failed = tapStats.fail > 0 || tapStats.cancelled > 0 ||
       rootAfterHookFailed;
@@ -4992,6 +5171,7 @@ async function runTapEntry(
   n,
   parentState,
   ancestors,
+  reportGate = undefined,
 ) {
   const reporter = getRunReporter();
   const isSuite = entry.kind === "suite";
@@ -4999,11 +5179,13 @@ async function runTapEntry(
     ancestors.length > 0 ? ancestors[ancestors.length - 1].tags : undefined,
     entry.options.tags,
   );
-  reporter.start(entry, depth);
-  getRerunState()?.recorder?.event(
-    "test:start",
-    rerunEventData(entry, depth),
-  );
+  if (reportGate === undefined) {
+    reporter.start(entry, depth);
+    getRerunState()?.recorder?.event(
+      "test:start",
+      rerunEventData(entry, depth),
+    );
+  }
   const started = nowMs();
   if (entry.replayChildren !== undefined && !isSuite) {
     // Passed in an earlier attempt: its recorded subtests, with no body.
@@ -5272,7 +5454,10 @@ async function runTapEntry(
     if (error === undefined && ctx._failedSubtests() > 0) {
       error = subtestsFailedError(ctx._failedSubtests());
     }
-    if (entry.options.expectFailure && !entry.options.todo) {
+    if (
+      entry.options.expectFailure && !entry.options.todo &&
+      !error?.[kForbidOnlyFailure]
+    ) {
       if (error !== undefined) {
         try {
           const causeToCheck = error?.code === "ERR_TEST_FAILURE" &&
@@ -5322,6 +5507,14 @@ async function runTapEntry(
     tapStats.fail++;
   }
 
+  if (reportGate !== undefined) {
+    await reportGate.prev;
+    reporter.start(entry, depth);
+    getRerunState()?.recorder?.event(
+      "test:start",
+      rerunEventData(entry, depth),
+    );
+  }
   if (childCount > 0) {
     reporter.plan(depth + 1, childCount);
   }
@@ -5364,7 +5557,8 @@ async function runTapEntry(
     );
     parentState.onlyWarningEmitted = true;
   }
-  return failed && !entry.options.todo;
+  reportGate?.done();
+  return failed && (!entry.options.todo || entry.forbiddenOnlyError !== null);
 }
 
 function queueTapTest(name, options, fn, overrides) {
@@ -5713,36 +5907,81 @@ async function runPossiblyExpectingFailure(fn, nodeTestContext, options) {
     if (isThenable(planPromise)) await planPromise;
     return result;
   };
-  if (
-    !options.expectFailure ||
-    options.skip ||
-    options.todo
-  ) {
+  const tc = getTestTracingChannel();
+  const hasTracing = tc.start.hasSubscribers || tc.end.hasSubscribers ||
+    tc.error.hasSubscribers;
+  const channelContext = hasTracing
+    ? {
+      __proto__: null,
+      name: nodeTestContext.name,
+      nesting: nodeTestContext._depth,
+      file: getEntryFilePath(),
+      type: "test",
+    }
+    : null;
+  let publishEnd = () => {
+    if (tc.end.hasSubscribers) tc.end.publish(channelContext);
+  };
+  let publishError = (err) => {
+    if (tc.error.hasSubscribers) {
+      tc.error.publish({ __proto__: null, ...channelContext, error: err });
+    }
+  };
+  const runCore = async () => {
+    if (
+      !options.expectFailure ||
+      options.skip ||
+      options.todo
+    ) {
+      try {
+        return await runWithTestGuards(runAndCheck, guards);
+      } finally {
+        nodeTestContext._cancelPlan?.();
+        // Drain even on failure so subtests registered before the error finish
+        // their Deno test steps before this test settles.
+        await nodeTestContext._drainSubtests();
+      }
+    }
+
+    let failed = false;
     try {
-      return await runWithTestGuards(runAndCheck, guards);
+      await runWithTestGuards(runAndCheck, guards);
+    } catch (err) {
+      failed = true;
+      assertExpectedFailure(err, options.expectFailure);
     } finally {
       nodeTestContext._cancelPlan?.();
-      // Drain even on failure so subtests registered before the error finish
-      // their Deno test steps before this test settles.
       await nodeTestContext._drainSubtests();
     }
-  }
 
-  let failed = false;
-  try {
-    await runWithTestGuards(runAndCheck, guards);
-  } catch (err) {
-    failed = true;
-    assertExpectedFailure(err, options.expectFailure);
-  } finally {
-    nodeTestContext._cancelPlan?.();
-    await nodeTestContext._drainSubtests();
+    if (!failed) {
+      throw new Error("test was expected to fail but passed");
+    }
+    return undefined;
+  };
+  if (!hasTracing) {
+    return await runCore();
   }
-
-  if (!failed) {
-    throw new Error("test was expected to fail but passed");
+  const runTraced = async () => {
+    try {
+      return await runCore();
+    } catch (err) {
+      publishError(err);
+      throw err;
+    } finally {
+      publishEnd();
+    }
+  };
+  if (tc.start.hasSubscribers) {
+    return await tc.start.runStores(channelContext, () => {
+      // deno-lint-ignore deno-internal/prefer-primordials -- AsyncResource.bind
+      publishEnd = getAsyncResource().bind(publishEnd);
+      // deno-lint-ignore deno-internal/prefer-primordials -- AsyncResource.bind
+      publishError = getAsyncResource().bind(publishError);
+      return runTraced();
+    });
   }
-  return undefined;
+  return await runTraced();
 }
 
 const TIMEOUT_MAX = 2 ** 31 - 1;
@@ -5926,6 +6165,8 @@ class NodeTestContext {
   // Canonical tags declared directly on this test/suite (see prepareTags).
   #ownTags = [];
 
+  _suite = null;
+
   constructor(t, parent, name, tags) {
     this.#denoContext = t;
     this.#parent = parent;
@@ -5933,6 +6174,10 @@ class NodeTestContext {
     if (tags !== undefined) {
       this.#ownTags = tags;
     }
+  }
+
+  _bindDenoContext(t) {
+    this.#denoContext = t;
   }
 
   // The effective tag set: the parent's tags followed by this context's own
@@ -6094,6 +6339,9 @@ class NodeTestContext {
   }
 
   test(name, options, fn, overrides) {
+    if (this.#denoContext === null && this._suite !== null) {
+      return this._suite.addTest(name, options, fn, overrides);
+    }
     const prepared = prepareOptions(name, options, fn, overrides);
     if (this.#plan) this.#plan.increment();
     // deno-lint-ignore no-this-alias
@@ -6177,6 +6425,39 @@ class NodeTestContext {
     );
     // As Node, the parent waits for its subtests, awaited or not, before it
     // finishes (`subtestsPromise`).
+    this._trackSubtest(stepPromise);
+    return stepPromise;
+  }
+
+  _addSuite(name, options, fn, overrides) {
+    const prepared = prepareOptions(name, options, fn, overrides);
+    if (this.#plan) this.#plan.increment();
+    // deno-lint-ignore no-this-alias
+    const parentContext = this;
+    const { resolve } = PromiseWithResolvers();
+    const isIgnored = !!prepared.options.todo || !!prepared.options.skip ||
+      (this.#runOnly && !prepared.options.only);
+    const stepFn = isIgnored ? noop : buildDenoSuiteFn(
+      prepared.fn,
+      resolve,
+      prepared.name,
+      parentContext,
+      undefined,
+      prepared.options.tags,
+      prepared.options.concurrency,
+    );
+    const stepPromise = PromisePrototypeThen(
+      this.#denoContext.step({
+        name: prepared.name,
+        fn: stepFn,
+        ignore: isIgnored,
+        sanitizeExit: false,
+        sanitizeOps: false,
+        sanitizeResources: false,
+      }),
+      () => undefined,
+      () => undefined,
+    );
     this._trackSubtest(stepPromise);
     return stepPromise;
   }
@@ -6367,16 +6648,23 @@ class TestSuite {
   // beforeEach()/afterEach() hooks from every ancestor suite onto each test
   // (issue #35404).
   parent = null;
+  concurrency = undefined;
   entries = [];
   beforeAllHooks = [];
   afterAllHooks = [];
   beforeEachHooks = [];
   afterEachHooks = [];
 
-  constructor(t, nodeTestContext, parent) {
+  constructor(t, nodeTestContext, parent, concurrency = undefined) {
     this.#denoTestContext = t;
     this.nodeTestContext = nodeTestContext;
     this.parent = parent ?? null;
+    this.concurrency = concurrency;
+  }
+
+  _bindDenoContext(t) {
+    this.#denoTestContext = t;
+    this.nodeTestContext._bindDenoContext(t);
   }
 
   addTest(name, options, fn, overrides) {
@@ -6467,31 +6755,68 @@ class TestSuite {
     const parentSuiteContext = this.nodeTestContext;
     // deno-lint-ignore no-this-alias
     const parentSuite = this;
+    const isIgnored = !!prepared.options.todo || !!prepared.options.skip;
     ArrayPrototypePush(this.entries, {
       name: prepared.name,
-      fn: wrapSuiteFn(
+      fn: isIgnored ? noop : buildDenoSuiteFn(
         prepared.fn,
         resolve,
         prepared.name,
         parentSuiteContext,
         parentSuite,
         prepared.options.tags,
+        prepared.options.concurrency,
       ),
-      ignore: !!prepared.options.todo || !!prepared.options.skip,
+      ignore: isIgnored,
     });
     return promise;
   }
 
   async execute() {
-    for (const entry of new SafeArrayIterator(this.entries)) {
-      await this.#denoTestContext.step({
-        name: entry.name,
-        fn: entry.fn,
-        ignore: entry.ignore,
-        sanitizeExit: false,
-        sanitizeOps: false,
-        sanitizeResources: false,
-      });
+    const limit = this.concurrency === true
+      ? Infinity
+      : (typeof this.concurrency === "number" && this.concurrency > 0
+        ? this.concurrency
+        : 1);
+    if (limit <= 1) {
+      for (const entry of new SafeArrayIterator(this.entries)) {
+        await this.#denoTestContext.step({
+          name: entry.name,
+          fn: entry.fn,
+          ignore: entry.ignore,
+          sanitizeExit: false,
+          sanitizeOps: false,
+          sanitizeResources: false,
+        });
+      }
+      return;
+    }
+    let nextIdx = 0;
+    const active = new SafeSet();
+    const runNext = () => {
+      while (
+        nextIdx < this.entries.length && SetPrototypeGetSize(active) < limit
+      ) {
+        const entry = this.entries[nextIdx++];
+        const raw = this.#denoTestContext.step({
+          name: entry.name,
+          fn: entry.fn,
+          ignore: entry.ignore,
+          sanitizeExit: false,
+          sanitizeOps: false,
+          sanitizeResources: false,
+        });
+        const cleanup = () => {
+          SetPrototypeDelete(active, tracked);
+        };
+        const tracked = PromisePrototypeThen(raw, cleanup, cleanup);
+        SetPrototypeAdd(active, tracked);
+      }
+    };
+    runNext();
+    while (SetPrototypeGetSize(active) > 0) {
+      await SafePromiseRace(active);
+      runNext();
     }
   }
 }
@@ -6698,52 +7023,116 @@ function prepareDenoTest(name, options, fn, overrides) {
   return PromiseResolve();
 }
 
-function wrapSuiteFn(fn, resolve, name, parentNodeContext, parentSuite, tags) {
+// Builds the Deno test/step function for a suite, evaluating `fn`
+// synchronously at registration time (matching Node's `describe()`/`suite()`
+// order where nested suite bodies run before any tests execute).
+function buildDenoSuiteFn(
+  fn,
+  resolve,
+  name,
+  parentNodeContext,
+  parentSuite,
+  tags,
+  concurrency,
+) {
+  const isTopLevel = parentNodeContext === undefined;
+  const suiteNodeContext = new NodeTestContext(
+    null,
+    parentNodeContext,
+    name,
+    tags,
+  );
+  const suite = new TestSuite(
+    null,
+    suiteNodeContext,
+    parentSuite,
+    concurrency,
+  );
+  suiteNodeContext._suite = suite;
+  let buildError;
+  let hasBuildError = false;
+  let buildPromise = null;
+  const prevSuite = currentSuite;
+  currentSuite = suite;
+  try {
+    const ret = runInTestContext(suiteNodeContext, () => fn(suiteNodeContext));
+    if (isThenable(ret)) {
+      buildPromise = ret;
+    }
+  } catch (err) {
+    hasBuildError = true;
+    buildError = err;
+  } finally {
+    currentSuite = prevSuite;
+  }
   return async function (t) {
     nodeTestsStarted = true;
-    const isTopLevel = parentNodeContext === undefined;
     if (isTopLevel) await runRootBeforeOnce();
-    const suiteNodeContext = new NodeTestContext(
-      t,
-      parentNodeContext,
-      name,
-      tags,
-    );
-    const prevSuite = currentSuite;
-    const suite = currentSuite = new TestSuite(
-      t,
-      suiteNodeContext,
-      parentSuite,
-    );
-    try {
-      // Run the suite body in the suite's context so `getTestContext()` inside
-      // it (and any synchronously-registered hook bodies) observes the suite.
-      runInTestContext(suiteNodeContext, () => fn(suiteNodeContext));
-    } finally {
-      currentSuite = prevSuite;
-    }
-    try {
-      // Suite-level before()/after() hooks run in the suite's context and
-      // receive it as their argument, matching Node.
-      for (const hook of new SafeArrayIterator(suite.beforeAllHooks)) {
-        await runInTestContext(suiteNodeContext, () => hook(suiteNodeContext));
+    suite._bindDenoContext(t);
+    const tc = getTestTracingChannel();
+    const hasTracing = tc.start.hasSubscribers || tc.end.hasSubscribers ||
+      tc.error.hasSubscribers;
+    const channelContext = hasTracing
+      ? {
+        __proto__: null,
+        name,
+        nesting: suiteNodeContext._depth,
+        file: getEntryFilePath(),
+        type: "suite",
       }
-      await suite.execute();
-    } finally {
+      : null;
+    let publishEnd = () => {
+      if (tc.end.hasSubscribers) tc.end.publish(channelContext);
+    };
+    let publishError = (err) => {
+      if (tc.error.hasSubscribers) {
+        tc.error.publish({ __proto__: null, ...channelContext, error: err });
+      }
+    };
+    const runSuite = async () => {
       try {
-        for (const hook of new SafeArrayIterator(suite.afterAllHooks)) {
+        if (hasBuildError) throw buildError;
+        if (buildPromise !== null) await buildPromise;
+        // Suite-level before()/after() hooks run in the suite's context and
+        // receive it as their argument, matching Node.
+        for (const hook of new SafeArrayIterator(suite.beforeAllHooks)) {
           await runInTestContext(
             suiteNodeContext,
             () => hook(suiteNodeContext),
           );
         }
+        await suite.execute();
+      } catch (err) {
+        publishError(err);
+        throw err;
       } finally {
-        if (isTopLevel) {
-          activeNodeTests--;
-          await runRootAfterIfDone();
+        try {
+          for (const hook of new SafeArrayIterator(suite.afterAllHooks)) {
+            await runInTestContext(
+              suiteNodeContext,
+              () => hook(suiteNodeContext),
+            );
+          }
+        } finally {
+          publishEnd();
+          if (isTopLevel) {
+            activeNodeTests--;
+            await runRootAfterIfDone();
+          }
+          resolve();
         }
-        resolve();
       }
+    };
+    if (hasTracing && tc.start.hasSubscribers) {
+      await tc.start.runStores(channelContext, () => {
+        // deno-lint-ignore deno-internal/prefer-primordials -- AsyncResource.bind
+        publishEnd = getAsyncResource().bind(publishEnd);
+        // deno-lint-ignore deno-internal/prefer-primordials -- AsyncResource.bind
+        publishError = getAsyncResource().bind(publishError);
+        return runSuite();
+      });
+    } else {
+      await runSuite();
     }
   };
 }
@@ -6753,18 +7142,20 @@ function prepareDenoTestForSuite(name, options, fn, overrides) {
 
   activeNodeTests++;
 
+  const isIgnored = !!prepared.options.todo || !!prepared.options.skip;
   const denoTestOptions = {
     name: prepared.name,
-    fn: wrapSuiteFn(
+    fn: isIgnored ? noop : buildDenoSuiteFn(
       prepared.fn,
       noop,
       prepared.name,
       undefined,
       undefined,
       prepared.options.tags,
+      prepared.options.concurrency,
     ),
     only: prepared.options.only,
-    ignore: !!prepared.options.todo || !!prepared.options.skip,
+    ignore: isIgnored,
     sanitizeOnly: false,
     sanitizeExit: false,
     sanitizeOps: false,
@@ -6819,6 +7210,10 @@ function suite(name, options, fn, overrides) {
   }
   if (currentSuite) {
     return currentSuite.addSuite(name, options, fn, overrides);
+  }
+  const currentContext = getCurrentTestContext();
+  if (currentContext !== null) {
+    return currentContext._addSuite(name, options, fn, overrides);
   }
   return prepareDenoTestForSuite(name, options, fn, overrides);
 }
@@ -7458,21 +7853,21 @@ class MockTimers {
     }
   }
 
-  // Mirrors Node's `MockTimers.tick`: advance the clock to each due timer's
-  // scheduled time as it fires (not straight to the end of the window), so a
-  // callback reading `Date.now()` sees the time the timer was scheduled for.
-  // Intervals re-arm and may fire again within the same tick.
+  // Mirrors Node's `MockTimers.tick`: advance the virtual clock to the target
+  // time before firing timers due on or before that target, so callbacks
+  // reading `Date.now()` observe the ticked time (matching Node's
+  // `lib/internal/test_runner/mock/mock_timers.js`). Intervals re-arm and may
+  // fire again within the same tick.
   tick(milliseconds = 1) {
     this.#assertEnabled();
     this.#assertTimeArg(milliseconds);
     const target = this._now + milliseconds;
+    this._now = target;
     while (true) {
       const next = this.#findNextTimer();
       if (next === null || next.fireAt > target) break;
-      this._now = next.fireAt;
       this.#fireTimer(next);
     }
-    this._now = target;
   }
 
   // Mirrors Node's `MockTimers.runAll`: tick up to the longest pending timer.

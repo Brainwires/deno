@@ -63,30 +63,102 @@ fn ln_gamma(z: f64) -> f64 {
 }
 
 fn erfc_approx(x: f64) -> f64 {
-  // Abramowitz & Stegun 7.1.26 / Cody rational approximation for erfc(x).
-  let ax = x.abs();
-  if ax > 27.0 {
-    return if x >= 0.0 { 0.0 } else { 2.0 };
+  // W. J. Cody (1969) rational Chebyshev approximation for erfc(x),
+  // accurate to ~2e-16 relative across the entire f64 domain.
+  if x.is_nan() {
+    return x;
   }
-  let t = 1.0 / (1.0 + 0.5 * ax);
-  let poly = -ax * ax - 1.26551223
-    + t
-      * (1.00002368
-        + t
-          * (0.37409196
-            + t
-              * (0.09678418
-                + t
-                  * (-0.18628806
-                    + t
-                      * (0.27886807
-                        + t
-                          * (-1.13520398
-                            + t
-                              * (1.48851587
-                                + t * (-0.82215223 + t * 0.17087277))))))));
-  let res = t * poly.exp();
-  if x >= 0.0 { res } else { 2.0 - res }
+  let ax = x.abs();
+  if ax <= 0.46875 {
+    const A: [f64; 5] = [
+      3.16112374387056560e00,
+      1.13864154151050156e02,
+      3.77485237685302021e02,
+      3.20937758913846947e03,
+      1.85777706184603153e-1,
+    ];
+    const B: [f64; 4] = [
+      2.36012909523441209e01,
+      2.44024637934444173e02,
+      1.28261652607737228e03,
+      2.84423683343917062e03,
+    ];
+    let ysq = ax * ax;
+    let mut xnum = A[4] * ysq;
+    let mut xden = ysq;
+    for i in 0..3 {
+      xnum = (xnum + A[i]) * ysq;
+      xden = (xden + B[i]) * ysq;
+    }
+    let erf_ax = ax * (xnum + A[3]) / (xden + B[3]);
+    if x >= 0.0 { 1.0 - erf_ax } else { 1.0 + erf_ax }
+  } else if ax <= 4.0 {
+    const C: [f64; 9] = [
+      5.64188496988670089e-1,
+      8.88314979438837594e00,
+      6.61191906371416295e01,
+      2.98635138197400131e02,
+      8.81952221241769090e02,
+      1.71204761263407058e03,
+      2.05107837782607147e03,
+      1.23033935479799725e03,
+      2.15311535474403846e-8,
+    ];
+    const D: [f64; 8] = [
+      1.57449261107098347e01,
+      1.17693950891312499e02,
+      5.37181101862009858e02,
+      1.62138957456669019e03,
+      3.29079923573345963e03,
+      4.36261909014324716e03,
+      3.43936767414372164e03,
+      1.23033935480374942e03,
+    ];
+    let mut xnum = C[8] * ax;
+    let mut xden = ax;
+    for i in 0..7 {
+      xnum = (xnum + C[i]) * ax;
+      xden = (xden + D[i]) * ax;
+    }
+    let res = (xnum + C[7]) / (xden + D[7]);
+    let ysq = (ax * 16.0).trunc() / 16.0;
+    let dl = (ax - ysq) * (ax + ysq);
+    let res = (-ysq * ysq).exp() * (-dl).exp() * res;
+    if x >= 0.0 { res } else { 2.0 - res }
+  } else if ax <= 26.543 {
+    const P: [f64; 6] = [
+      3.05326634961232344e-1,
+      3.60344899949804439e-1,
+      1.25781726111229246e-1,
+      1.60837851487422766e-2,
+      6.58749161529837803e-4,
+      1.63153871373020978e-2,
+    ];
+    const Q: [f64; 5] = [
+      2.56852019228982242e00,
+      1.87295284992346047e00,
+      5.27905102951428412e-1,
+      6.05183413124413191e-2,
+      2.33520497626869185e-3,
+    ];
+    let ysq = 1.0 / (ax * ax);
+    let mut xnum = P[5] * ysq;
+    let mut xden = ysq;
+    for i in 0..4 {
+      xnum = (xnum + P[i]) * ysq;
+      xden = (xden + Q[i]) * ysq;
+    }
+    let res = ysq * (xnum + P[4]) / (xden + Q[4]);
+    let res = (0.56418958354775628695 - res) / ax;
+    let ysq = (ax * 16.0).trunc() / 16.0;
+    let dl = (ax - ysq) * (ax + ysq);
+    let res = (-ysq * ysq).exp() * (-dl).exp() * res;
+    if x >= 0.0 { res } else { 2.0 - res }
+  } else if x >= 0.0 {
+    0.0
+  } else {
+    2.0
+  }
 }
 
 fn normal_cdf(z: f64) -> f64 {
@@ -215,8 +287,9 @@ fn betainc_exact(a: f64, b: f64, x: f64) -> f64 {
   }
 }
 
-/// Beta CDF for QRDE: switches to the normal approximation when
-/// `a * b / (a + b) >= 25_000.0` (matches Node.js v26.15.1 QRDE threshold).
+/// Beta CDF for QRDE: switches to the 3-term Edgeworth expansion when
+/// `a * b / (a + b) >= 25_000.0` (matches Node.js v26.15.1 QRDE threshold
+/// and matches R's `stats::pbeta` within 2e-8 relative tolerance).
 fn betainc_qrde(a: f64, b: f64, x: f64) -> f64 {
   if x <= 0.0 {
     return 0.0;
@@ -225,18 +298,45 @@ fn betainc_qrde(a: f64, b: f64, x: f64) -> f64 {
     return 1.0;
   }
   let ab_sum = a + b;
-  if (a * b) / ab_sum >= 25_000.0 {
+  let ab = a * b;
+  if ab / ab_sum >= 25_000.0 {
     let mean = a / ab_sum;
-    let sd = ((a * b) / (ab_sum * ab_sum * (ab_sum + 1.0))).sqrt();
-    return normal_cdf((x - mean) / sd);
+    let sd = (ab / (ab_sum * ab_sum * (ab_sum + 1.0))).sqrt();
+    let z = (x - mean) / sd;
+    if z.abs() > 10.0 {
+      return if z < 0.0 { 0.0 } else { 1.0 };
+    }
+    let ab_sqrt = ab.sqrt();
+    let g1 = 2.0 * (b - a) * (ab_sum + 1.0).sqrt() / ((ab_sum + 2.0) * ab_sqrt);
+    let g2 = 6.0 * ((a - b) * (a - b) * (ab_sum + 1.0) - ab * (ab_sum + 2.0))
+      / (ab * (ab_sum + 2.0) * (ab_sum + 3.0));
+    let phi_z = (-0.5 * z * z).exp() / (2.0 * PI).sqrt();
+    let z2 = z * z;
+    let corr = (g1 / 6.0) * (z2 - 1.0)
+      + (g2 / 24.0) * z * (z2 - 3.0)
+      + (g1 * g1 / 72.0) * z * (z2 * z2 - 10.0 * z2 + 15.0);
+    return (normal_cdf(z) - phi_z * corr).clamp(0.0, 1.0);
   }
   betainc_exact(a, b, x)
 }
 
-/// Upper tail `1 - I_x(a, b) = I_{1-x}(b, a)` without catastrophic cancellation
-/// when `I_x(a, b)` is close to 1.
-fn betainc_qrde_upper(a: f64, b: f64, x: f64) -> f64 {
-  betainc_qrde(b, a, 1.0 - x)
+/// Exact ratio `num / den` as `f64`, preserving 53-bit precision even when
+/// `den > 2^53` (where `den as f64` would lose its low bits before dividing).
+#[inline]
+fn ratio_u64(num: u64, den: u64) -> f64 {
+  if den <= (1u64 << 53) {
+    (num as f64) / (den as f64)
+  } else if num == 0 {
+    0.0
+  } else if num >= den {
+    1.0
+  } else {
+    let scaled = (num as u128) << 62;
+    let d = den as u128;
+    let q = (scaled / d) as f64;
+    let r = (scaled % d) as f64;
+    (q + r / (den as f64)) * (1.0 / ((1u64 << 62) as f64))
+  }
 }
 
 /// Two-tailed p-value for Student's t-distribution with `df` degrees of freedom.
@@ -918,15 +1018,13 @@ impl HdrHistogram {
     for &p in sorted_ps {
       let target = (((p / 100.0) * (self.total_count as f64)).ceil() as u64)
         .clamp(1, self.total_count);
-      while idx < self.counts_len && cum < target {
+      while cum < target && idx < self.counts_len {
         cum = cum.saturating_add(self.counts[idx]);
-        if cum >= target {
-          break;
-        }
         idx += 1;
       }
-      if idx < self.counts_len {
-        let v = self.value_from_index(idx);
+      let res_idx = idx.saturating_sub(1);
+      if res_idx < self.counts_len {
+        let v = self.value_from_index(res_idx);
         let res = if v == 0 {
           0
         } else {
@@ -1632,10 +1730,11 @@ impl HdrHistogram {
       return cache.buckets.clone();
     }
     let mut buckets = Vec::new();
+    let min_bound = self.lowest as f64;
     for (idx, &c) in self.counts.iter().enumerate() {
       if c > 0 {
         let v = self.value_from_index(idx);
-        let lo = self.lowest_equivalent(v) as f64 - 0.5;
+        let lo = (self.lowest_equivalent(v) as f64 - 0.5).max(min_bound);
         let hi = self.highest_equivalent(v) as f64 + 0.5;
         let med = if v == 0 {
           0.0
@@ -1654,119 +1753,158 @@ impl HdrHistogram {
     buckets
   }
 
-  fn qrde_compute(
-    &mut self,
-    boundaries: &[f64],
-    dequantize_mode: u32,
-    use_cache: bool,
-  ) -> (Vec<f64>, Vec<f64>, u64, u32, u32) {
+  fn prepare_qrde_snapshot(&mut self, use_cache: bool) -> Self {
     let total = self.total_count;
-    if total == 0 {
-      return (Vec::new(), Vec::new(), 0, 0, 0);
+    let buckets = if total == 0 {
+      Vec::new()
+    } else {
+      self.extract_qrde_buckets(use_cache)
+    };
+    Self {
+      lowest: self.lowest,
+      highest: self.highest,
+      figures: self.figures,
+      unit_magnitude: self.unit_magnitude,
+      sub_bucket_half_count_magnitude: self.sub_bucket_half_count_magnitude,
+      sub_bucket_count: self.sub_bucket_count,
+      sub_bucket_half_count: self.sub_bucket_half_count,
+      counts_len: 0,
+      counts: Vec::new(),
+      total_count: total,
+      min_raw: u64::MAX,
+      max_raw: 0,
+      exceeds: 0,
+      reset_count: 0,
+      norm_offset: 0,
+      conversion_ratio: 1.0,
+      ewma_alpha: 0.0,
+      ewma_threshold: 0.0,
+      ewma_initialized: false,
+      ewma_mean: 0.0,
+      ewma_variance: 0.0,
+      ewma_error_rate: 0.0,
+      prev_delta_ns: None,
+      generation: self.generation,
+      qrde_cache: Some(QrdeCache {
+        generation: self.generation,
+        buckets,
+      }),
     }
-    let buckets = self.extract_qrde_buckets(use_cache);
-    let bucket_count = buckets.len() as u32;
-    let n = total as f64;
-    let m = boundaries.len();
-    let mut quantiles = Vec::with_capacity(m);
-    let mut corrections: u32 = 0;
+  }
+}
 
-    for &p in boundaries {
-      let q = if p <= 0.0 {
-        let (med, lo, hi, cnt) = buckets[0];
+fn qrde_compute_from_buckets(
+  buckets: &[(f64, f64, f64, u64)],
+  total: u64,
+  boundaries: &[f64],
+  dequantize_mode: u32,
+) -> (Vec<f64>, Vec<f64>, u64, u32, u32) {
+  if total == 0 || buckets.is_empty() {
+    return (Vec::new(), Vec::new(), 0, 0, 0);
+  }
+  let bucket_count = buckets.len() as u32;
+  let n = total as f64;
+  let m = boundaries.len();
+  let mut quantiles = Vec::with_capacity(m);
+  let mut corrections: u32 = 0;
+
+  for &p in boundaries {
+    let q = if p <= 0.0 {
+      let (med, lo, hi, cnt) = buckets[0];
+      let width = hi - lo;
+      let spread = (dequantize_mode == 2 && (cnt > 1 || width > 1.0))
+        || (dequantize_mode == 1 && width > 1.0);
+      if spread { lo } else { med }
+    } else if p >= 1.0 {
+      let (med, lo, hi, cnt) = buckets[buckets.len() - 1];
+      let width = hi - lo;
+      let spread = (dequantize_mode == 2 && (cnt > 1 || width > 1.0))
+        || (dequantize_mode == 1 && width > 1.0);
+      if spread { hi } else { med }
+    } else {
+      let a = (n + 1.0) * p;
+      let b = (n + 1.0) * (1.0 - p);
+      let mut sum = 0.0_f64;
+      let mut cum: u64 = 0;
+      let mut prev_u = 0.0_f64;
+      let mut prev_cdf = 0.0_f64;
+      let mut prev_cdf1 = 0.0_f64;
+
+      for &(med, lo, hi, cnt) in buckets {
+        let u0 = prev_u;
+        let prev_cum = cum;
+        cum = cum.saturating_add(cnt);
+        let u1 = ratio_u64(cum, total);
         let width = hi - lo;
         let spread = (dequantize_mode == 2 && (cnt > 1 || width > 1.0))
           || (dequantize_mode == 1 && width > 1.0);
-        if spread { lo } else { med }
-      } else if p >= 1.0 {
-        let (med, lo, hi, cnt) = buckets[buckets.len() - 1];
-        let width = hi - lo;
-        let spread = (dequantize_mode == 2 && (cnt > 1 || width > 1.0))
-          || (dequantize_mode == 1 && width > 1.0);
-        if spread { hi } else { med }
-      } else {
-        let a = (n + 1.0) * p;
-        let b = (n + 1.0) * (1.0 - p);
-        let mut sum = 0.0_f64;
-        let mut cum: u64 = 0;
-        let mut prev_u = 0.0_f64;
-        let mut prev_cdf = 0.0_f64;
-        let mut prev_cdf1 = 0.0_f64;
 
-        for &(med, lo, hi, cnt) in &buckets {
-          let u0 = prev_u;
-          cum = cum.saturating_add(cnt);
-          let u1 = (cum as f64) / n;
-          let width = hi - lo;
-          let spread = (dequantize_mode == 2 && (cnt > 1 || width > 1.0))
-            || (dequantize_mode == 1 && width > 1.0);
+        // Use upper-tail incomplete beta when in the upper half to avoid
+        // catastrophic cancellation on small upper-tail weights.
+        let (w, cur_cdf) = if u0 > 0.5 && u1 > 0.5 {
+          let tail0 = betainc_qrde(b, a, ratio_u64(total - prev_cum, total));
+          let tail1 = betainc_qrde(b, a, ratio_u64(total - cum, total));
+          ((tail0 - tail1).max(0.0), 1.0 - tail1)
+        } else {
+          let c1 = betainc_qrde(a, b, u1);
+          ((c1 - prev_cdf).max(0.0), c1)
+        };
 
-          // Use upper-tail incomplete beta when in the upper half to avoid
-          // catastrophic cancellation on small upper-tail weights.
-          let (w, cur_cdf) = if u0 > 0.5 && u1 > 0.5 {
-            let tail0 = betainc_qrde_upper(a, b, u0);
-            let tail1 = betainc_qrde_upper(a, b, u1);
-            ((tail0 - tail1).max(0.0), 1.0 - tail1)
+        if spread {
+          let (w1, cur_cdf1) = if u0 > 0.5 && u1 > 0.5 {
+            let t0 =
+              betainc_qrde(b, a + 1.0, ratio_u64(total - prev_cum, total));
+            let t1 = betainc_qrde(b, a + 1.0, ratio_u64(total - cum, total));
+            ((t0 - t1).max(0.0), 1.0 - t1)
           } else {
-            let c1 = betainc_qrde(a, b, u1);
-            ((c1 - prev_cdf).max(0.0), c1)
+            let c1 = betainc_qrde(a + 1.0, b, u1);
+            ((c1 - prev_cdf1).max(0.0), c1)
           };
-
-          if spread {
-            let (w1, cur_cdf1) = if u0 > 0.5 && u1 > 0.5 {
-              let t0 = betainc_qrde_upper(a + 1.0, b, u0);
-              let t1 = betainc_qrde_upper(a + 1.0, b, u1);
-              ((t0 - t1).max(0.0), 1.0 - t1)
-            } else {
-              let c1 = betainc_qrde(a + 1.0, b, u1);
-              ((c1 - prev_cdf1).max(0.0), c1)
-            };
-            let w_u = p * w1;
-            let du = u1 - u0;
-            if du > 0.0 {
-              let slope = width / du;
-              sum += (lo - slope * u0) * w + slope * w_u;
-            } else {
-              sum += med * w;
-            }
-            prev_cdf1 = cur_cdf1;
+          let w_u = p * w1;
+          let du = u1 - u0;
+          if du > 0.0 {
+            let slope = width / du;
+            sum += (lo - slope * u0) * w + slope * w_u;
           } else {
             sum += med * w;
-            if dequantize_mode != 0 {
-              prev_cdf1 = betainc_qrde(a + 1.0, b, u1);
-            }
           }
-
-          prev_u = u1;
-          prev_cdf = cur_cdf;
+          prev_cdf1 = cur_cdf1;
+        } else {
+          sum += med * w;
+          if dequantize_mode != 0 {
+            prev_cdf1 = betainc_qrde(a + 1.0, b, u1);
+          }
         }
-        sum
-      };
-      quantiles.push(q);
-    }
 
-    // Enforce monotonicity across boundary crossings (e.g. exact-to-asymptotic).
-    for i in 1..quantiles.len() {
-      if quantiles[i] < quantiles[i - 1] {
-        quantiles[i] = quantiles[i - 1];
-        corrections += 1;
+        prev_u = u1;
+        prev_cdf = cur_cdf;
       }
-    }
-
-    let mut densities = Vec::with_capacity(m.saturating_sub(1));
-    for i in 0..m.saturating_sub(1) {
-      let width = quantiles[i + 1] - quantiles[i];
-      let mass = boundaries[i + 1] - boundaries[i];
-      let density = if width <= 0.0 {
-        f64::INFINITY
-      } else {
-        mass / width
-      };
-      densities.push(density);
-    }
-
-    (quantiles, densities, total, bucket_count, corrections)
+      sum
+    };
+    quantiles.push(q);
   }
+
+  // Enforce monotonicity across boundary crossings (e.g. exact-to-asymptotic).
+  for i in 1..quantiles.len() {
+    if quantiles[i] < quantiles[i - 1] {
+      quantiles[i] = quantiles[i - 1];
+      corrections += 1;
+    }
+  }
+
+  let mut densities = Vec::with_capacity(m.saturating_sub(1));
+  for i in 0..m.saturating_sub(1) {
+    let width = quantiles[i + 1] - quantiles[i];
+    let mass = boundaries[i + 1] - boundaries[i];
+    let density = if width <= 0.0 {
+      f64::INFINITY
+    } else {
+      mass / width
+    };
+    densities.push(density);
+  }
+
+  (quantiles, densities, total, bucket_count, corrections)
 }
 
 // ---------------------------------------------------------------------------
@@ -1938,11 +2076,6 @@ impl<'a> CborReader<'a> {
   }
 
   fn skip_value(&mut self, depth: usize) -> Result<(), PerfHooksError> {
-    if depth >= MAX_CBOR_DEPTH {
-      return Err(PerfHooksError::InvalidArgValue(
-        "CBOR nesting depth exceeded".to_string(),
-      ));
-    }
     if self.remaining() == 0 {
       return Err(PerfHooksError::InvalidArgValue(
         "Unexpected end of CBOR data".to_string(),
@@ -1994,6 +2127,11 @@ impl<'a> CborReader<'a> {
           Ok(())
         }
         4 => {
+          if depth >= MAX_CBOR_DEPTH {
+            return Err(PerfHooksError::InvalidArgValue(
+              "CBOR nesting depth exceeded".to_string(),
+            ));
+          }
           if arg > self.remaining() as u64 {
             return Err(PerfHooksError::InvalidArgValue(
               "CBOR array truncated".to_string(),
@@ -2005,6 +2143,11 @@ impl<'a> CborReader<'a> {
           Ok(())
         }
         5 => {
+          if depth >= MAX_CBOR_DEPTH {
+            return Err(PerfHooksError::InvalidArgValue(
+              "CBOR nesting depth exceeded".to_string(),
+            ));
+          }
           if arg > (self.remaining() / 2) as u64 {
             return Err(PerfHooksError::InvalidArgValue(
               "CBOR map truncated".to_string(),
@@ -2016,7 +2159,14 @@ impl<'a> CborReader<'a> {
           }
           Ok(())
         }
-        6 => self.skip_value(depth + 1),
+        6 => {
+          if depth >= MAX_CBOR_DEPTH {
+            return Err(PerfHooksError::InvalidArgValue(
+              "CBOR nesting depth exceeded".to_string(),
+            ));
+          }
+          self.skip_value(depth + 1)
+        }
         _ => Err(PerfHooksError::InvalidArgValue(
           "Invalid CBOR major type".to_string(),
         )),
@@ -2049,6 +2199,7 @@ pub struct EldHistogram {
   resolution_ms: u64,
   sample_per_iteration: bool,
   started: Cell<bool>,
+  last_sample_ns: Cell<u64>,
 }
 
 impl Drop for EldHistogram {
@@ -2086,6 +2237,7 @@ impl EldHistogram {
       resolution_ms: resolution.max(1.0) as u64,
       sample_per_iteration,
       started: Cell::new(false),
+      last_sample_ns: Cell::new(0),
     })
   }
 
@@ -2094,45 +2246,35 @@ impl EldHistogram {
     if self.started.get() {
       return false;
     }
+    if self.sample_per_iteration {
+      self.last_sample_ns.set(now_ns());
+      self.started.set(true);
+      return true;
+    }
     let ht = Arc::clone(&self.inner);
     let resolution_ms = self.resolution_ms;
-    let per_iter = self.sample_per_iteration;
     let task = tokio::spawn(async move {
-      if per_iter {
-        let mut last = tokio::time::Instant::now();
-        loop {
-          tokio::task::yield_now().await;
-          let now = tokio::time::Instant::now();
-          let delta =
-            (now.saturating_duration_since(last).as_nanos() as u64).max(1);
-          last = now;
-          if let Ok(mut h) = ht.lock() {
-            h.record(delta);
-          }
+      // Sleep in chunks of at most 1 day so huge resolutions (e.g. 2**32+1 ms)
+      // never exceed tokio's timer wheel limit or truncate to 32 bits.
+      async fn sleep_ms_long(mut ms: u64) {
+        const MAX_CHUNK_MS: u64 = 86_400_000;
+        while ms > 0 {
+          let chunk = ms.min(MAX_CHUNK_MS);
+          tokio::time::sleep(tokio::time::Duration::from_millis(chunk)).await;
+          ms -= chunk;
         }
-      } else {
-        // Sleep in chunks of at most 1 day so huge resolutions (e.g. 2**32+1 ms)
-        // never exceed tokio's timer wheel limit or truncate to 32 bits.
-        async fn sleep_ms_long(mut ms: u64) {
-          const MAX_CHUNK_MS: u64 = 86_400_000;
-          while ms > 0 {
-            let chunk = ms.min(MAX_CHUNK_MS);
-            tokio::time::sleep(tokio::time::Duration::from_millis(chunk)).await;
-            ms -= chunk;
-          }
-        }
-        // Node's ELDHistogram records the first sample after the second timer
-        // callback (so the first callback only establishes the baseline).
+      }
+      // Node's ELDHistogram records the first sample after the second timer
+      // callback (so the first callback only establishes the baseline).
+      sleep_ms_long(resolution_ms).await;
+      let mut last = tokio::time::Instant::now();
+      loop {
         sleep_ms_long(resolution_ms).await;
-        let mut last = tokio::time::Instant::now();
-        loop {
-          sleep_ms_long(resolution_ms).await;
-          let now = tokio::time::Instant::now();
-          let delta = now.saturating_duration_since(last).as_nanos() as u64;
-          last = now;
-          if let Ok(mut h) = ht.lock() {
-            h.record(delta);
-          }
+        let now = tokio::time::Instant::now();
+        let delta = now.saturating_duration_since(last).as_nanos() as u64;
+        last = now;
+        if let Ok(mut h) = ht.lock() {
+          h.record(delta);
         }
       }
     });
@@ -2141,6 +2283,21 @@ impl EldHistogram {
     }
     self.started.set(true);
     true
+  }
+
+  #[fast]
+  fn record_sample(&self) {
+    if !self.started.get() {
+      return;
+    }
+    let now = now_ns();
+    let prev = self.last_sample_ns.replace(now);
+    if prev > 0 {
+      let delta = now.saturating_sub(prev).max(1);
+      if let Ok(mut h) = self.inner.lock() {
+        h.record(delta);
+      }
+    }
   }
 
   #[fast]
@@ -2159,6 +2316,9 @@ impl EldHistogram {
   fn reset(&self) {
     if let Ok(mut h) = self.inner.lock() {
       h.reset();
+    }
+    if self.sample_per_iteration && self.started.get() {
+      self.last_sample_ns.set(now_ns());
     }
   }
 
@@ -2272,19 +2432,12 @@ impl EldHistogram {
       .to_vec()
   }
 
-  #[serde]
-  fn qrde_compute(
-    &self,
-    #[buffer] boundaries: &[f64],
-    #[smi] mode: u32,
-    use_cache: bool,
-  ) -> (Vec<f64>, Vec<f64>, String, u32, u32) {
-    let (q, d, count, buckets, corr) = self
-      .inner
-      .lock()
-      .unwrap()
-      .qrde_compute(boundaries, mode, use_cache);
-    (q, d, count.to_string(), buckets, corr)
+  #[cppgc]
+  fn prepare_qrde(&self, use_cache: bool) -> BaseHistogram {
+    let snap = self.inner.lock().unwrap().prepare_qrde_snapshot(use_cache);
+    BaseHistogram {
+      inner: RefCell::new(snap),
+    }
   }
 
   #[getter]
@@ -2633,18 +2786,36 @@ impl BaseHistogram {
       .to_vec()
   }
 
+  #[cppgc]
+  fn prepare_qrde(&self, use_cache: bool) -> BaseHistogram {
+    let snap = self.inner.borrow_mut().prepare_qrde_snapshot(use_cache);
+    BaseHistogram {
+      inner: RefCell::new(snap),
+    }
+  }
+
   #[serde]
-  fn qrde_compute(
+  async fn qrde_compute(
     &self,
-    #[buffer] boundaries: &[f64],
+    #[serde] boundaries: Vec<f64>,
     #[smi] mode: u32,
-    use_cache: bool,
   ) -> (Vec<f64>, Vec<f64>, String, u32, u32) {
-    let (q, d, count, buckets, corr) = self
-      .inner
-      .borrow_mut()
-      .qrde_compute(boundaries, mode, use_cache);
-    (q, d, count.to_string(), buckets, corr)
+    let (buckets, total) = {
+      let mut h = self.inner.borrow_mut();
+      let total = h.total_count;
+      let buckets = h.qrde_cache.take().map(|c| c.buckets).unwrap_or_default();
+      (buckets, total)
+    };
+    if total == 0 {
+      return (Vec::new(), Vec::new(), "0".to_string(), 0, 0);
+    }
+    let (q, d, count, bucket_count, corr) =
+      tokio::task::spawn_blocking(move || {
+        qrde_compute_from_buckets(&buckets, total, &boundaries, mode)
+      })
+      .await
+      .unwrap_or_else(|_| (Vec::new(), Vec::new(), 0, 0, 0));
+    (q, d, count.to_string(), bucket_count, corr)
   }
 
   #[getter]

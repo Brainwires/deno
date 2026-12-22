@@ -46,6 +46,7 @@ const {
   TypedArrayPrototypeGetBuffer,
   TypedArrayPrototypeGetByteLength,
   TypedArrayPrototypeGetByteOffset,
+  Uint8Array,
 } = primordials;
 const { op_get_env_no_permission_check } = core.ops;
 const {
@@ -197,6 +198,74 @@ function getDefaultProtocolVersions() {
 }
 
 const kTLSSessionStatePrefix = Buffer.from("\0nodejs:tls:session:2\0");
+const kTLSServerSessionPrefix = Buffer.from("\0nodejs:tls:server-session:2\0");
+
+function wrapServerSessionState(session, servername) {
+  const nameBuf = Buffer.from(servername || "", "utf8");
+  const nameLen = Buffer.allocUnsafe(2);
+  nameLen.writeUInt16BE(nameBuf.length, 0);
+  // deno-lint-ignore deno-internal/prefer-primordials
+  return Buffer.concat([
+    kTLSServerSessionPrefix,
+    nameLen,
+    nameBuf,
+    session,
+  ]);
+}
+
+function unwrapServerSessionState(session) {
+  if (typeof session === "string") {
+    session = Buffer.from(session, "latin1");
+  } else if (!Buffer.isBuffer(session) && isArrayBufferView(session)) {
+    session = Buffer.from(
+      getViewBuffer(session),
+      getViewByteOffset(session),
+      getViewByteLength(session),
+    );
+  }
+  if (
+    !Buffer.isBuffer(session) ||
+    session.length < kTLSServerSessionPrefix.length + 2 ||
+    Buffer.compare(
+        session.subarray(0, kTLSServerSessionPrefix.length),
+        kTLSServerSessionPrefix,
+      ) !== 0
+  ) {
+    return undefined;
+  }
+  const start = kTLSServerSessionPrefix.length;
+  const nameLen = session.readUInt16BE(start);
+  const nameStart = start + 2;
+  const nameEnd = nameStart + nameLen;
+  if (session.length < nameEnd) {
+    return undefined;
+  }
+  return {
+    // deno-lint-ignore deno-internal/prefer-primordials
+    servername: session.toString("utf8", nameStart, nameEnd),
+    session: session.subarray(nameEnd),
+  };
+}
+
+function makeRawServerSession(raw) {
+  if (!raw || raw.length === 0) {
+    return Buffer.from([0x30, 0x00]);
+  }
+  if (raw[0] === 0x30) {
+    return raw;
+  }
+  const len = raw.length;
+  let header;
+  if (len < 0x80) {
+    header = Buffer.from([0x30, len]);
+  } else if (len < 0x100) {
+    header = Buffer.from([0x30, 0x81, len]);
+  } else {
+    header = Buffer.from([0x30, 0x82, (len >> 8) & 0xff, len & 0xff]);
+  }
+  // deno-lint-ignore deno-internal/prefer-primordials
+  return Buffer.concat([header, raw]);
+}
 
 function getSessionServerIdentity(options, socket) {
   return options?.servername ||
@@ -539,11 +608,23 @@ function onerror(err) {
   if (owner._hadError) return;
   owner._hadError = true;
 
-  // For JS-stream transports (e.g. duplexPair), flush any pending fatal TLS
-  // alert buffered by rustls before destroying the underlying stream so the
-  // peer receives the alert instead of silently hanging.
+  // For JS-stream transports (e.g. duplexPair), synchronously flush any
+  // pending fatal TLS alert buffered by rustls before destroy() tears down
+  // the underlying stream so the peer receives the alert instead of silently
+  // hanging (deferring via _flushEncOut loses the race against destroy()).
   if (typeof this._flushEncOut === "function") {
-    this._flushEncOut();
+    const alert = typeof this.drainEncOut === "function"
+      ? this.drainEncOut()
+      : null;
+    if (alert && getViewByteLength(alert) > 0 && this._parentWrap?.stream) {
+      try {
+        this._parentWrap.stream.write(new Uint8Array(alert));
+      } catch {
+        // Ignore write errors on an already-closed transport.
+      }
+    } else {
+      this._flushEncOut();
+    }
   }
 
   // Snapshot peer address and handle before destroy() clears `_handle` so
@@ -843,7 +924,7 @@ TLSSocket.prototype._wrapHandle = function (wrap, handle) {
     createSecureContext(options);
   const secureContext = {
     ...(context?.context ?? context),
-    rejectUnauthorized: options.rejectUnauthorized !== false,
+    rejectUnauthorized: !!options.rejectUnauthorized,
     requestCert: options.requestCert === true,
     requestOCSP: options.requestOCSP === true,
   };
@@ -928,6 +1009,17 @@ TLSSocket.prototype._wrapHandle = function (wrap, handle) {
 
   // Proxy the reading property
   defineHandleReading(this, handle);
+
+  // Proxy fd from the underlying TCP/Pipe handle (matching Node's TLSWrap.fd).
+  ObjectDefineProperty(res, "fd", {
+    __proto__: null,
+    configurable: true,
+    enumerable: true,
+    get() {
+      const parent = res._nativeTcpHandle || res._parent;
+      return parent && typeof parent.fd === "number" ? parent.fd : -1;
+    },
+  });
 
   // For JS streams (pull-based enc out), wrap write methods to drain
   // buffered encrypted output after each write op returns.
@@ -1046,16 +1138,76 @@ TLSSocket.prototype._init = function (socket, wrap) {
       }
       owner._finishInit();
     };
+    ssl.onnewsession = function onnewsessionserver(sessionId, session) {
+      const owner = this._owner;
+      if (!owner || !sessionId || !session) return;
+      const idBuf = Buffer.from(
+        getViewBuffer(sessionId),
+        getViewByteOffset(sessionId),
+        getViewByteLength(sessionId),
+      );
+      const rawBuf = Buffer.from(
+        getViewBuffer(session),
+        getViewByteOffset(session),
+        getViewByteLength(session),
+      );
+      owner._session = makeRawServerSession(rawBuf);
+      const server = owner.server;
+      if (!server || server.listenerCount("newSession") === 0) {
+        return;
+      }
+      const servername = typeof owner.servername === "string"
+        ? owner.servername
+        : "";
+      const wrapped = wrapServerSessionState(rawBuf, servername);
+      owner._newSessionPending = true;
+      this.setNewSessionPending?.(true);
+      let doneCalled = false;
+      const done = () => {
+        if (doneCalled) return;
+        doneCalled = true;
+        owner._newSessionPending = false;
+        if (owner.destroyed || !owner._handle) {
+          this.setNewSessionPending?.(false);
+          return;
+        }
+        if (owner._securePending) {
+          owner._securePending = false;
+          owner._finishInit();
+        }
+        if (!owner.destroyed && owner._handle) {
+          owner._handle.newSessionDone?.();
+          owner._handle._flushEncOut?.();
+        }
+      };
+      try {
+        server.emit("newSession", idBuf, wrapped, done);
+      } catch (err) {
+        owner._newSessionPending = false;
+        this.setNewSessionPending?.(false);
+        server.emit("error", err);
+      }
+    };
 
-    // Enable Acceptor-based handshake when SNICallback, ALPNCallback, or
-    // OCSPRequest listener is set so we can intercept the ClientHello and
-    // invoke the callbacks before completing the TLS handshake.
+    // Enable Acceptor-based handshake when SNICallback, ALPNCallback,
+    // OCSPRequest, resumeSession, or newSession listener is set so we can
+    // intercept the ClientHello and invoke the callbacks before completing
+    // the TLS handshake.
     const sniCb = options.SNICallback;
     const alpnCb = options.ALPNCallback;
     const hasOcspListener = !!(
       this.server && this.server.listenerCount("OCSPRequest") > 0
     );
-    if (sniCb || alpnCb || hasOcspListener) {
+    const hasResumeSessionListener = !!(
+      this.server && this.server.listenerCount("resumeSession") > 0
+    );
+    const hasNewSessionListener = !!(
+      this.server && this.server.listenerCount("newSession") > 0
+    );
+    if (
+      sniCb || alpnCb || hasOcspListener ||
+      hasResumeSessionListener || hasNewSessionListener
+    ) {
       ssl.enableClientHelloCb();
       ssl.onclienthello = function () {
         const owner = this._owner;
@@ -1067,9 +1219,18 @@ TLSSocket.prototype._init = function (socket, wrap) {
         // Pin servername early so tlsClientError handlers see it (matches Node).
         owner.servername = servername || false;
         const alpnProtocols = handle.getClientHelloAlpn();
+        const sessionIdRaw = handle.getClientHelloSessionId?.();
+        const sessionId = sessionIdRaw && getViewByteLength(sessionIdRaw) > 0
+          ? Buffer.from(
+            getViewBuffer(sessionIdRaw),
+            getViewByteOffset(sessionIdRaw),
+            getViewByteLength(sessionIdRaw),
+          )
+          : null;
 
         const mergeWithDefaultContext = (sniCtx) => {
-          const defaultCtx = owner._tlsOptions.secureContext?.context;
+          const defaultCtx =
+            (owner._tlsOptions.secureContext ?? owner[kSecureContext])?.context;
           if (!sniCtx) {
             return defaultCtx;
           }
@@ -1127,6 +1288,7 @@ TLSSocket.prototype._init = function (socket, wrap) {
             selectedAlpn != null ? String(selectedAlpn) : null,
             ocspResp ?? null,
           );
+          handle._flushEncOut?.();
         };
 
         const finish = (ctx, selectedAlpn) => {
@@ -1152,7 +1314,7 @@ TLSSocket.prototype._init = function (socket, wrap) {
           const mergedContext = {
             ...baseCtx,
             requestCert: owner._tlsOptions.requestCert === true,
-            rejectUnauthorized: owner._tlsOptions.rejectUnauthorized !== false,
+            rejectUnauthorized: !!owner._tlsOptions.rejectUnauthorized,
           };
 
           // Handle server-side OCSPRequest event if listeners exist.
@@ -1236,23 +1398,73 @@ TLSSocket.prototype._init = function (socket, wrap) {
           finish(owner._keyCertContext || sniCtx, selectedAlpn);
         };
 
-        // Node only invokes SNICallback when the ClientHello actually
-        // contains a servername (empty servername skips SNICallback).
-        if (sniCb && servername !== "") {
+        const runSni = () => {
+          if (owner.destroyed) return;
+          // Node only invokes SNICallback when the ClientHello actually
+          // contains a servername (empty servername skips SNICallback).
+          if (sniCb && servername !== "") {
+            try {
+              sniCb(servername, (err, ctx) => {
+                if (owner.destroyed) return;
+                if (err) {
+                  owner.destroy(err);
+                  return;
+                }
+                handleAlpn(ctx);
+              });
+            } catch (err) {
+              owner.destroy(err);
+            }
+          } else {
+            handleAlpn(null);
+          }
+        };
+
+        if (
+          sessionId &&
+          owner.server &&
+          owner.server.listenerCount("resumeSession") > 0
+        ) {
+          let resumeOnce = false;
           try {
-            sniCb(servername, (err, ctx) => {
-              if (owner.destroyed) return;
+            owner.server.emit("resumeSession", sessionId, (err, data) => {
+              if (resumeOnce || owner.destroyed || !owner._handle) return;
+              resumeOnce = true;
               if (err) {
                 owner.destroy(err);
                 return;
               }
-              handleAlpn(ctx);
+              if (data != null) {
+                const unwrapped = unwrapServerSessionState(data);
+                if (unwrapped !== undefined) {
+                  if (unwrapped.servername === servername) {
+                    handle.setResumedSession?.(sessionId, unwrapped.session);
+                  }
+                } else {
+                  let rawBuf = null;
+                  if (typeof data === "string") {
+                    rawBuf = Buffer.from(data, "latin1");
+                  } else if (Buffer.isBuffer(data)) {
+                    rawBuf = data;
+                  } else if (isArrayBufferView(data)) {
+                    rawBuf = Buffer.from(
+                      getViewBuffer(data),
+                      getViewByteOffset(data),
+                      getViewByteLength(data),
+                    );
+                  }
+                  if (rawBuf && rawBuf.length > 0) {
+                    handle.setResumedSession?.(sessionId, rawBuf);
+                  }
+                }
+              }
+              runSni();
             });
           } catch (err) {
             owner.destroy(err);
           }
         } else {
-          handleAlpn(null);
+          runSni();
         }
       };
     }
@@ -1487,6 +1699,9 @@ TLSSocket.prototype._finishInit = function () {
 
   this._secureEstablished = true;
   this._tlsUpgraded = true;
+  if (this._tlsOptions?.isServer && !this._session) {
+    this._session = Buffer.from([0x30, 0x00]);
+  }
   if (this[kHandshakeTimer]) {
     core.cancelTimer(this[kHandshakeTimer]);
     this[kHandshakeTimer] = null;

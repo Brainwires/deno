@@ -231,6 +231,23 @@ pub fn op_inspector_emit_protocol_event(
       .or_insert(serde_json::Value::Bool(false));
   }
 
+  if event_name == "Network.responseReceived"
+    && let Some(response) =
+      parsed.get_mut("response").and_then(|r| r.as_object_mut())
+    && let Some(mime_type) = response.get("mimeType").and_then(|v| v.as_str())
+    && !mime_type.is_empty()
+    && !is_valid_mime_essence(mime_type)
+  {
+    response.insert(
+      "mimeType".to_string(),
+      serde_json::Value::String(String::new()),
+    );
+    response.insert(
+      "charset".to_string(),
+      serde_json::Value::String(String::new()),
+    );
+  }
+
   let should_broadcast = if needs_capture {
     inspector.capture_network_event(&event_name, &parsed)
   } else {
@@ -241,6 +258,38 @@ pub fn op_inspector_emit_protocol_event(
     let augmented = serde_json::to_string(&parsed).unwrap();
     inspector.broadcast_to_sessions(&event_name, &augmented);
   }
+}
+
+fn is_http_token_byte(b: u8) -> bool {
+  b.is_ascii_alphanumeric()
+    || matches!(
+      b,
+      b'!'
+        | b'#'
+        | b'$'
+        | b'%'
+        | b'&'
+        | b'\''
+        | b'*'
+        | b'+'
+        | b'-'
+        | b'.'
+        | b'^'
+        | b'_'
+        | b'`'
+        | b'|'
+        | b'~'
+    )
+}
+
+fn is_valid_mime_essence(s: &str) -> bool {
+  let Some((ty, sub)) = s.split_once('/') else {
+    return false;
+  };
+  !ty.is_empty()
+    && !sub.is_empty()
+    && ty.bytes().all(is_http_token_byte)
+    && sub.bytes().all(is_http_token_byte)
 }
 
 fn capture_initiator(scope: &mut v8::PinScope<'_, '_>) -> serde_json::Value {

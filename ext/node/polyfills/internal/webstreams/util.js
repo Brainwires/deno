@@ -12,6 +12,9 @@ const {
   FunctionPrototypeCall,
   MathMax,
   NumberIsNaN,
+  ObjectDefineProperty,
+  ObjectGetOwnPropertySymbols,
+  ObjectPrototypeHasOwnProperty,
   PromisePrototypeThen,
   ReflectGet,
   SymbolAsyncIterator,
@@ -34,6 +37,130 @@ const webStreams = core.loadExtScript("ext:deno_web/06_streams.js");
 
 const kState = webStreams.kNodeWebStreamsState;
 const kType = webStreams.kNodeWebStreamsType;
+
+let writableStreamSymbols = null;
+
+function resolveWritableStreamSymbols(stream) {
+  if (writableStreamSymbols !== null) {
+    return writableStreamSymbols;
+  }
+  const syms = ObjectGetOwnPropertySymbols(stream);
+  let state;
+  let storedError;
+  let controller;
+  let writer;
+  let backpressure;
+  let closeRequest;
+  let inFlightWriteRequest;
+  let inFlightCloseRequest;
+  let pendingAbortRequest;
+  let writeRequests;
+  for (let i = 0; i < syms.length; i++) {
+    const sym = syms[i];
+    switch (sym.description) {
+      case "[[state]]":
+        state = sym;
+        break;
+      case "[[storedError]]":
+        storedError = sym;
+        break;
+      case "[[controller]]":
+        controller = sym;
+        break;
+      case "[[writer]]":
+        writer = sym;
+        break;
+      case "[[backpressure]]":
+        backpressure = sym;
+        break;
+      case "[[closeRequest]]":
+        closeRequest = sym;
+        break;
+      case "[[inFlightWriteRequest]]":
+        inFlightWriteRequest = sym;
+        break;
+      case "[[inFlightCloseRequest]]":
+        inFlightCloseRequest = sym;
+        break;
+      case "[pendingAbortRequest]":
+        pendingAbortRequest = sym;
+        break;
+      case "[[writeRequests]]":
+        writeRequests = sym;
+        break;
+    }
+  }
+  if (state === undefined) {
+    return null;
+  }
+  writableStreamSymbols = {
+    state,
+    storedError,
+    controller,
+    writer,
+    backpressure,
+    closeRequest,
+    inFlightWriteRequest,
+    inFlightCloseRequest,
+    pendingAbortRequest,
+    writeRequests,
+  };
+  return writableStreamSymbols;
+}
+
+if (
+  webStreams.WritableStream?.prototype &&
+  !ObjectPrototypeHasOwnProperty(webStreams.WritableStream.prototype, kState)
+) {
+  ObjectDefineProperty(webStreams.WritableStream.prototype, kState, {
+    __proto__: null,
+    configurable: true,
+    get() {
+      const syms = resolveWritableStreamSymbols(this);
+      if (syms === null || !ObjectPrototypeHasOwnProperty(this, syms.state)) {
+        return undefined;
+      }
+      const stream = this;
+      return {
+        get state() {
+          return stream[syms.state];
+        },
+        get storedError() {
+          return stream[syms.storedError];
+        },
+        get controller() {
+          return stream[syms.controller];
+        },
+        get writer() {
+          return stream[syms.writer];
+        },
+        get backpressure() {
+          return stream[syms.backpressure];
+        },
+        get closeRequest() {
+          return stream[syms.closeRequest];
+        },
+        get inFlightWriteRequest() {
+          return stream[syms.inFlightWriteRequest];
+        },
+        get inFlightCloseRequest() {
+          return stream[syms.inFlightCloseRequest];
+        },
+        get pendingAbortRequest() {
+          return stream[syms.pendingAbortRequest];
+        },
+        get writeRequests() {
+          return stream[syms.writeRequests];
+        },
+      };
+    },
+  });
+  ObjectDefineProperty(webStreams.WritableStream.prototype, kType, {
+    __proto__: null,
+    configurable: true,
+    value: "WritableStream",
+  });
+}
 
 const AsyncIterator = {
   __proto__: Object.getPrototypeOf(

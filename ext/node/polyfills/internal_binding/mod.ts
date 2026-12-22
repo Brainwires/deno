@@ -48,6 +48,9 @@ const symbols = core.loadExtScript(
 const tcpWrap = core.loadExtScript(
   "ext:deno_node/internal_binding/tcp_wrap.ts",
 );
+const tlsWrap = core.loadExtScript(
+  "ext:deno_node/internal_binding/tls_wrap.ts",
+);
 const ttyWrap = core.loadExtScript(
   "ext:deno_node/internal_binding/tty_wrap.ts",
 );
@@ -155,7 +158,7 @@ const modules = {
       return MathFloor(performance.now());
     },
   },
-  "tls_wrap": {},
+  "tls_wrap": tlsWrap,
   "trace_events": {},
   "tty_wrap": ttyWrap,
   types,

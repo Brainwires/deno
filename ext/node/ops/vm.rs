@@ -709,6 +709,7 @@ impl ContextifyContext {
     scope.set_allow_wasm_code_generation_callback(allow_wasm_code_gen);
     context.set_allow_generation_from_strings(allow_code_gen_strings);
     crate::ops::v8::install_gc_if_exposed(scope, context);
+    strip_v8_queue_microtask(scope, context);
 
     // For vanilla contexts, the sandbox IS the global proxy
     let sandbox_obj = context.global(scope);
@@ -898,8 +899,23 @@ pub fn create_v8_context<'a>(
   };
 
   crate::ops::v8::install_gc_if_exposed(scope, context);
+  strip_v8_queue_microtask(scope, context);
 
   scope.escape(context)
+}
+
+/// Remove the native `queueMicrotask` that V8 installs on every new context
+/// when initialized with `--enable-queue-microtask`. Node.js VM contexts only
+/// expose ECMAScript intrinsics on their global object.
+fn strip_v8_queue_microtask<'s, 'i, T>(
+  scope: &mut v8::PinScope<'s, 'i, T>,
+  context: v8::Local<'s, v8::Context>,
+) {
+  let scope = &mut v8::ContextScope::new(scope, context);
+  let global = context.global(scope);
+  let key =
+    v8::String::new_external_onebyte_static(scope, b"queueMicrotask").unwrap();
+  let _ = global.delete(scope, key.into());
 }
 
 #[derive(Debug, Clone)]

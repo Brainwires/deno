@@ -23,6 +23,7 @@
 (function () {
 const { core, primordials } = __bootstrap;
 const {
+  ArrayIsArray,
   ArrayPrototypeConcat,
   ArrayPrototypeJoin,
   ArrayPrototypePop,
@@ -31,6 +32,8 @@ const {
   ArrayPrototypeSlice,
   ArrayPrototypeSplice,
   ArrayPrototypeUnshift,
+  Error,
+  ErrorCaptureStackTrace,
   FunctionPrototypeCall,
   Int8Array,
   ObjectCreate,
@@ -76,6 +79,7 @@ const {
   CHAR_BACKWARD_SLASH,
   CHAR_CARRIAGE_RETURN,
   CHAR_CIRCUMFLEX_ACCENT,
+  CHAR_COLON,
   CHAR_DOT,
   CHAR_DOUBLE_QUOTE,
   CHAR_FORM_FEED,
@@ -107,6 +111,7 @@ const {
   CHAR_ZERO_WIDTH_NOBREAK_SPACE,
 } = core.loadExtScript("ext:deno_node/path/_constants.ts");
 const lazyPath = core.createLazyLoader("node:path");
+const lazyProcess = core.createLazyLoader("node:process");
 const {
   domainToASCII: idnaToASCII,
   domainToUnicode: idnaToUnicode,
@@ -256,7 +261,7 @@ class Url {
   }
 
   public resolve(relative: string) {
-    return this.resolveObject(parse(relative, false, true)).format();
+    return this.resolveObject(parseInternal(relative, false, true)).format();
   }
 
   public resolveObject(relative: string | Url) {
@@ -882,7 +887,7 @@ class Url {
 
       // validate a little.
       if (!ipv6Hostname) {
-        rest = getHostname(this, rest, hostname);
+        rest = getHostname(this, rest, hostname, url);
       }
 
       if (this.hostname.length > hostnameMaxLen) {
@@ -1030,7 +1035,7 @@ function format(
   },
 ): string {
   if (typeof urlObject === "string") {
-    urlObject = parse(urlObject, true, false);
+    urlObject = parseInternal(urlObject, true, false);
   } else if (typeof urlObject !== "object" || urlObject === null) {
     throw new ERR_INVALID_ARG_TYPE(
       "urlObject",
@@ -1125,7 +1130,7 @@ function isIpv6Hostname(hostname: string) {
   );
 }
 
-function getHostname(self: Url, rest: string, hostname: string) {
+function getHostname(self: Url, rest: string, hostname: string, url: string) {
   for (let i = 0; i < hostname.length; ++i) {
     const code = StringPrototypeCharCodeAt(hostname, i);
     const isValid = (code >= CHAR_LOWERCASE_A && code <= CHAR_LOWERCASE_Z) ||
@@ -1139,6 +1144,9 @@ function getHostname(self: Url, rest: string, hostname: string) {
 
     // Invalid host character
     if (!isValid) {
+      if (code === CHAR_COLON) {
+        throw new ERR_INVALID_ARG_VALUE("url", url);
+      }
       self.hostname = StringPrototypeSlice(hostname, 0, i);
       return `/${StringPrototypeSlice(hostname, i)}${rest}`;
     }
@@ -1318,7 +1326,42 @@ function autoEscapeStr(rest: string) {
  * the query property on the returned URL object will be an unparsed, undecoded string. Default: false.
  * @param slashesDenoteHost If `true`, the first token after the literal string // and preceding the next / will be interpreted as the host
  */
-function parse(
+let urlParseWarned = false;
+
+function isCallerInNodeModules(): boolean {
+  // deno-lint-ignore no-explicit-any
+  const saved = (Error as any).prepareStackTrace;
+  try {
+    // deno-lint-ignore no-explicit-any
+    (Error as any).prepareStackTrace = (_err: unknown, stack: unknown) => stack;
+    // deno-lint-ignore no-explicit-any
+    const err: any = {};
+    ErrorCaptureStackTrace(err, parse);
+    const frames = err.stack;
+    if (ArrayIsArray(frames)) {
+      for (let i = 0; i < frames.length; i++) {
+        const fileName = frames[i]?.getFileName?.();
+        if (typeof fileName !== "string") continue;
+        if (
+          StringPrototypeStartsWith(fileName, "ext:") ||
+          StringPrototypeStartsWith(fileName, "node:")
+        ) {
+          return true;
+        }
+        return StringPrototypeIncludes(fileName, "/node_modules/") ||
+          StringPrototypeIncludes(fileName, "\\node_modules\\");
+      }
+    }
+  } catch {
+    // Ignore errors when Error.prepareStackTrace is non-writable.
+  } finally {
+    // deno-lint-ignore no-explicit-any
+    (Error as any).prepareStackTrace = saved;
+  }
+  return false;
+}
+
+function parseInternal(
   url: string | Url,
   parseQueryString: boolean,
   slashesDenoteHost: boolean,
@@ -1330,17 +1373,33 @@ function parse(
   return urlObject;
 }
 
+function parse(
+  url: string | Url,
+  parseQueryString: boolean,
+  slashesDenoteHost: boolean,
+) {
+  if (!urlParseWarned && !isCallerInNodeModules()) {
+    urlParseWarned = true;
+    lazyProcess().default.emitWarning(
+      "`url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.",
+      "DeprecationWarning",
+      "DEP0169",
+    );
+  }
+  return parseInternal(url, parseQueryString, slashesDenoteHost);
+}
+
 /** The url.resolve() method resolves a target URL relative to a base URL in a manner similar to that of a Web browser resolving an anchor tag HREF.
  * @see https://nodejs.org/api/url.html#urlresolvefrom-to
  * @legacy
  */
 function resolve(from: string, to: string) {
-  return parse(from, false, true).resolve(to);
+  return parseInternal(from, false, true).resolve(to);
 }
 
 function resolveObject(source: string | Url, relative: string) {
   if (!source) return relative;
-  return parse(source, false, true).resolveObject(relative);
+  return parseInternal(source, false, true).resolveObject(relative);
 }
 
 /**

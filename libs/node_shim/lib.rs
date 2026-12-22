@@ -234,9 +234,9 @@ pub struct EnvironmentOptions {
   pub test_runner_timeout: u64,
   pub test_runner_coverage: bool,
   pub test_runner_force_exit: bool,
-  pub test_coverage_branches: u64,
-  pub test_coverage_functions: u64,
-  pub test_coverage_lines: u64,
+  pub test_coverage_branches: i64,
+  pub test_coverage_functions: i64,
+  pub test_coverage_lines: i64,
   pub test_runner_module_mocks: bool,
   pub test_runner_update_snapshots: bool,
   pub test_name_pattern: Vec<String>,
@@ -248,7 +248,7 @@ pub struct EnvironmentOptions {
   /// `--experimental-test-tag-filter` (denext): the tags a test must have.
   pub test_tag_filter: Vec<String>,
   pub test_only: bool,
-  pub test_forbid_only: bool,
+  pub test_forbid_only: Option<bool>,
   /// `--test-randomize` (denext).
   pub test_randomize: bool,
   /// `--test-random-seed`, when given (denext; 0 is a seed).
@@ -409,7 +409,7 @@ impl Default for EnvironmentOptions {
       test_rerun_failures_path: String::new(),
       test_tag_filter: Vec::new(),
       test_only: false,
-      test_forbid_only: false,
+      test_forbid_only: None,
       test_randomize: false,
       test_random_seed: None,
       test_udp_no_try_send: false,
@@ -1602,21 +1602,21 @@ impl OptionsParser {
     self.add_option(
       "--test-coverage-branches",
       "the branch coverage minimum threshold",
-      OptionType::UInteger,
+      OptionType::Integer,
       OptionEnvvarSettings::AllowedInEnvvar,
       false,
     );
     self.add_option(
       "--test-coverage-functions",
       "the function coverage minimum threshold",
-      OptionType::UInteger,
+      OptionType::Integer,
       OptionEnvvarSettings::AllowedInEnvvar,
       false,
     );
     self.add_option(
       "--test-coverage-lines",
       "the line coverage minimum threshold",
-      OptionType::UInteger,
+      OptionType::Integer,
       OptionEnvvarSettings::AllowedInEnvvar,
       false,
     );
@@ -2760,7 +2760,7 @@ impl OptionsParser {
       }
       "--test-only" => options.per_isolate.per_env.test_only = value,
       "--test-forbid-only" => {
-        options.per_isolate.per_env.test_forbid_only = value
+        options.per_isolate.per_env.test_forbid_only = Some(value)
       }
       "--test-randomize" => options.per_isolate.per_env.test_randomize = value,
       "--test-udp-no-try-send" => {
@@ -2877,6 +2877,15 @@ impl OptionsParser {
       "--v8-pool-size" => options.v8_thread_pool_size = value,
       "--secure-heap" => options.secure_heap = value,
       "--secure-heap-min" => options.secure_heap_min = value,
+      "--test-coverage-branches" => {
+        options.per_isolate.per_env.test_coverage_branches = value
+      }
+      "--test-coverage-functions" => {
+        options.per_isolate.per_env.test_coverage_functions = value
+      }
+      "--test-coverage-lines" => {
+        options.per_isolate.per_env.test_coverage_lines = value
+      }
       _ => {
         // Unknown integer option
       }
@@ -2910,15 +2919,6 @@ impl OptionsParser {
       }
       "--test-timeout" => {
         options.per_isolate.per_env.test_runner_timeout = value
-      }
-      "--test-coverage-branches" => {
-        options.per_isolate.per_env.test_coverage_branches = value
-      }
-      "--test-coverage-functions" => {
-        options.per_isolate.per_env.test_coverage_functions = value
-      }
-      "--test-coverage-lines" => {
-        options.per_isolate.per_env.test_coverage_lines = value
       }
       "--test-random-seed" => {
         options.per_isolate.per_env.test_random_seed = Some(value)
@@ -4308,12 +4308,13 @@ pub fn translate_to_deno_args(
     reason = "the node shim reads the process's own environment, as Node does"
   )]
   let in_test_child = std::env::var_os("NODE_TEST_CONTEXT").is_some();
-  let single_file_coverage = !env_opts.test_runner
-    && env_opts.test_runner_coverage
+  let single_file_runner = !env_opts.test_runner
+    && (env_opts.test_runner_coverage
+      || !env_opts.test_reporter_destination.is_empty())
     && !env_opts.watch_mode
     && !parsed_args.remaining_args.is_empty()
     && !in_test_child;
-  if env_opts.test_runner || single_file_coverage {
+  if env_opts.test_runner || single_file_runner {
     if options.use_node_subcommand {
       deno_args.push("node".to_string());
     }
@@ -4329,7 +4330,19 @@ pub fn translate_to_deno_args(
       deno_args.push("--node-modules-dir=manual".to_string());
       deno_args.push("--no-config".to_string());
     }
-    add_common_flags(deno_args, &parsed_args, env_opts, options);
+    // Under `--test`, `--import` runs in the child(ren) after globalSetup;
+    // `--require` runs on the parent before globalSetup only when isolation is
+    // not `none` (when isolation is `none`, both run in the child after
+    // globalSetup). Under single_file_runner, both run in the child.
+    let preload_cjs = env_opts.test_runner && env_opts.test_isolation != "none";
+    add_common_flags_with_preloads(
+      deno_args,
+      &parsed_args,
+      env_opts,
+      options,
+      preload_cjs,
+      false,
+    );
     if !env_opts.warnings {
       deno_args.push("--quiet".to_string());
       node_options.push("--no-warnings".to_string());
@@ -4943,7 +4956,7 @@ fn add_test_node_options(
   if env_opts.test_only {
     node_options.push("--test-only".to_string());
   }
-  if env_opts.test_forbid_only {
+  if env_opts.test_forbid_only == Some(true) {
     node_options.push("--test-forbid-only".to_string());
   }
   if env_opts.test_runner_force_exit {
@@ -4972,6 +4985,12 @@ fn add_test_node_options(
     node_options.push(node_options_token(&format!(
       "--test-rerun-failures={}",
       env_opts.test_rerun_failures_path
+    )));
+  }
+  if !env_opts.test_runner && !env_opts.test_global_setup_path.is_empty() {
+    node_options.push(node_options_token(&format!(
+      "--test-global-setup={}",
+      env_opts.test_global_setup_path
     )));
   }
 }
@@ -5407,6 +5426,24 @@ fn add_common_flags(
   env_opts: &EnvironmentOptions,
   options: &TranslateOptions,
 ) {
+  add_common_flags_with_preloads(
+    deno_args,
+    parsed_args,
+    env_opts,
+    options,
+    true,
+    true,
+  );
+}
+
+fn add_common_flags_with_preloads(
+  deno_args: &mut Vec<String>,
+  parsed_args: &ParseResult,
+  env_opts: &EnvironmentOptions,
+  options: &TranslateOptions,
+  include_cjs_preloads: bool,
+  include_esm_preloads: bool,
+) {
   // Add watch mode if enabled (except under --test, where node:test manages watch)
   if env_opts.watch_mode && !env_opts.test_runner {
     if env_opts.watch_mode_paths.is_empty() {
@@ -5454,7 +5491,13 @@ fn add_common_flags(
 
   add_profiler_flags(deno_args, env_opts);
 
-  add_preload_flags(deno_args, env_opts, options);
+  add_preload_flags_filtered(
+    deno_args,
+    env_opts,
+    options,
+    include_cjs_preloads,
+    include_esm_preloads,
+  );
 }
 
 /// denext: Node's `--cpu-prof` / `--heap-prof` and their `-dir`, `-name` and
@@ -5513,25 +5556,37 @@ fn add_preload_flags(
   env_opts: &EnvironmentOptions,
   options: &TranslateOptions,
 ) {
-  for module in &env_opts.preload_cjs_modules {
-    if options.shell_command && module.contains('$') {
-      deno_args.push(format!("--require={module}"));
-      continue;
+  add_preload_flags_filtered(deno_args, env_opts, options, true, true);
+}
+
+fn add_preload_flags_filtered(
+  deno_args: &mut Vec<String>,
+  env_opts: &EnvironmentOptions,
+  options: &TranslateOptions,
+  include_cjs: bool,
+  include_esm: bool,
+) {
+  if include_cjs {
+    for module in &env_opts.preload_cjs_modules {
+      if options.shell_command && module.contains('$') {
+        deno_args.push(format!("--require={module}"));
+        continue;
+      }
+      let specifier = serde_json::Value::String(module.to_string());
+      let source = if std::path::Path::new(module).is_absolute() {
+        format!(
+          "import{{createRequire}}from\"node:module\";\
+           createRequire({specifier})({specifier});"
+        )
+      } else {
+        format!(
+          "import{{createRequire}}from\"node:module\";\
+           import process from\"node:process\";\
+           createRequire(process.cwd()+\"/\")({specifier});"
+        )
+      };
+      deno_args.push(format!("--preload={}", data_url(&source)));
     }
-    let specifier = serde_json::Value::String(module.to_string());
-    let source = if std::path::Path::new(module).is_absolute() {
-      format!(
-        "import{{createRequire}}from\"node:module\";\
-         createRequire({specifier})({specifier});"
-      )
-    } else {
-      format!(
-        "import{{createRequire}}from\"node:module\";\
-         import process from\"node:process\";\
-         createRequire(process.cwd()+\"/\")({specifier});"
-      )
-    };
-    deno_args.push(format!("--preload={}", data_url(&source)));
   }
   for loader in &env_opts.userland_loaders {
     let specifier = serde_json::Value::String(loader.to_string());
@@ -5554,8 +5609,10 @@ fn add_preload_flags(
     };
     deno_args.push(format!("--preload={}", data_url(&source)));
   }
-  for module in &env_opts.preload_esm_modules {
-    deno_args.push(format!("--preload={module}"));
+  if include_esm {
+    for module in &env_opts.preload_esm_modules {
+      deno_args.push(format!("--preload={module}"));
+    }
   }
 }
 
