@@ -119,7 +119,10 @@ function wrap(
     let flushPending = false;
     let writeInFlight = false;
     const pump = () => {
-      if (writeInFlight || !jsStreamOwner?.stream) return;
+      if (
+        writeInFlight || !jsStreamOwner?.stream ||
+        jsStreamOwner.stream.destroyed || jsStreamOwner.stream.writableEnded
+      ) return;
       let data = res.drainEncOut();
       if (!data || data.byteLength === 0) {
         // No buffered encrypted output. Drive cycle() to fire

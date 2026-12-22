@@ -335,6 +335,7 @@ const {
   op_node_fs_fchown_sync,
   op_node_fs_fdatasync,
   op_node_fs_fdatasync_sync,
+  op_node_fs_fstat,
   op_node_fs_fstat_sync,
   op_node_fs_fsync,
   op_node_fs_fsync_sync,
@@ -409,6 +410,7 @@ const {
   ArrayBufferIsView,
   ArrayIsArray,
   BigInt,
+  BigInt64Array,
   Boolean,
   DataViewPrototypeGetBuffer,
   DataViewPrototypeGetByteLength,
@@ -417,6 +419,7 @@ const {
   Error,
   FinalizationRegistryPrototypeRegister,
   FinalizationRegistryPrototypeUnregister,
+  Float64Array,
   FunctionPrototypeBind,
   ErrorPrototype,
   MapPrototypeDelete,
@@ -5815,10 +5818,57 @@ function bindingStat(
   return statSync(pathStr, { bigint: Boolean(bigint), throwIfNoEntry } as any);
 }
 
+function bindingFstat(
+  fd: number,
+  bigint: boolean,
+  req?: any,
+) {
+  const buildFields = (stat: any) => {
+    const mode = (stat.mode ?? 0) | (stat.isFile ? fsConstants.S_IFREG : 0);
+    if (bigint) {
+      const fields = new BigInt64Array(18);
+      fields[0] = BigInt(stat.dev ?? 0);
+      fields[1] = BigInt(mode);
+      fields[2] = BigInt(stat.nlink ?? 0);
+      fields[3] = BigInt(stat.uid ?? 0);
+      fields[4] = BigInt(stat.gid ?? 0);
+      fields[5] = BigInt(stat.rdev ?? 0);
+      fields[6] = BigInt(stat.blksize ?? 0);
+      fields[7] = BigInt(stat.ino ?? 0);
+      fields[8] = BigInt(stat.size ?? 0);
+      fields[9] = BigInt(stat.blocks ?? 0);
+      return fields;
+    }
+    const fields = new Float64Array(18);
+    fields[0] = stat.dev ?? 0;
+    fields[1] = mode;
+    fields[2] = stat.nlink ?? 0;
+    fields[3] = stat.uid ?? 0;
+    fields[4] = stat.gid ?? 0;
+    fields[5] = stat.rdev ?? 0;
+    fields[6] = stat.blksize ?? 0;
+    fields[7] = stat.ino ?? 0;
+    fields[8] = stat.size ?? 0;
+    fields[9] = stat.blocks ?? 0;
+    return fields;
+  };
+  if (req && typeof req === "object" && typeof req.oncomplete === "function") {
+    PromisePrototypeThen(
+      op_node_fs_fstat(fd),
+      (stat: any) => req.oncomplete(null, buildFields(stat)),
+      (err: Error) =>
+        req.oncomplete(denoErrorToNodeError(err, { syscall: "fstat" })),
+    );
+    return;
+  }
+  return buildFields(op_node_fs_fstat_sync(fd));
+}
+
 fsBinding.FSReqCallback = FSReqCallback;
 fsBinding.readdir = defaultBindingReaddir;
 fsBinding.openFileHandle = bindingOpenFileHandle;
 fsBinding.stat = bindingStat;
+fsBinding.fstat = bindingFstat;
 
 // `writeFile`/`writeFileSync` call `fsExports.fsync`/`fsyncSync` (rather than
 // the local bindings) so the `flush` option honors monkey-patches/mocks made

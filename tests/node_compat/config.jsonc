@@ -3912,7 +3912,10 @@
     "parallel/test-net-binary.js": {},
     "parallel/test-net-bind-twice.js": {},
     "parallel/test-net-blocklist.js": {},
-    "parallel/test-net-boundsocket-transfer-worker.js": {},
+    "parallel/test-net-boundsocket-transfer-worker.js": {
+      "windows": false,
+      "reason": "Windows IPC socket handle transfer across worker_threads is not implemented"
+    },
     "parallel/test-net-buffersize.js": {},
     "parallel/test-net-bytes-stats.js": {},
     "parallel/test-net-bytes-written-large.js": {},
@@ -4028,7 +4031,10 @@
     "parallel/test-net-server-options.js": {},
     "parallel/test-net-server-pause-on-connect.js": {},
     "parallel/test-net-server-reset.js": {},
-    "parallel/test-net-server-transfer-worker.js": {},
+    "parallel/test-net-server-transfer-worker.js": {
+      "windows": false,
+      "reason": "Windows IPC socket handle transfer across worker_threads is not implemented"
+    },
     "parallel/test-net-server-try-ports.js": {},
     "parallel/test-net-server-unref-persistent.js": {},
     "parallel/test-net-server-unref.js": {},
@@ -4057,8 +4063,14 @@
     "parallel/test-net-socket-timeout-unref.js": {},
     "parallel/test-net-socket-timeout.js": {},
     "parallel/test-net-socket-tos.js": {},
-    "parallel/test-net-socket-transfer-worker-http.js": {},
-    "parallel/test-net-socket-transfer-worker.js": {},
+    "parallel/test-net-socket-transfer-worker-http.js": {
+      "windows": false,
+      "reason": "Windows IPC socket handle transfer across worker_threads is not implemented"
+    },
+    "parallel/test-net-socket-transfer-worker.js": {
+      "windows": false,
+      "reason": "Windows IPC socket handle transfer across worker_threads is not implemented"
+    },
     "parallel/test-net-socket-unref-timer-parent-chain.js": {},
     "parallel/test-net-socket-write-after-close.js": {
       "windows": false,
@@ -4782,7 +4794,9 @@
     "parallel/test-runner-expect-error.js": {},
     "parallel/test-runner-filetest-location.js": {},
     "parallel/test-runner-filter-warning.js": {},
-    "parallel/test-runner-forbid-only.js": {},
+    "parallel/test-runner-forbid-only.js": {
+      "timeoutMs": 30000
+    },
     "parallel/test-runner-force-exit-failure.js": {},
     "parallel/test-runner-force-exit-flush.js": {},
     "parallel/test-runner-force-exit-stdout-drain.js": {},

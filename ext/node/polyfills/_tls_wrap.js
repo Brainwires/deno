@@ -625,7 +625,11 @@ function onerror(err) {
     const alert = typeof this.drainEncOut === "function"
       ? this.drainEncOut()
       : null;
-    if (alert && getViewByteLength(alert) > 0 && this._parentWrap?.stream) {
+    if (
+      alert && getViewByteLength(alert) > 0 && this._parentWrap?.stream &&
+      !this._parentWrap.stream.destroyed &&
+      !this._parentWrap.stream.writableEnded
+    ) {
       try {
         this._parentWrap.stream.write(new Uint8Array(alert));
       } catch {

@@ -738,6 +738,9 @@ class X509Certificate {
     if (obj.raw) {
       obj.raw = Buffer.from(obj.raw);
     }
+    if (obj.pubkey) {
+      obj.pubkey = Buffer.from(obj.pubkey);
+    }
     if (obj.subject) {
       obj.subject = ObjectAssign({ __proto__: null }, obj.subject);
     }

@@ -49,6 +49,7 @@ const {
   ERR_CLOSED_MESSAGE_PORT,
   ERR_CONSTRUCT_CALL_REQUIRED,
   ERR_INVALID_ARG_TYPE,
+  ERR_INVALID_OBJECT_DEFINE_PROPERTY,
   ERR_INVALID_THIS,
   ERR_INVALID_URL_SCHEME,
   ERR_MISSING_ARGS,
@@ -135,9 +136,11 @@ const {
   PromisePrototypeThen,
   PromiseReject,
   PromiseResolve,
+  Proxy,
   queueMicrotask,
   RangeError,
   ReferenceError,
+  ReflectDefineProperty,
   RegExpPrototypeExec,
   RegExpPrototypeTest,
   SafeMap,
@@ -1971,7 +1974,46 @@ internals.__initWorkerThreads = (
       threadName = metadata.name ?? "";
       const env = metadata.env;
       if (env) {
-        lazyProcess().default.env = env;
+        lazyProcess().default.env = new Proxy(env, {
+          set(target, prop, val) {
+            if (typeof prop === "symbol") {
+              target[prop] = val;
+              return true;
+            }
+            target[prop] = String(val);
+            return true;
+          },
+          defineProperty(target, property, attributes) {
+            if (
+              ObjectHasOwn(attributes, "get") ||
+              ObjectHasOwn(attributes, "set")
+            ) {
+              throw new ERR_INVALID_OBJECT_DEFINE_PROPERTY(
+                "'process.env' does not accept an " +
+                  "accessor(getter/setter) descriptor",
+              );
+            }
+            if (
+              !attributes?.configurable || !attributes?.enumerable ||
+              !attributes?.writable
+            ) {
+              throw new ERR_INVALID_OBJECT_DEFINE_PROPERTY(
+                "'process.env' only accepts a " +
+                  "configurable, writable," +
+                  " and enumerable data descriptor",
+              );
+            }
+            if (typeof property === "symbol") {
+              ReflectDefineProperty(target, property, {
+                __proto__: null,
+                ...attributes,
+              });
+              return true;
+            }
+            target[property] = String(attributes.value);
+            return true;
+          },
+        });
       }
 
       // Get resolved resource limits from the Rust side (includes V8

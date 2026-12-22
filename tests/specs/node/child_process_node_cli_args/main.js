@@ -135,7 +135,9 @@ async function testMultipleFlags() {
 async function testNumericArgs() {
   // Test that numeric arguments are properly converted to strings
   // This was a bug we fixed
-  const args = ["-e", "console.log(process.argv.slice(2).join(','))"];
+  // In Node.js, `node -e "..." 123 456` sets `process.argv` to
+  // `[execPath, "123", "456"]` (there is no script path at index 1).
+  const args = ["-e", "console.log(process.argv.slice(1).join(','))"];
   // Add numeric argument (simulating what test-child-process-exit.js does)
   args.push(123);
   args.push("456");

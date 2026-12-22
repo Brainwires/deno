@@ -184,6 +184,18 @@ class Session extends EventEmitter {
           callback(null, parsed.result);
         }
       } else {
+        if (
+          parsed.method === "Runtime.consoleAPICalled" &&
+          parsed.params?.stackTrace?.callFrames?.length > 1
+        ) {
+          const frames = parsed.params.stackTrace.callFrames;
+          while (
+            frames.length > 1 &&
+            frames[0]?.url === "ext:deno_node/internal/console/constructor.mjs"
+          ) {
+            ArrayPrototypeShift(frames);
+          }
+        }
         this.emit(parsed.method, parsed);
         this.emit("inspectorNotification", parsed);
       }

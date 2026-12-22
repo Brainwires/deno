@@ -770,44 +770,51 @@ struct KeyInfo {
   nist_curve: Option<String>,
 }
 
+fn extract_rsa_key_info(
+  modulus_bytes: &[u8],
+  exponent_bytes: &[u8],
+  spki_raw: &[u8],
+) -> KeyInfo {
+  // Strip leading zero byte used for ASN.1 positive integer encoding
+  let modulus_trimmed = if modulus_bytes.first() == Some(&0) {
+    &modulus_bytes[1..]
+  } else {
+    modulus_bytes
+  };
+  let bits = Some((modulus_trimmed.len() * 8) as u32);
+  let modulus = Some(data_encoding::HEXUPPER.encode(modulus_trimmed));
+  // Format exponent as "0x" + hex without leading zeros (e.g., "0x10001")
+  let exp_hex = data_encoding::HEXLOWER.encode(exponent_bytes);
+  let exp_trimmed = exp_hex.trim_start_matches('0');
+  let exponent = Some(format!(
+    "0x{}",
+    if exp_trimmed.is_empty() {
+      "0"
+    } else {
+      exp_trimmed
+    }
+  ));
+  let pubkey = Some(spki_raw.to_vec());
+
+  KeyInfo {
+    bits,
+    exponent,
+    modulus,
+    pubkey,
+    asn1_curve: None,
+    nist_curve: None,
+  }
+}
+
 fn extract_key_info(spki: &x509_parser::x509::SubjectPublicKeyInfo) -> KeyInfo {
+  use x509_parser::der_parser::asn1_rs::FromDer;
   use x509_parser::der_parser::asn1_rs::oid;
   use x509_parser::public_key::PublicKey;
+  use x509_parser::public_key::RSAPublicKey;
 
   match spki.parsed() {
     Ok(PublicKey::RSA(key)) => {
-      let modulus_bytes = key.modulus;
-      let exponent_bytes = key.exponent;
-
-      // Strip leading zero byte used for ASN.1 positive integer encoding
-      let modulus_trimmed = if modulus_bytes.first() == Some(&0) {
-        &modulus_bytes[1..]
-      } else {
-        modulus_bytes
-      };
-      let bits = Some((modulus_trimmed.len() * 8) as u32);
-      let modulus = Some(data_encoding::HEXUPPER.encode(modulus_trimmed));
-      // Format exponent as "0x" + hex without leading zeros (e.g., "0x10001")
-      let exp_hex = data_encoding::HEXLOWER.encode(exponent_bytes);
-      let exp_trimmed = exp_hex.trim_start_matches('0');
-      let exponent = Some(format!(
-        "0x{}",
-        if exp_trimmed.is_empty() {
-          "0"
-        } else {
-          exp_trimmed
-        }
-      ));
-      let pubkey = Some(spki.raw.to_vec());
-
-      KeyInfo {
-        bits,
-        exponent,
-        modulus,
-        pubkey,
-        asn1_curve: None,
-        nist_curve: None,
-      }
+      extract_rsa_key_info(key.modulus, key.exponent, spki.raw)
     }
     Ok(PublicKey::EC(point)) => {
       let pubkey = Some(point.data().to_vec());
@@ -861,7 +868,16 @@ fn extract_key_info(spki: &x509_parser::x509::SubjectPublicKeyInfo) -> KeyInfo {
         nist_curve,
       }
     }
-    _ => KeyInfo::default(),
+    _ => {
+      const ID_RSASSA_PSS: &[u8] = &oid!(raw 1.2.840.113549.1.1.10);
+      if spki.algorithm.algorithm.as_bytes() == ID_RSASSA_PSS
+        && let Ok((_, key)) =
+          RSAPublicKey::from_der(spki.subject_public_key.as_ref())
+      {
+        return extract_rsa_key_info(key.modulus, key.exponent, spki.raw);
+      }
+      KeyInfo::default()
+    }
   }
 }
 

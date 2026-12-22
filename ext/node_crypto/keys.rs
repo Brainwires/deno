@@ -1417,12 +1417,33 @@ impl KeyObjectHandle {
         AsymmetricPublicKey::Dsa(verifying_key)
       }
       _ => {
+        const ID_RSASSA_PSS: &[u8] = &oid!(raw 1.2.840.113549.1.1.10);
         const ID_ED25519: &[u8] = &oid!(raw 1.3.101.112);
         const ID_X25519: &[u8] = &oid!(raw 1.3.101.110);
         const ID_ED448: &[u8] = &oid!(raw 1.3.101.113);
         const ID_X448: &[u8] = &oid!(raw 1.3.101.111);
 
         match spki.algorithm.algorithm.as_bytes() {
+          ID_RSASSA_PSS => {
+            let spki_ref = SubjectPublicKeyInfoRef::try_from(spki.raw)
+              .map_err(|_| X509PublicKeyError::UnsupportedX509KeyType)?;
+            let details =
+              parse_rsa_pss_params(spki_ref.algorithm.parameters)
+                .map_err(|_| X509PublicKeyError::UnsupportedX509KeyType)?;
+            let der = spki_ref
+              .subject_public_key
+              .as_bytes()
+              .ok_or(X509PublicKeyError::UnsupportedX509KeyType)?;
+            let public_key = rsa_util::public_key_from_pkcs1_der(der)
+              .or_else(|err| {
+                RsaPublicKey::from_pkcs1_der_lenient(der).ok_or(err)
+              })
+              .map_err(|_| X509PublicKeyError::UnsupportedX509KeyType)?;
+            AsymmetricPublicKey::RsaPss(RsaPssPublicKey {
+              key: public_key,
+              details,
+            })
+          }
           ID_ED25519 => {
             let data = spki.subject_public_key.as_ref();
             let key_bytes: [u8; 32] = data

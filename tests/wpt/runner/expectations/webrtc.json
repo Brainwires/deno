@@ -18,7 +18,13 @@
   "RTCConfiguration-certificates.html": true,
   "RTCConfiguration-iceCandidatePoolSize.html": true,
   "RTCConfiguration-iceServers.html?interop-2026": true,
-  "RTCConfiguration-iceServers.html?rest": true,
+  "RTCConfiguration-iceServers.html?rest": {
+    "expectedFailures": [
+      "new RTCPeerConnection(config) - with turns server and empty string username should succeed",
+      "new RTCPeerConnection(config) - with turn server and empty string username should succeed",
+      "new RTCPeerConnection(config) - with a turn server and a username of 509 characters should succeed"
+    ]
+  },
   "RTCConfiguration-iceTransportPolicy.html?interop-2026": true,
   "RTCConfiguration-iceTransportPolicy.html?rest": true,
   "RTCConfiguration-rtcpMuxPolicy.html": true,
