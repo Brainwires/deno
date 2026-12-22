@@ -110,11 +110,13 @@ const {
   constants: fsUtilConstants,
   copyObject,
   Dirent,
+  getDirents,
   getOptions,
   getValidatedFd,
   getValidatedPath,
   getValidatedPathToString,
   getValidMode,
+  handleErrorFromBinding,
   kMaxUserId,
   Stats,
   stringToFlags,
@@ -244,6 +246,30 @@ function readdir(path, options, callback) {
     const opts = typeof options === "function" ? undefined : options;
     if (vfsResult(h.readdir(path, getOptions(opts)), cb)) return;
   }
+  if (fsBinding.readdir !== defaultBindingReaddir) {
+    const cb = makeCallback(typeof options === "function" ? options : callback);
+    const opts = getOptions(
+      typeof options === "function" ? undefined : options,
+    );
+    if (!opts?.recursive) {
+      const pathStr = getValidatedPathToString(path);
+      const withFileTypes = Boolean(opts?.withFileTypes);
+      const req = new FSReqCallback();
+      req.oncomplete = (err: Error | null, results: any) => {
+        if (err) {
+          cb(err);
+          return;
+        }
+        if (withFileTypes) {
+          getDirents(pathStr, results, cb);
+          return;
+        }
+        cb(null, results);
+      };
+      fsBinding.readdir(pathStr, opts?.encoding ?? "utf8", withFileTypes, req);
+      return;
+    }
+  }
   return readdirImpl(path, options, callback);
 }
 
@@ -252,6 +278,23 @@ function readdirSync(path, options) {
   if (h !== null) {
     const result = h.readdirSync(path, options);
     if (result !== undefined) return result;
+  }
+  if (fsBinding.readdir !== defaultBindingReaddir) {
+    const opts = getOptions(options);
+    if (!opts?.recursive) {
+      const pathStr = getValidatedPathToString(path);
+      const withFileTypes = Boolean(opts?.withFileTypes);
+      const ctx = {};
+      const result = fsBinding.readdir(
+        pathStr,
+        opts?.encoding ?? "utf8",
+        withFileTypes,
+        undefined,
+        ctx,
+      );
+      handleErrorFromBinding(ctx);
+      return withFileTypes ? getDirents(pathStr, result) : result;
+    }
   }
   return readdirSyncImpl(path, options);
 }
@@ -366,11 +409,14 @@ const {
   ArrayBufferIsView,
   ArrayIsArray,
   BigInt,
+  Boolean,
   DataViewPrototypeGetBuffer,
   DataViewPrototypeGetByteLength,
   DataViewPrototypeGetByteOffset,
   DateUTC,
   Error,
+  FinalizationRegistryPrototypeRegister,
+  FinalizationRegistryPrototypeUnregister,
   FunctionPrototypeBind,
   ErrorPrototype,
   MapPrototypeDelete,
@@ -390,6 +436,7 @@ const {
   PromiseResolve,
   RegExpPrototype,
   RegExpPrototypeTest,
+  SafeFinalizationRegistry,
   SafeMap,
   StringPrototypeToString,
   SymbolAsyncIterator,
@@ -1044,11 +1091,24 @@ async function readFileFromFd(fd: number, options?: FileOptions) {
   const signal = options?.signal;
   readFileCheckAborted(signal);
 
-  const statFields = op_node_fs_fstat_sync(fd);
-  readFileCheckAborted(signal);
-
-  const isFile = statFields.isFile;
-  const size = isFile ? statFields.size : 0;
+  let isFile: boolean;
+  let size: number;
+  if (typeof fsBinding.fstat === "function") {
+    const statFields = await fsBinding.fstat(fd, false);
+    readFileCheckAborted(signal);
+    if (ArrayIsArray(statFields) || ArrayBufferIsView(statFields)) {
+      isFile = (statFields[1] & fsConstants.S_IFMT) === fsConstants.S_IFREG;
+      size = Number(statFields[8] ?? 0);
+    } else {
+      isFile = Boolean(statFields?.isFile);
+      size = isFile ? Number(statFields?.size ?? 0) : 0;
+    }
+  } else {
+    const statFields = op_node_fs_fstat_sync(fd);
+    readFileCheckAborted(signal);
+    isFile = statFields.isFile;
+    size = isFile ? statFields.size : 0;
+  }
 
   if (size > kIoMaxLength) {
     throw new ERR_FS_FILE_TOO_LARGE(size);
@@ -2524,17 +2584,14 @@ function rmSync(path: string | URL, options?: rmOptions) {
         // fails with EACCES, attempting to remove the non-empty directory
         // reports ENOTEMPTY.
         try {
-          rmdirSync(path);
+          op_node_rmdir_sync(pathStr);
           return;
         } catch (rmdirErr: unknown) {
-          const rmdirNodeErr = denoErrorToNodeError(rmdirErr, {
+          const rmdirNodeErr = denoErrorToNodeError(rmdirErr as Error, {
             syscall: "rm",
             path: pathStr,
           });
-          if (
-            (rmdirErr as NodeJS.ErrnoException)?.code === "ENOTEMPTY" ||
-            (rmdirNodeErr as NodeJS.ErrnoException).code === "ENOTEMPTY"
-          ) {
+          if ((rmdirNodeErr as NodeJS.ErrnoException).code === "ENOTEMPTY") {
             nodeErr = rmdirNodeErr;
             code = "ENOTEMPTY";
           }
@@ -4073,9 +4130,9 @@ function writeFileSync(
   // Match Node: fs.writeFileSync only accepts string or ArrayBufferView for
   // data (see lib/fs.js). The async Promise variant supports custom
   // iterables, but the sync version does not.
+  const isStringData = typeof data === "string";
   if (!ArrayBufferIsView(data)) {
     validateStringAfterArrayBufferView(data, "data");
-    data = Buffer.from(data, encoding);
   }
 
   // As in writeFile(): a path with a null byte is ERR_INVALID_ARG_VALUE.
@@ -4084,25 +4141,54 @@ function writeFileSync(
   }
 
   const isRid = typeof pathOrRid === "number";
+  if (
+    !isRid && isStringData && !flush &&
+    (encoding === "utf8" || encoding === "utf-8") &&
+    typeof fsBinding.writeFileUtf8 === "function"
+  ) {
+    fsBinding.writeFileUtf8(
+      pathOrRid,
+      data,
+      stringToFlags(flag ?? "w"),
+      mode ?? 0o666,
+    );
+    return;
+  }
+
+  if (!ArrayBufferIsView(data)) {
+    data = Buffer.from(data, encoding);
+  }
+
+  const customOpen = !isRid && fsExports.openSync !== openSync;
+  const customWrite = fsExports.writeSync !== writeSync;
+  const customClose = !isRid && fsExports.closeSync !== closeSync;
   let file;
 
   let error: Error | null = null;
   let syscall = "write";
   try {
-    const fd = _writeFileGetRidSync(pathOrRid, flag);
+    const fd = customOpen
+      ? fsExports.openSync(pathOrRid, flag ?? "w", mode ?? 0o666)
+      : _writeFileGetRidSync(pathOrRid, flag);
     file = {
       write(p: NodeJS.TypedArray) {
         return PromiseResolve(op_node_fs_write_sync(fd, p, -1));
       },
       writeSync(p: NodeJS.TypedArray) {
-        return op_node_fs_write_sync(fd, p, -1);
+        return customWrite
+          ? fsExports.writeSync(fd, p, 0, TypedArrayPrototypeGetByteLength(p))
+          : op_node_fs_write_sync(fd, p, -1);
       },
       close() {
-        op_node_fs_close(fd);
+        if (customClose) {
+          fsExports.closeSync(fd);
+        } else {
+          op_node_fs_close(fd);
+        }
       },
     };
 
-    if (!isRid && mode) {
+    if (!isRid && mode && !customOpen) {
       Deno.chmodSync(pathOrRid as string, mode);
     }
 
@@ -5241,6 +5327,7 @@ class FSEvent {
   #closer: () => void;
   #watcher: () => Deno.FsWatcher | undefined;
   #closed = false;
+  onchange?: (status: number, eventType: string, filename: string) => void;
 
   constructor(
     closer: () => void,
@@ -5279,6 +5366,27 @@ class FSWatcher extends EventEmitter {
   ) {
     super();
     this._handle = new FSEvent(closer, getter);
+    this._handle.onchange = (
+      status: number,
+      eventType: string,
+      filename: string,
+    ) => {
+      if (status < 0) {
+        if (this._handle !== null) {
+          this._handle.close();
+          this._handle = null;
+        }
+        const error: any = uvException({
+          errno: status,
+          syscall: "watch",
+          path: filename,
+        });
+        error.filename = filename;
+        this.emit("error", error);
+      } else {
+        this.emit("change", eventType, filename);
+      }
+    };
     const hooks = lazyAsyncHooks();
     if (hooks.enabledHooksExist()) {
       this.#asyncId = hooks.newAsyncId();
@@ -5511,6 +5619,207 @@ const fsExports = {
   writev,
   writevSync,
 };
+const fsBinding: Record<string, any> = core.createLazyLoader(
+  "ext:deno_node/internal_binding/mod.ts",
+)().getBinding("fs");
+
+const kSetCancel = Symbol("kSetCancel");
+const kIsCancelled = Symbol("kIsCancelled");
+
+class FSReqCallback {
+  bigint: boolean;
+  oncomplete: ((err: Error | null, ...args: any[]) => void) | null = null;
+  #cancelFn: (() => void) | null = null;
+  #cancelled = false;
+
+  constructor(bigint = false) {
+    this.bigint = Boolean(bigint);
+  }
+
+  cancel() {
+    if (this.#cancelled) return;
+    this.#cancelled = true;
+    const fn = this.#cancelFn;
+    this.#cancelFn = null;
+    if (fn !== null) fn();
+  }
+
+  [kSetCancel](fn: (() => void) | null) {
+    this.#cancelFn = fn;
+  }
+
+  get [kIsCancelled]() {
+    return this.#cancelled;
+  }
+}
+
+function direntToUvType(d: Dirent): number {
+  if (d.isFile()) return fsConstants.UV_DIRENT_FILE;
+  if (d.isDirectory()) return fsConstants.UV_DIRENT_DIR;
+  if (d.isSymbolicLink()) return fsConstants.UV_DIRENT_LINK;
+  if (d.isFIFO()) return fsConstants.UV_DIRENT_FIFO;
+  if (d.isSocket()) return fsConstants.UV_DIRENT_SOCKET;
+  if (d.isCharacterDevice()) return fsConstants.UV_DIRENT_CHAR;
+  if (d.isBlockDevice()) return fsConstants.UV_DIRENT_BLOCK;
+  return fsConstants.UV_DIRENT_UNKNOWN;
+}
+
+function defaultBindingReaddir(
+  path: string,
+  encoding: string | undefined,
+  types: boolean,
+  req?: any,
+  ctx?: any,
+) {
+  if (req) {
+    readdirImpl(
+      path,
+      { encoding: encoding ?? "utf8", withFileTypes: Boolean(types) },
+      (err: Error | null, entries: any) => {
+        if (err) {
+          req.oncomplete(err);
+          return;
+        }
+        if (types) {
+          const names: any[] = [];
+          const typeArr: number[] = [];
+          for (let i = 0; i < entries.length; i++) {
+            ArrayPrototypePush(names, entries[i].name);
+            ArrayPrototypePush(typeArr, direntToUvType(entries[i]));
+          }
+          req.oncomplete(null, [names, typeArr]);
+        } else {
+          req.oncomplete(null, entries);
+        }
+      },
+    );
+    return;
+  }
+  try {
+    const entries = readdirSyncImpl(path, {
+      encoding: encoding ?? "utf8",
+      withFileTypes: Boolean(types),
+    });
+    if (types) {
+      const names: any[] = [];
+      const typeArr: number[] = [];
+      for (let i = 0; i < entries.length; i++) {
+        ArrayPrototypePush(names, entries[i].name);
+        ArrayPrototypePush(typeArr, direntToUvType(entries[i]));
+      }
+      return [names, typeArr];
+    }
+    return entries;
+  } catch (err) {
+    if (ctx) {
+      ctx.error = err;
+      return;
+    }
+    throw err;
+  }
+}
+
+const fileHandleGcRegistry = new SafeFinalizationRegistry(
+  (info: { fd: number; path: string }) => {
+    try {
+      op_node_fs_close(info.fd);
+    } catch { /* ignore */ }
+    const err = new Error(
+      "A FileHandle object was closed during garbage collection. " +
+        "This used to be allowed with a deprecation warning but is now " +
+        "considered an error. Please close FileHandle objects explicitly. " +
+        `(fd=${info.fd}, path=${info.path})`,
+    );
+    (err as any).code = "ERR_INVALID_STATE";
+    lazyProcess().default.nextTick(() => {
+      throw err;
+    });
+  },
+);
+
+function bindingOpenFileHandle(
+  path: string | Buffer | URL,
+  flags: number,
+  mode: number,
+  _req?: any,
+  ctx?: any,
+) {
+  const pathStr = getValidatedPathToString(path);
+  let fd: number;
+  try {
+    fd = op_node_open_sync(pathStr, flags, mode);
+  } catch (err) {
+    const nodeErr = denoErrorToNodeError(err as Error, {
+      syscall: "open",
+      path: pathStr,
+    }) as NodeJS.ErrnoException;
+    if (ctx) {
+      ctx.errno = nodeErr.errno;
+      ctx.code = nodeErr.code;
+      ctx.syscall = "open";
+      ctx.path = pathStr;
+      return;
+    }
+    throw nodeErr;
+  }
+  const BindingFileHandle = fsBinding.FileHandle;
+  const handle = new BindingFileHandle(fd);
+  handle.close = () => {
+    FinalizationRegistryPrototypeUnregister(fileHandleGcRegistry, handle);
+    op_node_fs_close(fd);
+  };
+  FinalizationRegistryPrototypeRegister(
+    fileHandleGcRegistry,
+    handle,
+    { fd, path: pathStr },
+    handle,
+  );
+  return handle;
+}
+
+function bindingStat(
+  path: string | Buffer | URL,
+  bigint: boolean,
+  req?: any,
+  throwIfNoEntry = true,
+) {
+  const pathStr = getValidatedPathToString(path);
+  if (req && typeof req === "object") {
+    const timer = lazyTimers().default.setImmediate(() => {
+      if (typeof req[kSetCancel] === "function") req[kSetCancel](null);
+      if (req[kIsCancelled]) return;
+      stat(
+        pathStr,
+        { bigint: Boolean(bigint), throwIfNoEntry } as any,
+        (err: Error | null, stats: any) => {
+          if (req[kIsCancelled]) return;
+          req.oncomplete?.(err, stats);
+        },
+      );
+    });
+    if (typeof req[kSetCancel] === "function") {
+      req[kSetCancel](() => {
+        lazyTimers().default.clearImmediate(timer);
+        const err = uvException({
+          errno: MapPrototypeGet(codeMap, "ECANCELED")!,
+          syscall: "stat",
+          path: pathStr,
+        });
+        lazyProcess().default.nextTick(() => {
+          req.oncomplete?.(err);
+        });
+      });
+    }
+    return;
+  }
+  return statSync(pathStr, { bigint: Boolean(bigint), throwIfNoEntry } as any);
+}
+
+fsBinding.FSReqCallback = FSReqCallback;
+fsBinding.readdir = defaultBindingReaddir;
+fsBinding.openFileHandle = bindingOpenFileHandle;
+fsBinding.stat = bindingStat;
+
 // `writeFile`/`writeFileSync` call `fsExports.fsync`/`fsyncSync` (rather than
 // the local bindings) so the `flush` option honors monkey-patches/mocks made
 // on the `node:fs` namespace, matching Node's `lib/fs.js`.

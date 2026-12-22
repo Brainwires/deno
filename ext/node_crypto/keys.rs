@@ -754,10 +754,10 @@ pub enum AsymmetricPublicKeyError {
   #[class(type)]
   #[error("invalid PEM private key: not valid utf8 starting at byte {0}")]
   InvalidPemPrivateKeyInvalidUtf8(usize),
-  #[class(type)]
+  #[class(generic)]
   #[error("invalid PEM public key")]
   InvalidPemPublicKey,
-  #[class(type)]
+  #[class(generic)]
   #[error("invalid PKCS#1 public key")]
   InvalidPkcs1PublicKey,
   #[class(inherit)]
@@ -2157,28 +2157,43 @@ fn decode_pem_lenient(pem: &str) -> Option<(String, Document)> {
     return Some((label.to_string(), doc));
   }
 
-  // Fall back to lenient parsing: extract label and base64 manually
-  let pem = pem.trim();
-  let first_line = pem.lines().next()?;
-  let last_line = pem.lines().next_back()?;
+  // Fall back to lenient parsing: find the first PEM block, ignoring any
+  // leading or trailing text outside the BEGIN/END markers.
+  let mut lines = pem.lines();
+  let mut label: Option<&str> = None;
+  let mut b64 = String::new();
+  let mut found_end = false;
 
-  let label = first_line
-    .strip_prefix("-----BEGIN ")
-    .and_then(|s: &str| s.strip_suffix("-----"))?;
-  let end_label = last_line
-    .strip_prefix("-----END ")
-    .and_then(|s: &str| s.strip_suffix("-----"))?;
-
-  if label != end_label {
-    return None;
+  for line in lines.by_ref() {
+    let trimmed = line.trim();
+    if let Some(lbl) = label {
+      if let Some(end_lbl) = trimmed
+        .strip_prefix("-----END ")
+        .and_then(|s| s.strip_suffix("-----"))
+      {
+        if end_lbl == lbl {
+          found_end = true;
+          break;
+        }
+        return None;
+      }
+      for c in trimmed.chars() {
+        if !c.is_whitespace() {
+          b64.push(c);
+        }
+      }
+    } else if let Some(lbl) = trimmed
+      .strip_prefix("-----BEGIN ")
+      .and_then(|s| s.strip_suffix("-----"))
+    {
+      label = Some(lbl);
+    }
   }
 
-  let b64: String = pem
-    .lines()
-    .filter(|line| !line.starts_with("-----"))
-    .flat_map(|line| line.chars())
-    .filter(|c| !c.is_whitespace())
-    .collect();
+  let label = label?;
+  if !found_end {
+    return None;
+  }
 
   let der = base64::engine::general_purpose::STANDARD
     .decode(&b64)

@@ -67,6 +67,7 @@ const {
   prepareAsymmetricKey,
   PrivateKeyObject,
   PublicKeyObject,
+  toOpBytes,
 } = core.loadExtScript("ext:deno_node/internal/crypto/keys.ts");
 const { isKeyObject } = core.loadExtScript(
   "ext:deno_node/internal/crypto/_keys.ts",
@@ -197,10 +198,10 @@ class SignImpl {
     } else {
       try {
         handle = op_node_create_private_key(
-          res.data,
+          toOpBytes(res.data),
           res.format,
           res.type ?? "",
-          res.passphrase,
+          toOpBytes(res.passphrase),
         );
       } catch (err) {
         // Trigger any prototype setter for `library` (Node.js compatibility)
@@ -350,21 +351,21 @@ class VerifyImpl {
       handle = res.handle;
     } else if (
       isPrivateKeyType(res.type) ||
-      (res.type === undefined && isPrivateKeyPem(res.data))
+      (res.type === undefined && isPrivateKeyPem(toOpBytes(res.data)))
     ) {
       const privateHandle = op_node_create_private_key(
-        res.data,
+        toOpBytes(res.data),
         res.format,
         res.type ?? "",
-        res.passphrase,
+        toOpBytes(res.passphrase),
       );
       handle = op_node_derive_public_key_from_private_key(privateHandle);
     } else {
       handle = op_node_create_public_key(
-        res.data,
+        toOpBytes(res.data),
         res.format,
         res.type ?? "",
-        res.passphrase,
+        toOpBytes(res.passphrase),
       );
     }
     return op_node_verify(
@@ -470,10 +471,10 @@ function signOneShot(
       handle = res.handle;
     } else {
       handle = op_node_create_private_key(
-        res.data,
+        toOpBytes(res.data),
         res.format,
         res.type ?? "",
-        res.passphrase,
+        toOpBytes(res.passphrase),
       );
     }
 
@@ -609,21 +610,21 @@ function verifyOneShot(
       handle = res.handle;
     } else if (
       isPrivateKeyType(res.type) ||
-      (res.type === undefined && isPrivateKeyPem(res.data))
+      (res.type === undefined && isPrivateKeyPem(toOpBytes(res.data)))
     ) {
       const privateHandle = op_node_create_private_key(
-        res.data,
+        toOpBytes(res.data),
         res.format,
         res.type ?? "",
-        res.passphrase,
+        toOpBytes(res.passphrase),
       );
       handle = op_node_derive_public_key_from_private_key(privateHandle);
     } else {
       handle = op_node_create_public_key(
-        res.data,
+        toOpBytes(res.data),
         res.format,
         res.type ?? "",
-        res.passphrase,
+        toOpBytes(res.passphrase),
       );
     }
 
@@ -697,24 +698,26 @@ function publicHandleFor(key: any) {
   if (ReflectHas(res, "handle")) {
     return res.handle;
   }
+  const keyBytes = toOpBytes(res.data);
+  const passBytes = toOpBytes(res.passphrase);
   if (
     isPrivateKeyType(res.type) ||
-    (res.type === undefined && isPrivateKeyPem(res.data))
+    (res.type === undefined && isPrivateKeyPem(keyBytes))
   ) {
     return op_node_derive_public_key_from_private_key(
       op_node_create_private_key(
-        res.data,
+        keyBytes,
         res.format,
         res.type ?? "",
-        res.passphrase,
+        passBytes,
       ),
     );
   }
   return op_node_create_public_key(
-    res.data,
+    keyBytes,
     res.format,
     res.type ?? "",
-    res.passphrase,
+    passBytes,
   );
 }
 
@@ -724,10 +727,10 @@ function privateHandleFor(key: any) {
     return res.handle;
   }
   return op_node_create_private_key(
-    res.data,
+    toOpBytes(res.data),
     res.format,
     res.type ?? "",
-    res.passphrase,
+    toOpBytes(res.passphrase),
   );
 }
 

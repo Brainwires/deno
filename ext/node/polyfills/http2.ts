@@ -933,7 +933,7 @@ function onStreamClose(code, peerReset = false) {
   // emit nextTick *before* this callback fired, so nesting our work in
   // a nextTick keeps the order: emit('stream') -> handler runs ->
   // closeStream/destroy -> emit('error')/emit('close').
-  if (!stream[kStreamEventEmitted]) {
+  if (stream[kStreamEventEmitted] === false) {
     process.nextTick(onStreamCloseDeferred, stream, code, peerReset);
     return true;
   }
@@ -1539,8 +1539,8 @@ function emitHeadersEvent(stream, event, obj, flags, headers) {
 
 // Mark the stream so onStreamClose stops deferring before user code
 // runs, then emit the 'stream' event on the session.
-function emitStreamNT(session, stream, obj, flags, headers) {
-  if (session[kSocket]?.destroyed || session.destroyed || stream.destroyed) {
+function emitStreamNT(session, socket, stream, obj, flags, headers) {
+  if (socket?.destroyed) {
     stream.on("error", () => {});
     if (!stream.destroyed) {
       stream.destroy();
@@ -1703,8 +1703,17 @@ function onSessionHeaders(
     }
     // Mark unset so onStreamClose knows it must defer; cleared just
     // before the user's handler runs.
+    const socket = session[kSocket];
     stream[kStreamEventEmitted] = false;
-    process.nextTick(emitStreamNT, session, stream, obj, flags, headers);
+    process.nextTick(
+      emitStreamNT,
+      session,
+      socket,
+      stream,
+      obj,
+      flags,
+      headers,
+    );
   } else {
     let event;
     const status = obj[HTTP2_HEADER_STATUS];
@@ -1966,18 +1975,16 @@ function closeStream(stream, code, rstStreamStatus = kSubmitRstStream) {
 
   const { ending } = stream._writableState;
 
-  // Submit RST_STREAM before ending the writable side when we're forcing
-  // an error reset. stream.end() drives a synchronous shutdown chain in
-  // this polyfill: handle.shutdown queues an END_STREAM DATA frame, the
-  // following scheduleSendPending flushes it, nghttp2 closes the stream,
-  // on_stream_close fires and clears kHandle, all before
-  // finishCloseStream would otherwise reach submitRstStream. By queueing
-  // the RST_STREAM frame first, nghttp2 prioritises it over the queued
-  // DATA frame and the peer actually sees the reset.
+  // Submit RST_STREAM before ending the writable side when closing an
+  // un-ended stream. stream.end() drives a synchronous shutdown chain in
+  // this polyfill: handle.shutdown queues an END_STREAM DATA frame before
+  // finishCloseStream would otherwise reach submitRstStream (causing
+  // content-length mismatch errors on partial bodies). By queueing
+  // RST_STREAM first, nghttp2 prioritises it over END_STREAM and the peer
+  // sees the intended reset code, matching Node's async ShutdownWrap order.
   let rstAlreadySubmitted = false;
   if (
-    rstStreamStatus === kForceRstStream &&
-    code !== NGHTTP2_NO_ERROR &&
+    rstStreamStatus !== kNoRstStream &&
     !ending &&
     !stream.pending &&
     stream[kHandle] !== undefined

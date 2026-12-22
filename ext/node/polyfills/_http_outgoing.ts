@@ -2057,6 +2057,9 @@ function onFinish(outmsg: any, err: any) {
 }
 
 function _onError(msg: any, err: any, callback: any) {
+  if (msg.destroyed) {
+    return;
+  }
   const triggerAsyncId = msg.socket ? msg.socket[async_id_symbol] : undefined;
   defaultTriggerAsyncIdScope(
     triggerAsyncId,
@@ -2070,7 +2073,7 @@ function _onError(msg: any, err: any, callback: any) {
 
 function emitErrorNt(msg: any, err: any, callback: any) {
   callback(err);
-  if (typeof msg.emit === "function" && !msg._closed) {
+  if (typeof msg.emit === "function" && !msg.destroyed && !msg._closed) {
     msg.emit("error", err);
   }
 }

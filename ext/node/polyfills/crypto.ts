@@ -4,12 +4,15 @@
 (function () {
 const { core, primordials } = __bootstrap;
 const {
+  ArrayBufferPrototype,
   ArrayPrototypeMap,
   DataViewPrototypeGetBuffer,
   DataViewPrototypeGetByteLength,
   DataViewPrototypeGetByteOffset,
   Error,
+  FunctionPrototypeCall,
   ObjectDefineProperty,
+  ObjectGetOwnPropertyDescriptor,
   ReflectHas,
   SafeArrayIterator,
   StringPrototypeIncludes,
@@ -20,6 +23,11 @@ const {
   TypedArrayPrototypeIncludes,
   Uint8Array,
 } = primordials;
+
+const arrayBufferGetImmutable = ObjectGetOwnPropertyDescriptor(
+  ArrayBufferPrototype,
+  "immutable",
+)?.get;
 const { op_node_parse_pkcs12 } = core.ops;
 const { ERR_CRYPTO_FIPS_FORCED } = core.loadExtScript(
   "ext:deno_node/internal/errors.ts",
@@ -89,6 +97,7 @@ const {
   ERR_INVALID_ARG_TYPE,
   ERR_INVALID_ARG_VALUE,
   NodeError,
+  NodeTypeError,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
 const {
   decapsulate,
@@ -122,8 +131,10 @@ const { normalizeEncoding } = core.loadExtScript(
 );
 const {
   isAnyArrayBuffer,
+  isArrayBuffer,
   isArrayBufferView,
   isDataView,
+  isTypedArray,
 } = core.loadExtScript(
   "ext:deno_node/internal/util/types.ts",
 );
@@ -151,6 +162,22 @@ const Hmac = deprecate(
 );
 
 function getRandomValues(typedArray) {
+  if (
+    arrayBufferGetImmutable !== undefined &&
+    isTypedArray(typedArray) &&
+    TypedArrayPrototypeGetByteLength(typedArray) > 0
+  ) {
+    const buffer = TypedArrayPrototypeGetBuffer(typedArray);
+    if (
+      isArrayBuffer(buffer) &&
+      FunctionPrototypeCall(arrayBufferGetImmutable, buffer)
+    ) {
+      throw new NodeTypeError(
+        "ERR_INVALID_ARG_VALUE",
+        "The 'buf' argument must not be backed by an immutable ArrayBuffer",
+      );
+    }
+  }
   return webcrypto.getRandomValues(typedArray);
 }
 

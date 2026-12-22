@@ -7,6 +7,7 @@ const {
   ArrayBufferIsView,
   ArrayPrototypeSlice,
   ArrayPrototypeSort,
+  Boolean,
   DataViewPrototypeGetBuffer,
   DataViewPrototypeGetByteLength,
   DataViewPrototypeGetByteOffset,
@@ -175,6 +176,13 @@ function xorMaskBytes(
   }
 }
 
+function isBackedByImmutableBuffer(view: ArrayBufferView): boolean {
+  const buf = isDataView(view)
+    ? DataViewPrototypeGetBuffer(view)
+    : TypedArrayPrototypeGetBuffer(view);
+  return Boolean((buf as { immutable?: boolean }).immutable);
+}
+
 function websocketMask(
   source: ArrayBufferView,
   key: ArrayBufferView,
@@ -197,6 +205,13 @@ function websocketMask(
       output,
     );
   }
+  if (isBackedByImmutableBuffer(output)) {
+    throw new ERR_INVALID_ARG_VALUE(
+      "output",
+      output,
+      "must not be backed by an immutable ArrayBuffer",
+    );
+  }
   const outputLength = viewByteLength(output);
   validateInteger(offset, "offset", 0, outputLength);
   validateInteger(length, "length", 0, viewByteLength(source));
@@ -212,6 +227,13 @@ function websocketUnmask(buffer: ArrayBufferView, key: ArrayBufferView) {
       "buffer",
       ["Buffer", "TypedArray", "DataView"],
       buffer,
+    );
+  }
+  if (isBackedByImmutableBuffer(buffer)) {
+    throw new ERR_INVALID_ARG_VALUE(
+      "buffer",
+      buffer,
+      "must not be backed by an immutable ArrayBuffer",
     );
   }
   const keyBytes = maskKeyToBytes(key);

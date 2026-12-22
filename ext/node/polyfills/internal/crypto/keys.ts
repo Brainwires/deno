@@ -17,14 +17,15 @@ const {
   ObjectDefineProperties,
   ObjectHasOwn,
   ObjectPrototypeIsPrototypeOf,
+  SafeWeakMap,
   StringPrototypeSplit,
   StringPrototypeStartsWith,
   SymbolToStringTag,
-  TypedArrayPrototypeGetBuffer,
   TypeError,
   TypedArrayPrototypeGetByteLength,
-  TypedArrayPrototypeGetByteOffset,
   Uint8Array,
+  WeakMapPrototypeGet,
+  WeakMapPrototypeSet,
 } = primordials;
 
 const {
@@ -62,10 +63,6 @@ const {
 const { kHandle } = core.loadExtScript(
   "ext:deno_node/internal/crypto/constants.ts",
 );
-
-// Lazy import of cipher.ts to break circular dependency
-const lazyCipher = () =>
-  core.loadExtScript("ext:deno_node/internal/crypto/cipher.ts");
 
 const {
   ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS,
@@ -242,27 +239,79 @@ function keyObjectEquals(a: KeyObject, b: KeyObject): boolean {
   return op_node_key_equals(slotA.handle, slotB.handle);
 }
 
-// The KeyObject for a CryptoKey, without KeyObject.from()'s DEP0204 warning
-// (the node:crypto functions that take a CryptoKey warn DEP0203 instead).
-function keyObjectFromCryptoKey(key: CryptoKey): KeyObject {
-  const { type, data } = cryptoKeyExportNodeKeyMaterial(key);
-  if (type === "secret") {
-    return new SecretKeyObject(op_node_create_secret_key(data));
-  } else if (type === "public") {
-    return new PublicKeyObject(op_node_create_public_key(data, "der", "spki"));
+const cryptoKeyHandles = new SafeWeakMap<CryptoKey, any>();
+
+function toOpBytes(val: any): Uint8Array | undefined {
+  if (val === undefined) {
+    return undefined;
   }
-  return new PrivateKeyObject(
-    op_node_create_private_key(data, "der", "pkcs8", undefined),
-  );
+  if (isAnyArrayBuffer(val)) {
+    return new Uint8Array(val);
+  }
+  if (ObjectPrototypeIsPrototypeOf(DataViewPrototype, val)) {
+    return new Uint8Array(
+      DataViewPrototypeGetBuffer(val),
+      DataViewPrototypeGetByteOffset(val),
+      DataViewPrototypeGetByteLength(val),
+    );
+  }
+  return val;
 }
 
 // Node.js internal helper exposed on `internal/crypto/keys` to inspect the
 // underlying KeyObject handle of a CryptoKey without triggering DEP0204.
-function getCryptoKeyHandle(key: CryptoKey): KeyObject {
+function getCryptoKeyHandle(key: CryptoKey): any {
   if (!isCryptoKey(key)) {
     throw new ERR_INVALID_ARG_TYPE("key", "CryptoKey", key);
   }
-  return keyObjectFromCryptoKey(key);
+  let handle = WeakMapPrototypeGet(cryptoKeyHandles, key);
+  if (handle === undefined) {
+    const { type, data } = cryptoKeyExportNodeKeyMaterial(key);
+    if (type === "secret") {
+      handle = op_node_create_secret_key(data);
+    } else if (type === "public") {
+      handle = op_node_create_public_key(data, "der", "spki");
+    } else {
+      handle = op_node_create_private_key(data, "der", "pkcs8", undefined);
+    }
+    WeakMapPrototypeSet(cryptoKeyHandles, key, handle);
+  }
+  return handle;
+}
+
+// The KeyObject for a CryptoKey, without KeyObject.from()'s DEP0204 warning
+// (the node:crypto functions that take a CryptoKey warn DEP0203 instead).
+function keyObjectFromCryptoKey(key: CryptoKey): KeyObject {
+  const handle = getCryptoKeyHandle(key);
+  if (key.type === "secret") {
+    return new SecretKeyObject(handle);
+  } else if (key.type === "public") {
+    return new PublicKeyObject(handle);
+  }
+  return new PrivateKeyObject(handle);
+}
+
+function getCryptoKeyHandleForContext(key: CryptoKey, ctx: number) {
+  if (ctx === kCreatePrivate) {
+    throw new ERR_INVALID_ARG_TYPE(
+      "key",
+      ["string", "ArrayBuffer", "Buffer", "TypedArray", "DataView"],
+      key,
+    );
+  }
+  const keyType = key.type;
+  if (keyType !== "private") {
+    if (ctx === kConsumePrivate || ctx === kCreatePublic) {
+      throw new ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE(keyType, "private");
+    }
+    if (keyType !== "public") {
+      throw new ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE(
+        keyType,
+        "private or public",
+      );
+    }
+  }
+  return getCryptoKeyHandle(key);
 }
 
 ObjectDefineProperties(KeyObject.prototype, {
@@ -467,41 +516,61 @@ function prepareAsymmetricKey(
   objName = "key",
 ): any {
   if (isKeyObject(key)) {
+    const handle = getKeyObjectHandle(key, ctx);
     return {
       // @ts-ignore __proto__ is magic
       __proto__: null,
-      handle: getKeyObjectHandle(key, ctx),
+      data: handle,
+      handle,
     };
   } else if (isCryptoKey(key)) {
     warnCryptoKeyArgument();
+    const handle = getCryptoKeyHandleForContext(key, ctx);
     return {
       // @ts-ignore __proto__ is magic
       __proto__: null,
-      handle: getKeyObjectHandle(keyObjectFromCryptoKey(key), ctx),
+      data: handle,
+      handle,
     };
-  } else if (lazyCipher().isStringOrBuffer(key)) {
+  } else if (isArrayBufferView(key) || isAnyArrayBuffer(key)) {
     return {
       // @ts-ignore __proto__ is magic
       __proto__: null,
       format: "pem",
-      data: getArrayBufferOrView(key, objName),
+      data: key,
+    };
+  } else if (typeof key === "string") {
+    return {
+      // @ts-ignore __proto__ is magic
+      __proto__: null,
+      format: "pem",
+      data: Buffer.from(key, "utf8"),
     };
   } else if (typeof key === "object" && key !== null) {
-    const { key: data, format } = key;
+    const data = key.key;
     if (isKeyObject(data)) {
+      const handle = getKeyObjectHandle(data, ctx);
       return {
         // @ts-ignore __proto__ is magic
         __proto__: null,
-        handle: getKeyObjectHandle(data, ctx),
+        data: handle,
+        handle,
       };
     } else if (isCryptoKey(data)) {
       warnCryptoKeyArgument();
+      const handle = getCryptoKeyHandleForContext(data, ctx);
       return {
         // @ts-ignore __proto__ is magic
         __proto__: null,
-        handle: getKeyObjectHandle(keyObjectFromCryptoKey(data), ctx),
+        data: handle,
+        handle,
       };
-    } else if (format === "jwk") {
+    }
+    const { encoding, format, properties } = key;
+    if (properties !== undefined) {
+      validateString(properties, `${objName}.properties`);
+    }
+    if (format === "jwk") {
       if (typeof data !== "object" || data === null) {
         throw new ERR_INVALID_ARG_TYPE(`${objName}.key`, "object", data);
       }
@@ -542,10 +611,12 @@ function prepareAsymmetricKey(
           `Invalid asymmetricKeyType: ${displayType}`,
         );
       }
-      const keyData = getArrayBufferOrView(data, objName);
+      const keyData = toOpBytes(data);
       return {
         // @ts-ignore __proto__ is magic
         __proto__: null,
+        data,
+        format,
         handle: op_node_create_raw_asymmetric_key(
           keyData,
           asymmetricKeyType,
@@ -554,7 +625,13 @@ function prepareAsymmetricKey(
         ),
       };
     }
-    if (!lazyCipher().isStringOrBuffer(data)) {
+    let keyData: any;
+    if (typeof data === "string") {
+      const strEncoding = encoding === "buffer" ? "utf8" : encoding;
+      keyData = Buffer.from(data, strEncoding);
+    } else if (isArrayBufferView(data) || isAnyArrayBuffer(data)) {
+      keyData = data;
+    } else {
       throw new ERR_INVALID_ARG_TYPE(
         `${objName}.key`,
         getKeyTypes(ctx !== kCreatePrivate),
@@ -566,11 +643,9 @@ function prepareAsymmetricKey(
       ? false
       : undefined;
     return {
-      data: getArrayBufferOrView(
-        data,
-        objName,
-        key.encoding,
-      ),
+      // @ts-ignore __proto__ is magic
+      __proto__: null,
+      data: keyData,
       ...parseKeyEncoding(key, undefined, isPublic, objName),
     };
   }
@@ -634,16 +709,18 @@ function parseKeyEncoding(
   }
 
   if (passphrase !== undefined) {
-    const view = getArrayBufferOrView(
-      passphrase,
-      "key.passphrase",
-      encoding,
-    );
-    passphrase = new Uint8Array(
-      TypedArrayPrototypeGetBuffer(view),
-      TypedArrayPrototypeGetByteOffset(view),
-      TypedArrayPrototypeGetByteLength(view),
-    );
+    if (typeof passphrase === "string") {
+      const passEncoding = encoding === "buffer" ? "utf8" : encoding;
+      passphrase = Buffer.from(passphrase, passEncoding);
+    } else if (
+      !isArrayBufferView(passphrase) && !isAnyArrayBuffer(passphrase)
+    ) {
+      passphrase = getArrayBufferOrView(
+        passphrase,
+        "key.passphrase",
+        encoding,
+      );
+    }
   }
 
   return {
@@ -823,10 +900,10 @@ function createPrivateKey(
     let handle;
     try {
       handle = op_node_create_private_key(
-        res.data,
+        toOpBytes(res.data),
         res.format,
         res.type ?? "",
-        res.passphrase,
+        toOpBytes(res.passphrase),
       );
     } catch (err) {
       throw decorateOsslDecoderError(err);
@@ -856,10 +933,10 @@ function createPublicKey(
     let handle;
     try {
       handle = op_node_create_public_key(
-        res.data,
+        toOpBytes(res.data),
         res.format,
         res.type ?? "",
-        res.passphrase,
+        toOpBytes(res.passphrase),
       );
     } catch (err) {
       throw decorateOsslDecoderError(err);
@@ -1408,6 +1485,7 @@ function deserializeNodeCryptoKeyObject(data) {
 
 return {
   getArrayBufferOrView,
+  toOpBytes,
   deserializeNodeCryptoKeyObject,
   KeyObject,
   keyObjectEquals,

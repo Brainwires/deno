@@ -178,12 +178,13 @@ const {
   op_message_port_recv_message_sync,
 } = core.ops;
 const {
-  deserializeMessageData,
+  deserializeJsMessageData,
   getMessagePortId,
   MessageChannel: WebMessageChannel,
   serializeMessageData,
 } = core.loadExtScript("ext:deno_web/13_message_port.js");
 const lazyPerfHooks = () => core.loadExtScript("ext:deno_node/perf_hooks.js");
+const lazyTimers = core.createLazyLoader("node:timers");
 
 const {
   ArrayIsArray,
@@ -275,7 +276,7 @@ function _recvViaOneShotPort(rid: number): Record<string, any> {
   if (raw === null) {
     return {};
   }
-  return deserializeMessageData(raw);
+  return deserializeJsMessageData(raw)[0];
 }
 
 class BoundSocket {
@@ -375,7 +376,12 @@ class BoundSocket {
     const err = handle.bind(path);
     if (err) {
       handle.close();
-      throw errnoException(err, "bind");
+      // libuv maps ENOENT on Unix domain socket bind to EACCES for
+      // cross-platform parity.
+      const mappedErr = err === codeMap.get("ENOENT")
+        ? codeMap.get("EACCES")!
+        : err;
+      throw errnoException(mappedErr, "bind");
     }
 
     this.#handle = handle;
@@ -1383,6 +1389,16 @@ function _internalConnectMultiple(context, canceled?: boolean) {
     return;
   }
 
+  const perfHooks = lazyPerfHooks();
+  if (perfHooks.hasNodeObserverForType("net")) {
+    self[kPerfHooksNetConnectContext] = {
+      startTime: self[kPerfHooksNetConnectContext]?.startTime ??
+        perfHooks.performance.now(),
+      host: address,
+      port,
+    };
+  }
+
   if (current < context.addresses.length - 1) {
     debug(
       "connect/multiple: setting the attempt timeout to %d ms",
@@ -2042,9 +2058,13 @@ function Socket(options) {
   }
 
   let boundNotConnected = false;
+  let boundAddr: any;
   if (options.handle) {
     if (ObjectPrototypeIsPrototypeOf(BoundSocket.prototype, options.handle)) {
       const boundPath = options.handle[kBoundSocketPath];
+      if (boundPath === undefined) {
+        boundAddr = options.handle.address();
+      }
       this._handle = options.handle[kBoundSocketConsume]();
       this[kBoundSource] = true;
       boundNotConnected = true;
@@ -2119,6 +2139,10 @@ function Socket(options) {
   this.on("end", _onReadableStreamEnd);
 
   _initSocketHandle(this);
+
+  if (boundAddr && typeof boundAddr === "object") {
+    this._sockname = { ...boundAddr };
+  }
 
   if (this._handle && options.readable !== false && !boundNotConnected) {
     if (options.pauseOnCreate) {
@@ -2616,12 +2640,30 @@ Socket.prototype._final = function (cb) {
   debug("_final: not ended, call shutdown()");
 
   const req = new ShutdownWrap();
-  req.oncomplete = _afterShutdown;
+  let inShutdown = true;
+  let completedSync = false;
+  req.oncomplete = function (this: ShutdownWrap<TCP>) {
+    if (inShutdown) {
+      completedSync = true;
+      return;
+    }
+    FunctionPrototypeCall(_afterShutdown, this);
+  };
   req.handle = this._handle;
   req.callback = cb;
   initReqWrap(req, "SHUTDOWNWRAP", this[asyncIdSymbol]);
   const err = this._handle.shutdown(req);
+  inShutdown = false;
   if (err !== 0) destroyReqWrap(req);
+
+  if (completedSync) {
+    // Handles like TLSWrap can invoke req.oncomplete synchronously while
+    // returning 0. Defer completion to a check-phase turn so nextTick and
+    // promise microtasks observe the still-open handle, matching libuv's
+    // asynchronous uv_shutdown ordering.
+    lazyTimers().setImmediate(() => FunctionPrototypeCall(_afterShutdown, req));
+    return;
+  }
 
   if (err === 1 || err === codeMap.get("ENOTCONN")) {
     return cb();

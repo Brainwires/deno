@@ -11,6 +11,7 @@ const {
   isTypedArray,
 } = core;
 const {
+  ArrayBufferPrototype,
   ArrayBufferPrototypeGetByteLength,
   ArrayBufferPrototypeGetDetached,
   ArrayIsArray,
@@ -34,6 +35,7 @@ const {
   NumberPrototypeToString,
   ObjectCreate,
   ObjectDefineProperty,
+  ObjectGetOwnPropertyDescriptor,
   ObjectPrototypeHasOwnProperty,
   ObjectPrototypeIsPrototypeOf,
   ObjectSetPrototypeOf,
@@ -678,6 +680,143 @@ function byteLength(string, encoding) {
 }
 
 Buffer.byteLength = byteLength;
+
+function utf8StringLength(bytes, len) {
+  let units = 0;
+  let i = 0;
+  while (i < len) {
+    const b0 = bytes[i];
+    if (b0 < 0x80) {
+      units++;
+      i++;
+    } else if (b0 >= 0xc2 && b0 <= 0xdf) {
+      units++;
+      if (i + 1 < len && (bytes[i + 1] & 0xc0) === 0x80) {
+        i += 2;
+      } else {
+        i++;
+      }
+    } else if (b0 >= 0xe0 && b0 <= 0xef) {
+      units++;
+      const lower = b0 === 0xe0 ? 0xa0 : 0x80;
+      const upper = b0 === 0xed ? 0x9f : 0xbf;
+      if (i + 1 < len) {
+        const b1 = bytes[i + 1];
+        if (b1 >= lower && b1 <= upper) {
+          if (i + 2 < len && (bytes[i + 2] & 0xc0) === 0x80) {
+            i += 3;
+          } else {
+            i += 2;
+          }
+        } else {
+          i++;
+        }
+      } else {
+        i++;
+      }
+    } else if (b0 >= 0xf0 && b0 <= 0xf4) {
+      const lower = b0 === 0xf0 ? 0x90 : 0x80;
+      const upper = b0 === 0xf4 ? 0x8f : 0xbf;
+      if (i + 1 < len) {
+        const b1 = bytes[i + 1];
+        if (b1 >= lower && b1 <= upper) {
+          if (i + 2 < len && (bytes[i + 2] & 0xc0) === 0x80) {
+            if (i + 3 < len && (bytes[i + 3] & 0xc0) === 0x80) {
+              units += 2;
+              i += 4;
+            } else {
+              units++;
+              i += 3;
+            }
+          } else {
+            units++;
+            i += 2;
+          }
+        } else {
+          units++;
+          i++;
+        }
+      } else {
+        units++;
+        i++;
+      }
+    } else {
+      units++;
+      i++;
+    }
+  }
+  return units;
+}
+
+function stringLength(buf, encoding) {
+  let byteLen;
+  if (isTypedArray(buf)) {
+    byteLen = TypedArrayPrototypeGetByteLength(buf);
+  } else if (isArrayBuffer(buf)) {
+    byteLen = ArrayBufferPrototypeGetByteLength(buf);
+  } else if (isSharedArrayBuffer(buf)) {
+    byteLen = SharedArrayBufferPrototypeGetByteLength(buf);
+  } else {
+    throw new codes.ERR_INVALID_ARG_TYPE(
+      "buf",
+      ["Buffer", "TypedArray", "ArrayBuffer", "SharedArrayBuffer"],
+      buf,
+    );
+  }
+
+  let normalized;
+  if (encoding === undefined) {
+    normalized = "utf8";
+  } else if (typeof encoding !== "string") {
+    throw new codes.ERR_INVALID_ARG_TYPE("encoding", "string", encoding);
+  } else if (encoding === "") {
+    throw new codes.ERR_UNKNOWN_ENCODING(encoding);
+  } else {
+    normalized = normalizeEncoding(encoding);
+    if (normalized === undefined) {
+      throw new codes.ERR_UNKNOWN_ENCODING(encoding);
+    }
+  }
+
+  if (byteLen === 0) {
+    return 0;
+  }
+
+  switch (normalized) {
+    case "utf8": {
+      let bytes;
+      if (isUint8Array(buf)) {
+        bytes = buf;
+      } else if (isTypedArray(buf)) {
+        bytes = new Uint8Array(
+          TypedArrayPrototypeGetBuffer(buf),
+          TypedArrayPrototypeGetByteOffset(buf),
+          byteLen,
+        );
+      } else {
+        bytes = new Uint8Array(buf);
+      }
+      return utf8StringLength(bytes, byteLen);
+    }
+    case "latin1":
+    case "ascii":
+      return byteLen;
+    case "utf16le":
+      return MathFloor(byteLen / 2);
+    case "hex":
+      return byteLen * 2;
+    case "base64":
+      return MathFloor((byteLen + 2) / 3) * 4;
+    case "base64url": {
+      const rem = byteLen % 3;
+      return MathFloor(byteLen / 3) * 4 + (rem === 0 ? 0 : rem + 1);
+    }
+    default:
+      throw new codes.ERR_UNKNOWN_ENCODING(encoding);
+  }
+}
+
+Buffer.stringLength = stringLength;
 
 function swap(b, n, m) {
   const i = b[n];
@@ -2136,6 +2275,28 @@ Buffer.prototype.writeDoubleBE = function writeDoubleBE(
     : writeDoubleBackwards(this, value, offset);
 };
 
+let arrayBufferImmutableGetter;
+function isImmutableArrayBuffer(buf) {
+  if (!isArrayBuffer(buf)) {
+    return false;
+  }
+  if (arrayBufferImmutableGetter !== undefined) {
+    return FunctionPrototypeCall(arrayBufferImmutableGetter, buf);
+  }
+  if (buf.immutable !== true) {
+    return false;
+  }
+  const desc = ObjectGetOwnPropertyDescriptor(
+    ArrayBufferPrototype,
+    "immutable",
+  );
+  if (desc === undefined || typeof desc.get !== "function") {
+    return false;
+  }
+  arrayBufferImmutableGetter = desc.get;
+  return FunctionPrototypeCall(arrayBufferImmutableGetter, buf);
+}
+
 Buffer.prototype.copy = function copy(
   target,
   targetStart,
@@ -2221,6 +2382,10 @@ Buffer.prototype.copy = function copy(
   }
 
   if (targetStart >= target.length) {
+    return 0;
+  }
+
+  if (isImmutableArrayBuffer(TypedArrayPrototypeGetBuffer(target))) {
     return 0;
   }
 

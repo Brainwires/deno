@@ -208,6 +208,7 @@ const {
   ObjectKeys,
   ObjectPrototypeIsPrototypeOf,
   Proxy,
+  TypeErrorPrototype,
   RangeError,
   ReflectApply,
   ReflectGet,
@@ -755,7 +756,23 @@ export function dlopen(module, filename, _flags) {
   // NOTE(bartlomieju): _flags is currently ignored, but we don't warn for it
   // as it makes DX bad, even though it might not be needed:
   // https://github.com/denoland/deno/issues/20075
-  lazyNodeModule().default._extensions[".node"](module, filename);
+  try {
+    lazyNodeModule().default._extensions[".node"](module, filename);
+  } catch (err) {
+    if (
+      ObjectPrototypeIsPrototypeOf(TypeErrorPrototype, err) &&
+      typeof (err as Error).message === "string" &&
+      (err as Error).message === "Invalid path" &&
+      typeof filename === "string"
+    ) {
+      const dlopenErr = new Error(
+        `dlopen(${filename}, 0x0001): tried: '${filename}' (no such file)`,
+      ) as Error & { code?: string };
+      dlopenErr.code = "ERR_DLOPEN_FAILED";
+      throw dlopenErr;
+    }
+    throw err;
+  }
   return module;
 }
 
@@ -1100,6 +1117,10 @@ function uncaughtExceptionHandler(err: any, origin: string): boolean {
   // CommonJS implementation; sync throws in the entry CJS module are
   // dispatched up-front via Module._load (see ext/node/polyfills/01_require.js)
   // so this path only fires for real unhandled promise rejections.
+  if (typeof process._fatalException !== "function") {
+    writeCoverageAtExit();
+    process.reallyExit(6);
+  }
   return process._fatalException(err, origin === "unhandledRejection");
 }
 
@@ -1686,6 +1707,8 @@ ObjectDefineProperty(process, "config", {
           "enable_thin_lto": "false",
           "lto_jobs": "",
           "host_arch": arch,
+          "v8_enable_temporal_support":
+            typeof globalThis.Temporal !== "undefined" ? 1 : 0,
           ...(forceSharedOpenssl ? { "node_shared_openssl": 1 } : {}),
         }),
       });
@@ -1768,7 +1791,7 @@ process.hasUncaughtExceptionCaptureCallback = function () {
 };
 
 // deno-lint-ignore no-explicit-any
-process._fatalException = function (err: any, fromPromise?: boolean) {
+let _fatalExceptionFn: any = function (err: any, fromPromise?: boolean) {
   const origin = fromPromise ? "unhandledRejection" : "uncaughtException";
   let handlerThrew = false;
   // deno-lint-ignore no-explicit-any
@@ -1846,6 +1869,22 @@ process._fatalException = function (err: any, fromPromise?: boolean) {
   writeCoverageAtExit();
   return false;
 };
+
+ObjectDefineProperty(process, "_fatalException", {
+  __proto__: null,
+  enumerable: true,
+  configurable: true,
+  get() {
+    return _fatalExceptionFn;
+  },
+  // deno-lint-ignore no-explicit-any
+  set(v: any) {
+    _fatalExceptionFn = v;
+    if (typeof v !== "function") {
+      synchronizeListeners();
+    }
+  },
+});
 
 /** https://nodejs.org/api/process.html#processexitcode_1 */
 ObjectDefineProperty(process, "exitCode", {
@@ -1984,11 +2023,37 @@ process.versions = versions;
 /** https://nodejs.org/api/process.html#process_process_emitwarning_warning_options */
 process.emitWarning = emitWarning;
 
+let cachedUtilBinding: Record<string, unknown> | undefined;
+
 process.binding = (name: BindingName) => {
   if (permModelActive && !permAuditMode) {
     throw createAccessDeniedError(
       "Access to this API has been restricted",
     );
+  }
+  if (name === "util") {
+    if (cachedUtilBinding === undefined) {
+      const utilTypes = lazyLoadUtil().types;
+      cachedUtilBinding = {
+        isAnyArrayBuffer: utilTypes.isAnyArrayBuffer,
+        isArrayBuffer: utilTypes.isArrayBuffer,
+        isArrayBufferView: utilTypes.isArrayBufferView,
+        isAsyncFunction: utilTypes.isAsyncFunction,
+        isDataView: utilTypes.isDataView,
+        isDate: utilTypes.isDate,
+        isExternal: utilTypes.isExternal,
+        isMap: utilTypes.isMap,
+        isMapIterator: utilTypes.isMapIterator,
+        isNativeError: utilTypes.isNativeError,
+        isPromise: utilTypes.isPromise,
+        isRegExp: utilTypes.isRegExp,
+        isSet: utilTypes.isSet,
+        isSetIterator: utilTypes.isSetIterator,
+        isTypedArray: utilTypes.isTypedArray,
+        isUint8Array: utilTypes.isUint8Array,
+      };
+    }
+    return cachedUtilBinding;
   }
   return getBinding(name);
 };
@@ -2885,7 +2950,8 @@ function processOnError(event: ErrorEvent) {
   } else {
     // Exit code 6: _fatalException is not a function
     // (kInvalidFatalExceptionMonkeyPatching in Node.js)
-    process.exitCode = 6;
+    writeCoverageAtExit();
+    process.reallyExit(6);
   }
 }
 
@@ -2930,7 +2996,8 @@ function synchronizeListeners() {
     unhandledRejectionListenerCount > 0 ||
     uncaughtExceptionListenerCount > 0 ||
     uncaughtExceptionMonitorListenerCount > 0 ||
-    _uncaughtExceptionCaptureFn !== null
+    _uncaughtExceptionCaptureFn !== null ||
+    typeof _fatalExceptionFn !== "function"
   ) {
     internals.nodeProcessUnhandledRejectionCallback = (event) => {
       if (process.listenerCount("unhandledRejection") === 0) {
@@ -3011,7 +3078,8 @@ function synchronizeListeners() {
     uncaughtExceptionListenerCount > 0 ||
     uncaughtExceptionMonitorListenerCount > 0 ||
     _uncaughtExceptionCaptureFn !== null ||
-    report.reportOnUncaughtException
+    report.reportOnUncaughtException ||
+    typeof _fatalExceptionFn !== "function"
   ) {
     globalThis.addEventListener("error", processOnError);
   } else {

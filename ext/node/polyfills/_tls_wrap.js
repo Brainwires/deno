@@ -1703,18 +1703,8 @@ TLSSocket.prototype.getPeerX509Certificate = function getPeerX509Certificate() {
   }
   const leaf = new X509Certificate(chain[0]);
   let current = leaf;
-  const seen = leaf.fingerprint256 ? [leaf.fingerprint256] : [];
   for (let i = 1; i < chain.length; i++) {
     const issuer = new X509Certificate(chain[i]);
-    if (
-      issuer.fingerprint256 &&
-      ArrayPrototypeIncludes(seen, issuer.fingerprint256)
-    ) {
-      continue;
-    }
-    if (issuer.fingerprint256) {
-      ArrayPrototypePush(seen, issuer.fingerprint256);
-    }
     setIssuerCertificate(current, issuer);
     current = issuer;
   }

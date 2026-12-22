@@ -777,6 +777,9 @@ fn parse_flags(source: &str) -> TestFlags {
           "--expose-gc" => {
             v8_flags.push("--expose-gc".to_string());
           }
+          "--js-immutable-arraybuffer" => {
+            v8_flags.push("--js-immutable-arraybuffer".to_string());
+          }
           "--no-concurrent-array-buffer-sweeping" => {
             v8_flags.push("--no-concurrent-array-buffer-sweeping".to_string());
           }

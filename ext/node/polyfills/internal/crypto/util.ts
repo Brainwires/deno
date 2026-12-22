@@ -72,6 +72,13 @@ const ellipticCurves: Array<EllipticCurve> = [
     sharedSecretSize: 48,
   }, // NIST P-384 EC
   {
+    name: "secp521r1",
+    privateKeySize: 66,
+    publicKeySize: 133,
+    publicKeySizeCompressed: 67,
+    sharedSecretSize: 66,
+  }, // NIST P-521 EC
+  {
     name: "secp224r1",
     privateKeySize: 28,
     publicKeySize: 57,

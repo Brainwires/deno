@@ -1688,7 +1688,9 @@ function responseKeepAlive(req) {
 
   // There are cases where _handle === null. Avoid those. Passing undefined to
   // nextTick() will call getDefaultTriggerAsyncId() to retrieve the id.
-  const asyncId = socket._handle ? socket._handle.getAsyncId() : undefined;
+  const asyncId = typeof socket._handle?.getAsyncId === "function"
+    ? socket._handle.getAsyncId()
+    : undefined;
   defaultTriggerAsyncIdScope(asyncId, nextTick, emitFreeNT, req);
 
   req.destroyed = true;

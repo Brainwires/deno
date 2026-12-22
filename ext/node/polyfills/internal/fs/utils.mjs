@@ -16,6 +16,8 @@ const {
   ErrorCaptureStackTrace,
   FunctionPrototypeCall,
   MathMin,
+  MathRound,
+  MathTrunc,
   Number,
   NumberIsFinite,
   NumberIsInteger,
@@ -604,6 +606,166 @@ const lazyDateFields = {
   },
 };
 
+function instantFromMs(ms) {
+  const Temporal = globalThis.Temporal;
+  if (Temporal === undefined) return undefined;
+  const wholeMs = MathTrunc(ms);
+  const fracNs = MathRound((ms - wholeMs) * kNsPerMs);
+  return new Temporal.Instant(
+    BigInt(wholeMs) * kNsPerMsBigInt + BigInt(fracNs),
+  );
+}
+
+function instantFromNs(ns) {
+  const Temporal = globalThis.Temporal;
+  if (Temporal === undefined) return undefined;
+  return new Temporal.Instant(ns);
+}
+
+const lazyTemporalFields = {
+  __proto__: null,
+  atimeInstant: {
+    __proto__: null,
+    enumerable: true,
+    configurable: true,
+    get() {
+      return this.atimeInstant = instantFromMs(this.atimeMs);
+    },
+    set(value) {
+      ObjectDefineProperty(this, "atimeInstant", {
+        __proto__: null,
+        value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    },
+  },
+  mtimeInstant: {
+    __proto__: null,
+    enumerable: true,
+    configurable: true,
+    get() {
+      return this.mtimeInstant = instantFromMs(this.mtimeMs);
+    },
+    set(value) {
+      ObjectDefineProperty(this, "mtimeInstant", {
+        __proto__: null,
+        value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    },
+  },
+  ctimeInstant: {
+    __proto__: null,
+    enumerable: true,
+    configurable: true,
+    get() {
+      return this.ctimeInstant = instantFromMs(this.ctimeMs);
+    },
+    set(value) {
+      ObjectDefineProperty(this, "ctimeInstant", {
+        __proto__: null,
+        value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    },
+  },
+  birthtimeInstant: {
+    __proto__: null,
+    enumerable: true,
+    configurable: true,
+    get() {
+      return this.birthtimeInstant = instantFromMs(this.birthtimeMs);
+    },
+    set(value) {
+      ObjectDefineProperty(this, "birthtimeInstant", {
+        __proto__: null,
+        value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    },
+  },
+};
+
+const lazyBigIntTemporalFields = {
+  __proto__: null,
+  atimeInstant: {
+    __proto__: null,
+    enumerable: true,
+    configurable: true,
+    get() {
+      return this.atimeInstant = instantFromNs(this.atimeNs);
+    },
+    set(value) {
+      ObjectDefineProperty(this, "atimeInstant", {
+        __proto__: null,
+        value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    },
+  },
+  mtimeInstant: {
+    __proto__: null,
+    enumerable: true,
+    configurable: true,
+    get() {
+      return this.mtimeInstant = instantFromNs(this.mtimeNs);
+    },
+    set(value) {
+      ObjectDefineProperty(this, "mtimeInstant", {
+        __proto__: null,
+        value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    },
+  },
+  ctimeInstant: {
+    __proto__: null,
+    enumerable: true,
+    configurable: true,
+    get() {
+      return this.ctimeInstant = instantFromNs(this.ctimeNs);
+    },
+    set(value) {
+      ObjectDefineProperty(this, "ctimeInstant", {
+        __proto__: null,
+        value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    },
+  },
+  birthtimeInstant: {
+    __proto__: null,
+    enumerable: true,
+    configurable: true,
+    get() {
+      return this.birthtimeInstant = instantFromNs(this.birthtimeNs);
+    },
+    set(value) {
+      ObjectDefineProperty(this, "birthtimeInstant", {
+        __proto__: null,
+        value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    },
+  },
+};
+
 export function BigIntStats(
   dev,
   mode,
@@ -649,6 +811,7 @@ export function BigIntStats(
 ObjectSetPrototypeOf(BigIntStats.prototype, StatsBase.prototype);
 ObjectSetPrototypeOf(BigIntStats, StatsBase);
 ObjectDefineProperties(BigIntStats.prototype, lazyDateFields);
+ObjectDefineProperties(BigIntStats.prototype, lazyBigIntTemporalFields);
 
 BigIntStats.prototype._checkModeProperty = function (property) {
   if (
@@ -702,6 +865,7 @@ export function Stats(
 ObjectSetPrototypeOf(Stats.prototype, StatsBase.prototype);
 ObjectSetPrototypeOf(Stats, StatsBase);
 ObjectDefineProperties(Stats.prototype, lazyDateFields);
+ObjectDefineProperties(Stats.prototype, lazyTemporalFields);
 
 // HACK: Workaround for https://github.com/standard-things/esm/issues/821.
 // TODO(ronag): Remove this as soon as `esm` publishes a fixed version.

@@ -29,6 +29,8 @@ const {
   ObjectCreate,
   ObjectDefineProperties,
   ObjectDefineProperty,
+  ObjectGetOwnPropertyDescriptor,
+  ObjectGetPrototypeOf,
   ObjectKeys,
   ObjectHasOwn,
   ObjectValues,
@@ -41,6 +43,7 @@ const {
   SafeRegExp,
   SafeSetIterator,
   SafeWeakMap,
+  SafeWeakSet,
   StringPrototypeIncludes,
   StringPrototypePadStart,
   StringPrototypeRepeat,
@@ -52,6 +55,8 @@ const {
   SymbolToStringTag,
   WeakMapPrototypeGet,
   WeakMapPrototypeSet,
+  WeakSetPrototypeAdd,
+  WeakSetPrototypeHas,
 } = primordials;
 
 // denext: the `node.console` trace events go to node:trace_events once it
@@ -129,8 +134,12 @@ const kBindStreamsEager = Symbol("kBindStreamsEager");
 const kBindStreamsLazy = Symbol("kBindStreamsLazy");
 const kUseStdout = Symbol("kUseStdout");
 const kUseStderr = Symbol("kUseStderr");
+const kStdoutOverridden = Symbol("kStdoutOverridden");
+const kStderrOverridden = Symbol("kStderrOverridden");
 
 const optionsMap = new SafeWeakMap();
+const boundConsoles = new SafeWeakSet();
+const processStdioState = new SafeWeakMap();
 
 function Console(options /* or: stdout, stderr, ignoreErrors = true */) {
   // We have to test new.target here to see if this function is called
@@ -186,7 +195,18 @@ function Console(options /* or: stdout, stderr, ignoreErrors = true */) {
   if (inspectOptions !== undefined) {
     validateObject(inspectOptions, "options.inspectOptions");
 
-    if (
+    if (isMap(inspectOptions)) {
+      if (options.colorMode !== undefined) {
+        for (const { 1: value } of new SafeMapIterator(inspectOptions)) {
+          if (value?.colors !== undefined) {
+            throw new ERR_INCOMPATIBLE_OPTION_PAIR(
+              "options.inspectOptions.color",
+              "colorMode",
+            );
+          }
+        }
+      }
+    } else if (
       inspectOptions.colors !== undefined &&
       options.colorMode !== undefined
     ) {
@@ -262,6 +282,7 @@ ObjectDefineProperties(Console.prototype, {
           },
           set(value) {
             stdout = value;
+            this[kStdoutOverridden] = true;
           },
         },
         "_stderr": {
@@ -274,6 +295,7 @@ ObjectDefineProperties(Console.prototype, {
           },
           set(value) {
             stderr = value;
+            this[kStderrOverridden] = true;
           },
         },
       });
@@ -403,12 +425,17 @@ ObjectDefineProperties(Console.prototype, {
         );
       }
 
-      const options = WeakMapPrototypeGet(optionsMap, this);
+      let options = WeakMapPrototypeGet(optionsMap, this);
       if (options) {
-        if (options.colors === undefined) {
-          options.colors = color;
+        if (isMap(options)) {
+          options = MapPrototypeGet(options, stream);
         }
-        return options;
+        if (options) {
+          if (options.colors === undefined) {
+            options.colors = color;
+          }
+          return options;
+        }
       }
 
       return color ? kColorInspectOptions : kNoColorInspectOptions;
@@ -513,7 +540,7 @@ const consoleMethods = {
       return;
     }
     trace(kTraceBegin, kTraceConsoleCategory, `time::${label}`, 0);
-    MapPrototypeSet(this._times, label, process.hrtime());
+    MapPrototypeSet(this._times, label, lazyProcess().hrtime());
   },
 
   timeEnd(label = "default") {
@@ -581,13 +608,14 @@ const consoleMethods = {
 
   // Defined by: https://console.spec.whatwg.org/#countreset
   countReset(label = "default") {
+    label = `${label}`;
     const counts = this[kCounts];
     if (!MapPrototypeHas(counts, label)) {
       lazyProcess().emitWarning(`Count for '${label}' does not exist`);
       return;
     }
     trace(kTraceCount, kTraceConsoleCategory, `count::${label}`, 0, 0);
-    MapPrototypeDelete(counts, `${label}`);
+    MapPrototypeDelete(counts, label);
   },
 
   group(...data) {
@@ -749,7 +777,7 @@ function timeLogImpl(self, name, label, data) {
     lazyProcess().emitWarning(`No such label '${label}' for console.${name}()`);
     return false;
   }
-  const duration = process.hrtime(time);
+  const duration = lazyProcess().hrtime(time);
   const ms = duration[0] * 1000 + duration[1] / 1e6;
 
   const formatted = formatTime(ms);
@@ -815,16 +843,274 @@ for (const method of new SafeArrayIterator(ReflectOwnKeys(consoleMethods))) {
 Console.prototype.dirxml = Console.prototype.log;
 Console.prototype.groupCollapsed = Console.prototype.group;
 
-function bindStreamsLazy(console, object) {
-  FunctionPrototypeCall(Console.prototype[kBindStreamsLazy], console, object);
-  if (console !== null && typeof console === "object") {
-    console.clear = FunctionPrototypeBind(consoleMethods.clear, console);
-    ObjectDefineProperty(console.clear, "name", {
-      __proto__: null,
-      value: "clear",
-      configurable: true,
-    });
+function getProcessStdioState(object) {
+  let state = WeakMapPrototypeGet(processStdioState, object);
+  if (state !== undefined) {
+    return state;
   }
+  state = {
+    __proto__: null,
+    stdoutAccessed: false,
+    stderrAccessed: false,
+    stdoutReplaced: false,
+    stderrReplaced: false,
+  };
+  WeakMapPrototypeSet(processStdioState, object, state);
+
+  const stdoutDesc = ObjectGetOwnPropertyDescriptor(object, "stdout");
+  if (
+    stdoutDesc !== undefined &&
+    stdoutDesc.configurable &&
+    typeof stdoutDesc.get === "function"
+  ) {
+    const origGet = stdoutDesc.get;
+    const origSet = stdoutDesc.set;
+    ObjectDefineProperty(object, "stdout", {
+      __proto__: null,
+      configurable: true,
+      enumerable: stdoutDesc.enumerable,
+      get() {
+        state.stdoutAccessed = true;
+        return FunctionPrototypeCall(origGet, this);
+      },
+      set(v) {
+        state.stdoutAccessed = true;
+        state.stdoutReplaced = true;
+        if (origSet !== undefined) {
+          return FunctionPrototypeCall(origSet, this, v);
+        }
+      },
+    });
+  } else {
+    state.stdoutAccessed = true;
+  }
+
+  const stderrDesc = ObjectGetOwnPropertyDescriptor(object, "stderr");
+  if (
+    stderrDesc !== undefined &&
+    stderrDesc.configurable &&
+    typeof stderrDesc.get === "function"
+  ) {
+    const origGet = stderrDesc.get;
+    const origSet = stderrDesc.set;
+    ObjectDefineProperty(object, "stderr", {
+      __proto__: null,
+      configurable: true,
+      enumerable: stderrDesc.enumerable,
+      get() {
+        state.stderrAccessed = true;
+        return FunctionPrototypeCall(origGet, this);
+      },
+      set(v) {
+        state.stderrAccessed = true;
+        state.stderrReplaced = true;
+        if (origSet !== undefined) {
+          return FunctionPrototypeCall(origSet, this, v);
+        }
+      },
+    });
+  } else {
+    state.stderrAccessed = true;
+  }
+
+  return state;
+}
+
+function shouldUseNodeStream(consoleObj, state, useStdout) {
+  if (useStdout) {
+    if (consoleObj[kStdoutOverridden]) {
+      return true;
+    }
+    if (!state.stdoutAccessed) {
+      return false;
+    }
+    if (state.stdoutReplaced) {
+      return true;
+    }
+    const stream = consoleObj._stdout;
+    if (stream === null || typeof stream !== "object") {
+      return false;
+    }
+    if (!ObjectHasOwn(stream, "write")) {
+      return false;
+    }
+    const proto = ObjectGetPrototypeOf(stream);
+    return proto === null || stream.write !== proto.write;
+  }
+
+  if (consoleObj[kStderrOverridden]) {
+    return true;
+  }
+  if (!state.stderrAccessed) {
+    return false;
+  }
+  if (state.stderrReplaced) {
+    return true;
+  }
+  const stream = consoleObj._stderr;
+  if (stream === null || typeof stream !== "object") {
+    return false;
+  }
+  if (!ObjectHasOwn(stream, "write")) {
+    return false;
+  }
+  const proto = ObjectGetPrototypeOf(stream);
+  return proto === null || stream.write !== proto.write;
+}
+
+function defineConsoleMethod(consoleObj, name, fn) {
+  ObjectDefineProperty(fn, "name", {
+    __proto__: null,
+    value: name,
+    configurable: true,
+  });
+  consoleObj[name] = fn;
+}
+
+function bindStreamsLazy(console, object) {
+  if (console === null || typeof console !== "object") {
+    return;
+  }
+  if (WeakSetPrototypeHas(boundConsoles, console)) {
+    return;
+  }
+  WeakSetPrototypeAdd(boundConsoles, console);
+
+  const state = object !== null && typeof object === "object"
+    ? getProcessStdioState(object)
+    : {
+      __proto__: null,
+      stdoutAccessed: true,
+      stderrAccessed: true,
+      stdoutReplaced: false,
+      stderrReplaced: false,
+    };
+
+  FunctionPrototypeCall(Console.prototype[kBindStreamsLazy], console, object);
+  FunctionPrototypeCall(
+    Console.prototype[kBindProperties],
+    console,
+    true,
+    "auto",
+    2,
+  );
+  ObjectDefineProperties(console, {
+    [kWriteToConsole]: {
+      __proto__: null,
+      ...consolePropAttributes,
+      value: Console.prototype[kWriteToConsole],
+    },
+    [kGetInspectOptions]: {
+      __proto__: null,
+      ...consolePropAttributes,
+      value: Console.prototype[kGetInspectOptions],
+    },
+    [kFormatForStdout]: {
+      __proto__: null,
+      ...consolePropAttributes,
+      value: Console.prototype[kFormatForStdout],
+    },
+    [kFormatForStderr]: {
+      __proto__: null,
+      ...consolePropAttributes,
+      value: Console.prototype[kFormatForStderr],
+    },
+  });
+
+  const origLog = console.log;
+  const origInfo = console.info;
+  const origDebug = console.debug;
+  const origWarn = console.warn;
+  const origError = console.error;
+  const origDir = console.dir;
+  const origDirxml = console.dirxml;
+  const origTrace = console.trace;
+  const origAssert = console.assert;
+
+  const wrapChannelMethod = (name, origFn, channel, useStdout) => {
+    const streamSymbol = useStdout ? kUseStdout : kUseStderr;
+    const formatSymbol = useStdout ? kFormatForStdout : kFormatForStderr;
+    defineConsoleMethod(console, name, (...args) => {
+      if (channel.hasSubscribers) {
+        channel.publish(args);
+      }
+      if (shouldUseNodeStream(console, state, useStdout)) {
+        return console[kWriteToConsole](
+          streamSymbol,
+          console[formatSymbol](args),
+        );
+      }
+      return ReflectApply(origFn, console, args);
+    });
+  };
+
+  wrapChannelMethod("log", origLog, onConsoleLog, true);
+  wrapChannelMethod("info", origInfo, onConsoleInfo, true);
+  wrapChannelMethod("debug", origDebug, onConsoleDebug, true);
+  wrapChannelMethod("warn", origWarn, onConsoleWarn, false);
+  wrapChannelMethod("error", origError, onConsoleError, false);
+
+  defineConsoleMethod(console, "dir", (...args) => {
+    if (shouldUseNodeStream(console, state, true)) {
+      return ReflectApply(consoleMethods.dir, console, args);
+    }
+    return ReflectApply(origDir, console, args);
+  });
+
+  defineConsoleMethod(console, "dirxml", (...args) => {
+    if (shouldUseNodeStream(console, state, true)) {
+      return console[kWriteToConsole](
+        kUseStdout,
+        console[kFormatForStdout](args),
+      );
+    }
+    return ReflectApply(origDirxml, console, args);
+  });
+
+  const traceFn = (...args) => {
+    if (shouldUseNodeStream(console, state, false)) {
+      const err = {
+        name: "Trace",
+        message: console[kFormatForStderr](args),
+      };
+      ErrorCaptureStackTrace(err, traceFn);
+      console.error(err.stack);
+      return;
+    }
+    return ReflectApply(origTrace, console, args);
+  };
+  defineConsoleMethod(console, "trace", traceFn);
+
+  defineConsoleMethod(console, "assert", (...args) => {
+    if (shouldUseNodeStream(console, state, false)) {
+      return ReflectApply(consoleMethods.assert, console, args);
+    }
+    return ReflectApply(origAssert, console, args);
+  });
+
+  defineConsoleMethod(console, "clear", () => {
+    return FunctionPrototypeCall(consoleMethods.clear, console);
+  });
+
+  defineConsoleMethod(console, "count", (...args) => {
+    return ReflectApply(consoleMethods.count, console, args);
+  });
+
+  defineConsoleMethod(console, "countReset", (...args) => {
+    return ReflectApply(consoleMethods.countReset, console, args);
+  });
+
+  defineConsoleMethod(console, "time", (...args) => {
+    return ReflectApply(consoleMethods.time, console, args);
+  });
+
+  defineConsoleMethod(console, "timeLog", (...args) => {
+    return ReflectApply(consoleMethods.timeLog, console, args);
+  });
+
+  defineConsoleMethod(console, "timeEnd", (...args) => {
+    return ReflectApply(consoleMethods.timeEnd, console, args);
+  });
 }
 
 return {

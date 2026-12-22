@@ -812,6 +812,9 @@ class NodeWorker extends EventEmitter {
         const invalidFlags = [];
         for (let i = 0; i < options.execArgv.length; i++) {
           const flag = options.execArgv[i];
+          if (flag === "--") {
+            break;
+          }
           // Items that don't start with '-' are arguments to the
           // preceding flag (e.g. "--conditions node"), not flags.
           if (!StringPrototypeStartsWith(flag, "-")) {

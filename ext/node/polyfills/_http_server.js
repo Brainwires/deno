@@ -98,6 +98,9 @@ const {
   ERR_OUT_OF_RANGE,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
 const { kEmptyObject } = core.loadExtScript("ext:deno_node/internal/util.mjs");
+const { inspect } = core.loadExtScript(
+  "ext:deno_node/internal/util/inspect.mjs",
+);
 const {
   kDestroy,
   kTimeout,
@@ -195,7 +198,7 @@ function getOtelMetrics() {
 }
 const kOnExecute = HTTPParser.kOnExecute | 0;
 const kOnMessageBegin = HTTPParser.kOnMessageBegin | 0;
-const _kOnTimeout = HTTPParser.kOnTimeout | 0;
+const kOnTimeout = HTTPParser.kOnTimeout | 0;
 const HPE_PAUSED = HTTPParser.HPE_PAUSED ?? 21;
 
 const linkValueRegExp = new SafeRegExp(
@@ -577,7 +580,11 @@ ServerResponse.prototype.writeHead = function writeHead(
 
   statusCode |= 0;
   if (statusCode < 100 || statusCode > 999) {
-    throw new ERR_HTTP_INVALID_STATUS_CODE(originalStatusCode);
+    throw new ERR_HTTP_INVALID_STATUS_CODE(
+      typeof originalStatusCode === "string"
+        ? originalStatusCode
+        : inspect(originalStatusCode),
+    );
   }
 
   if (typeof reason === "string") {
@@ -799,6 +806,12 @@ function connectionListenerInternal(server, socket) {
     server,
     socket,
   );
+  parser[kOnTimeout] = FunctionPrototypeBind(
+    onParserTimeout,
+    undefined,
+    server,
+    socket,
+  );
 
   socket._paused = false;
   // As Node: the parser reads the socket's bytes, so its encoding is fixed.
@@ -983,6 +996,13 @@ function onParserExecute(server, socket, parser, state, ret, d) {
   }
 }
 
+function onParserTimeout(server, socket) {
+  const serverTimeout = server.emit("timeout", socket);
+  if (!serverTimeout) {
+    socket.destroy();
+  }
+}
+
 function socketOnTimeout() {
   const req = this.parser?.incoming;
   const reqTimeout = req && !req.complete && req.emit("timeout", this);
@@ -1018,7 +1038,14 @@ function abortIncoming(incoming) {
 }
 
 function socketOnEnd(server, socket, parser, state) {
-  const ret = parser.finish();
+  let ret = parser.finish();
+  if (typeof ret === "number" && ret < 0) {
+    const err = new Error("Parse Error: Invalid EOF state");
+    err.code = "HPE_INVALID_EOF_STATE";
+    err.reason = "Invalid EOF state";
+    err.bytesParsed = 0;
+    ret = err;
+  }
 
   if (ObjectPrototypeIsPrototypeOf(ErrorPrototype, ret)) {
     prepareError(ret, parser, parser._lastRawPacket);

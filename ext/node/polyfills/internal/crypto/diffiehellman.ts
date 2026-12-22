@@ -75,6 +75,7 @@ const {
   kConsumePrivate,
   kConsumePublic,
   prepareAsymmetricKey,
+  toOpBytes,
 } = core.loadExtScript("ext:deno_node/internal/crypto/keys.ts");
 
 const DH_GENERATOR = 2;
@@ -1645,28 +1646,30 @@ function resolveDhKeyHandle(input: any, ctx: number, objName: string) {
   if (ReflectHas(res, "handle")) {
     return res.handle;
   }
+  const keyBytes = toOpBytes(res.data);
+  const passBytes = toOpBytes(res.passphrase);
   if (ctx === kConsumePrivate) {
     return op_node_create_private_key(
-      res.data,
+      keyBytes,
       res.format,
       res.type ?? "",
-      res.passphrase,
+      passBytes,
     );
   }
   if (res.type === "pkcs8" || res.type === "sec1") {
     const privHandle = op_node_create_private_key(
-      res.data,
+      keyBytes,
       res.format,
       res.type ?? "",
-      res.passphrase,
+      passBytes,
     );
     return op_node_derive_public_key_from_private_key(privHandle);
   }
   return op_node_create_public_key(
-    res.data,
+    keyBytes,
     res.format,
     res.type ?? "",
-    res.passphrase,
+    passBytes,
   );
 }
 

@@ -4,12 +4,15 @@
 const { core, primordials } = __bootstrap;
 const { op_node_fill_random, op_node_fill_random_async } = core.ops;
 const {
+  ArrayBufferPrototype,
   ArrayBufferPrototypeGetByteLength,
   DataViewPrototypeGetBuffer,
   DataViewPrototypeGetByteLength,
   DataViewPrototypeGetByteOffset,
+  FunctionPrototypeCall,
   MathMin,
   NumberIsNaN,
+  ObjectGetOwnPropertyDescriptor,
   PromisePrototypeThen,
   SharedArrayBufferPrototypeGetByteLength,
   TypedArrayPrototypeGetBuffer,
@@ -20,6 +23,11 @@ const {
   TypedArrayPrototypeSet,
   Uint8Array,
 } = primordials;
+
+const arrayBufferGetImmutable = ObjectGetOwnPropertyDescriptor(
+  ArrayBufferPrototype,
+  "immutable",
+)?.get;
 
 const { Buffer, kMaxLength } = core.loadExtScript(
   "ext:deno_node/internal/buffer.mjs",
@@ -91,7 +99,21 @@ function getBufferMetadata(buf) {
 const {
   ERR_INVALID_ARG_TYPE,
   ERR_OUT_OF_RANGE,
+  NodeTypeError,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
+
+function assertMutableArrayBuffer(buffer) {
+  if (
+    arrayBufferGetImmutable !== undefined &&
+    isArrayBuffer(buffer) &&
+    FunctionPrototypeCall(arrayBufferGetImmutable, buffer)
+  ) {
+    throw new NodeTypeError(
+      "ERR_INVALID_ARG_VALUE",
+      "The 'buf' argument must not be backed by an immutable ArrayBuffer",
+    );
+  }
+}
 const {
   validateFunction,
   validateNumber,
@@ -179,6 +201,8 @@ function randomFill(buf, offset, size, cb) {
     return;
   }
 
+  assertMutableArrayBuffer(buffer);
+
   PromisePrototypeThen(op_node_fill_random_async(size), (randomData) => {
     const randomBuf = Buffer.from(TypedArrayPrototypeGetBuffer(randomData));
     const target = new Uint8Array(buffer, byteOffset + offset, size);
@@ -217,6 +241,8 @@ function randomFillSync(buf, offset = 0, size) {
   if (size === 0) {
     return buf;
   }
+
+  assertMutableArrayBuffer(buffer);
 
   const bytes = new Uint8Array(buffer, byteOffset + offset, size);
   op_node_fill_random(bytes);
