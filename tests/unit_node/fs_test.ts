@@ -2459,11 +2459,14 @@ Deno.test(
     const tmp = mkdtempSync(join(tmpdir(), "watch-overflow-err-"));
     const ac = new AbortController();
     try {
-      const it = fsPromises.watch(tmp, {
-        maxQueue: 1,
-        overflow: "error",
-        signal: ac.signal,
-      })[Symbol.asyncIterator]();
+      const it = fsPromises.watch(
+        tmp,
+        {
+          maxQueue: 1,
+          overflow: "error",
+          signal: ac.signal,
+        } as unknown as Parameters<typeof fsPromises.watch>[1],
+      )[Symbol.asyncIterator]();
       // Start the watcher and wait briefly for OS watcher registration.
       const firstPromise = it.next();
       await new Promise((r) => setTimeout(r, 150));
@@ -2502,11 +2505,14 @@ Deno.test(
     const tmp = mkdtempSync(join(tmpdir(), "watch-overflow-ign-"));
     const ac = new AbortController();
     try {
-      const it = fsPromises.watch(tmp, {
-        maxQueue: 2,
-        overflow: "ignore",
-        signal: ac.signal,
-      })[Symbol.asyncIterator]();
+      const it = fsPromises.watch(
+        tmp,
+        {
+          maxQueue: 2,
+          overflow: "ignore",
+          signal: ac.signal,
+        } as unknown as Parameters<typeof fsPromises.watch>[1],
+      )[Symbol.asyncIterator]();
       const firstPromise = it.next();
       await new Promise((r) => setTimeout(r, 150));
       writeFileSync(join(tmp, "init.txt"), "0");
