@@ -1193,6 +1193,11 @@ pub struct GraphDependencyResolver<'a, TNpmRegistryApi: NpmRegistryApi> {
   /// warned about, so that an optional dep reached via several parent paths
   /// only produces a single warning.
   warned_skipped_optional: FxHashSet<String>,
+  /// Monotonic counter incremented when `api.mark_force_reload()` succeeds
+  /// during this resolution pass. In-flight fetches stamped with an older
+  /// generation may have read stale cached packuments and can be re-fetched
+  /// on version-resolution failure.
+  reload_gen: usize,
 }
 
 impl<'a, TNpmRegistryApi: NpmRegistryApi>
@@ -1221,6 +1226,7 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
       peers_cache: FxHashMap::default(),
       peer_fallbacks: BTreeMap::new(),
       warned_skipped_optional: FxHashSet::default(),
+      reload_gen: 0,
     }
   }
 
@@ -2562,18 +2568,21 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
         path: Rc<GraphPath>,
         nv: Rc<PackageNv>,
         result: InfoResult,
+        fetch_gen: usize,
       },
       /// One dependency's package info arrived.
       DepInfo {
         parent_id: usize,
         dep_index: usize,
         result: InfoResult,
+        fetch_gen: usize,
       },
     }
 
     /// Buffered fetch result for a single dependency.
     struct DepResult {
       result: InfoResult,
+      fetch_gen: usize,
     }
 
     /// Tracks the state of one parent node being resolved.
@@ -2612,6 +2621,7 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
     }
 
     /// Fire off dep info fetches for all of a parent's dependencies.
+    #[allow(clippy::too_many_arguments)]
     fn enqueue_dep_fetches<'a>(
       deps: &[NpmDependencyEntry],
       overrides: &NpmOverrides,
@@ -2619,6 +2629,7 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
       work: &mut FuturesUnordered<WorkFuture<'a>>,
       api: &'a (impl NpmRegistryApi + ?Sized),
       link_packages: &'a HashMap<PackageName, Vec<NpmPackageVersionInfo>>,
+      fetch_gen: usize,
     ) {
       for (dep_index, dep) in deps.iter().enumerate() {
         let name = overrides
@@ -2632,12 +2643,14 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
             parent_id,
             dep_index,
             result,
+            fetch_gen,
           }
         }));
       }
     }
 
     /// Drain `pending` into the work queue, creating a tracker for each.
+    #[allow(clippy::too_many_arguments)]
     fn enqueue_parents<'a>(
       pending: &mut VecDeque<Rc<GraphPath>>,
       graph: &mut Graph,
@@ -2646,6 +2659,7 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
       trackers: &mut Vec<ParentState>,
       api: &'a (impl NpmRegistryApi + ?Sized),
       link_packages: &'a HashMap<PackageName, Vec<NpmPackageVersionInfo>>,
+      fetch_gen: usize,
     ) {
       while let Some(parent_path) = pending.pop_front() {
         let node_id = parent_path.node_id();
@@ -2669,6 +2683,7 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
             work,
             api,
             link_packages,
+            fetch_gen,
           );
           trackers.push(ParentState::Pending {
             path: parent_path,
@@ -2688,6 +2703,7 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
               path: parent_path,
               nv,
               result,
+              fetch_gen,
             }
           }));
         }
@@ -2708,6 +2724,7 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
       &mut trackers,
       api,
       link_packages,
+      self.reload_gen,
     );
 
     while let Some(event) = work.next().await {
@@ -2717,8 +2734,18 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
           path,
           nv,
           result,
+          fetch_gen,
         } => {
-          let package_info = result?;
+          let mut package_info = result?;
+          if package_info
+            .version_info(&nv, &self.version_resolver.link_packages)
+            .is_err()
+            && fetch_gen < self.reload_gen
+          {
+            package_info =
+              package_info_or_link_fallback(api, &nv.name, link_packages)
+                .await?;
+          }
           let version_info = package_info
             .version_info(&nv, &self.version_resolver.link_packages)
             .map_err(NpmPackageVersionResolutionError::VersionNotFound)?;
@@ -2736,6 +2763,7 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
               &mut work,
               api,
               link_packages,
+              self.reload_gen,
             );
             trackers[id] = ParentState::Pending {
               path,
@@ -2749,6 +2777,7 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
           parent_id,
           dep_index,
           result,
+          fetch_gen,
         } => {
           let ParentState::Pending {
             ref mut results,
@@ -2758,7 +2787,7 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
           else {
             unreachable!();
           };
-          results[dep_index] = Some(DepResult { result });
+          results[dep_index] = Some(DepResult { result, fetch_gen });
           *remaining -= 1;
           if *remaining == 0 {
             // All dep fetches landed — transition to Ready.
@@ -2797,7 +2826,10 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
           let mut found_peer = false;
           for (i, dep) in deps.iter().enumerate() {
             let fetched = results[i].take().unwrap();
-            if self.process_dep(&path, dep, fetched.result)? {
+            if self
+              .process_dep(&path, dep, fetched.result, fetched.fetch_gen)
+              .await?
+            {
               found_peer = true;
             }
           }
@@ -2816,6 +2848,7 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
             &mut trackers,
             api,
             link_packages,
+            self.reload_gen,
           );
         }
         next_to_retire += 1;
@@ -2827,112 +2860,156 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
 
   /// Process a single dependency for a parent node.
   /// Returns whether a peer dep was found.
-  fn process_dep(
+  async fn process_dep(
     &mut self,
     parent_path: &Rc<GraphPath>,
     dep: &NpmDependencyEntry,
-    result: Result<Arc<NpmPackageInfo>, NpmRegistryPackageInfoLoadError>,
+    mut result: Result<Arc<NpmPackageInfo>, NpmRegistryPackageInfoLoadError>,
+    mut fetch_gen: usize,
   ) -> Result<bool, NpmResolutionError> {
-    let package_info = match result {
-      Ok(info) => info,
-      // npm doesn't fail when an optional dependency (or optional peer
-      // dependency) doesn't exist in the registry — it's simply skipped.
-      Err(err @ NpmRegistryPackageInfoLoadError::PackageNotExists { .. })
-        if dep.optional
-          || matches!(dep.kind, NpmDependencyEntryKind::OptionalPeer) =>
-      {
-        // an unmet optional *peer* dep is routine and was always silent, so
-        // only warn for entries from `optionalDependencies`
-        if dep.optional {
-          self.warn_skipped_optional_dep(dep, &err);
-        }
-        return Ok(false);
-      }
-      Err(e) => return Err(e.into()),
-    };
-    let version_resolver = self.version_resolver.get_for_package(&package_info);
-
-    match dep.kind {
-      NpmDependencyEntryKind::Dep => {
-        let parent_id = parent_path.node_id();
-        let node = self.graph.nodes.get(&parent_id).unwrap();
-        let child_id = match node.children.get(&dep.bare_specifier) {
-          Some(child_id) => {
-            // this dependency was previously analyzed by another path
-            // so we don't attempt to resolve the version again
-            let child_id = *child_id;
-            let child_nv = self
-              .graph
-              .resolved_node_ids
-              .get(child_id)
-              .unwrap()
-              .nv
-              .clone();
-            let maybe_ancestor = parent_path.find_ancestor(&child_nv);
-            let child_path = parent_path.with_id(
-              child_id,
-              dep.bare_specifier.clone(),
-              child_nv,
-            );
-            if let Some(ancestor) = maybe_ancestor {
-              // when the nv appears as an ancestor, use that node
-              // and mark this as circular
-              self.add_linked_circular_descendant(&ancestor, child_path);
-            } else if !self.graph.nodes.get(&child_id).unwrap().no_peers && {
-              // Only requeue if we haven't already queued this canonical
-              // (parent, child) tuple. Using canonical IDs means
-              // node copies share dedup entries with originals.
-              let cp = self.canonical_node_id(parent_id);
-              let cc = self.canonical_node_id(child_id);
-              self.visited_requeue.insert((cp, cc))
-            } {
-              self.pending_unresolved_nodes.push_back(child_path);
-            }
-            child_id
-          }
-          None => {
-            match self.analyze_dependency(dep, &version_resolver, parent_path) {
-              Ok(child_id) => child_id,
-              // An optional dependency that can't be resolved (no matching
-              // version, blocked by the minimum dependency age, etc.) is
-              // skipped rather than aborting the whole install, matching
-              // npm/yarn/pnpm. Only version-resolution failures are swallowed;
-              // transient errors (e.g. a registry load failure) still surface.
-              Err(err) if dep.optional && is_skippable_optional_error(&err) => {
-                self.warn_skipped_optional_dep(dep, &err);
-                return Ok(false);
-              }
-              Err(err) => return Err(err),
-            }
-          }
-        };
-
-        #[cfg(feature = "tracing")]
+    loop {
+      let package_info = match result {
+        Ok(info) => info,
+        // npm doesn't fail when an optional dependency (or optional peer
+        // dependency) doesn't exist in the registry — it's simply skipped.
+        Err(err @ NpmRegistryPackageInfoLoadError::PackageNotExists { .. })
+          if dep.optional
+            || matches!(dep.kind, NpmDependencyEntryKind::OptionalPeer) =>
         {
-          self.graph.traces.push(build_trace_graph_snapshot(
-            self.graph,
-            &self.dep_entry_cache,
-            &parent_path.with_id(
-              child_id,
-              dep.bare_specifier.clone(),
-              self
+          // an unmet optional *peer* dep is routine and was always silent, so
+          // only warn for entries from `optionalDependencies`
+          if dep.optional {
+            self.warn_skipped_optional_dep(dep, &err);
+          }
+          return Ok(false);
+        }
+        Err(e) => return Err(e.into()),
+      };
+      let version_resolver =
+        self.version_resolver.get_for_package(&package_info);
+
+      match dep.kind {
+        NpmDependencyEntryKind::Dep => {
+          let parent_id = parent_path.node_id();
+          let node = self.graph.nodes.get(&parent_id).unwrap();
+          let child_id = match node.children.get(&dep.bare_specifier) {
+            Some(child_id) => {
+              // this dependency was previously analyzed by another path
+              // so we don't attempt to resolve the version again
+              let child_id = *child_id;
+              let child_nv = self
                 .graph
                 .resolved_node_ids
                 .get(child_id)
                 .unwrap()
                 .nv
-                .clone(),
-            ),
-          ));
-        }
+                .clone();
+              let maybe_ancestor = parent_path.find_ancestor(&child_nv);
+              let child_path = parent_path.with_id(
+                child_id,
+                dep.bare_specifier.clone(),
+                child_nv,
+              );
+              if let Some(ancestor) = maybe_ancestor {
+                // when the nv appears as an ancestor, use that node
+                // and mark this as circular
+                self.add_linked_circular_descendant(&ancestor, child_path);
+              } else if !self.graph.nodes.get(&child_id).unwrap().no_peers && {
+                // Only requeue if we haven't already queued this canonical
+                // (parent, child) tuple. Using canonical IDs means
+                // node copies share dedup entries with originals.
+                let cp = self.canonical_node_id(parent_id);
+                let cc = self.canonical_node_id(child_id);
+                self.visited_requeue.insert((cp, cc))
+              } {
+                self.pending_unresolved_nodes.push_back(child_path);
+              }
+              child_id
+            }
+            None => {
+              match self.analyze_dependency(dep, &version_resolver, parent_path)
+              {
+                Ok(child_id) => child_id,
+                Err(err) => {
+                  // A version-resolution failure (`VersionReqNotMatched`,
+                  // `VersionNotFound`, `DistTag*`) may come from a stale
+                  // cached packument in `DENO_DIR` (e.g. a newer parent
+                  // requesting a newer optional platform binary like
+                  // `@rollup/rollup-darwin-arm64`).
+                  //
+                  // Required deps normally bubble out so the outer installer
+                  // can force-reload and retry the graph, except when an
+                  // optional dep in this pass already triggered the one-shot
+                  // `mark_force_reload()` while this dep was still in flight
+                  // (`fetch_gen < self.reload_gen`).
+                  //
+                  // Optional deps would otherwise be skipped below without
+                  // ever reloading stale metadata, so trigger a force-reload
+                  // and re-fetch once before deciding to skip.
+                  let is_skippable_optional =
+                    dep.optional && is_skippable_optional_error(&err);
+                  let should_refetch =
+                    matches!(err, NpmResolutionError::Resolution(_))
+                      && (fetch_gen < self.reload_gen
+                        || (is_skippable_optional
+                          && self.reload_gen == 0
+                          && self.api.mark_force_reload()
+                          && {
+                            self.reload_gen += 1;
+                            true
+                          }));
+                  if should_refetch {
+                    let name = parent_path
+                      .active_overrides
+                      .get_alias_for(&dep.name)
+                      .cloned()
+                      .unwrap_or_else(|| dep.name.clone());
+                    fetch_gen = self.reload_gen;
+                    result = package_info_or_link_fallback(
+                      self.api,
+                      &name,
+                      &self.version_resolver.link_packages,
+                    )
+                    .await;
+                    continue;
+                  }
+                  if is_skippable_optional {
+                    self.warn_skipped_optional_dep(dep, &err);
+                    return Ok(false);
+                  }
+                  return Err(err);
+                }
+              }
+            }
+          };
 
-        Ok(!self.graph.borrow_node_mut(child_id).no_peers)
-      }
-      NpmDependencyEntryKind::Peer | NpmDependencyEntryKind::OptionalPeer => {
-        // Phase 1: Skip peer dep resolution entirely. Phase 2 will
-        // resolve peer deps from parent scope. The auto-install step
-        // between Phase 1 and Phase 2 handles unmet peers.
-        Ok(true)
+          #[cfg(feature = "tracing")]
+          {
+            self.graph.traces.push(build_trace_graph_snapshot(
+              self.graph,
+              &self.dep_entry_cache,
+              &parent_path.with_id(
+                child_id,
+                dep.bare_specifier.clone(),
+                self
+                  .graph
+                  .resolved_node_ids
+                  .get(child_id)
+                  .unwrap()
+                  .nv
+                  .clone(),
+              ),
+            ));
+          }
+
+          return Ok(!self.graph.borrow_node_mut(child_id).no_peers);
+        }
+        NpmDependencyEntryKind::Peer | NpmDependencyEntryKind::OptionalPeer => {
+          // Phase 1: Skip peer dep resolution entirely. Phase 2 will
+          // resolve peer deps from parent scope. The auto-install step
+          // between Phase 1 and Phase 2 handles unmet peers.
+          return Ok(true);
+        }
       }
     }
   }
@@ -8107,6 +8184,268 @@ mod test {
       vec![
         ("package-a@1".to_string(), "package-a@1.0.0".to_string()),
         ("package-c@1".to_string(), "package-c@1.0.0".to_string()),
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn resolve_optional_dep_stale_cache_force_reloads() {
+    struct ReloadRegistry(RefCell<Vec<TestNpmRegistryApi>>);
+
+    #[async_trait::async_trait(?Send)]
+    impl NpmRegistryApi for ReloadRegistry {
+      async fn package_info(
+        &self,
+        name: &str,
+      ) -> Result<Arc<NpmPackageInfo>, NpmRegistryPackageInfoLoadError> {
+        let reg = self.0.borrow()[0].clone();
+        reg.package_info(name).await
+      }
+
+      fn mark_force_reload(&self) -> bool {
+        let mut regs = self.0.borrow_mut();
+        if regs.len() == 2 {
+          regs.remove(0);
+          true
+        } else {
+          false
+        }
+      }
+    }
+
+    // Stale cache: `rollup@4.50.0` requests optional `@rollup/rollup-darwin-arm64@4.50.0`,
+    // `missing-ver@99.0.0`, and `does-not-exist@1.0.0`, but the stale cached packument
+    // for `@rollup/rollup-darwin-arm64` only knows about `4.20.0`.
+    let stale_api = TestNpmRegistryApi::default();
+    stale_api.ensure_package_version("rollup", "4.50.0");
+    stale_api.ensure_package_version("@rollup/rollup-darwin-arm64", "4.20.0");
+    stale_api.ensure_package_version("missing-ver", "1.0.0");
+    stale_api.add_optional_dep(
+      ("rollup", "4.50.0"),
+      ("@rollup/rollup-darwin-arm64", "4.50.0"),
+    );
+    stale_api.add_optional_dep(("rollup", "4.50.0"), ("missing-ver", "99.0.0"));
+    stale_api
+      .add_optional_dep(("rollup", "4.50.0"), ("does-not-exist", "1.0.0"));
+
+    // Fresh registry: `@rollup/rollup-darwin-arm64` now has `4.50.0`, while
+    // `missing-ver` genuinely lacks `99.0.0` and `does-not-exist` still does not exist.
+    let fresh_api = TestNpmRegistryApi::default();
+    fresh_api.ensure_package_version("rollup", "4.50.0");
+    fresh_api.ensure_package_version("@rollup/rollup-darwin-arm64", "4.20.0");
+    fresh_api.ensure_package_version("@rollup/rollup-darwin-arm64", "4.50.0");
+    fresh_api.ensure_package_version("missing-ver", "1.0.0");
+    fresh_api.add_optional_dep(
+      ("rollup", "4.50.0"),
+      ("@rollup/rollup-darwin-arm64", "4.50.0"),
+    );
+    fresh_api.add_optional_dep(("rollup", "4.50.0"), ("missing-ver", "99.0.0"));
+    fresh_api
+      .add_optional_dep(("rollup", "4.50.0"), ("does-not-exist", "1.0.0"));
+
+    let reload_registry =
+      ReloadRegistry(RefCell::new(Vec::from([stale_api, fresh_api])));
+    let snapshot = run_resolver_with_options_and_get_snapshot(
+      &reload_registry,
+      RunResolverOptions {
+        reqs: Vec::from(["rollup@4.50.0"]),
+        ..Default::default()
+      },
+    )
+    .await
+    .unwrap();
+
+    // Ensure the stale optional dep triggered a packument reload.
+    assert_eq!(reload_registry.0.borrow().len(), 1);
+    let (packages, package_reqs) = snapshot_to_packages(snapshot);
+    assert_eq!(
+      packages,
+      vec![
+        TestNpmResolutionPackage {
+          pkg_id: "@rollup/rollup-darwin-arm64@4.50.0".to_string(),
+          copy_index: 0,
+          dependencies: Default::default(),
+        },
+        TestNpmResolutionPackage {
+          pkg_id: "rollup@4.50.0".to_string(),
+          copy_index: 0,
+          dependencies: BTreeMap::from([(
+            "@rollup/rollup-darwin-arm64".to_string(),
+            "@rollup/rollup-darwin-arm64@4.50.0".to_string(),
+          )]),
+        },
+      ]
+    );
+    assert_eq!(
+      package_reqs,
+      vec![("rollup@4.50.0".to_string(), "rollup@4.50.0".to_string())]
+    );
+  }
+
+  #[tokio::test]
+  async fn resolve_optional_dep_stale_cache_reloads_concurrent_siblings_and_required_dep()
+   {
+    struct ReloadRegistry(RefCell<Vec<TestNpmRegistryApi>>);
+
+    #[async_trait::async_trait(?Send)]
+    impl NpmRegistryApi for ReloadRegistry {
+      async fn package_info(
+        &self,
+        name: &str,
+      ) -> Result<Arc<NpmPackageInfo>, NpmRegistryPackageInfoLoadError> {
+        let reg = self.0.borrow()[0].clone();
+        reg.package_info(name).await
+      }
+
+      fn mark_force_reload(&self) -> bool {
+        let mut regs = self.0.borrow_mut();
+        if regs.len() == 2 {
+          regs.remove(0);
+          true
+        } else {
+          false
+        }
+      }
+    }
+
+    // All three deps are fetched in parallel from the stale cache before any
+    // of them is processed. The first optional dep consumes the one-shot
+    // `mark_force_reload()`; the second optional dep AND the required dep must
+    // still see `fetch_gen < reload_gen`, re-fetch from the reloaded registry,
+    // and resolve cleanly.
+    let stale_api = TestNpmRegistryApi::default();
+    stale_api.ensure_package_version("parent", "2.0.0");
+    stale_api.ensure_package_version("opt-a", "1.0.0");
+    stale_api.ensure_package_version("opt-b", "1.0.0");
+    stale_api.ensure_package_version("req-c", "1.0.0");
+    stale_api.add_optional_dep(("parent", "2.0.0"), ("opt-a", "2.0.0"));
+    stale_api.add_optional_dep(("parent", "2.0.0"), ("opt-b", "2.0.0"));
+    stale_api.add_dependency(("parent", "2.0.0"), ("req-c", "2.0.0"));
+
+    let fresh_api = TestNpmRegistryApi::default();
+    fresh_api.ensure_package_version("parent", "2.0.0");
+    fresh_api.ensure_package_version("opt-a", "1.0.0");
+    fresh_api.ensure_package_version("opt-a", "2.0.0");
+    fresh_api.ensure_package_version("opt-b", "1.0.0");
+    fresh_api.ensure_package_version("opt-b", "2.0.0");
+    fresh_api.ensure_package_version("req-c", "1.0.0");
+    fresh_api.ensure_package_version("req-c", "2.0.0");
+    fresh_api.add_optional_dep(("parent", "2.0.0"), ("opt-a", "2.0.0"));
+    fresh_api.add_optional_dep(("parent", "2.0.0"), ("opt-b", "2.0.0"));
+    fresh_api.add_dependency(("parent", "2.0.0"), ("req-c", "2.0.0"));
+
+    let reload_registry =
+      ReloadRegistry(RefCell::new(Vec::from([stale_api, fresh_api])));
+    let snapshot = run_resolver_with_options_and_get_snapshot(
+      &reload_registry,
+      RunResolverOptions {
+        reqs: Vec::from(["parent@2.0.0"]),
+        ..Default::default()
+      },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(reload_registry.0.borrow().len(), 1);
+    let (packages, _) = snapshot_to_packages(snapshot);
+    assert_eq!(
+      packages,
+      vec![
+        TestNpmResolutionPackage {
+          pkg_id: "opt-a@2.0.0".to_string(),
+          copy_index: 0,
+          dependencies: Default::default(),
+        },
+        TestNpmResolutionPackage {
+          pkg_id: "opt-b@2.0.0".to_string(),
+          copy_index: 0,
+          dependencies: Default::default(),
+        },
+        TestNpmResolutionPackage {
+          pkg_id: "parent@2.0.0".to_string(),
+          copy_index: 0,
+          dependencies: BTreeMap::from([
+            ("opt-a".to_string(), "opt-a@2.0.0".to_string()),
+            ("opt-b".to_string(), "opt-b@2.0.0".to_string()),
+            ("req-c".to_string(), "req-c@2.0.0".to_string()),
+          ]),
+        },
+        TestNpmResolutionPackage {
+          pkg_id: "req-c@2.0.0".to_string(),
+          copy_index: 0,
+          dependencies: Default::default(),
+        },
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn resolve_optional_dep_stale_dist_tag_force_reloads() {
+    struct ReloadRegistry(RefCell<Vec<TestNpmRegistryApi>>);
+
+    #[async_trait::async_trait(?Send)]
+    impl NpmRegistryApi for ReloadRegistry {
+      async fn package_info(
+        &self,
+        name: &str,
+      ) -> Result<Arc<NpmPackageInfo>, NpmRegistryPackageInfoLoadError> {
+        let reg = self.0.borrow()[0].clone();
+        reg.package_info(name).await
+      }
+
+      fn mark_force_reload(&self) -> bool {
+        let mut regs = self.0.borrow_mut();
+        if regs.len() == 2 {
+          regs.remove(0);
+          true
+        } else {
+          false
+        }
+      }
+    }
+
+    let stale_api = TestNpmRegistryApi::default();
+    stale_api.ensure_package_version("parent", "1.0.0");
+    stale_api.ensure_package_version("opt-tagged", "1.0.0");
+    stale_api.add_optional_dep(("parent", "1.0.0"), ("opt-tagged", "next"));
+
+    let fresh_api = TestNpmRegistryApi::default();
+    fresh_api.ensure_package_version("parent", "1.0.0");
+    fresh_api.ensure_package_version("opt-tagged", "1.0.0");
+    fresh_api.ensure_package_version("opt-tagged", "2.0.0");
+    fresh_api.add_dist_tag("opt-tagged", "next", "2.0.0");
+    fresh_api.add_optional_dep(("parent", "1.0.0"), ("opt-tagged", "next"));
+
+    let reload_registry =
+      ReloadRegistry(RefCell::new(Vec::from([stale_api, fresh_api])));
+    let snapshot = run_resolver_with_options_and_get_snapshot(
+      &reload_registry,
+      RunResolverOptions {
+        reqs: Vec::from(["parent@1.0.0"]),
+        ..Default::default()
+      },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(reload_registry.0.borrow().len(), 1);
+    let (packages, _) = snapshot_to_packages(snapshot);
+    assert_eq!(
+      packages,
+      vec![
+        TestNpmResolutionPackage {
+          pkg_id: "opt-tagged@2.0.0".to_string(),
+          copy_index: 0,
+          dependencies: Default::default(),
+        },
+        TestNpmResolutionPackage {
+          pkg_id: "parent@1.0.0".to_string(),
+          copy_index: 0,
+          dependencies: BTreeMap::from([(
+            "opt-tagged".to_string(),
+            "opt-tagged@2.0.0".to_string(),
+          )]),
+        },
       ]
     );
   }
