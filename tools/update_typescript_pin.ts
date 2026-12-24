@@ -8,8 +8,8 @@
  *
  *   tools/update_typescript_pin.ts <role> [<version> | next | latest]
  *
- * `<role>` is a key of the pins file (`lsp`: the `deno lsp` tsgo backend).
- * With `next` (the default for `lsp`) or `latest` the npm dist-tag is
+ * `<role>` is a key of the pins file (`check`: `deno check`, `lsp`: `deno lsp`).
+ * With `latest` (the default) or `next` the npm dist-tag is
  * resolved to an exact version first; a pin is always an exact version.
  * Every platform package's tarball URL and `dist.integrity` (sha512) are read
  * from the registry and written to the pins file, which the Rust code, the
@@ -74,17 +74,14 @@ async function main() {
     unknown
   >;
   const previous = pins[role] as Pin | undefined;
-  const version = await resolveVersion(
-    spec ?? (role === "lsp" ? "next" : "latest"),
-  );
+  const version = await resolveVersion(spec ?? "latest");
   if (
-    role === "lsp" &&
-    !/^7\.\d+\.\d+-(dev\.\d{8}\.\d+|beta(\.\d+)?|rc(\.\d+)?)$/.test(
+    !/^7\.\d+\.\d+(-(dev\.\d{8}\.\d+|beta(\.\d+)?|rc(\.\d+)?))?$/.test(
       version,
     )
   ) {
     console.warn(
-      `note: ${version} is not a 7.x nightly, beta or release candidate; the lsp pin is meant to track one until 7.1 is stable`,
+      `note: ${version} is not a 7.x release, nightly, beta or release candidate`,
     );
   }
   const platforms: Record<string, PlatformPin> = {};

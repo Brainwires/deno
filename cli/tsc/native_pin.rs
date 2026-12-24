@@ -354,15 +354,16 @@ mod tests {
     }
   }
 
-  // A dated 7.x nightly or a 7.x beta / release candidate: always an exact
-  // prerelease until 7.1 is stable.
+  // Always an exact 7.x release (or 7.x nightly/beta/rc) for both roles.
   #[test]
-  fn lsp_pin_is_an_exact_7x_prerelease() {
-    let version = &pin("lsp").version;
+  fn pins_are_exact_7x_versions() {
     let re = lazy_regex::regex!(
-      r"^7\.\d+\.\d+-(dev\.\d{8}\.\d+|beta(\.\d+)?|rc(\.\d+)?)$"
+      r"^7\.\d+\.\d+(-(dev\.\d{8}\.\d+|beta(\.\d+)?|rc(\.\d+)?))?$"
     );
-    assert!(re.is_match(version), "{version}");
+    for role in ["check", "lsp"] {
+      let version = &pin(role).version;
+      assert!(re.is_match(version), "{role}: {version}");
+    }
   }
 
   #[test]
