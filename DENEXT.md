@@ -26586,6 +26586,41 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Version target: `3.0.0-denext.49`.
      - Node tests enabled: none.
 
+666. **`fix(npm),chore(tsc)`: reload stale cached packuments before skipping
+     optional dependencies, and bump bundled TypeScript (`tsgo`) `check` and
+     `lsp` pins to `7.1.2`** (`libs/npm/resolution/graph.rs`,
+     `cli/tsc/typescript_pins.json`, `cli/tsc/native_pin.rs`,
+     `tools/update_typescript_pin.ts`, `tests/node_compat/config.jsonc`).
+     - **Optional-dep stale cache reload**: when `DENO_DIR` holds a stale cached
+       `registry.json` for an optional dependency (such as a platform binary
+       package like `@rollup/rollup-darwin-arm64`) and a newer parent version
+       requests a newer version or dist-tag, `GraphDependencyResolver`
+       previously caught `is_skippable_optional_error` and skipped the optional
+       dep without ever calling `api.mark_force_reload()`.
+       `GraphDependencyResolver` now tracks a `reload_gen` counter stamped onto
+       in-flight fetches: on a skippable `NpmResolutionError::Resolution` error
+       for an optional dep, it triggers `api.mark_force_reload()` (once) and
+       re-fetches the packument before deciding to skip, and any sibling or
+       required dep already fetched at an older generation
+       (`fetch_gen < reload_gen`) also re-fetches on a resolution error so the
+       one-shot reload flag is never lost. Genuinely missing optional versions
+       or nonexistent packages still skip cleanly. Tests:
+       `resolve_optional_dep_stale_cache_force_reloads`,
+       `resolve_optional_dep_stale_cache_reloads_concurrent_siblings_and_required_dep`,
+       and `resolve_optional_dep_stale_dist_tag_force_reloads` in
+       `libs/npm/resolution/graph.rs`.
+     - **TypeScript 7.1.2 stable**: bumps both `check` (`7.0.2` -> `7.1.2`) and
+       `lsp` (`7.1.0-beta` -> `7.1.2`) in `cli/tsc/typescript_pins.json` via
+       `tools/update_typescript_pin.ts`, updates
+       `tools/update_typescript_pin.ts` to default both roles to `latest`, and
+       updates `cli/tsc/native_pin.rs` (`pins_are_exact_7x_versions`) to accept
+       exact 7.x stable releases as well as prereleases.
+     - **`tests/node_compat/config.jsonc` cleanup**: replaces 47 pasted
+       assertion/error-output `reason` strings with concise one-line root causes
+       without altering any platform enable/disable flags.
+     - Version target: `3.0.0-denext.53`.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
@@ -26755,7 +26790,7 @@ directory:
 deno | deno.exe        the CLI; `Deno.version.deno` is `<version>`
 esbuild | esbuild.exe  the official esbuild 0.25.5 `deno bundle` uses
 esbuild.LICENSE        esbuild's MIT license
-typescript-check/      the native TypeScript 7.0.2 type checking runs (item 47;
+typescript-check/      the native TypeScript 7.1.2 type checking runs (item 47, 666;
                        tsc | tsc.exe, lib.*.d.ts, LICENSE, NOTICE.txt, typescript.json)
 tsgolint/              the tsgolint 7.0.2004 `deno lint --type-aware` runs (item 106;
                        tsgolint | tsgolint.exe, LICENSE, tsgolint.json)
