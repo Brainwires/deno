@@ -5,11 +5,11 @@
     "abort/test-abort-fatal-error.js": {
       "linux": false,
       "darwin": false,
-      "reason": "expression evaluated to a falsy value"
+      "reason": "OOM child process does not terminate with Node's expected abort exit code/signal"
     },
     "abort/test-abort-uncaught-exception.js": {
       "windows": false,
-      "reason": "Expected values to be strictly equal"
+      "reason": "Windows --abort-on-uncaught-exception exit code differs from Node's expected 0x80000003"
     },
     "abort/test-addon-register-signal-handler.js": {},
     "abort/test-addon-uv-handle-leak.js": {
@@ -19,11 +19,11 @@
     "abort/test-signal-handler.js": {
       "linux": false,
       "darwin": false,
-      "reason": "causeSegfault is not a function"
+      "reason": "Requires Node internal binding process_methods.causeSegfault() (--expose-internals)"
     },
     "abort/test-worker-abort-uncaught-exception.js": {
       "windows": false,
-      "reason": "Expected values to be strictly equal"
+      "reason": "Windows --abort-on-uncaught-exception worker exit code differs from Node's expected 0x80000003"
     },
     "abort/test-zlib-invalid-internals-usage.js": {},
     "async-hooks/test-async-await.js": {},
@@ -272,7 +272,7 @@
         "linux": "Windows-only test"
       },
       "windows": false,
-      "reason": "Cannot find module"
+      "reason": "Requires Node internal module node:internal/modules/esm/resolve (--expose-internals)"
     },
     "es-module/test-esm-namespace.mjs": {},
     "es-module/test-esm-no-addons.mjs": {
@@ -414,17 +414,17 @@
     "ffi/test-ffi-weakref-calls.js": {},
     "internet/test-dgram-broadcast-multi-process.js": {
       "darwin": false,
-      "reason": "Responses were not received within 5000 ms"
+      "reason": "Multi-process UDP broadcast responses are not received within 5s on macOS"
     },
     "internet/test-dgram-connect.js": {},
     "internet/test-dgram-multicast-multi-process.js": {
       "darwin": false,
-      "reason": "Responses were not received within 5000 ms"
+      "reason": "Multi-process UDP multicast responses are not received within 5s on macOS"
     },
     "internet/test-dgram-multicast-set-interface-lo.js": {},
     "internet/test-dgram-multicast-ssm-multi-process.js": {
       "darwin": false,
-      "reason": "Responses were not received within 5000 ms"
+      "reason": "Multi-process source-specific UDP multicast responses are not received within 5s on macOS"
     },
     "internet/test-dns-any.js": {},
     "internet/test-dns-getDefaultResultOrder.js": {},
@@ -909,12 +909,12 @@
         "linux": "Windows-only test"
       },
       "windows": false,
-      "reason": "Command failed"
+      "reason": "Windows child_process.exec fails when spawning custom shells from paths with spaces"
     },
     "parallel/test-child-process-exec-cwd.js": {},
     "parallel/test-child-process-exec-encoding.js": {
       "windows": false,
-      "reason": "Command failed"
+      "reason": "Windows child_process.exec shell command quoting fails when spawning the test child process"
     },
     "parallel/test-child-process-exec-env.js": {},
     "parallel/test-child-process-exec-error.js": {},
@@ -980,7 +980,7 @@
     "parallel/test-child-process-fork3.js": {},
     "parallel/test-child-process-http-socket-leak.js": {
       "windows": false,
-      "reason": "Expected values to be strictly equal"
+      "reason": "Windows IPC socket handle passing and HTTP socket leak check differ from Node"
     },
     "parallel/test-child-process-internal.js": {},
     "parallel/test-child-process-ipc-next-tick.js": {},
@@ -1037,7 +1037,7 @@
     "parallel/test-child-process-spawn-typeerror.js": {},
     "parallel/test-child-process-spawn-windows-batch-file.js": {
       "windows": false,
-      "reason": "'.' is not recognized as an internal or external command,"
+      "reason": "Windows child_process batch-file spawn/exec command resolution differs from Node"
     },
     "parallel/test-child-process-spawnsync-args.js": {},
     "parallel/test-child-process-spawnsync-env.js": {},
@@ -1684,7 +1684,7 @@
     "parallel/test-cwd-enoent-improved-message.js": {
       "linux": false,
       "darwin": false,
-      "reason": "error: Uncaught (in promise) AssertionError: Expected values to be strictly deep"
+      "reason": "process.cwd() error properties/message after deleting cwd differ from Node's uv_cwd ENOENT"
     },
     "parallel/test-cwd-enoent-preload.js": {},
     "parallel/test-cwd-enoent-repl.js": {},
@@ -1696,7 +1696,7 @@
         "linux": "Windows-only test"
       },
       "windows": false,
-      "reason": "Expected values to be strictly equal"
+      "reason": "Windows process._debugProcess() error errno differs from Node's expected WinAPI errno 2"
     },
     "parallel/test-debugger-address.mjs": {},
     "parallel/test-debugger-auto-resume.mjs": {},
@@ -2027,7 +2027,7 @@
     "parallel/test-dummy-stdio.js": {
       "linux": false,
       "darwin": false,
-      "reason": "resetStdioForTesting is not a function"
+      "reason": "Requires Node internal binding process_methods.resetStdioForTesting() (--expose-internals)"
     },
     "parallel/test-emit-after-uncaught-exception.js": {
       "windows": false,
@@ -2516,7 +2516,7 @@
     "parallel/test-fs-readfile-eof.js": {
       "linux": false,
       "darwin": false,
-      "reason": "Command failed"
+      "reason": "Reading /dev/stdin to EOF via fs.promises.readFile in a piped child process fails"
     },
     "parallel/test-fs-readfile-error.js": {},
     "parallel/test-fs-readfile-fd.js": {},
@@ -2555,7 +2555,7 @@
         "linux": "Windows-only test"
       },
       "windows": false,
-      "reason": "Expected values to be strictly equal"
+      "reason": "Windows fs.realpath resolves subst drive paths to their underlying target instead of preserving the subst drive letter"
     },
     "parallel/test-fs-realpath-pipe.js": {},
     "parallel/test-fs-realpath-stale-stat-values.js": {},
@@ -2581,7 +2581,7 @@
     "parallel/test-fs-rmdir-throws-not-found.js": {},
     "parallel/test-fs-rmdir-throws-on-file.js": {
       "windows": false,
-      "reason": "error: Uncaught (in promise) AssertionError: Expected values to be strictly deep"
+      "reason": "Windows fs.rmdir on a regular file returns a different error code than Node's expected ENOENT"
     },
     "parallel/test-fs-rmdir-type-check.js": {},
     "parallel/test-fs-sir-writes-alot.js": {},
@@ -2668,7 +2668,7 @@
     "parallel/test-fs-watch-recursive-root-disappears-before-watch.js": {},
     "parallel/test-fs-watch-recursive-symlink.js": {
       "linux": false,
-      "reason": "error: Uncaught (in promise) AssertionError: Received symlink-folder/tracking-fo"
+      "reason": "Linux recursive fs.watch emits events for paths through a recursive symlink directory"
     },
     "parallel/test-fs-watch-recursive-sync-write.js": {},
     "parallel/test-fs-watch-recursive-update-file.js": {},
@@ -2695,7 +2695,7 @@
     },
     "parallel/test-fs-write-file-sync.js": {
       "windows": false,
-      "reason": "Expected values to be strictly equal"
+      "reason": "Windows fs.writeFileSync/statSync read-only mode bits differ from Node's expected 0o444"
     },
     "parallel/test-fs-write-file-typedarrays.js": {},
     "parallel/test-fs-write-file.js": {
@@ -2708,7 +2708,7 @@
     "parallel/test-fs-write-sigxfsz.js": {
       "linux": false,
       "darwin": false,
-      "reason": "expression evaluated to a falsy value"
+      "reason": "Exceeding RLIMIT_FSIZE terminates with SIGXFSZ instead of ignoring SIGXFSZ and returning EFBIG"
     },
     "parallel/test-fs-write-stream-autoclose-option.js": {
       "windows": false,
@@ -2866,7 +2866,7 @@
     "parallel/test-http-client-keep-alive-hint.js": {},
     "parallel/test-http-client-keep-alive-release-before-finish.js": {
       "windows": false,
-      "reason": "error: Uncaught Error: read ECONNRESET"
+      "reason": "Windows keep-alive HTTP socket hits ECONNRESET when server ends response before POST body finishes"
     },
     "parallel/test-http-client-leaky-with-double-response.js": {},
     "parallel/test-http-client-null-prototype-options.js": {},
@@ -3191,7 +3191,7 @@
     "parallel/test-http-sync-write-error-during-continue.js": {},
     "parallel/test-http-timeout-client-warning.js": {
       "windows": false,
-      "reason": "expression evaluated to a falsy value"
+      "reason": "Windows TimeoutOverflowWarning stack trace does not include the caller filename"
     },
     "parallel/test-http-timeout-overflow.js": {},
     "parallel/test-http-timeout.js": {},
@@ -3833,7 +3833,7 @@
     "parallel/test-listen-fd-server.js": {
       "linux": false,
       "darwin": false,
-      "reason": "linux: server listening on 36155; darwin: server listening on 51593"
+      "reason": "Listening on an inherited pre-bound socket fd in a spawned child process fails to serve requests"
     },
     "parallel/test-macos-app-sandbox.js": {},
     "parallel/test-mark-promise-handled.js": {},
@@ -3908,7 +3908,7 @@
     "parallel/test-net-better-error-messages-listen.js": {},
     "parallel/test-net-better-error-messages-path.js": {
       "windows": false,
-      "reason": "error: Uncaught AssertionError: Expected values to be strictly deep-equal:"
+      "reason": "Windows net.connect() error properties/message for a nonexistent pipe path differ from Node"
     },
     "parallel/test-net-better-error-messages-port-hostname.js": {},
     "parallel/test-net-binary.js": {},
@@ -3981,7 +3981,7 @@
     "parallel/test-net-listen-invalid-port.js": {},
     "parallel/test-net-listen-twice.js": {
       "windows": false,
-      "reason": "error: Uncaught TypeError: This handle type cannot be sent"
+      "reason": "Sending TCP server handles over cluster IPC is not supported on Windows"
     },
     "parallel/test-net-listening.js": {},
     "parallel/test-net-local-address-port.js": {},
@@ -4013,7 +4013,7 @@
     "parallel/test-net-server-close-before-calling-lookup-callback.js": {},
     "parallel/test-net-server-close-before-ipc-response.js": {
       "windows": false,
-      "reason": "error: Uncaught TypeError: This handle type cannot be sent"
+      "reason": "Sending TCP server handles over cluster IPC is not supported on Windows"
     },
     "parallel/test-net-server-close.js": {},
     "parallel/test-net-server-drop-connections.js": {},
@@ -4021,7 +4021,7 @@
     "parallel/test-net-server-listen-handle.js": {
       "linux": false,
       "darwin": false,
-      "reason": "linux: error: Uncaught Error: listen EEXIST: file already exists; darwin: error: Uncaught (in promise) TypeError: The argument 'options' must have the pro"
+      "reason": "Passing raw internalBinding('tcp_wrap'/'pipe_wrap') handles to net.Server.listen() differs from Node"
     },
     "parallel/test-net-server-listen-options-signal.js": {},
     "parallel/test-net-server-listen-options.js": {},
@@ -4083,7 +4083,7 @@
     "parallel/test-net-sync-cork.js": {},
     "parallel/test-net-throttle.js": {
       "windows": false,
-      "reason": "error: Uncaught AssertionError: 1 > 1"
+      "reason": "Windows loopback TCP send buffer absorbs writes without triggering multiple client pause/resume cycles"
     },
     "parallel/test-net-timeout-no-handle.js": {},
     "parallel/test-net-transfer-guards.js": {},
@@ -4461,7 +4461,7 @@
     "parallel/test-process-execpath.js": {
       "linux": false,
       "darwin": false,
-      "reason": "Expected values to be strictly equal"
+      "reason": "process.execPath does not match Node's symlink-resolved executable path behavior"
     },
     "parallel/test-process-execve-no-args.js": {
       "expectedSkip": "needs Node's nop test binary"
@@ -4695,12 +4695,12 @@
     "parallel/test-repl-sigint-nested-eval.js": {
       "linux": false,
       "darwin": false,
-      "reason": "error: Uncaught (in promise) TypeError: Cannot read properties of null (reading "
+      "reason": "Spawning interactive REPL with '-i' and interrupting nested vm.runInThisContext via SIGINT is unsupported"
     },
     "parallel/test-repl-sigint.js": {
       "linux": false,
       "darwin": false,
-      "reason": "error: Uncaught (in promise) TypeError: Cannot read properties of null (reading "
+      "reason": "Spawning interactive REPL with '-i' and interrupting an infinite loop via SIGINT is unsupported"
     },
     "parallel/test-repl-stdin-push-null.js": {
       "expectedSkip": "needs a TTY; the runner pipes the output"
@@ -4906,7 +4906,7 @@
     "parallel/test-signal-args.js": {
       "linux": false,
       "darwin": false,
-      "reason": "Mismatched <anonymous> function calls. Expected exactly 1, actual 0."
+      "reason": "process.once('SIGINT'/'SIGTERM') listener is not invoked when signaling self via process.kill"
     },
     "parallel/test-signal-handler-remove-on-exit.js": {},
     "parallel/test-signal-handler.js": {},
@@ -5031,7 +5031,7 @@
         "linux": "Windows-only test"
       },
       "windows": false,
-      "reason": "Expected values to be strictly equal"
+      "reason": "Windows child_process.spawn with named-pipe stdio handles differs from Node"
     },
     "parallel/test-sqlite-aggregate-function.mjs": {},
     "parallel/test-sqlite-authz.js": {},
@@ -5062,7 +5062,7 @@
     "parallel/test-startup-empty-regexp-statics.mjs": {
       "windows": false,
       "darwin": false,
-      "reason": "Expected values to be strictly equal"
+      "reason": "Deno runtime/node_compat startup executes regular expressions that populate legacy RegExp static properties"
     },
     "parallel/test-startup-large-pages.js": {
       "windows": false,
@@ -6483,7 +6483,7 @@
     "parallel/test-warn-sigprof.js": {
       "linux": false,
       "darwin": false,
-      "reason": "Mismatched <anonymous> function calls. Expected exactly 1, actual 0."
+      "reason": "Deno does not emit Node's 'process.on(SIGPROF) is reserved while debugging' warning under --inspect"
     },
     "parallel/test-warn-tls-common-deprecation.js": {},
     "parallel/test-warn-tls-wrap-deprecation.js": {},
@@ -6492,12 +6492,12 @@
     "parallel/test-watch-mode-kill-signal-invalid.mjs": {
       "linux": false,
       "darwin": false,
-      "reason": "ERR_UNKNOWN_SIGNAL"
+      "reason": "Node's --watch-kill-signal CLI flag is not implemented in Deno"
     },
     "parallel/test-watch-mode-kill-signal-override.mjs": {
       "linux": false,
       "darwin": false,
-      "reason": "linux: [MESSAGE] script ready 19171; darwin: [MESSAGE] script ready 1733"
+      "reason": "Node's --watch-kill-signal CLI flag is not implemented in Deno"
     },
     "parallel/test-weakref.js": {},
     "parallel/test-web-locks.js": {},
@@ -6704,7 +6704,7 @@
         "linux": "Windows-only test"
       },
       "windows": false,
-      "reason": "Expected values to be strictly equal"
+      "reason": "Windows process.abort() exit code differs from Node's expected 134"
     },
     "parallel/test-windows-failed-heap-allocation.js": {
       "expectedSkip": {
@@ -6712,7 +6712,7 @@
         "linux": "Windows-only test"
       },
       "windows": false,
-      "reason": "error: Uncaught (in promise) AssertionError: Wrong exit code of undefined! Expec"
+      "reason": "Windows OOM child process exit code differs from Node's expected 134"
     },
     "parallel/test-worker-abort-on-uncaught-exception-terminate.js": {},
     "parallel/test-worker-abort-on-uncaught-exception.js": {},
@@ -6720,7 +6720,7 @@
     "parallel/test-worker-broadcastchannel-wpt.js": {
       "linux": false,
       "darwin": false,
-      "reason": "Expected values to be strictly equal"
+      "reason": "BroadcastChannel message delivery order follows Web/WPT ordering rather than Node's port-creation ordering"
     },
     "parallel/test-worker-cjs-workerdata.js": {},
     "parallel/test-worker-cleanexit-with-js.js": {},
@@ -6758,7 +6758,7 @@
     "parallel/test-worker-init-failure.js": {
       "linux": false,
       "darwin": false,
-      "reason": "Expected values to be strictly equal"
+      "reason": "Worker initialization failure handling under low RLIMIT_NOFILE differs from Node"
     },
     "parallel/test-worker-invalid-workerdata.js": {},
     "parallel/test-worker-load-file-with-extension-other-than-js.js": {},
@@ -7309,11 +7309,11 @@
     },
     "sequential/test-cluster-net-listen-ipv6only-rr.js": {
       "darwin": false,
-      "reason": "error: Uncaught Error: listen EADDRINUSE: address already in use 0.0.0.0:12346"
+      "reason": "Cluster SCHED_RR ipv6Only listener still collides with IPv4 bind (EADDRINUSE) on macOS"
     },
     "sequential/test-cluster-port-reuse-between-workers.js": {
       "windows": false,
-      "reason": "error: Uncaught TypeError: This handle type cannot be sent"
+      "reason": "Sending TCP server handles over cluster IPC is not supported on Windows"
     },
     "sequential/test-cluster-send-handle-large-payload.js": {
       "windows": false,
@@ -7417,7 +7417,7 @@
     },
     "sequential/test-net-listen-shared-ports.js": {
       "windows": false,
-      "reason": "error: Uncaught TypeError: This handle type cannot be sent"
+      "reason": "Sending TCP server handles over cluster IPC is not supported on Windows"
     },
     "sequential/test-net-localport.js": {},
     "sequential/test-net-reconnect-error.js": {
@@ -7516,13 +7516,13 @@
     "test-runner/test-output-default-output.mjs": {
       "linux": false,
       "darwin": false,
-      "reason": "Expected values to be strictly equal"
+      "reason": "node:test default TTY reporter snapshot output differs from Node"
     },
     "test-runner/test-output-describe-nested.mjs": {},
     "test-runner/test-output-dot-output-custom-columns.mjs": {
       "linux": false,
       "darwin": false,
-      "reason": "Expected values to be strictly equal"
+      "reason": "node:test dot reporter custom-columns snapshot output differs from Node"
     },
     "test-runner/test-output-dot-reporter-coverage-threshold.mjs": {},
     "test-runner/test-output-eval-dot.mjs": {},
