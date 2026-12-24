@@ -2621,7 +2621,6 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
     }
 
     /// Fire off dep info fetches for all of a parent's dependencies.
-    #[allow(clippy::too_many_arguments)]
     fn enqueue_dep_fetches<'a>(
       deps: &[NpmDependencyEntry],
       overrides: &NpmOverrides,
@@ -2650,7 +2649,10 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
     }
 
     /// Drain `pending` into the work queue, creating a tracker for each.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+      clippy::too_many_arguments,
+      reason = "internal graph resolver helper borrows disjoint resolver fields"
+    )]
     fn enqueue_parents<'a>(
       pending: &mut VecDeque<Rc<GraphPath>>,
       graph: &mut Graph,
