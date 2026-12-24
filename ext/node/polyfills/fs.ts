@@ -30,6 +30,7 @@ const {
   denoErrorToNodeError,
   denoWriteFileErrorToNodeError,
   ERR_FS_FILE_TOO_LARGE,
+  ERR_FS_WATCH_QUEUE_OVERFLOW,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
 const constants = core.loadExtScript("ext:deno_node/_fs/_fs_constants.ts");
 const {
@@ -447,6 +448,7 @@ const {
   Symbol,
   SymbolFor,
   ArrayPrototypePush,
+  ArrayPrototypeShift,
   TypedArrayPrototypeGetBuffer,
   TypedArrayPrototypeGetByteLength,
   TypedArrayPrototypeGetByteOffset,
@@ -5007,8 +5009,6 @@ async function* watchPromise(
   } = options;
   validateBoolean(persistent, "options.persistent");
   validateBoolean(recursive, "options.recursive");
-  // Validated as Node does. Deno's watcher buffers its own events, so the
-  // queue bound is not applied.
   validateInteger(maxQueue, "options.maxQueue");
   validateOneOf(overflow, "options.overflow", ["ignore", "error"]);
   validateAbortSignal(signal, "options.signal");
@@ -5028,7 +5028,24 @@ async function* watchPromise(
 
   const ignoreMatcher = createIgnoreMatcher(ignore);
   const watcher = Deno.watchFs(watchPath, { recursive });
-  const onAbort = () => watcher.close();
+  type WatchEvent = { eventType: string; filename: string | Buffer | null };
+  const queue: WatchEvent[] = [];
+  let waitingResolve: ((value: WatchEvent | undefined) => void) | null = null;
+  let waitingReject: ((err: unknown) => void) | null = null;
+  let closed = false;
+  let hasPumpError = false;
+  let pumpError: unknown = null;
+  const onAbort = () => {
+    closed = true;
+    watcher.close();
+    if (waitingResolve !== null) {
+      const resolve = waitingResolve;
+      waitingResolve = null;
+      waitingReject = null;
+      resolve(undefined);
+    }
+  };
+  let pumpPromise: Promise<void> | null = null;
   try {
     // Node's `persistent: false`: a pending `next()` does not keep the process
     // alive (lib/internal/fs/watchers.js starts the handle unref'd).
@@ -5038,27 +5055,113 @@ async function* watchPromise(
     signal?.addEventListener("abort", onAbort, { once: true });
     const resolvedWatchPath = realpathSync(watchPath) as string;
     const events = watcher[SymbolAsyncIterator]();
+    // Drain Deno's watcher into a bounded JS queue so `maxQueue` / `overflow`
+    // are enforced even while the consumer is paused between iterations.
+    pumpPromise = (async () => {
+      try {
+        while (!closed) {
+          // deno-lint-ignore deno-internal/prefer-primordials
+          const { value: event, done } = await events.next();
+          if (done || closed) break;
+          const fname = recursive
+            ? relative(resolvedWatchPath, event.paths[0])
+            : basename(event.paths[0]);
+          if (ignoreMatcher !== null && ignoreMatcher(fname)) {
+            continue;
+          }
+          const item: WatchEvent = {
+            eventType: convertDenoFsEventToNodeFsEvent(event.kind),
+            filename: encodeWatchFilename(fname, encoding),
+          };
+          if (waitingResolve !== null) {
+            const resolve = waitingResolve;
+            waitingResolve = null;
+            waitingReject = null;
+            resolve(item);
+          } else if (queue.length >= maxQueue) {
+            if (overflow === "error") {
+              pumpError = new ERR_FS_WATCH_QUEUE_OVERFLOW(maxQueue);
+              hasPumpError = true;
+              closed = true;
+              watcher.close();
+              break;
+            }
+            lazyProcess().default.emitWarning("fs.watch maxQueue exceeded");
+          } else {
+            ArrayPrototypePush(queue, item);
+          }
+        }
+      } catch (err) {
+        if (!closed) {
+          pumpError = err;
+          hasPumpError = true;
+          closed = true;
+          if (waitingReject !== null) {
+            const reject = waitingReject;
+            waitingResolve = null;
+            waitingReject = null;
+            reject(err);
+          }
+        }
+      } finally {
+        closed = true;
+        if (waitingResolve !== null) {
+          if (hasPumpError) {
+            const reject = waitingReject!;
+            waitingResolve = null;
+            waitingReject = null;
+            reject(pumpError);
+          } else {
+            const resolve = waitingResolve;
+            waitingResolve = null;
+            waitingReject = null;
+            resolve(undefined);
+          }
+        }
+      }
+    })();
+
     while (true) {
-      // deno-lint-ignore deno-internal/prefer-primordials
-      const { value: event, done } = await events.next();
-      if (done) break;
-      const fname = recursive
-        ? relative(resolvedWatchPath, event.paths[0])
-        : basename(event.paths[0]);
-      if (ignoreMatcher !== null && ignoreMatcher(fname)) {
+      if (signal?.aborted) {
+        throw new AbortError(undefined, { cause: signal.reason });
+      }
+      if (hasPumpError) {
+        throw pumpError;
+      }
+      if (queue.length > 0) {
+        yield ArrayPrototypeShift(queue)!;
         continue;
       }
-      yield {
-        eventType: convertDenoFsEventToNodeFsEvent(event.kind),
-        filename: encodeWatchFilename(fname, encoding),
-      };
+      if (closed) {
+        break;
+      }
+      const nextItem = await new Promise<WatchEvent | undefined>(
+        (resolve, reject) => {
+          waitingResolve = resolve;
+          waitingReject = reject;
+        },
+      );
+      if (signal?.aborted) {
+        throw new AbortError(undefined, { cause: signal.reason });
+      }
+      if (hasPumpError) {
+        throw pumpError;
+      }
+      if (nextItem === undefined) {
+        break;
+      }
+      yield nextItem;
     }
     if (signal?.aborted) {
       throw new AbortError(undefined, { cause: signal.reason });
     }
   } finally {
+    closed = true;
     signal?.removeEventListener("abort", onAbort);
     watcher.close();
+    if (pumpPromise !== null) {
+      await pumpPromise;
+    }
   }
 }
 

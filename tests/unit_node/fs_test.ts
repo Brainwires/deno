@@ -2452,3 +2452,93 @@ Deno.test(
     }
   },
 );
+
+Deno.test(
+  "[node/fs] fs.promises.watch enforces maxQueue with overflow: 'error'",
+  async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "watch-overflow-err-"));
+    const ac = new AbortController();
+    try {
+      const it = fsPromises.watch(tmp, {
+        maxQueue: 1,
+        overflow: "error",
+        signal: ac.signal,
+      })[Symbol.asyncIterator]();
+      // Start the watcher and wait briefly for OS watcher registration.
+      const firstPromise = it.next();
+      await new Promise((r) => setTimeout(r, 150));
+      writeFileSync(join(tmp, "init.txt"), "0");
+      await firstPromise;
+
+      // Pause consumer while emitting a burst of file changes exceeding maxQueue.
+      for (let i = 0; i < 25; i++) {
+        writeFileSync(join(tmp, `f${i}.txt`), `payload-${i}-${Date.now()}`);
+      }
+      await new Promise((r) => setTimeout(r, 300));
+
+      let caught: NodeJS.ErrnoException | null = null;
+      for (let i = 0; i < 5; i++) {
+        try {
+          const res = await it.next();
+          if (res.done) break;
+        } catch (err) {
+          caught = err as NodeJS.ErrnoException;
+          break;
+        }
+      }
+      assert(caught !== null, "expected ERR_FS_WATCH_QUEUE_OVERFLOW");
+      assertEquals(caught.code, "ERR_FS_WATCH_QUEUE_OVERFLOW");
+      assert(caught.message.includes("queued more than 1 events"));
+    } finally {
+      ac.abort();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  },
+);
+
+Deno.test(
+  "[node/fs] fs.promises.watch enforces maxQueue with overflow: 'ignore'",
+  async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "watch-overflow-ign-"));
+    const ac = new AbortController();
+    try {
+      const it = fsPromises.watch(tmp, {
+        maxQueue: 2,
+        overflow: "ignore",
+        signal: ac.signal,
+      })[Symbol.asyncIterator]();
+      const firstPromise = it.next();
+      await new Promise((r) => setTimeout(r, 150));
+      writeFileSync(join(tmp, "init.txt"), "0");
+      await firstPromise;
+
+      // Emit many events while consumer is paused; at most maxQueue (2) should
+      // remain buffered once the burst settles.
+      for (let i = 0; i < 20; i++) {
+        writeFileSync(join(tmp, `f${i}.txt`), `payload-${i}-${Date.now()}`);
+      }
+      await new Promise((r) => setTimeout(r, 300));
+
+      let received = 0;
+      const timer = setTimeout(() => ac.abort(), 250);
+      try {
+        while (true) {
+          const res = await it.next();
+          if (res.done) break;
+          received++;
+        }
+      } catch (err) {
+        assertEquals((err as Error).name, "AbortError");
+      } finally {
+        clearTimeout(timer);
+      }
+      assert(
+        received <= 2,
+        `expected at most maxQueue (2) buffered events, got ${received}`,
+      );
+    } finally {
+      ac.abort();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  },
+);
