@@ -2472,6 +2472,9 @@ pub mod callsite_fns {
 
     let state = JsRuntime::state_from(scope);
     let mut source_mapper = state.source_mapper.borrow_mut();
+    if source_mapper.is_script_source_map(&file_name) {
+      return Some((file_name, line_number, column_number));
+    }
     let (mapped_file_name, mapped_line_number, mapped_column_number) =
       apply_source_map(
         &mut source_mapper,

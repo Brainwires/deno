@@ -1817,6 +1817,8 @@ pub fn op_node_compile_cjs_function<'s>(
     parameters.push(param);
   }
 
+  let source_v8 = source;
+  let specifier_str = specifier.to_rust_string_lossy(scope);
   let consume = cached_data.is_some();
   let mut source = if let Some(cached_data) = &cached_data {
     v8::script_compiler::Source::new_with_cached_data(
@@ -1847,6 +1849,15 @@ pub fn op_node_compile_cjs_function<'s>(
     }
     return None;
   };
+  if let Ok(specifier_url) = deno_core::resolve_url(&specifier_str) {
+    let source_str = source_v8.to_rust_string_lossy(scope);
+    deno_core::register_source_map_url_from_source(
+      scope,
+      &specifier_url,
+      &source_str,
+    );
+  }
+
   let rejected = consume
     && source
       .get_cached_data()

@@ -12,7 +12,9 @@ pub use sourcemap::SourceMap;
 
 use crate::ModuleLoader;
 use crate::ModuleName;
+use crate::ModuleSpecifier;
 use crate::resolve_url;
+use crate::v8;
 
 #[derive(Debug, PartialEq)]
 pub enum SourceMapApplication {
@@ -91,6 +93,14 @@ impl<K: std::hash::Hash + Eq + Clone, V> LruCache<K, V> {
     }
     self.entries.insert(key, (value, self.clock));
   }
+
+  fn remove<Q>(&mut self, key: &Q)
+  where
+    K: std::borrow::Borrow<Q>,
+    Q: std::hash::Hash + Eq + ?Sized,
+  {
+    self.entries.remove(key);
+  }
 }
 
 /// How many decoded source maps to keep. Stack traces walk a handful of
@@ -118,6 +128,12 @@ pub struct SourceMapper {
   /// module URL. May be a `data:` URL carrying the map inline — it is kept
   /// *undecoded* here and only parsed if a stack trace actually needs it.
   source_map_urls: HashMap<ModuleName, String>,
+  /// Script URLs whose `sourceMappingURL` came from a compiled function/script
+  /// (e.g. CommonJS `Module._compile`). Stack trace formatting applies these
+  /// maps, while user-defined `Error.prepareStackTrace` `CallSite` getters keep
+  /// the generated location so `module.findSourceMap(callSite.getFileName())`
+  /// works as in Node.js.
+  script_source_maps: std::collections::HashSet<String>,
 }
 
 impl SourceMapper {
@@ -128,6 +144,7 @@ impl SourceMapper {
       source_lines: LruCache::new(MAX_CACHED_SOURCE_LINES),
       ext_source_maps: Default::default(),
       source_map_urls: Default::default(),
+      script_source_maps: Default::default(),
       loader,
     }
   }
@@ -158,6 +175,40 @@ impl SourceMapper {
     source_map_url: String,
   ) {
     self.source_map_urls.insert(module_name, source_map_url);
+  }
+
+  /// Extract a `//# sourceMappingURL=<url>` (or `//@`) comment from `source`,
+  /// resolve it relative to `specifier` (unless it is a `data:` URL), and
+  /// register it on this mapper so compiled scripts and CommonJS modules get
+  /// source-mapped stack traces just like ES modules.
+  pub fn register_source_map_url_from_source(
+    &mut self,
+    specifier: &ModuleSpecifier,
+    source: &str,
+  ) {
+    let Some(raw_url) = extract_source_mapping_url(source) else {
+      return;
+    };
+    let resolved = if raw_url.starts_with(DATA_PREFIX) {
+      raw_url.to_string()
+    } else {
+      specifier
+        .join(raw_url)
+        .unwrap_or_else(|_| specifier.clone())
+        .to_string()
+    };
+    let name = specifier.as_str();
+    self.maps.remove(name);
+    if self.last_map.as_ref().is_some_and(|(last, _)| last == name) {
+      self.last_map = None;
+    }
+    let module_name = ModuleName::from(name.to_string());
+    self.script_source_maps.insert(name.to_string());
+    self.add_source_map_url(module_name, resolved);
+  }
+
+  pub(crate) fn is_script_source_map(&self, file_name: &str) -> bool {
+    self.script_source_maps.contains(file_name)
   }
 
   /// Returns the decoded source map for `file_name`, decoding it on first
@@ -335,6 +386,46 @@ impl SourceMapper {
     self.source_lines.insert(key, source_line.clone());
     source_line
   }
+}
+
+/// Extract the last `//# sourceMappingURL=<url>` or `//@ sourceMappingURL=<url>`
+/// directive from `source`, matching V8's source map comment parsing.
+fn extract_source_mapping_url(source: &str) -> Option<&str> {
+  if !source.contains("sourceMappingURL=") {
+    return None;
+  }
+  for line in source.lines().rev() {
+    let trimmed = line.trim_start();
+    let Some(rest) = trimmed
+      .strip_prefix("//#")
+      .or_else(|| trimmed.strip_prefix("//@"))
+    else {
+      continue;
+    };
+    let rest = rest.trim_start_matches([' ', '\t']);
+    let Some(url_part) = rest.strip_prefix("sourceMappingURL=") else {
+      continue;
+    };
+    let url = url_part.split_whitespace().next()?;
+    if !url.is_empty() {
+      return Some(url);
+    }
+  }
+  None
+}
+
+/// Register any `//# sourceMappingURL=` directive in `source` on the current
+/// isolate's [`SourceMapper`] under `specifier`.
+pub fn register_source_map_url_from_source(
+  scope: &mut v8::PinScope,
+  specifier: &ModuleSpecifier,
+  source: &str,
+) {
+  let state = crate::JsRuntime::state_from(scope);
+  state
+    .source_mapper
+    .borrow_mut()
+    .register_source_map_url_from_source(specifier, source);
 }
 
 #[cfg(test)]
@@ -627,6 +718,39 @@ mod tests {
     assert_eq!(
       source_mapper.source_lines.entries.len(),
       MAX_CACHED_SOURCE_LINES
+    );
+  }
+
+  #[test]
+  fn test_register_source_map_url_from_source() {
+    let loader = Rc::new(CountingLoader::default());
+    let mut source_mapper = SourceMapper::new(loader as Rc<dyn ModuleLoader>);
+    let specifier =
+      ModuleSpecifier::parse("file:///project/dist/a.js").unwrap();
+    source_mapper.register_source_map_url_from_source(
+      &specifier,
+      "throw new Error('x');\n//# sourceMappingURL=a.js.map\n",
+    );
+    assert_eq!(
+      source_mapper
+        .source_map_urls
+        .get(specifier.as_str())
+        .map(String::as_str),
+      Some("file:///project/dist/a.js.map"),
+    );
+
+    let inline_spec =
+      ModuleSpecifier::parse("file:///project/dist/b.js").unwrap();
+    source_mapper.register_source_map_url_from_source(
+      &inline_spec,
+      "//@ sourceMappingURL=data:application/json;base64,e30=\n",
+    );
+    assert_eq!(
+      source_mapper
+        .source_map_urls
+        .get(inline_spec.as_str())
+        .map(String::as_str),
+      Some("data:application/json;base64,e30="),
     );
   }
 }

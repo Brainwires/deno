@@ -472,10 +472,7 @@
       "ignore": true,
       "reason": "Asserts Node's exact hook context keys (importAssertions) and Buffer sources"
     },
-    "module-hooks/test-async-loader-hooks-called-with-register.mjs": {
-      "ignore": true,
-      "reason": "The hooks see the `--eval` module's own URL (`$deno$eval.mjs`) as a `parentURL`, where Node's eval entry has none"
-    },
+    "module-hooks/test-async-loader-hooks-called-with-register.mjs": {},
     "module-hooks/test-async-loader-hooks-globalpreload-no-warning-with-initialize.mjs": {},
     "module-hooks/test-async-loader-hooks-globalpreload-warning.mjs": {},
     "module-hooks/test-async-loader-hooks-initialize-in-sequence.mjs": {},
@@ -532,18 +529,12 @@
       "reason": "parentPort and import.meta.resolve are defined in a module.register() hooks module (Node hides both on the hooks thread)"
     },
     "module-hooks/test-async-loader-hooks-process-exit-async.mjs": {},
-    "module-hooks/test-async-loader-hooks-process-exit-sync.mjs": {
-      "ignore": true,
-      "reason": "`import.meta.resolve()` in a `data:` module does not reach the `register()` resolve hook, so its `process.exit(42)` never runs"
-    },
+    "module-hooks/test-async-loader-hooks-process-exit-sync.mjs": {},
     "module-hooks/test-async-loader-hooks-process-exit-top-level.mjs": {},
     "module-hooks/test-async-loader-hooks-register-with-cjs.mjs": {},
     "module-hooks/test-async-loader-hooks-register-with-import.mjs": {},
     "module-hooks/test-async-loader-hooks-register-with-ports.mjs": {},
-    "module-hooks/test-async-loader-hooks-register-with-require.mjs": {
-      "ignore": true,
-      "reason": "The `--eval` entry module is not resolved through hooks a `--require` preload registers; only its `node:os` import is"
-    },
+    "module-hooks/test-async-loader-hooks-register-with-require.mjs": {},
     "module-hooks/test-async-loader-hooks-register-with-url-parenturl.mjs": {},
     "module-hooks/test-async-loader-hooks-remove-beforeexit-listener.mjs": {},
     "module-hooks/test-async-loader-hooks-require-esm-in-hooks-thread.mjs": {},
@@ -555,10 +546,7 @@
       "ignore": true,
       "reason": "Expects module.register() hooks to resolve the CommonJS main entry point; Deno resolves the main module before preloads run"
     },
-    "module-hooks/test-async-loader-hooks-source-maps-cjs.mjs": {
-      "ignore": true,
-      "reason": "Needs --enable-source-maps for a CommonJS module whose source a module.register() hook provides"
-    },
+    "module-hooks/test-async-loader-hooks-source-maps-cjs.mjs": {},
     "module-hooks/test-async-loader-hooks-throw-bigint.mjs": {},
     "module-hooks/test-async-loader-hooks-throw-boolean.mjs": {},
     "module-hooks/test-async-loader-hooks-throw-empty-object.mjs": {},

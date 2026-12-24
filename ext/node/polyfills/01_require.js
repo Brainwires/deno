@@ -1184,6 +1184,21 @@ function getEsmDefaultFormat(resolvedUrl) {
 
 const esmResolveHookFormats = new SafeMap();
 let resolveFormatOverrideActive = false;
+const kDenoEvalUrlRe = /\/\$deno\$eval\.[^/]+$/;
+
+// Match Node's `[eval1]` synthetic parent URL for `--eval` entries so module
+// resolve hooks see the same `context.parentURL` shape as in Node while still
+// resolving relative specifiers against the working directory.
+function normalizeHookParentURL(referrer) {
+  if (!referrer) return undefined;
+  if (
+    StringPrototypeStartsWith(referrer, "file:") &&
+    RegExpPrototypeTest(kDenoEvalUrlRe, referrer)
+  ) {
+    return StringPrototypeReplace(referrer, kDenoEvalUrlRe, "/[eval1]");
+  }
+  return referrer;
+}
 
 function esmResolveHookCallback(specifier, referrer, importAttributes) {
   const attrs = { __proto__: null };
@@ -1197,7 +1212,7 @@ function esmResolveHookCallback(specifier, referrer, importAttributes) {
   const context = {
     conditions: ["node", "import", "module-sync", "node-addons"],
     importAttributes: attrs,
-    parentURL: referrer || undefined,
+    parentURL: normalizeHookParentURL(referrer),
   };
   try {
     const result = executeEsmResolveHookChain(specifier, context);
@@ -5665,13 +5680,25 @@ Module.stripTypeScriptTypes = stripTypeScriptTypes;
 // other code.
 const kHooksWorkerSource = `"use strict";
 const workerThreads = require("node:worker_threads");
-const { port, lock } = workerThreads.workerData;
+const path = require("node:path");
+const Module = require("node:module");
+const { port, lock, preloadModules } = workerThreads.workerData;
 // Hooks modules must not reach the channel to the loading thread.
 workerThreads.workerData = null;
 const lockView = new Int32Array(lock);
 const chain = [];
 const pending = new Map();
 let seq = 0;
+const pendingPreloadRegisters = [];
+Module[Symbol.for("denext.setHooksThreadRegister")]((url, data) => {
+  pendingPreloadRegisters.push({ url, data });
+});
+if (Array.isArray(preloadModules) && preloadModules.length > 0) {
+  for (const mod of preloadModules) {
+    const base = path.isAbsolute(mod) ? mod : process.cwd() + "/";
+    Module.createRequire(base)(mod);
+  }
+}
 function send(msg, transferList) {
   port.postMessage(msg, transferList);
   Atomics.add(lockView, 0, 1);
@@ -5766,12 +5793,6 @@ function makeHookContext(kind, raw) {
     });
   }
   return defineImportAssertionAlias({
-    conditions: raw?.conditions ?? [
-      "node",
-      "import",
-      "module-sync",
-      "node-addons",
-    ],
     format: raw?.format,
     importAttributes: raw?.importAttributes ?? { __proto__: null },
   });
@@ -5889,6 +5910,29 @@ process.on("exit", (code) => {
     // The port is gone; nothing is waiting.
   }
 });
+async function registerEntry(url, data) {
+  const ns = await import(url);
+  const hasGlobalPreload = typeof ns.globalPreload === "function" &&
+    typeof ns.initialize !== "function";
+  const entry = { url, resolve: ns.resolve, load: ns.load };
+  let initResult;
+  if (typeof ns.initialize === "function") {
+    initResult = await ns.initialize(data);
+  }
+  chain.push(entry);
+  let hasResolve = false;
+  let hasLoad = false;
+  for (const e of chain) {
+    if (typeof e.resolve === "function") hasResolve = true;
+    if (typeof e.load === "function") hasLoad = true;
+  }
+  return { result: initResult, hasResolve, hasLoad, hasGlobalPreload };
+}
+const preloadInitPromise = (async () => {
+  for (const reg of pendingPreloadRegisters) {
+    await registerEntry(reg.url, reg.data);
+  }
+})();
 port.on("message", async (msg) => {
   if (msg.type === "next-result") {
     const waiter = pending.get(msg.seq);
@@ -5904,24 +5948,10 @@ port.on("message", async (msg) => {
   activeRequest = { id: msg.id, kind: msg.type };
   port.unref?.();
   try {
+    await preloadInitPromise;
     let value;
     if (msg.type === "register") {
-      const ns = await import(msg.url);
-      const hasGlobalPreload = typeof ns.globalPreload === "function" &&
-        typeof ns.initialize !== "function";
-      const entry = { url: msg.url, resolve: ns.resolve, load: ns.load };
-      let initResult;
-      if (typeof ns.initialize === "function") {
-        initResult = await ns.initialize(msg.data);
-      }
-      chain.push(entry);
-      let hasResolve = false;
-      let hasLoad = false;
-      for (const e of chain) {
-        if (typeof e.resolve === "function") hasResolve = true;
-        if (typeof e.load === "function") hasLoad = true;
-      }
-      value = { result: initResult, hasResolve, hasLoad, hasGlobalPreload };
+      value = await registerEntry(msg.url, msg.data);
     } else {
       const result = await runChain(msg.id, msg.type, msg.arg, msg.context);
       value = { ...result };
@@ -6049,12 +6079,28 @@ function asyncLoadHook(loadUrl, context, nextLoad) {
   );
 }
 
+const requirePreloadModules = [];
+let hooksThreadRegisterHandler = null;
+
+Module[SymbolFor("denext.recordRequirePreload")] = (specifier) => {
+  ArrayPrototypePush(requirePreloadModules, specifier);
+};
+
+Module[SymbolFor("denext.setHooksThreadRegister")] = (handler) => {
+  hooksThreadRegisterHandler = handler;
+};
+
 function startAsyncHooksWorker() {
   const lockBuffer = new globalThis.SharedArrayBuffer(4);
   const { port1, port2 } = new workerThreads.MessageChannel();
   const worker = new workerThreads.Worker(kHooksWorkerSource, {
     eval: true,
-    workerData: { port: port2, lock: lockBuffer },
+    execArgv: [],
+    workerData: {
+      port: port2,
+      lock: lockBuffer,
+      preloadModules: ArrayPrototypeSlice(requirePreloadModules),
+    },
     transferList: [port2],
   });
   worker.unref();
@@ -6167,6 +6213,9 @@ export function register(specifier, parentURL = undefined, options) {
     `${specifier}`,
     parentURL == null ? undefined : `${parentURL}`,
   );
+  if (hooksThreadRegisterHandler !== null) {
+    return hooksThreadRegisterHandler(resolvedUrl, options?.data);
+  }
   if (asyncHooksState === null) {
     startAsyncHooksWorker();
   }

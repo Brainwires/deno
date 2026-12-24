@@ -5637,13 +5637,15 @@ fn add_preload_flags_filtered(
       let specifier = serde_json::Value::String(module.to_string());
       let source = if std::path::Path::new(module).is_absolute() {
         format!(
-          "import{{createRequire}}from\"node:module\";\
+          "import M,{{createRequire}}from\"node:module\";\
+           M[Symbol.for(\"denext.recordRequirePreload\")]?.({specifier});\
            createRequire({specifier})({specifier});"
         )
       } else {
         format!(
-          "import{{createRequire}}from\"node:module\";\
+          "import M,{{createRequire}}from\"node:module\";\
            import process from\"node:process\";\
+           M[Symbol.for(\"denext.recordRequirePreload\")]?.({specifier});\
            createRequire(process.cwd()+\"/\")({specifier});"
         )
       };
@@ -7470,11 +7472,13 @@ mod tests {
     assert_eq!(
       preload_sources(&result.deno_args),
       svec![
-        "import{createRequire}from\"node:module\";\
+        "import M,{createRequire}from\"node:module\";\
          import process from\"node:process\";\
+         M[Symbol.for(\"denext.recordRequirePreload\")]?.(\"./a.cjs\");\
          createRequire(process.cwd()+\"/\")(\"./a.cjs\");",
-        "import{createRequire}from\"node:module\";\
+        "import M,{createRequire}from\"node:module\";\
          import process from\"node:process\";\
+         M[Symbol.for(\"denext.recordRequirePreload\")]?.(\"dotenv/config\");\
          createRequire(process.cwd()+\"/\")(\"dotenv/config\");",
         "./b.mjs"
       ]
@@ -7757,7 +7761,8 @@ mod tests {
       sources,
       vec![
         format!(
-          "import{{createRequire}}from\"node:module\";\
+          "import M,{{createRequire}}from\"node:module\";\
+           M[Symbol.for(\"denext.recordRequirePreload\")]?.({required_json});\
            createRequire({required_json})({required_json});"
         ),
         format!(
@@ -7791,8 +7796,9 @@ mod tests {
     assert_eq!(
       preload_sources(&result.deno_args),
       svec![
-        "import{createRequire}from\"node:module\";\
+        "import M,{createRequire}from\"node:module\";\
          import process from\"node:process\";\
+         M[Symbol.for(\"denext.recordRequirePreload\")]?.(\"./b.cjs\");\
          createRequire(process.cwd()+\"/\")(\"./b.cjs\");"
       ]
     );
