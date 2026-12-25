@@ -1267,8 +1267,7 @@ mod tests {
       enforcer_built: true,
       ..Capabilities::none(TargetOs::Linux)
     };
-    let ctx =
-      Context::new(caps.clone(), KernelSandboxMode::Enforce, wide.clone());
+    let ctx = Context::new(caps, KernelSandboxMode::Enforce, wide.clone());
     let options = PermissionsOptions {
       allow_read: Some(vec![wide.display().to_string()]),
       deny_read: Some(vec![wide.join("d/secret").display().to_string()]),
