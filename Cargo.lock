@@ -2371,7 +2371,7 @@ dependencies = [
 
 [[package]]
 name = "deno"
-version = "3.0.0-denext.52"
+version = "3.0.0-denext.53"
 dependencies = [
  "anstream",
  "ar_archive_writer",
@@ -4407,7 +4407,7 @@ dependencies = [
 
 [[package]]
 name = "denort"
-version = "3.0.0-denext.52"
+version = "3.0.0-denext.53"
 dependencies = [
  "async-trait",
  "bincode",
