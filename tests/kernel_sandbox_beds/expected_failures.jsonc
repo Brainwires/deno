@@ -732,12 +732,6 @@
         ],
         "reason": "documented (item 425): a module or package the static graph didn't fetch (a dynamic import, npm auto-install) can't be fetched after confinement"
       },
-      "specs::run::import_map_bare_specifier::relative_path_not_mapped": {
-        "os": [
-          "linux"
-        ],
-        "reason": "to triage: the first image maps ./thing.ts through deno.jsonc imports, the confined image reports \"Module not found\""
-      },
       "specs::run::lazy_dynamic_imports::enabled_config": {
         "os": [
           "linux"
@@ -755,24 +749,6 @@
           "linux"
         ],
         "reason": "documented (item 425): a module or package the static graph didn't fetch (a dynamic import, npm auto-install) can't be fetched after confinement"
-      },
-      "specs::run::sourcemap_external": {
-        "os": [
-          "linux"
-        ],
-        "reason": "to fix: external source maps (sourceMappingURL files) and the original sources they name aren't readable to the confined image, so stack traces aren't source-mapped (needs a plan list of its own: module_files is checked against the graph)"
-      },
-      "specs::run::sourcemap_nonexistent_source::not_node_modules": {
-        "os": [
-          "linux"
-        ],
-        "reason": "to fix: external source maps (sourceMappingURL files) and the original sources they name aren't readable to the confined image, so stack traces aren't source-mapped (needs a plan list of its own: module_files is checked against the graph)"
-      },
-      "specs::run::sourcemap_remote::basic": {
-        "os": [
-          "linux"
-        ],
-        "reason": "to fix: external source maps (sourceMappingURL files) and the original sources they name aren't readable to the confined image, so stack traces aren't source-mapped (needs a plan list of its own: module_files is checked against the graph)"
       },
       "specs::run::sslkeylogfile::writes_keylog": {
         "os": [
@@ -1010,12 +986,6 @@
         ],
         "reason": "documented (kernel-sandbox-troubleshooting \"A custom registry or token from .npmrc is ignored\"): a project .npmrc the grant doesn't cover is treated as absent under enforce and the confined image says so once; pinned by specs::kernel_sandbox::enforce::npmrc_skipped"
       },
-      "specs::permission::cp_symlink_ancestor_of_deny::node_cp": {
-        "os": [
-          "linux"
-        ],
-        "reason": "to fix: under Mode B (a write deny inside an allow) WASI path ops, node:fs cp's symlink and Deno.symlink in deny-holding folders don't reach the broker, so allowed operations are refused (fails closed, never open)"
-      },
       "specs::permission::deny_net_fetch_resolved_port::deny_net_fetch_resolved_port": {
         "os": [
           "linux"
@@ -1027,30 +997,6 @@
           "linux"
         ],
         "reason": "documented gap (to add to kernel-sandbox-troubleshooting): a write grant to a folder that doesn't exist at start covers nothing under enforce on Linux (Landlock rules attach to existing objects, and an allow that misses fails closed); create the folder first"
-      },
-      "specs::permission::symlink_ancestor_of_deny::deno_and_node": {
-        "os": [
-          "linux"
-        ],
-        "reason": "to fix: under Mode B (a write deny inside an allow) WASI path ops, node:fs cp's symlink and Deno.symlink in deny-holding folders don't reach the broker, so allowed operations are refused (fails closed, never open)"
-      },
-      "specs::permission::wasi_link_no_follow::node_wasi": {
-        "os": [
-          "linux"
-        ],
-        "reason": "to fix: under Mode B (a write deny inside an allow) WASI path ops, node:fs cp's symlink and Deno.symlink in deny-holding folders don't reach the broker, so allowed operations are refused (fails closed, never open)"
-      },
-      "specs::permission::wasi_rename_ancestor_of_deny::node_wasi": {
-        "os": [
-          "linux"
-        ],
-        "reason": "to fix: under Mode B (a write deny inside an allow) WASI path ops, node:fs cp's symlink and Deno.symlink in deny-holding folders don't reach the broker, so allowed operations are refused (fails closed, never open)"
-      },
-      "specs::permission::wasi_symlink_target::node_wasi": {
-        "os": [
-          "linux"
-        ],
-        "reason": "to fix: under Mode B (a write deny inside an allow) WASI path ops, node:fs cp's symlink and Deno.symlink in deny-holding folders don't reach the broker, so allowed operations are refused (fails closed, never open)"
       },
       "specs::permission::watch_fs_deny_scope::node_fs_watch": {
         "os": [
@@ -1081,30 +1027,6 @@
           "linux"
         ],
         "reason": "documented (plan §1.1): a program from stdin and the REPL aren't covered by enforce at R4; they run with Deno's checks and print the warn-only notice once per policy; pinned by specs::kernel_sandbox::warn::stage_r4_stdin_notice"
-      },
-      "specs::run::import_map_bare_specifier::relative_path_not_mapped": {
-        "os": [
-          "linux"
-        ],
-        "reason": "to triage: the first image maps ./thing.ts through deno.jsonc imports, the confined image reports \"Module not found\""
-      },
-      "specs::run::sourcemap_external": {
-        "os": [
-          "linux"
-        ],
-        "reason": "to fix: external source maps (sourceMappingURL files) and the original sources they name aren't readable to the confined image, so stack traces aren't source-mapped (needs a plan list of its own: module_files is checked against the graph)"
-      },
-      "specs::run::sourcemap_nonexistent_source::not_node_modules": {
-        "os": [
-          "linux"
-        ],
-        "reason": "to fix: external source maps (sourceMappingURL files) and the original sources they name aren't readable to the confined image, so stack traces aren't source-mapped (needs a plan list of its own: module_files is checked against the graph)"
-      },
-      "specs::run::sourcemap_remote::basic": {
-        "os": [
-          "linux"
-        ],
-        "reason": "to fix: external source maps (sourceMappingURL files) and the original sources they name aren't readable to the confined image, so stack traces aren't source-mapped (needs a plan list of its own: module_files is checked against the graph)"
       },
       "specs::run::sslkeylogfile::writes_keylog": {
         "os": [

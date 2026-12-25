@@ -1,4 +1,9 @@
 {
   "$schema": "./r4_evidence.schema.json",
-  "//": "Evidence for the preconditions of the R4 flip that a script can't check (r4_preconditions.ts; shape: r4_evidence.schema.json). Each key is a precondition's id; the value says where the evidence is (a run URL, a document, an advisory id) and when it was recorded, as a string or { evidence, recorded, by }. 8 (O1) records the two 5.0 release candidates on this runtime without a stage revert. Nothing recorded yet."
+  "//": "Evidence for the preconditions of the R4 flip that a script can't check (r4_preconditions.ts; shape: r4_evidence.schema.json). Each key is a precondition's id; the value says where the evidence is (a run URL, a document, an advisory id) and when it was recorded, as a string or { evidence, recorded, by }. 8 (O1) records the two 5.0 release candidates on this runtime without a stage revert.",
+  "6": {
+    "evidence": "Full audit of all 12 GapClass variants, 3 GapResolution variants, and ~56 PolicyGap sites across cli/lib/kernel_policy.rs, cli/lib/kernel_plan.rs, cli/sandbox/{mod,enforce,warn}.rs, and cli/lib/kernel_apply.rs; closed Linux report_gaps() silence gap in commit 11882c6e0b (DENEXT.md item 668, unit test report_gaps_includes_linux_translation_gaps).",
+    "recorded": "2026-12-25",
+    "by": "denext-agent"
+  }
 }

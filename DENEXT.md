@@ -26703,6 +26703,37 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        instead of piping `master` into `sh`.
      - Node tests enabled: none.
 
+669. **`fix(kernel-sandbox)`: settle all 9 remaining `stage-r4` bugs (Mode B
+     broker symlink/cp/WASI ops, external source maps, import-map main roots)
+     and settle `expected_failures.jsonc`** (`cli/sandbox/enforce.rs`,
+     `ext/fs/{ops,scoped,std_fs}.rs`, `ext/node/ops/{fs,wasi}.rs`,
+     `runtime/permissions/{checked_open,kernel_broker/fs,kernel_broker/tests}.rs`,
+     `tests/kernel_sandbox_beds/expected_failures.jsonc`,
+     `.github/workflows/denext_kernel_beds.yml`).
+     - **Mode B write-deny-inside-allow symlink / `cp` / WASI routing**:
+       `check_symlink_permissions` (`ext/fs/ops.rs`) and `check_cp_symlink`
+       (`ext/node/ops/fs.rs`) now preserve `open_scope` via `CheckedPath` /
+       `CheckedPathBuf` so `RealFs::symlink_*` and `remove_sync` reach the Mode
+       B broker; added `scoped::copy_file` + `scoped2!` in
+       `RealFs::copy_file_*`; wired Unix broker fallback into
+       `ext/node/ops/wasi.rs`; and hardened `FsBroker::symlink` /
+       `FsBroker::remove` to enforce ancestor-of-deny guards while allowing safe
+       in-scope symlinks under scoped grants (with unit + model tests in
+       `runtime/permissions/kernel_broker/tests.rs`).
+     - **External source maps under confinement**: `cli/sandbox/enforce.rs`
+       (`code_source_map_files`) hands over reachable valid `.map` files and
+       existing in-root original source files outside `READ_DENIES` in both
+       images without widening the sandbox.
+     - **Import-map relative main roots**: `cli/sandbox/enforce.rs`
+       (`resolve_main_roots`) resolves main roots through the workspace import
+       map before `deno_graph` verification in both images.
+     - **R4 precondition `2a` settled (`expected_failures.jsonc`)**: removed 99
+       passing `enforce > specs` entries, 8 passing `enforce > node_compat`
+       entries, and the 13 newly fixed entries (0 unsettled `"to triage"` /
+       `"to fix"` entries remain); wired verified toolchain `esbuild` seeding
+       into `.github/workflows/denext_kernel_beds.yml`.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
