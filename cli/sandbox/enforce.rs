@@ -2030,7 +2030,7 @@ mod tests {
       resolve_prefix(&project.join("secret")).full(),
     ];
 
-    let map_json = serde_json::json!({
+    let map_json = deno_core::serde_json::json!({
       "version": 3,
       "file": "external.js",
       "sources": [
@@ -2044,9 +2044,10 @@ mod tests {
       "names": [],
       "mappings": "AAAA"
     });
-    let sm =
-      sourcemap::SourceMap::from_slice(&serde_json::to_vec(&map_json).unwrap())
-        .unwrap();
+    let sm = sourcemap::SourceMap::from_slice(
+      &deno_core::serde_json::to_vec(&map_json).unwrap(),
+    )
+    .unwrap();
     let module_specifier =
       ModuleSpecifier::from_file_path(project.join("external.js")).unwrap();
 
