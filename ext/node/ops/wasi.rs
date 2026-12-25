@@ -523,6 +523,57 @@ fn io_err_to_errno(e: &std::io::Error) -> i32 {
   }
 }
 
+/// Under `--kernel-sandbox=broker` (Mode B write-deny-inside-allow), a direct
+/// filesystem operation in a directory holding a write deny fails with
+/// `EACCES` / `EPERM` from the kernel sandbox even though Deno's permission
+/// check allowed it. Fall back to the supervising broker, which enforces the
+/// run's exact policy.
+#[cfg(unix)]
+fn or_broker<T>(
+  result: std::io::Result<T>,
+  paths: &[&Path],
+  ask: impl FnOnce(
+    &deno_permissions::kernel_broker::client::BrokerClient,
+  ) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+  match result {
+    Ok(v) => Ok(v),
+    Err(err)
+      if matches!(err.raw_os_error(), Some(libc::EACCES | libc::EPERM))
+        && paths
+          .iter()
+          .all(|p| deno_permissions::kernel_broker::fs::brokerable(p)) =>
+    {
+      let Some(broker) = deno_permissions::kernel_broker::client::get() else {
+        return Err(err);
+      };
+      match ask(broker) {
+        Ok(v) => Ok(v),
+        Err(broker_err)
+          if broker_err.kind() == std::io::ErrorKind::Unsupported =>
+        {
+          Err(err)
+        }
+        Err(broker_err) => Err(broker_err),
+      }
+    }
+    Err(err) => Err(err),
+  }
+}
+
+macro_rules! broker_fallback {
+  ($result:expr, [$($path:expr),+ $(,)?], |$broker:ident| $ask:expr) => {{
+    #[cfg(unix)]
+    {
+      or_broker($result, &[$($path),+], |$broker| $ask)
+    }
+    #[cfg(not(unix))]
+    {
+      $result
+    }
+  }};
+}
+
 pub struct WasiContext {
   inner: RefCell<WasiInner>,
   permissions: PermissionsContainer,
@@ -1592,7 +1643,30 @@ impl WasiContext {
       opts.write(true);
     }
 
-    match opts.open(&resolved) {
+    let open_result =
+      broker_fallback!(opts.open(&resolved), [&resolved], |broker| {
+        use deno_permissions::kernel_broker::protocol::OpenFlags;
+        let mut flags = OpenFlags::READ;
+        if oflags & OFLAGS_CREAT != 0 {
+          flags = flags.with(OpenFlags::CREATE).with(OpenFlags::WRITE);
+        }
+        if oflags & OFLAGS_EXCL != 0 {
+          flags = flags.with(OpenFlags::CREATE_NEW).with(OpenFlags::WRITE);
+        }
+        if oflags & OFLAGS_TRUNC != 0 {
+          flags = flags.with(OpenFlags::TRUNCATE).with(OpenFlags::WRITE);
+        }
+        if fdflags_u16 & FDFLAGS_APPEND != 0 {
+          flags = flags.with(OpenFlags::APPEND);
+        }
+        if wants_os_write {
+          flags = flags.with(OpenFlags::WRITE);
+        }
+        broker
+          .open(&resolved, flags, 0o666)
+          .map(std::fs::File::from)
+      });
+    match open_result {
       Ok(file) => {
         // Hand out only the requested rights, intersected with what a file
         // fd can hold. Each mutating fd_* op re-checks the corresponding
@@ -1634,7 +1708,11 @@ impl WasiContext {
       Ok(p) => p,
       Err(e) => return e,
     };
-    match std::fs::create_dir(&resolved) {
+    match broker_fallback!(
+      std::fs::create_dir(&resolved),
+      [&resolved],
+      |broker| { broker.mkdir(&resolved, 0o777) }
+    ) {
       Ok(()) => ERRNO_SUCCESS,
       Err(e) => io_err_to_errno(&e),
     }
@@ -1667,7 +1745,16 @@ impl WasiContext {
     if let Err(e) = check_remove_link(&self.permissions, &resolved) {
       return e;
     }
-    match std::fs::remove_dir(&resolved) {
+    match broker_fallback!(
+      std::fs::remove_dir(&resolved),
+      [&resolved],
+      |broker| {
+        broker.remove(
+          &resolved,
+          deno_permissions::kernel_broker::protocol::Remove::Dir,
+        )
+      }
+    ) {
       Ok(()) => ERRNO_SUCCESS,
       Err(e) => io_err_to_errno(&e),
     }
@@ -1700,7 +1787,16 @@ impl WasiContext {
     if let Err(e) = check_remove_link(&self.permissions, &resolved) {
       return e;
     }
-    match std::fs::remove_file(&resolved) {
+    match broker_fallback!(
+      std::fs::remove_file(&resolved),
+      [&resolved],
+      |broker| {
+        broker.remove(
+          &resolved,
+          deno_permissions::kernel_broker::protocol::Remove::File,
+        )
+      }
+    ) {
       Ok(()) => ERRNO_SUCCESS,
       Err(e) => io_err_to_errno(&e),
     }
@@ -1761,7 +1857,11 @@ impl WasiContext {
     {
       return ERRNO_ACCES;
     }
-    match std::fs::rename(&old_resolved, &new_resolved) {
+    match broker_fallback!(
+      std::fs::rename(&old_resolved, &new_resolved),
+      [&old_resolved, &new_resolved],
+      |broker| broker.rename(&old_resolved, &new_resolved, false)
+    ) {
       Ok(()) => ERRNO_SUCCESS,
       Err(e) => io_err_to_errno(&e),
     }
@@ -1945,7 +2045,11 @@ impl WasiContext {
     }
     #[cfg(unix)]
     {
-      match std::os::unix::fs::symlink(&old_path, &new_resolved) {
+      match or_broker(
+        std::os::unix::fs::symlink(&old_path, &new_resolved),
+        &[&new_resolved],
+        |broker| broker.symlink(Path::new(&old_path), &new_resolved),
+      ) {
         Ok(()) => ERRNO_SUCCESS,
         Err(e) => io_err_to_errno(&e),
       }
@@ -2037,6 +2141,21 @@ impl WasiContext {
     } else {
       filetime::set_symlink_file_times(&resolved, atime, mtime)
     };
+    let result = broker_fallback!(result, [&resolved], |broker| {
+      use deno_permissions::kernel_broker::protocol::Time;
+      broker.utime(
+        &resolved,
+        Time {
+          sec: atime.unix_seconds(),
+          nsec: atime.nanoseconds(),
+        },
+        Time {
+          sec: mtime.unix_seconds(),
+          nsec: mtime.nanoseconds(),
+        },
+        !follow_symlinks,
+      )
+    });
     match result {
       Ok(()) => ERRNO_SUCCESS,
       Err(e) => io_err_to_errno(&e),
@@ -2090,7 +2209,11 @@ impl WasiContext {
       Ok(p) => p,
       Err(e) => return e,
     };
-    match std::fs::hard_link(&old_resolved, &new_resolved) {
+    match broker_fallback!(
+      std::fs::hard_link(&old_resolved, &new_resolved),
+      [&old_resolved, &new_resolved],
+      |broker| broker.link(&old_resolved, &new_resolved)
+    ) {
       Ok(()) => ERRNO_SUCCESS,
       Err(e) => io_err_to_errno(&e),
     }

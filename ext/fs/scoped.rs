@@ -15,7 +15,7 @@
 //!
 //! Not here yet (the path-based code in `std_fs.rs` still serves them, after
 //! the same permission check): `realpath`, `statfs`, `exists`, `chdir`,
-//! `copyFile`, `cp`, `lchmod`; on macOS the last step of `lstat` (and of a
+//! `cp`, `lchmod`; on macOS the last step of `lstat` (and of a
 //! `stat` of a file that can't be opened) is by name.
 
 #![allow(
@@ -202,6 +202,55 @@ pub fn open(
     apply_status_flags(&fd, opts.custom_flags.unwrap_or(0));
     Ok(fs::File::from(fd))
   })
+}
+
+pub fn copy_file(
+  from_scope: &OpenScope,
+  from: &Path,
+  to_scope: &OpenScope,
+  to: &Path,
+) -> FsResult<()> {
+  use std::os::unix::fs::MetadataExt;
+  use std::os::unix::fs::PermissionsExt;
+
+  let mut src_file = open(from_scope, from, OpenOptions::read())?;
+  let src_meta = src_file.metadata()?;
+  if !src_meta.is_file() {
+    return Err(
+      io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "the source path is neither a regular file nor a symlink to a regular file",
+      )
+      .into(),
+    );
+  }
+  if let Ok(dst_stat) = stat(to_scope, to)
+    && dst_stat.dev == src_meta.dev()
+    && dst_stat.ino == Some(src_meta.ino())
+  {
+    return Err(
+      io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "Source and destination paths refer to the same file",
+      )
+      .into(),
+    );
+  }
+  let mode = src_meta.permissions().mode() & 0o777;
+  let mut dst_file = open(
+    to_scope,
+    to,
+    OpenOptions {
+      write: true,
+      create: true,
+      truncate: true,
+      mode: Some(mode),
+      ..Default::default()
+    },
+  )?;
+  io::copy(&mut src_file, &mut dst_file)?;
+  dst_file.set_permissions(fs::Permissions::from_mode(mode))?;
+  Ok(())
 }
 
 pub fn truncate(scope: &OpenScope, path: &Path, len: u64) -> FsResult<()> {
@@ -868,5 +917,36 @@ mod tests {
     }
     assert_eq!(mode(&b.p("outside/data")), before);
     assert_ne!(fs::metadata(b.p("outside/data")).unwrap().mtime(), 1);
+  }
+
+  #[test]
+  fn copy_file_stays_in_the_scope() {
+    let b = bed();
+    let s = &b.scope;
+    copy_file(s, &b.p("allowed/file"), s, &b.p("allowed/copied")).unwrap();
+    assert_eq!(fs::read(b.p("allowed/copied")).unwrap(), b"file");
+    // copying onto itself is refused without truncating
+    assert!(
+      copy_file(s, &b.p("allowed/file"), s, &b.p("allowed/file")).is_err()
+    );
+    assert_eq!(fs::read(b.p("allowed/file")).unwrap(), b"file");
+    // copying a directory is refused without creating the destination
+    assert!(
+      copy_file(s, &b.p("allowed/sub"), s, &b.p("allowed/dir_copy")).is_err()
+    );
+    assert!(!b.p("allowed/dir_copy").exists());
+    for path in ESCAPES {
+      let path = b.p(path);
+      assert!(
+        refused(copy_file(s, &path, s, &b.p("allowed/from_escape"))),
+        "{path:?}"
+      );
+      assert!(
+        refused(copy_file(s, &b.p("allowed/file"), s, &path)),
+        "{path:?}"
+      );
+    }
+    assert_eq!(fs::read(b.p("outside/data")).unwrap(), b"data");
+    assert_eq!(fs::read(b.p("allowed/secret/key")).unwrap(), b"key");
   }
 }

@@ -2416,14 +2416,21 @@ fn check_cp_symlink(
   link_path: &Path,
   resolved: Option<&Path>,
   api_name: &str,
-) -> Result<(), FsError> {
+) -> Result<CheckedPathBuf, FsError> {
   permissions.check_write_all(api_name)?;
   permissions.check_read_all(api_name)?;
   permissions.check_write(Cow::Borrowed(link_path), api_name)?;
   if let Some(resolved) = resolved {
     permissions.check_write_resolved(resolved, api_name)?;
   }
-  Ok(())
+  let checked = permissions
+    .check_open(
+      Cow::Borrowed(link_path),
+      OpenAccessKind::WriteNoFollow,
+      Some(api_name),
+    )?
+    .into_owned();
+  Ok(checked)
 }
 
 #[allow(clippy::unused_async, reason = "sometimes it's async")]
@@ -2433,7 +2440,7 @@ async fn cp_create_symlink(
   target: String,
   link_path: String,
 ) -> Result<(), FsError> {
-  {
+  let newpath = {
     let mut state = state.borrow_mut();
     let permissions = state.borrow_mut::<PermissionsContainer>();
     check_cp_symlink(
@@ -2441,13 +2448,12 @@ async fn cp_create_symlink(
       Path::new(&link_path),
       None,
       "node:fs.symlink",
-    )?;
-  }
+    )?
+  };
   let fs = fs.clone();
   maybe_spawn_blocking!(move || -> Result<(), FsError> {
     // PERMISSIONS: ok because we verified --allow-write and --allow-read above
     let oldpath = CheckedPathBuf::unsafe_new(PathBuf::from(&target));
-    let newpath = CheckedPathBuf::unsafe_new(PathBuf::from(&link_path));
     let file_type = cp_symlink_type(&fs, &oldpath, &newpath);
     let oldpath = oldpath.as_checked_path();
     let newpath = newpath.as_checked_path();
@@ -3706,16 +3712,15 @@ pub async fn op_node_cp_on_link(
     );
   }
 
-  {
+  let dest_path_buf = {
     let mut state = state.borrow_mut();
     let permissions = state.borrow_mut::<PermissionsContainer>();
-    check_cp_symlink(permissions, Path::new(&dest), None, "node:fs.cp")?;
-  }
+    check_cp_symlink(permissions, Path::new(&dest), None, "node:fs.cp")?
+  };
 
   // Unlink dest and create new symlink
   maybe_spawn_blocking!(move || -> Result<(), FsError> {
     let src_path_buf = CheckedPathBuf::unsafe_new(PathBuf::from(&resolved_src));
-    let dest_path_buf = CheckedPathBuf::unsafe_new(PathBuf::from(&dest));
     let src_path = src_path_buf.as_checked_path();
     let dest_path = dest_path_buf.as_checked_path();
 
@@ -3782,10 +3787,10 @@ fn op_node_cp_on_link_sync(
   }
 
   if !dest_exists {
-    check_cp_symlink(permissions, Path::new(dest), None, "node:fs.symlink")?;
+    let newpath =
+      check_cp_symlink(permissions, Path::new(dest), None, "node:fs.symlink")?;
 
     let oldpath = CheckedPathBuf::unsafe_new(PathBuf::from(&resolved_src));
-    let newpath = CheckedPathBuf::unsafe_new(PathBuf::from(dest));
     let file_type = cp_symlink_type(fs, &oldpath, &newpath);
     fs.symlink_sync(
       &oldpath.as_checked_path(),
@@ -3833,7 +3838,7 @@ fn op_node_cp_on_link_sync(
       if kind == std::io::ErrorKind::InvalidInput
         || kind == std::io::ErrorKind::Other
       {
-        check_cp_symlink(
+        let newpath = check_cp_symlink(
           permissions,
           Path::new(dest),
           None,
@@ -3841,7 +3846,6 @@ fn op_node_cp_on_link_sync(
         )?;
 
         let oldpath = CheckedPathBuf::unsafe_new(PathBuf::from(&resolved_src));
-        let newpath = CheckedPathBuf::unsafe_new(PathBuf::from(dest));
         let file_type = cp_symlink_type(fs, &oldpath, &newpath);
         fs.symlink_sync(
           &oldpath.as_checked_path(),
@@ -3887,7 +3891,7 @@ fn op_node_cp_on_link_sync(
           );
         }
 
-        check_cp_symlink(
+        let newpath = check_cp_symlink(
           permissions,
           Path::new(dest),
           None,
@@ -3895,7 +3899,6 @@ fn op_node_cp_on_link_sync(
         )?;
 
         let oldpath = CheckedPathBuf::unsafe_new(PathBuf::from(&resolved_src));
-        let newpath = CheckedPathBuf::unsafe_new(PathBuf::from(dest));
         let file_type = cp_symlink_type(fs, &oldpath, &newpath);
         fs.symlink_sync(
           &oldpath.as_checked_path(),
@@ -3981,7 +3984,7 @@ fn op_node_cp_on_link_sync(
     )?
   };
   // The link is made where `dest` resolves to, after that entry is removed.
-  check_cp_symlink(
+  let _ = check_cp_symlink(
     permissions,
     Path::new(dest),
     Some(&dest_path),

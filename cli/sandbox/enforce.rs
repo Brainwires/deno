@@ -1134,7 +1134,47 @@ async fn graph_module_files(
     .check_specifiers(&roots, Default::default())
     .await?;
   let graph = container.graph();
-  Ok(code_module_files(&graph, &roots))
+  let mut files = code_module_files(&graph, &roots);
+  files.extend(code_source_map_files(factory, &graph, &roots)?);
+  files.sort();
+  files.dedup();
+  Ok(files)
+}
+
+/// Resolves each `deno run` / `deno serve` root through the workspace's import
+/// map the way `CliModuleLoader::inner_resolve` does at execution time, so a
+/// mapped relative specifier such as `deno run ./thing.ts` with
+/// `"./thing.ts": "./src/app.ts"` builds its static graph from the mapped
+/// target (`./src/app.ts`) in both images. Synthetic modules and files inside
+/// an npm package bypass the import map, matching `CliModuleLoader`.
+async fn resolve_main_roots(
+  factory: &crate::factory::CliFactory,
+  roots: &[ModuleSpecifier],
+) -> Result<Vec<ModuleSpecifier>, AnyError> {
+  use node_resolver::InNpmPackageChecker;
+  let workspace_resolver = factory.workspace_resolver().await?;
+  let Some(import_map) = workspace_resolver.maybe_import_map() else {
+    return Ok(roots.to_vec());
+  };
+  let in_npm_pkg_checker = factory.in_npm_pkg_checker()?;
+  let referrer =
+    deno_path_util::resolve_path(".", factory.cli_options()?.initial_cwd())?;
+  Ok(
+    roots
+      .iter()
+      .map(|root| {
+        if deno_resolver::npm::is_synthetic_module(root)
+          || (root.scheme() == "file"
+            && in_npm_pkg_checker.in_npm_package(root))
+        {
+          return root.clone();
+        }
+        import_map
+          .resolve(root.as_str(), &referrer)
+          .unwrap_or_else(|_| root.clone())
+      })
+      .collect(),
+  )
 }
 
 /// The local files of the modules reachable from `roots` through code
@@ -1163,6 +1203,172 @@ fn code_module_files(
   files.sort();
   files.dedup();
   files
+}
+
+/// External source maps (`//# sourceMappingURL=...`) referenced by reachable
+/// code modules and the existing local original source files they name, so
+/// stack traces stay source-mapped under confinement.
+///
+/// Only valid source maps and existing regular files inside the project
+/// (`initial_cwd`, the workspace root, or the module's own directory) and
+/// outside every `--deny-read` are included; symlinks resolving outside those
+/// roots and files inside a read deny are skipped rather than widening the
+/// sandbox. Both the first image and the confined image derive this list from
+/// the same `CodeOnly` graph, so `VERIFY_MODULES` checks every handed-over
+/// entry.
+fn code_source_map_files(
+  factory: &crate::factory::CliFactory,
+  graph: &deno_graph::ModuleGraph,
+  roots: &[ModuleSpecifier],
+) -> Result<Vec<PathBuf>, AnyError> {
+  let cli_options = factory.cli_options()?;
+  let file_fetcher = factory.file_fetcher()?;
+  let read_denies = READ_DENIES.get().map(|d| &d[..]).unwrap_or(&[]);
+
+  let mut base_roots = Vec::new();
+  push_root_forms(&mut base_roots, cli_options.initial_cwd());
+  if let Ok(ws_root) = cli_options.workspace().root_dir_url().to_file_path() {
+    push_root_forms(&mut base_roots, &ws_root);
+  }
+
+  let mut files = Vec::new();
+  for (_, entry) in graph.walk(
+    roots.iter(),
+    deno_graph::WalkOptions {
+      check_js: deno_graph::CheckJsOption::False,
+      follow_dynamic: true,
+      kind: deno_graph::GraphKind::CodeOnly,
+      prefer_fast_check_graph: false,
+    },
+  ) {
+    let deno_graph::ModuleEntryRef::Module(deno_graph::Module::Js(module)) =
+      entry
+    else {
+      continue;
+    };
+    let Some(deno_graph::Resolution::Ok(resolved_sm)) = module
+      .maybe_source_map_dependency
+      .as_ref()
+      .map(|dep| &dep.dependency)
+    else {
+      continue;
+    };
+
+    let mut allowed_roots = base_roots.clone();
+    if module.specifier.scheme() == "file"
+      && let Ok(mod_path) = module.specifier.to_file_path()
+      && let Some(mod_dir) = mod_path.parent()
+    {
+      push_root_forms(&mut allowed_roots, mod_dir);
+    }
+
+    let sm_specifier = &resolved_sm.specifier;
+    let source_map = if sm_specifier.scheme() == "data" {
+      match sourcemap::decode_data_url(sm_specifier.as_str()) {
+        Ok(sourcemap::DecodedMap::Regular(sm)) => Some(sm),
+        _ => None,
+      }
+    } else if sm_specifier.scheme() == "file" {
+      let Ok(sm_path) = sm_specifier.to_file_path() else {
+        continue;
+      };
+      if !source_map_path_allowed(&sm_path, &allowed_roots, read_denies) {
+        continue;
+      }
+      let Ok(Some(file)) =
+        file_fetcher.get_cached_source_or_local(sm_specifier)
+      else {
+        continue;
+      };
+      match sourcemap::SourceMap::from_slice(&file.source) {
+        Ok(sm) => {
+          files.push(sm_path);
+          Some(sm)
+        }
+        Err(_) => None,
+      }
+    } else if matches!(sm_specifier.scheme(), "http" | "https") {
+      // Cache-only read (no network); remote source maps allowed by
+      // `--allow-import` were already fetched into the cache by deno_graph.
+      let Ok(Some(file)) =
+        file_fetcher.get_cached_source_or_local(sm_specifier)
+      else {
+        continue;
+      };
+      sourcemap::SourceMap::from_slice(&file.source).ok()
+    } else {
+      None
+    };
+
+    let Some(sm) = source_map else {
+      continue;
+    };
+    collect_source_map_original_files(
+      &module.specifier,
+      &sm,
+      &allowed_roots,
+      read_denies,
+      &mut files,
+    );
+  }
+  Ok(files)
+}
+
+fn push_root_forms(roots: &mut Vec<PathBuf>, dir: &Path) {
+  let written = dir.to_path_buf();
+  let resolved = resolve_prefix(dir).full();
+  if !roots.contains(&written) {
+    roots.push(written);
+  }
+  if !roots.contains(&resolved) {
+    roots.push(resolved);
+  }
+}
+
+fn source_map_path_allowed(
+  path: &Path,
+  allowed_roots: &[PathBuf],
+  read_denies: &[PathBuf],
+) -> bool {
+  if !path.is_absolute() || path.to_str().is_none() || !path.is_file() {
+    return false;
+  }
+  if inside_a_deny(path, read_denies) {
+    return false;
+  }
+  let resolved = resolve_prefix(path).full();
+  let in_roots =
+    |p: &Path| allowed_roots.iter().any(|root| p.starts_with(root));
+  in_roots(path) && in_roots(&resolved)
+}
+
+fn collect_source_map_original_files(
+  module_specifier: &ModuleSpecifier,
+  source_map: &sourcemap::SourceMap,
+  allowed_roots: &[PathBuf],
+  read_denies: &[PathBuf],
+  out: &mut Vec<PathBuf>,
+) {
+  for source in source_map.sources() {
+    // Match `deno_core::SourceMapper::apply_source_map` URL resolution.
+    let resolved_url = match deno_core::resolve_url(source) {
+      Ok(u) if u.scheme() == "blob" => continue,
+      Ok(u) => u,
+      Err(_) => match module_specifier.join(source) {
+        Ok(u) => u,
+        Err(_) => continue,
+      },
+    };
+    if resolved_url.scheme() != "file" {
+      continue;
+    }
+    let Ok(path) = resolved_url.to_file_path() else {
+      continue;
+    };
+    if source_map_path_allowed(&path, allowed_roots, read_denies) {
+      out.push(path);
+    }
+  }
 }
 
 /// Whether the runtime loads a main module of `scheme` (any other is an
@@ -1356,7 +1562,8 @@ pub async fn apply_pending(
   factory: &crate::factory::CliFactory,
   roots: &[ModuleSpecifier],
 ) -> Result<(), AnyError> {
-  apply_pending_with_entries(factory, roots, &[], false).await
+  let resolved_roots = resolve_main_roots(factory, roots).await?;
+  apply_pending_with_entries(factory, &resolved_roots, &[], false).await
 }
 
 /// [`apply_pending`] for `deno test` / `deno bench` (`EnforceCoverage::
@@ -1792,5 +1999,65 @@ mod tests {
     assert!(parse_printed("").is_empty());
     // anything else hides nothing
     assert_eq!(parse_printed("zz,10,"), vec![0x10]);
+  }
+
+  /// Source map original-source collection accepts only existing regular files
+  /// inside the project roots and outside `--deny-read`; paths escaping the
+  /// project, symlinks pointing outside, missing files and denied files are
+  /// all skipped.
+  #[cfg(unix)]
+  #[test]
+  fn source_map_original_files_respect_roots_and_denies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(project.join("secret")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(project.join("original.ts"), "throw new Error();\n")
+      .unwrap();
+    std::fs::write(project.join("secret/hidden.ts"), "secret\n").unwrap();
+    std::fs::write(outside.join("escape.ts"), "outside\n").unwrap();
+    std::os::unix::fs::symlink(
+      outside.join("escape.ts"),
+      project.join("link_out.ts"),
+    )
+    .unwrap();
+
+    let mut allowed_roots = Vec::new();
+    push_root_forms(&mut allowed_roots, &project);
+    let read_denies = vec![
+      project.join("secret"),
+      resolve_prefix(&project.join("secret")).full(),
+    ];
+
+    let map_json = serde_json::json!({
+      "version": 3,
+      "file": "external.js",
+      "sources": [
+        "original.ts",
+        "missing.ts",
+        "secret/hidden.ts",
+        "../outside/escape.ts",
+        "link_out.ts",
+        "blob:https://example.com/123"
+      ],
+      "names": [],
+      "mappings": "AAAA"
+    });
+    let sm =
+      sourcemap::SourceMap::from_slice(&serde_json::to_vec(&map_json).unwrap())
+        .unwrap();
+    let module_specifier =
+      ModuleSpecifier::from_file_path(project.join("external.js")).unwrap();
+
+    let mut out = Vec::new();
+    collect_source_map_original_files(
+      &module_specifier,
+      &sm,
+      &allowed_roots,
+      &read_denies,
+      &mut out,
+    );
+    assert_eq!(out, vec![project.join("original.ts")]);
   }
 }
