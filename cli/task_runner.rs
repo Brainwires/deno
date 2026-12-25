@@ -25,7 +25,6 @@ use tokio_util::sync::CancellationToken;
 use crate::node::CliNodeResolver;
 use crate::npm::CliManagedNpmResolver;
 use crate::npm::CliNpmResolver;
-use crate::util::fs::canonicalize_path;
 
 pub fn get_script_with_args(script: &str, argv: &[String]) -> String {
   let additional_args = argv
@@ -328,9 +327,7 @@ impl ShellCommand for NpmCommand {
       );
       return ExecutableCommand::new(
         "deno".to_string(),
-        std::env::current_exe()
-          .and_then(|p| canonicalize_path(&p))
-          .unwrap(),
+        crate::node_compat_shim::current_deno_exe().unwrap(),
       )
       .execute(ShellCommandContext {
         args,
@@ -378,9 +375,7 @@ impl Default for DenoCommand {
   fn default() -> Self {
     Self(ExecutableCommand::new(
       "deno".to_string(),
-      std::env::current_exe()
-        .and_then(|p| canonicalize_path(&p))
-        .unwrap(),
+      crate::node_compat_shim::current_deno_exe().unwrap(),
     ))
   }
 }
@@ -433,9 +428,7 @@ impl ShellCommand for NodeCommand {
     );
     ExecutableCommand::new(
       "deno".to_string(),
-      std::env::current_exe()
-        .and_then(|p| canonicalize_path(&p))
-        .unwrap(),
+      crate::node_compat_shim::current_deno_exe().unwrap(),
     )
     .execute(ShellCommandContext {
       args,
@@ -484,9 +477,7 @@ fn node_shim_command(
   );
   ExecutableCommand::new(
     "deno".to_string(),
-    std::env::current_exe()
-      .and_then(|p| canonicalize_path(&p))
-      .unwrap(),
+    crate::node_compat_shim::current_deno_exe().unwrap(),
   )
   .execute(ShellCommandContext {
     args: translated
@@ -541,9 +532,7 @@ impl ShellCommand for NodeGypCommand {
     ));
     ExecutableCommand::new(
       "deno".to_string(),
-      std::env::current_exe()
-        .and_then(|p| canonicalize_path(&p))
-        .unwrap(),
+      crate::node_compat_shim::current_deno_exe().unwrap(),
     )
     .execute(ShellCommandContext {
       args,
@@ -620,9 +609,7 @@ impl ShellCommand for NodeModulesFileRunCommand {
     args.extend(context.args);
     let executable_command = deno_task_shell::ExecutableCommand::new(
       "deno".to_string(),
-      std::env::current_exe()
-        .and_then(|p| canonicalize_path(&p))
-        .unwrap(),
+      crate::node_compat_shim::current_deno_exe().unwrap(),
     );
     // set this environment variable so that the launched process knows the npm command name
     context.state.apply_env_var(

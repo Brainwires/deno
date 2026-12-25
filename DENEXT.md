@@ -26587,10 +26587,12 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Node tests enabled: none.
 
 666. **`fix(node,node_shim,kernel,ci)`: `Module.builtinModules` writable data
-     property, absolute extensionless `node_shim` entrypoints, Linux
-     `--kernel-sandbox-report` translation gaps, and CI runner/elan pinning**
-     (`ext/node/polyfills/01_require.js`, `libs/node_shim/lib.rs`,
-     `cli/lib/kernel_plan.rs`, `tests/kernel_sandbox_beds/r4_preconditions.ts`,
+     property, absolute extensionless `node_shim` entrypoints, Windows shim
+     re-exec resolution, Linux `--kernel-sandbox-report` translation gaps, and
+     CI runner/elan pinning** (`ext/node/polyfills/01_require.js`,
+     `libs/node_shim/lib.rs`, `cli/node_compat_shim.rs`, `cli/tools/x.rs`,
+     `cli/task_runner.rs`, `cli/supply_chain/jail.rs`, `cli/lib/kernel_plan.rs`,
+     `tests/kernel_sandbox_beds/r4_preconditions.ts`,
      `tests/unit_node/module_test.ts`, `.github/workflows/denext_*.yml`).
      - `Module.builtinModules` (`ext/node/polyfills/01_require.js`): restored as
        a writable, enumerable, configurable data property matching Node.js and
@@ -26608,6 +26610,14 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `C:\...` / `C:/...`, UNC `\\...` / `//...`) and already dot-relative
        paths before shelling out to `resolve.js`, fixing absolute extensionless
        entrypoints such as `node /abs/path/dist/main` spawned by `@nestjs/cli`.
+     - Windows hardlink/copy shim re-exec (`cli/node_compat_shim.rs`,
+       `cli/tools/x.rs`, `cli/task_runner.rs`, `cli/supply_chain/jail.rs`):
+       added `current_deno_exe()` / `resolve_deno_exe_from_shim()` so internal
+       re-execs (`deno x`, `deno task` / `NodeModulesFileRunCommand`, and
+       `jail-scripts`) invoked through Windows hardlink/copy shims (`npx.exe`,
+       `npm.exe`, `node.exe`) resolve to the sibling `deno.exe` instead of
+       re-entering `maybe_rewrite_node_arg0` (which previously caused `npx.exe`
+       to spawn `npx.exe run <bin>` and try to install npm package `run`).
      - Kernel sandbox R4 preconditions (`cli/lib/kernel_plan.rs`,
        `tests/kernel_sandbox_beds/r4_preconditions.ts`): `report_gaps()` now
        also surfaces Linux plan-translation gaps (expansion limits, missing
