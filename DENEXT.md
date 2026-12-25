@@ -26721,7 +26721,9 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        in-scope symlinks under scoped grants (with unit + model tests in
        `runtime/permissions/kernel_broker/tests.rs`).
      - **External source maps under confinement**: `cli/sandbox/enforce.rs`
-       (`code_source_map_files`) hands over reachable valid `.map` files and
+       (`code_source_map_files` + `source_mapping_url_from_source`) hands over
+       reachable valid `.map` files (including trailing `//# sourceMappingURL=`
+       directives in local `.js` modules that `deno_graph` leaves unset) and
        existing in-root original source files outside `READ_DENIES` in both
        images without widening the sandbox.
      - **Import-map relative main roots**: `cli/sandbox/enforce.rs`
@@ -26730,8 +26732,9 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - **R4 precondition `2a` settled (`expected_failures.jsonc`)**: removed 99
        passing `enforce > specs` entries, 8 passing `enforce > node_compat`
        entries, and the 13 newly fixed entries (0 unsettled `"to triage"` /
-       `"to fix"` entries remain); wired verified toolchain `esbuild` seeding
-       into `.github/workflows/denext_kernel_beds.yml`.
+       `"to fix"` entries remain); verified green on Linux `stage=r4` `specs`
+       bed run `51799852819` (0 unexpected, 0 stale); wired verified toolchain
+       `esbuild` seeding into `.github/workflows/denext_kernel_beds.yml`.
      - Node tests enabled: none.
 
 ## Permissions: least-privilege guardrails
