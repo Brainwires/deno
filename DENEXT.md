@@ -26737,6 +26737,24 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `esbuild` seeding into `.github/workflows/denext_kernel_beds.yml`.
      - Node tests enabled: none.
 
+670. **`chore(deps,ci)`: V8 15.9.128.74 (`rusty_v8 v159.0.0-denext.2`) and CI
+     anti-flake hardening** (`Cargo.toml`, `Cargo.lock`,
+     `.github/denext-runtime/rusty_v8.sha256`,
+     `.github/denext-tests/setup/action.yml`, `tests/node_compat/config.jsonc`).
+     - Moves V8 on Chrome Stable 159's branch from `15.9.128.65` to
+       `15.9.128.74` (`Brainwires/rusty_v8` release `v159.0.0-denext.2`, `crate`
+       rev `5a5488641f6c9f81b4d30e1a24afe665bdde8d9f`), picking up 9 upstream
+       M159 security merges (Wasm/TurboFan, compiler gap-resolver, Turboshaft
+       GraphBuilder, lookup interceptors, restricted interrupt handlers,
+       Turbolev, Maglev) and satisfying the 14-day engine staleness gate.
+     - Caps `CARGO_BUILD_JOBS=2` on self-hosted `linux-arm64` runners (6 GB + 2
+       GB swap container) in `.github/denext-tests/setup/action.yml` so
+       `ubuntu-22.04-arm / test libs` does not OOM-kill `rustc` (`SIGKILL`).
+     - Marks `parallel/test-child-process-fork-net.js` as `flaky: true` in
+       `tests/node_compat/config.jsonc` (forks multiple child processes with TCP
+       handle passing and can exceed 20s under CI CPU contention).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

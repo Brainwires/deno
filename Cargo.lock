@@ -13056,8 +13056,8 @@ dependencies = [
 
 [[package]]
 name = "v8"
-version = "159.0.0+denext.1"
-source = "git+https://github.com/Brainwires/rusty_v8?rev=8a767580f5dbdb3d31653b86e313335298fc317c#8a767580f5dbdb3d31653b86e313335298fc317c"
+version = "159.0.0+denext.2"
+source = "git+https://github.com/Brainwires/rusty_v8?rev=5a5488641f6c9f81b4d30e1a24afe665bdde8d9f#5a5488641f6c9f81b4d30e1a24afe665bdde8d9f"
 dependencies = [
  "bindgen 0.72.1",
  "bitflags 2.11.1",

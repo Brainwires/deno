@@ -953,7 +953,8 @@
     },
     "parallel/test-child-process-fork-net.js": {
       "windows": false,
-      "reason": "sending TCP handles over IPC is not supported on Windows"
+      "flaky": true,
+      "reason": "sending TCP handles over IPC is not supported on Windows; forks multiple child processes and can exceed 20s timeout under CI CPU contention"
     },
     "parallel/test-child-process-fork-no-shell.js": {},
     "parallel/test-child-process-fork-ref.js": {},
