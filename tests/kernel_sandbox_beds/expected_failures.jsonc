@@ -950,6 +950,18 @@
         ],
         "reason": "asserts the preview default, which the stage variable (raise-only) can't restore: updated in the flip commit; R4 is pinned by specs::kernel_sandbox::warn::stage_r4_enforces, policy::info_json_r4 and enforce::default_r4_enforced"
       },
+      "specs::kernel_sandbox::forced::switch_with_a_missing_marker_is_ignored": {
+        "os": [
+          "linux"
+        ],
+        "reason": "asserts the unmarked force warning without DENO_INTERNAL_KERNEL_SANDBOX_STAGE set, which the stage bed's harness sets"
+      },
+      "specs::kernel_sandbox::forced::switch_without_the_marker_is_ignored": {
+        "os": [
+          "linux"
+        ],
+        "reason": "asserts the unmarked force warning without DENO_INTERNAL_KERNEL_SANDBOX_STAGE set, which the stage bed's harness sets"
+      },
       "specs::kernel_sandbox::policy::info_json_default": {
         "os": [
           "linux"
@@ -991,6 +1003,12 @@
           "linux"
         ],
         "reason": "documented (plan §1.1): a program from stdin and the REPL aren't covered by enforce at R4; they run with Deno's checks and print the warn-only notice once per policy; pinned by specs::kernel_sandbox::warn::stage_r4_stdin_notice"
+      },
+      "specs::permission::deploy_env_set_at_runtime::deploy_env_set_at_runtime": {
+        "os": [
+          "linux"
+        ],
+        "reason": "documented (kernel_apply::runtime_unix_sockets): TCP DENO_UNSTABLE_CRON_SOCK stays under the run's network grant, so a child started without --allow-net cannot dial tcp:127.0.0.1 under stage-r4"
       },
       "specs::permission::make_temp_write_perm::reduced_perms": {
         "os": [
@@ -1034,11 +1052,35 @@
         ],
         "reason": "documented gap (to add to kernel-sandbox-troubleshooting): the TLS key log (SSLKEYLOGFILE) isn't written under enforce unless a write grant covers the file (no implicit write for TLS secrets)"
       },
+      "specs::run::unstable_cron_socket_reload": {
+        "os": [
+          "linux"
+        ],
+        "reason": "documented (kernel_apply::runtime_unix_sockets): DENO_UNSTABLE_CONTROL_SOCK dynamically reloads isolates with new post-startup DENO_UNSTABLE_CRON_SOCK paths outside the initial static policy"
+      },
+      "specs::run::unstable_cron_socket_serve_reject": {
+        "os": [
+          "linux"
+        ],
+        "reason": "documented (kernel_apply::runtime_unix_sockets): DENO_UNSTABLE_CONTROL_SOCK dynamically reloads isolates with new post-startup DENO_UNSTABLE_CRON_SOCK paths outside the initial static policy"
+      },
+      "specs::x::permission_flags::deny_write_jsr": {
+        "os": [
+          "linux"
+        ],
+        "reason": "documented (item 502): deno x --deny-write execs deno run with a different compiled plan than its parent under Linux stage-r4 (Linux has no interactive deny ceiling)"
+      },
       "specs::bundle::worker::bundle_in_worker": {
         "os": [
           "linux"
         ],
         "reason": "documented (item 425; kernel-sandbox-troubleshooting \"A dynamic remote import() fails\"): a remote module or npm package the static graph didn't fetch (a computed dynamic import, a worker's own graph, Deno.bundle's esbuild package, lazy dynamic imports) can't be fetched once confined; pinned by specs::kernel_sandbox::enforce::dynamic_remote_import_not_cached"
+      },
+      "specs::cache::concurrent_locks::coverage_dir": {
+        "os": [
+          "linux"
+        ],
+        "reason": "documented (item 451): `deno test --coverage` re-executes into the confined image under stage-r4 before acquiring the coverage directory lock, so concurrent lock-wait stderr timing differs from unconfined runs"
       },
       "specs::lockfile::frozen_lockfile::non_analyzable_dynamic_http": {
         "os": [

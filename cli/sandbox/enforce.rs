@@ -1246,12 +1246,26 @@ fn code_source_map_files(
     else {
       continue;
     };
-    let Some(deno_graph::Resolution::Ok(resolved_sm)) = module
+    let sm_specifier = match module
       .maybe_source_map_dependency
       .as_ref()
       .map(|dep| &dep.dependency)
-    else {
-      continue;
+    {
+      Some(deno_graph::Resolution::Ok(resolved_sm)) => {
+        resolved_sm.specifier.clone()
+      }
+      _ => {
+        // `deno_graph` does not always populate `maybe_source_map_dependency`
+        // for local `.js` modules, while V8 resolves trailing
+        // `//# sourceMappingURL=` comments directly via `load_external_source_map`.
+        let Some(spec) = source_mapping_url_from_source(
+          &module.specifier,
+          &module.source.text,
+        ) else {
+          continue;
+        };
+        spec
+      }
     };
 
     let mut allowed_roots = base_roots.clone();
@@ -1262,7 +1276,7 @@ fn code_source_map_files(
       push_root_forms(&mut allowed_roots, mod_dir);
     }
 
-    let sm_specifier = &resolved_sm.specifier;
+    let sm_specifier = &sm_specifier;
     let source_map = if sm_specifier.scheme() == "data" {
       match sourcemap::decode_data_url(sm_specifier.as_str()) {
         Ok(sourcemap::DecodedMap::Regular(sm)) => Some(sm),
@@ -1312,6 +1326,23 @@ fn code_source_map_files(
     );
   }
   Ok(files)
+}
+
+fn source_mapping_url_from_source(
+  module_specifier: &ModuleSpecifier,
+  source: &str,
+) -> Option<ModuleSpecifier> {
+  let raw = source.lines().rev().find_map(|line| {
+    let trimmed = line.trim();
+    trimmed
+      .strip_prefix("//# sourceMappingURL=")
+      .or_else(|| trimmed.strip_prefix("//@ sourceMappingURL="))
+      .map(str::trim)
+      .filter(|s| !s.is_empty())
+  })?;
+  ModuleSpecifier::parse(raw)
+    .ok()
+    .or_else(|| module_specifier.join(raw).ok())
 }
 
 fn push_root_forms(roots: &mut Vec<PathBuf>, dir: &Path) {
@@ -2060,5 +2091,17 @@ mod tests {
       &mut out,
     );
     assert_eq!(out, vec![project.join("original.ts")]);
+
+    let sm_url = source_mapping_url_from_source(
+      &module_specifier,
+      "throw new Error();\n//# sourceMappingURL=external.js.map\n",
+    );
+    assert_eq!(
+      sm_url,
+      Some(
+        ModuleSpecifier::from_file_path(project.join("external.js.map"))
+          .unwrap()
+      )
+    );
   }
 }
