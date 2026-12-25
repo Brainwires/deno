@@ -8286,6 +8286,10 @@ mod tests {
   }
 
   #[test]
+  #[allow(
+    clippy::disallowed_methods,
+    reason = "integration test creates a temporary fixture on disk"
+  )]
   fn resolve_run_entrypoint_resolves_absolute_extensionless_path() {
     let dir = std::env::temp_dir()
       .join(format!("deno_node_shim_abs_entry_{}", std::process::id()));
