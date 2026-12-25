@@ -1638,7 +1638,7 @@ fn import_meta_resolve(
   let import_meta_resolve_result = {
     let loader = loader.borrow();
     let loader = loader.as_ref();
-    loader.import_meta_resolve(&specifier_str, &referrer)
+    loader.import_meta_resolve_with_scope(scope, &specifier_str, &referrer)
   };
 
   match import_meta_resolve_result {

@@ -212,6 +212,7 @@ pub use crate::runtime::v8_initialized_at;
 pub use crate::source_map::SourceMapApplication;
 pub use crate::source_map::SourceMapData;
 pub use crate::source_map::SourceMapper;
+pub use crate::source_map::register_source_map_url_from_source;
 pub use crate::tasks::ExternalExecutionTermination;
 pub use crate::tasks::V8CrossThreadTaskSpawner;
 pub use crate::tasks::V8TaskSpawner;

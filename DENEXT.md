@@ -26621,6 +26621,39 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Version target: `3.0.0-denext.53`.
      - Node tests enabled: none.
 
+667. **`fix(node)`: `module.register()` async loader hooks parity and
+     `fs.promises.watch` `maxQueue` / `overflow` enforcement** (`deno_core`,
+     `deno_node`, `node_shim`, `cli`, `denort`):
+     - `import.meta.resolve()` now routes through
+       `ModuleLoader::import_meta_resolve_with_scope`, invoking active
+       `module.register()` / `module.registerHooks()` resolve hooks
+       (`libs/core/modules/loaders.rs`, `libs/core/runtime/bindings.rs`,
+       `cli/module_loader.rs`, `cli/rt/run.rs`).
+     - `module.register()` normalizes `--eval`'s `$deno$eval.<ext>` referrer to
+       Node's `[eval1]` `parentURL`, omits `conditions` from `load` hook
+       contexts to match Node's `Reflect.ownKeys(context)`, and replays
+       `--require` preloads inside the hooks worker thread without recursive
+       worker spawning (`ext/node/polyfills/01_require.js`,
+       `libs/node_shim/lib.rs`).
+     - `op_compile_function`, `op_eval_context`, and
+       `op_node_compile_cjs_function` register `//# sourceMappingURL=`
+       directives with `SourceMapper` so CommonJS modules (including source
+       returned by `module.register()` load hooks) produce source-mapped stack
+       traces while keeping generated `CallSite` locations for user-defined
+       `Error.prepareStackTrace` (`libs/core/source_map.rs`,
+       `libs/core/error.rs`, `libs/core/ops_builtin_v8.rs`,
+       `ext/node/ops/vm.rs`).
+     - `fs.promises.watch` drains `Deno.watchFs` into a bounded JS queue of size
+       `maxQueue`: `overflow: "ignore"` warns and drops excess events, and
+       `overflow: "error"` closes the watcher and rejects with
+       `ERR_FS_WATCH_QUEUE_OVERFLOW` (`ext/node/polyfills/fs.ts`,
+       `ext/node/polyfills/internal/errors.ts`, `tests/unit_node/fs_test.ts`).
+     - Node tests enabled:
+       `module-hooks/test-async-loader-hooks-called-with-register.mjs`,
+       `module-hooks/test-async-loader-hooks-process-exit-sync.mjs`,
+       `module-hooks/test-async-loader-hooks-register-with-require.mjs`,
+       `module-hooks/test-async-loader-hooks-source-maps-cjs.mjs`.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

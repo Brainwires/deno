@@ -322,6 +322,7 @@ pub fn op_eval_context<'s, 'i>(
 
   let source = v8::Local::<v8::String>::try_from(source)
     .map_err(|_| JsErrorBox::type_error("Invalid source"))?;
+  let source_v8 = source;
   let specifier = resolve_url(&specifier).map_err(JsErrorBox::from_err)?;
   let specifier_v8 = v8::String::new(tc_scope, specifier.as_str()).unwrap();
   let host_defined_options = match host_defined_options {
@@ -401,6 +402,12 @@ pub fn op_eval_context<'s, 'i>(
     }
   };
 
+  let source_str = source_v8.to_rust_string_lossy(tc_scope);
+  state
+    .source_mapper
+    .borrow_mut()
+    .register_source_map_url_from_source(&specifier, &source_str);
+
   if let Some(code_cache_hash) = maybe_code_cache_hash
     && let Some(cb) = state.eval_context_code_cache_ready_cb.borrow().as_ref()
   {
@@ -449,6 +456,7 @@ pub fn op_compile_function<'s, 'i>(
 
   let source = v8::Local::<v8::String>::try_from(source)
     .map_err(|_| JsErrorBox::type_error("Invalid source"))?;
+  let source_v8 = source;
   let specifier = resolve_url(&specifier).map_err(JsErrorBox::from_err)?;
   let specifier_v8 = v8::String::new(tc_scope, specifier.as_str()).unwrap();
   let host_defined_options = match host_defined_options {
@@ -552,6 +560,12 @@ pub fn op_compile_function<'s, 'i>(
       return Ok(out.into());
     }
   };
+
+  let source_str = source_v8.to_rust_string_lossy(tc_scope);
+  state
+    .source_mapper
+    .borrow_mut()
+    .register_source_map_url_from_source(&specifier, &source_str);
 
   if let Some(code_cache_hash) = maybe_code_cache_hash
     && let Some(cb) = state.eval_context_code_cache_ready_cb.borrow().as_ref()

@@ -1841,6 +1841,23 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
     )
   }
 
+  fn import_meta_resolve_with_scope(
+    &self,
+    scope: &mut deno_core::v8::PinScope,
+    specifier: &str,
+    referrer: &str,
+  ) -> Result<ModuleSpecifier, ModuleLoaderError> {
+    if let Some(url) = self.0.hook_registry.resolve(
+      scope,
+      specifier,
+      referrer,
+      &Default::default(),
+    )? {
+      return ModuleSpecifier::parse(&url).map_err(JsErrorBox::from_err);
+    }
+    self.import_meta_resolve(specifier, referrer)
+  }
+
   fn get_host_defined_options<'s>(
     &self,
     scope: &mut deno_core::v8::PinScope<'s, '_>,

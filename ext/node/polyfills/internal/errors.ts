@@ -1354,6 +1354,14 @@ class ERR_FS_INVALID_SYMLINK_TYPE extends NodeError {
     );
   }
 }
+class ERR_FS_WATCH_QUEUE_OVERFLOW extends NodeError {
+  constructor(maxQueue: number) {
+    super(
+      "ERR_FS_WATCH_QUEUE_OVERFLOW",
+      `fs.watch() queued more than ${maxQueue} events`,
+    );
+  }
+}
 class ERR_HEAP_PROFILE_HAVE_BEEN_STARTED extends NodeError {
   constructor() {
     super(
@@ -3606,6 +3614,7 @@ return {
   ERR_FS_FILE_TOO_LARGE,
   ERR_FS_INVALID_SYMLINK_TYPE,
   ERR_FS_RMDIR_ENOTDIR,
+  ERR_FS_WATCH_QUEUE_OVERFLOW,
   ERR_HTTP2_ALTSVC_INVALID_ORIGIN,
   ERR_HTTP2_ALTSVC_LENGTH,
   ERR_HTTP2_CONNECT_AUTHORITY,
@@ -3938,6 +3947,7 @@ return {
     ERR_FS_FILE_TOO_LARGE,
     ERR_FS_INVALID_SYMLINK_TYPE,
     ERR_FS_RMDIR_ENOTDIR,
+    ERR_FS_WATCH_QUEUE_OVERFLOW,
     ERR_HTTP2_ALTSVC_INVALID_ORIGIN,
     ERR_HTTP2_ALTSVC_LENGTH,
     ERR_HTTP2_CONNECT_AUTHORITY,

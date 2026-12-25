@@ -119,6 +119,19 @@ pub trait ModuleLoader {
     self.resolve(specifier, referrer, ResolutionKind::DynamicImport)
   }
 
+  /// Override to customize `import.meta.resolve` resolution when V8 scope
+  /// access is needed (e.g. to invoke JS module resolve hooks).
+  ///
+  /// The default implementation delegates to `self.import_meta_resolve()`.
+  fn import_meta_resolve_with_scope(
+    &self,
+    _scope: &mut v8::PinScope,
+    specifier: &str,
+    referrer: &str,
+  ) -> Result<ModuleSpecifier, ModuleLoaderError> {
+    self.import_meta_resolve(specifier, referrer)
+  }
+
   /// Given ModuleSpecifier, load its source code.
   ///
   /// `is_dyn_import` can be used to check permissions or deny
