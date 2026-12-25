@@ -1064,14 +1064,20 @@ pub fn uses_sandbox_exec_fallback() -> bool {
 }
 
 /// The gaps the OS translation adds, for `--kernel-sandbox-report` (macOS:
-/// deny paths that can't be written exactly, the `sandbox-exec` fallback);
-/// none elsewhere (Linux's translation gaps only ever refuse to start, which
-/// `enforce` prints).
+/// deny paths that can't be written exactly, the `sandbox-exec` fallback;
+/// Linux: expansion limits / missing `openat2` / unsupported rules when
+/// compilation itself had no fatal gap and this isn't an unheld deny ceiling).
 pub fn report_gaps(compiled: &CompiledPolicy, ctx: &Context) -> Vec<PolicyGap> {
-  if compiled.policy.os != TargetOs::Macos {
-    return Vec::new();
+  match compiled.policy.os {
+    TargetOs::Macos => plan_for(compiled, ctx).1,
+    TargetOs::Linux
+      if !compiled.policy.deny_ceiling
+        && compiled.fatal_gaps().next().is_none() =>
+    {
+      plan_for(compiled, ctx).1
+    }
+    _ => Vec::new(),
   }
-  plan_for(compiled, ctx).1
 }
 
 /// macOS test hook, in debug builds only (release builds never read it):
@@ -1232,5 +1238,78 @@ mod tests {
       other => panic!("{other:?}"),
     }
     std::fs::remove_dir_all(&root).unwrap();
+  }
+
+  /// Precondition #6 (no policy gap is silent): Linux plan-translation gaps
+  /// (e.g. a read-deny expansion exceeding `MAX_EXPANDED`) surface in
+  /// `report_gaps` just as `enforce` refuses on them and `warn` reports them
+  /// as startup refusals. A Linux deny ceiling (handled as off by `check_run`)
+  /// and a policy that already has a compile-time fatal gap add none.
+  #[test]
+  fn report_gaps_includes_linux_translation_gaps() {
+    use deno_runtime::deno_permissions::PermissionsOptions;
+
+    use crate::kernel_policy::Capabilities;
+    use crate::kernel_policy::GapClass;
+    use crate::kernel_policy::GapResolution;
+    use crate::kernel_policy::ImplicitSet;
+    use crate::kernel_policy::KernelPolicy;
+    use crate::kernel_sandbox::KernelSandboxMode;
+
+    let wide = scratch("report_gaps_linux_wide");
+    std::fs::create_dir_all(wide.join("d")).unwrap();
+    for i in 0..=deno_sandbox::plan::MAX_EXPANDED {
+      std::fs::write(wide.join(format!("f{i}")), "").unwrap();
+    }
+    let caps = Capabilities {
+      landlock_abi: Some(6),
+      seccomp: true,
+      enforcer_built: true,
+      ..Capabilities::none(TargetOs::Linux)
+    };
+    let ctx = Context::new(caps, KernelSandboxMode::Enforce, wide.clone());
+    let options = PermissionsOptions {
+      allow_read: Some(vec![wide.display().to_string()]),
+      deny_read: Some(vec![wide.join("d/secret").display().to_string()]),
+      ..Default::default()
+    };
+    let implicit = ImplicitSet::build(&options, &ctx);
+    let compiled = KernelPolicy::compile(&options, &implicit, &ctx);
+    assert_eq!(compiled.fatal_gaps().count(), 0, "{:?}", compiled.gaps);
+    let gaps = report_gaps(&compiled, &ctx);
+    assert!(
+      gaps.iter().any(|g| {
+        g.class == GapClass::Enforcer
+          && g.resolution == GapResolution::FailOpen
+          && g.is_fatal_under_enforce()
+      }),
+      "expected Linux translation fail-open gap in report_gaps, got {gaps:?}"
+    );
+
+    // A Linux deny ceiling isn't applied by Mode A (check_run leaves it off);
+    // report_gaps stays empty for it.
+    let mut ceiling_ctx = ctx.clone();
+    ceiling_ctx.deny_ceiling = true;
+    let ceiling_opts = crate::kernel_policy::deny_ceiling_options(&options);
+    let ceiling_implicit = ImplicitSet::build(&ceiling_opts, &ceiling_ctx);
+    let ceiling_compiled =
+      KernelPolicy::compile(&ceiling_opts, &ceiling_implicit, &ceiling_ctx);
+    assert!(report_gaps(&ceiling_compiled, &ceiling_ctx).is_empty());
+
+    // When compilation already has a fatal gap (e.g. no seccomp on Linux),
+    // report_gaps doesn't add redundant translation gaps.
+    let no_seccomp_caps = Capabilities {
+      seccomp: false,
+      ..caps
+    };
+    let no_seccomp_ctx =
+      Context::new(no_seccomp_caps, KernelSandboxMode::Enforce, wide.clone());
+    let no_seccomp_implicit = ImplicitSet::build(&options, &no_seccomp_ctx);
+    let no_seccomp_compiled =
+      KernelPolicy::compile(&options, &no_seccomp_implicit, &no_seccomp_ctx);
+    assert!(no_seccomp_compiled.fatal_gaps().count() > 0);
+    assert!(report_gaps(&no_seccomp_compiled, &no_seccomp_ctx).is_empty());
+
+    std::fs::remove_dir_all(&wide).unwrap();
   }
 }

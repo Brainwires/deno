@@ -2658,9 +2658,7 @@ async fn run_in_dirs(
     node_modules_bin_dirs: s.node_modules_bin_dirs.clone(),
   };
 
-  #[allow(clippy::disallowed_methods, reason = "spawning this executable")]
-  let current_exe = std::env::current_exe()
-    .and_then(|p| canonicalize_path(&p))
+  let current_exe = crate::node_compat_shim::current_deno_exe()
     .context("Failed to resolve the deno executable")?;
   // `node-gyp` on PATH for the build's own children (node-gyp-build), after
   // the dependencies' bins, so a node-gyp the project installs wins

@@ -186,8 +186,8 @@ jobs:
     # included (2026-11-17, "use only our runners"). The cost: the pick waits
     # for a free slot there, and while GitHub is on it counts its own slot as
     # busy (one Linux job may overflow that would have fit). A fork's pull
-    # request, or the variable unset: GitHub's ubuntu-latest, as before.
-    runs-on: ${{ (startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-latest' || fromJSON(vars.RUNNER_LINUX_X64 || '"ubuntu-latest"') }}
+    # request, or the variable unset: GitHub's ubuntu-24.04, as before.
+    runs-on: ${{ (startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-24.04' || fromJSON(vars.RUNNER_LINUX_X64 || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     permissions:
       actions: read # the repository's queued / running jobs
@@ -272,7 +272,7 @@ jobs:
   targeted:
     name: targeted run marker
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.only != '') }}
-    runs-on: ${{ fromJSON(vars.RUNNER_LINUX_X64 || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(vars.RUNNER_LINUX_X64 || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

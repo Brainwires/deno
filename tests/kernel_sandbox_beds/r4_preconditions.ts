@@ -487,7 +487,8 @@ if (import.meta.main) {
         ["kernel-sandbox-troubleshooting", "refused by the kernel sandbox"],
         ["kernel-sandbox-modes", "DENO_KERNEL_SANDBOX"],
         ["kernel-sandbox-modes", "--kernel-sandbox-report"],
-        ["kernel-sandbox-migrating", "denext kernel-sandbox check"],
+        ["kernel-sandbox-migrating", "--kernel-sandbox-report"],
+        ["kernel-sandbox-migrating", "denext doctor"],
         ["kernel-sandbox-doctor", "denext doctor"],
       ].filter(([page, text]) => !(denextDoc(page) ?? "").includes(text))
         .map(([page, text]) => `docs/${page} doesn't mention "${text}"`)

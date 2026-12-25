@@ -1945,15 +1945,13 @@ ObjectDefineProperty(Module.prototype, "parent", {
   },
 });
 
-ObjectDefineProperty(Module, "builtinModules", {
-  __proto__: null,
-  enumerable: true,
-  configurable: true,
-  get() {
-    syncExperimentalBuiltinModules();
-    return builtinModules;
-  },
-});
+// Match Node.js and stock Deno: `Module.builtinModules` is a writable data
+// property (not a getter-only accessor), so subclassing helpers like Jest's
+// `class Module extends Base {}; Object.entries(Base).forEach(([k, v]) => Module[k] = v)`
+// can assign to `SubModule.builtinModules` without throwing TypeError.
+// `syncExperimentalBuiltinModules()` mutates the underlying `builtinModules`
+// array in place at module load and again during `initialize()`.
+Module.builtinModules = builtinModules;
 
 Module._extensions = ObjectCreate(null);
 Module._cache = ObjectCreate(null);
@@ -6376,6 +6374,7 @@ function initialize(args) {
       undefined,
       true,
     );
+    syncExperimentalBuiltinModules();
   }
 }
 

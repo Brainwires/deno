@@ -238,8 +238,7 @@ fn run_js_file(
 ) -> Result<i32, AnyError> {
   use deno_runtime::deno_io::FromRawIoHandle;
 
-  let deno_exe = std::env::current_exe()
-    .and_then(|p| canonicalize_path(&p))
+  let deno_exe = crate::node_compat_shim::current_deno_exe()
     .context("Failed to get current executable path")?;
 
   let mut args: Vec<std::ffi::OsString> = vec!["run".into()];
@@ -607,13 +606,13 @@ exit /b %ERRORLEVEL%
 pub async fn run(flags: Arc<Flags>, x_flags: XFlags) -> Result<i32, AnyError> {
   let command_flags = match x_flags.kind {
     XFlagsKind::InstallAlias(shim_name) => {
-      let exe = std::env::current_exe()?;
+      let exe = crate::node_compat_shim::current_deno_exe()?;
       let out_dir = exe.parent().unwrap();
       write_shim(out_dir, shim_name)?;
       return Ok(0);
     }
     XFlagsKind::InstallNodeShims => {
-      let exe = std::env::current_exe()?;
+      let exe = crate::node_compat_shim::current_deno_exe()?;
       let out_dir = exe.parent().unwrap();
       for name in write_node_shims(out_dir, &exe)? {
         log::info!("Created {}", out_dir.join(name).display());

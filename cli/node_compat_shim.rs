@@ -153,6 +153,49 @@ fn rewrite_npm_args(args: Vec<OsString>) -> Vec<OsString> {
   }
 }
 
+/// Whether `file_name` is one of the arg0 shims (`node`, `npm`, `npx`, or
+/// their `.exe` twins on Windows).
+fn is_shim_file_name(file_name: &std::ffi::OsStr) -> bool {
+  let lower = file_name.to_string_lossy().to_ascii_lowercase();
+  matches!(
+    lower.as_str(),
+    "node" | "npm" | "npx" | "node.exe" | "npm.exe" | "npx.exe"
+  )
+}
+
+/// If `exe` is a hardlinked or copied shim (`node.exe`, `npm.exe`, `npx.exe`)
+/// sitting beside a `deno` / `deno.exe` executable, return that sibling `deno`
+/// path so internal re-execs (`deno x`, `deno task`, lifecycle script jail) do
+/// not re-enter `maybe_rewrite_node_arg0` on Windows.
+pub fn resolve_deno_exe_from_shim(exe: PathBuf) -> PathBuf {
+  let Some(file_name) = exe.file_name() else {
+    return exe;
+  };
+  if !is_shim_file_name(file_name) {
+    return exe;
+  }
+  let deno_name = if file_name
+    .to_string_lossy()
+    .to_ascii_lowercase()
+    .ends_with(".exe")
+  {
+    "deno.exe"
+  } else {
+    "deno"
+  };
+  let sibling = exe.with_file_name(deno_name);
+  if sibling.is_file() { sibling } else { exe }
+}
+
+/// Canonical path of the `deno` executable, resolving Windows hardlink/copy
+/// shims (`node.exe`, `npm.exe`, `npx.exe`) back to the sibling `deno.exe`.
+pub fn current_deno_exe() -> std::io::Result<PathBuf> {
+  #[allow(clippy::disallowed_methods, reason = "resolving the deno executable")]
+  let exe = std::env::current_exe()?;
+  let exe = crate::util::fs::canonicalize_path(&exe).unwrap_or(exe);
+  Ok(resolve_deno_exe_from_shim(exe))
+}
+
 /// If the process was invoked as `node`, translate the Node.js CLI args into
 /// Deno args and return the rewritten argv; invoked as `npx`, it is `deno x`,
 /// and as `npm`, the deno command npm's maps to. Otherwise returns `args`
@@ -227,11 +270,8 @@ pub fn maybe_rewrite_node_arg0(args: Vec<OsString>) -> Vec<OsString> {
   // canonicalized here and the resolution subprocess runs with the shim
   // disabled (see `node_shim::resolve_entrypoint`): it is a plain
   // `deno eval`, never a re-entry into arg0 dispatch.
-  #[allow(clippy::disallowed_methods, reason = "resolving the node shim exe")]
   let current_exe =
-    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("deno"));
-  let current_exe =
-    crate::util::fs::canonicalize_path(&current_exe).unwrap_or(current_exe);
+    current_deno_exe().unwrap_or_else(|_| PathBuf::from("deno"));
   node_shim::resolve_run_entrypoint(&current_exe, &mut deno_args);
 
   // `deno_args[0]` is the program-name slot ("node") that deno's flag parser
@@ -290,10 +330,7 @@ pub fn ensure_node_on_path(deno_dir_root: &Path) -> std::io::Result<()> {
     return Ok(());
   }
 
-  #[allow(clippy::disallowed_methods, reason = "resolving the node shim exe")]
-  let current_exe = std::env::current_exe()?;
-  let current_exe =
-    crate::util::fs::canonicalize_path(&current_exe).unwrap_or(current_exe);
+  let current_exe = current_deno_exe()?;
 
   let shim_dir = deno_dir_root.join(SHIM_DIR_NAME);
   let shim_name = if cfg!(windows) { "node.exe" } else { "node" };
@@ -513,6 +550,42 @@ mod tests {
     let other_exe = base.join("other");
     std::fs::write(&other_exe, b"binary").unwrap();
     assert!(!shim_is_valid(&shim_path, &other_exe));
+
+    let _ = std::fs::remove_dir_all(&base);
+  }
+
+  #[test]
+  fn resolve_deno_exe_from_shim_maps_hardlink_shims_to_sibling_deno() {
+    let base = std::env::temp_dir()
+      .join(format!("deno_shim_sibling_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    // Windows-style hardlink/copy shims next to `deno.exe`.
+    let deno_exe = base.join("deno.exe");
+    std::fs::write(&deno_exe, b"deno").unwrap();
+    for shim in ["npx.exe", "npm.exe", "node.exe", "NPX.EXE"] {
+      let shim_path = base.join(shim);
+      std::fs::write(&shim_path, b"deno").unwrap();
+      assert_eq!(resolve_deno_exe_from_shim(shim_path), deno_exe);
+    }
+    assert_eq!(resolve_deno_exe_from_shim(deno_exe.clone()), deno_exe);
+
+    // Unix-style copied shims next to `deno`.
+    let deno_unix = base.join("deno");
+    std::fs::write(&deno_unix, b"deno").unwrap();
+    for shim in ["npx", "npm", "node"] {
+      let shim_path = base.join(shim);
+      std::fs::write(&shim_path, b"deno").unwrap();
+      assert_eq!(resolve_deno_exe_from_shim(shim_path), deno_unix);
+    }
+
+    // Without a sibling `deno`, keep the original path unchanged.
+    let isolated = base.join("alone");
+    std::fs::create_dir_all(&isolated).unwrap();
+    let lone_npx = isolated.join("npx.exe");
+    std::fs::write(&lone_npx, b"deno").unwrap();
+    assert_eq!(resolve_deno_exe_from_shim(lone_npx.clone()), lone_npx);
 
     let _ = std::fs::remove_dir_all(&base);
   }
