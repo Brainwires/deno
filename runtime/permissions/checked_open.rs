@@ -231,6 +231,16 @@ impl OpenScope {
     self.deny.iter().any(|d| path_starts_with(path, d))
   }
 
+  /// Whether `path` (an already-resolved, normalized absolute path) lies
+  /// beneath an allow root and outside every deny.
+  pub(crate) fn allows_path(&self, path: &Path) -> bool {
+    let in_root = match &self.roots {
+      None => true,
+      Some(roots) => roots.iter().any(|r| path_starts_with(path, &r.path)),
+    };
+    in_root && !self.is_denied(path)
+  }
+
   /// The root that holds `path` (the longest), with its descriptor.
   fn root_for(
     &self,

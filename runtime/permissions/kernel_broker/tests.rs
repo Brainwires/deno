@@ -412,6 +412,12 @@ fn symlinks_need_the_whole_permission_and_still_hold_the_deny() {
     errno(c.symlink(Path::new("x"), &bed.p("allowed/secret/ln"))),
     libc::EACCES
   );
+  // a symlink at an ancestor of a denied path is refused even with unscoped
+  // write (it would place another tree over the denied path)
+  assert_eq!(
+    errno(c.symlink(Path::new("x"), &bed.p("allowed"))),
+    libc::EACCES
+  );
   // unscoped write: the outside is writable, the deny is not
   let fd = c
     .open(
@@ -426,6 +432,89 @@ fn symlinks_need_the_whole_permission_and_still_hold_the_deny() {
     errno(c.open(&bed.p("allowed/to-key"), OpenFlags::WRITE, 0)),
     libc::EACCES
   );
+}
+
+#[test]
+fn scoped_symlink_allows_in_scope_target_and_refuses_escapes_and_denies() {
+  let bed = Bed::new();
+  // --allow-read --allow-write=allowed --deny-write=allowed/secret
+  let policy = FsPolicy {
+    read: None,
+    deny_read: vec![],
+    write: Some(vec![bed.p("allowed")]),
+    deny_write: vec![bed.p("allowed/secret"), bed.p("allowed/absent/denied")],
+  };
+  let live = start(&policy);
+  let c = &live.client;
+
+  // In-scope targets (existing, missing tail, or ancestor of a deny) succeed.
+  c.symlink(Path::new("file"), &bed.p("allowed/l_file"))
+    .unwrap();
+  c.symlink(Path::new("sub/new"), &bed.p("allowed/l_new"))
+    .unwrap();
+  c.symlink(Path::new("sub"), &bed.p("allowed/l_sub"))
+    .unwrap();
+  assert_eq!(
+    fs::read_link(bed.p("allowed/l_file")).unwrap(),
+    Path::new("file")
+  );
+  assert_eq!(
+    fs::read_link(bed.p("allowed/l_new")).unwrap(),
+    Path::new("sub/new")
+  );
+  assert_eq!(
+    fs::read_link(bed.p("allowed/l_sub")).unwrap(),
+    Path::new("sub")
+  );
+
+  // Escapes, parent traversals, denied targets, and links through existing
+  // escaping/denied symlinks are all refused.
+  for (target, link) in [
+    (Path::new("../outside"), bed.p("allowed/e1")),
+    (Path::new("sub/../../outside"), bed.p("allowed/e2")),
+    (Path::new("sub/../file"), bed.p("allowed/e3")),
+    (&bed.p("outside"), bed.p("allowed/e4")),
+    (Path::new("/etc/passwd"), bed.p("allowed/e5")),
+    (Path::new("secret"), bed.p("allowed/e6")),
+    (Path::new("secret/key"), bed.p("allowed/e7")),
+    (Path::new("to-outside"), bed.p("allowed/e8")),
+    (Path::new("to-outside/new"), bed.p("allowed/e9")),
+    (Path::new("to-secret"), bed.p("allowed/e10")),
+    (Path::new("to-key"), bed.p("allowed/e11")),
+    // Link at an ancestor of a denied path is refused.
+    (Path::new("file"), bed.p("allowed/absent")),
+  ] {
+    assert_eq!(
+      errno(c.symlink(target, &link)),
+      libc::EACCES,
+      "expected EACCES for symlink({target:?}, {link:?})"
+    );
+    assert!(fs::symlink_metadata(&link).is_err());
+  }
+}
+
+#[test]
+fn remove_symlink_ancestor_of_deny_is_refused() {
+  let bed = Bed::new();
+  symlink("sub", bed.p("allowed/alink")).unwrap();
+  let policy = FsPolicy {
+    read: None,
+    deny_read: vec![],
+    write: Some(vec![bed.p("allowed")]),
+    deny_write: vec![bed.p("allowed/alink/b")],
+  };
+  let live = start(&policy);
+  let c = &live.client;
+
+  assert_eq!(
+    errno(c.remove(&bed.p("allowed/alink"), Remove::File)),
+    libc::EACCES
+  );
+  assert!(fs::symlink_metadata(bed.p("allowed/alink")).is_ok());
+  // A symlink that is not an ancestor of a deny still unlinks.
+  c.remove(&bed.p("allowed/to-file"), Remove::File).unwrap();
+  assert!(fs::symlink_metadata(bed.p("allowed/to-file")).is_err());
+  assert!(bed.p("allowed/file").exists());
 }
 
 #[test]
@@ -942,9 +1031,35 @@ fn model_no_request_sequence_leaves_the_policy() {
       if let Some(fd) = fd {
         assert_within_policy(&bed, &fd, &context);
       }
-      // the bed's policy scopes read and write: no symlink is ever made
-      if matches!(request, Request::Symlink { .. }) {
-        assert_eq!(response, Response::Denied, "{context}");
+      // Under the bed's scoped policy, a symlink only succeeds when its
+      // target stays inside `allowed` and outside `allowed/secret` (and has
+      // no `..`); an escaping or denied target never succeeds.
+      if let Request::Symlink { target, link } = &request
+        && matches!(response, Response::Ok { .. })
+      {
+        let target_path =
+          PathBuf::from(std::ffi::OsStr::from_bytes(target).to_os_string());
+        assert!(
+          !target_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir)),
+          "scoped symlink with `..` succeeded: {context}"
+        );
+        let link_path = PathBuf::from(
+          std::ffi::OsStr::from_bytes(link.as_bytes()).to_os_string(),
+        );
+        let link_dir = fs::canonicalize(link_path.parent().unwrap()).unwrap();
+        let resolved = if target_path.is_absolute() {
+          target_path
+        } else {
+          link_dir.join(&target_path)
+        };
+        let resolved = fs::canonicalize(&resolved).unwrap_or(resolved);
+        assert!(
+          resolved.starts_with(bed.p("allowed"))
+            && !resolved.starts_with(bed.p("allowed/secret")),
+          "scoped symlink target escaped policy ({resolved:?}): {context}"
+        );
       }
     }
     // a request may have taken the search bit off the allowed folder

@@ -187,7 +187,19 @@ impl FsBroker {
       Err(reply) => return reply,
     };
     match what {
-      Remove::File => done(parent.remove_file()),
+      Remove::File => {
+        // Removing a symlink takes away every path reached through it, so a
+        // link that is a parent of a denied path stays (matching Deno.remove
+        // and node:wasi path_unlink_file).
+        if parent
+          .symlink_metadata()
+          .is_ok_and(|st| st.st_mode & libc::S_IFMT == libc::S_IFLNK)
+          && self.holds_a_deny(&parent)
+        {
+          return Reply::denied();
+        }
+        done(parent.remove_file())
+      }
       Remove::Dir => done(parent.remove_dir()),
       // a tree that holds a denied path stays (Deno's own check refuses a
       // recursive removal over a deny too); nothing in it is followed
@@ -216,18 +228,69 @@ impl FsBroker {
   }
 
   fn symlink(&self, target: &[u8], link: &WirePath) -> Reply {
-    // a link's target is resolved only when it is followed, so creating
-    // one takes the whole read and write permission, as Deno's check does
-    if !self.unscoped {
+    let target = PathBuf::from(OsString::from_vec(target.to_vec()));
+    // Under a scoped grant, reject `..` up front before touching the
+    // filesystem: a relative link with `..` could later be moved toward a
+    // root so that `..` escapes it.
+    if !self.unscoped
+      && target
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
       return Reply::denied();
     }
-    match self.parent(&self.write, link) {
-      Ok(parent) => {
-        let target = PathBuf::from(OsString::from_vec(target.to_vec()));
-        done(parent.symlink(&target))
-      }
-      Err(reply) => reply,
+    let parent = match self.parent(&self.write, link) {
+      Ok(parent) => parent,
+      Err(reply) => return reply,
+    };
+    // A link at a parent of a denied path would put another tree in the
+    // denied path's place (matching Deno.symlink, node:fs cp and node:wasi).
+    if self.holds_a_deny(&parent) {
+      return Reply::denied();
     }
+    // Under unscoped read+write any target is allowed (as Deno.symlink
+    // allows). Under a scoped grant (node:wasi path_symlink, confined
+    // lifecycle-script jail) only a target with no `..` whose resolved
+    // location stays within `read_write` (inside an allow root, outside
+    // every deny) is allowed.
+    if !self.unscoped && !self.scoped_symlink_target_allowed(&parent, &target) {
+      return Reply::denied();
+    }
+    done(parent.symlink(&target))
+  }
+
+  /// Whether `target` for a symlink created in `parent` under a scoped grant
+  /// stays strictly within `self.read_write`: no `..` (so moving the link
+  /// within the scope can never make it escape), and resolved through any
+  /// existing symlinks to a path inside a `read_write` root and outside
+  /// every deny.
+  fn scoped_symlink_target_allowed(
+    &self,
+    parent: &CheckedParent,
+    target: &Path,
+  ) -> bool {
+    use std::path::Component;
+    if target
+      .components()
+      .any(|c| matches!(c, Component::ParentDir))
+    {
+      return false;
+    }
+    let Some(link_real) = parent.real_path() else {
+      return false;
+    };
+    let Some(link_dir) = link_real.parent() else {
+      return false;
+    };
+    let joined = if target.is_absolute() {
+      target.to_path_buf()
+    } else {
+      link_dir.join(target)
+    };
+    let Some(resolved) = follow_missing_path(&joined) else {
+      return false;
+    };
+    self.read_write.allows_path(&resolved)
   }
 
   fn link(&self, existing: &WirePath, new: &WirePath) -> Reply {
@@ -422,6 +485,54 @@ impl Handler for FsBroker {
 
 fn to_path(path: &WirePath) -> PathBuf {
   PathBuf::from(OsString::from_vec(path.as_bytes().to_vec()))
+}
+
+/// The most symlinks followed while resolving a scoped symlink target
+/// (Linux's `MAXSYMLINKS`).
+const MAX_SYMLINK_HOPS: usize = 40;
+
+/// Resolves `path` as the kernel will: the longest existing prefix is
+/// canonicalized, any dangling symlink in the tail is followed (up to
+/// [`MAX_SYMLINK_HOPS`]), and non-existent tail components are kept as named.
+/// Returns `None` on a symlink loop or an unexpected I/O error.
+fn follow_missing_path(path: &Path) -> Option<PathBuf> {
+  let mut path = path.to_path_buf();
+  let mut hops = 0;
+  'resolve: loop {
+    let mut names = Vec::new();
+    let mut current = path.clone();
+    loop {
+      match std::fs::canonicalize(&current) {
+        Ok(mut resolved) => {
+          for name in names.into_iter().rev() {
+            resolved.push(name);
+          }
+          return Some(resolved);
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+          if let Ok(next_target) = std::fs::read_link(&current) {
+            hops += 1;
+            if hops > MAX_SYMLINK_HOPS {
+              return None;
+            }
+            let mut next = if next_target.is_absolute() {
+              next_target
+            } else {
+              current.parent()?.join(next_target)
+            };
+            for name in names.into_iter().rev() {
+              next.push(name);
+            }
+            path = next;
+            continue 'resolve;
+          }
+          names.push(current.file_name()?.to_owned());
+          current = current.parent()?.to_path_buf();
+        }
+        Err(_) => return None,
+      }
+    }
+  }
 }
 
 fn refused(err: &CheckedOpenError) -> Reply {

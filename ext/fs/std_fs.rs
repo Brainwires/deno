@@ -280,6 +280,9 @@ impl FileSystem for RealFs {
     from: &CheckedPath,
     to: &CheckedPath,
   ) -> FsResult<()> {
+    scoped2!(from, to, |fs, ts| crate::scoped::copy_file(
+      fs, from, ts, to
+    ));
     copy_file(from, to)
   }
   async fn copy_file_async(
@@ -287,7 +290,13 @@ impl FileSystem for RealFs {
     from: CheckedPathBuf,
     to: CheckedPathBuf,
   ) -> FsResult<()> {
-    spawn_blocking(move || copy_file(&from, &to)).await?
+    spawn_blocking(move || {
+      scoped2!(from, to, |fs, ts| crate::scoped::copy_file(
+        fs, &from, ts, &to
+      ));
+      copy_file(&from, &to)
+    })
+    .await?
   }
 
   fn cp_sync(&self, fro: &CheckedPath, to: &CheckedPath) -> FsResult<()> {

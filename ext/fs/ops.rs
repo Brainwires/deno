@@ -1106,12 +1106,12 @@ pub async fn op_fs_link_async(
 // require unscoped read+write rather than give a false sense of containment.
 // The generic "Requires write access" message does not convey that scoping is
 // the problem, so we replace it with a clearer one.
-fn check_symlink_permissions(
+fn check_symlink_permissions<'a>(
   permissions: &deno_permissions::PermissionsContainer,
   oldpath: &str,
-  newpath: &str,
+  newpath: &'a str,
   api_name: &str,
-) -> Result<(), FsOpsError> {
+) -> Result<CheckedPath<'a>, FsOpsError> {
   permissions
     .check_symlink(Path::new(oldpath), Path::new(newpath), api_name)
     .map_err(|err| {
@@ -1133,7 +1133,14 @@ fn check_symlink_permissions(
   // denied path's place, so the link path gets the strict write check a
   // recursive remove has (denext, DENEXT.md 224).
   permissions.check_write(Cow::Borrowed(Path::new(newpath)), api_name)?;
-  Ok(())
+  // Carry the write open scope (and resolved absolute path) so RealFs uses
+  // the scoped / brokered symlink path under Mode B write-deny-inside-allow.
+  let newpath = permissions.check_open(
+    Cow::Borrowed(Path::new(newpath)),
+    OpenAccessKind::WriteNoFollow,
+    Some(api_name),
+  )?;
+  Ok(newpath)
 }
 
 #[op2(stack_trace)]
@@ -1145,7 +1152,7 @@ pub fn op_fs_symlink_sync(
 ) -> Result<(), FsOpsError> {
   let permissions =
     state.borrow_mut::<deno_permissions::PermissionsContainer>();
-  check_symlink_permissions(
+  let newpath = check_symlink_permissions(
     permissions,
     oldpath,
     newpath,
@@ -1154,7 +1161,6 @@ pub fn op_fs_symlink_sync(
 
   // PERMISSIONS: ok because we verified --allow-write and --allow-read above
   let oldpath = CheckedPath::unsafe_new(Cow::Borrowed(Path::new(oldpath)));
-  let newpath = CheckedPath::unsafe_new(Cow::Borrowed(Path::new(newpath)));
 
   let fs = state.borrow::<FileSystemRc>();
   fs.symlink_sync(&oldpath, &newpath, file_type)
@@ -1170,22 +1176,22 @@ pub async fn op_fs_symlink_async(
   #[string] newpath: String,
   #[serde] file_type: Option<FsFileType>,
 ) -> Result<(), FsOpsError> {
-  let fs = {
+  let (fs, newpath) = {
     let mut state = state.borrow_mut();
     let permissions =
       state.borrow_mut::<deno_permissions::PermissionsContainer>();
-    check_symlink_permissions(
+    let newpath = check_symlink_permissions(
       permissions,
       &oldpath,
       &newpath,
       "Deno.symlink()",
-    )?;
-    state.borrow::<FileSystemRc>().clone()
+    )?
+    .as_owned();
+    (state.borrow::<FileSystemRc>().clone(), newpath)
   };
 
   // PERMISSIONS: ok because we verified --allow-write and --allow-read above
   let oldpath = CheckedPathBuf::unsafe_new(PathBuf::from(&oldpath));
-  let newpath = CheckedPathBuf::unsafe_new(PathBuf::from(&newpath));
 
   fs.symlink_async(oldpath.clone(), newpath.clone(), file_type)
     .await
