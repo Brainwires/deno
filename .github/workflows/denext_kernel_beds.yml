@@ -300,6 +300,11 @@ jobs:
           ref: ${{ inputs.denext_ref }}
           path: denext
           persist-credentials: false
+      # Populate denext's verified toolchain cache (esbuild 0.25.5, etc.) BEFORE
+      # overriding DENEXT_DENO with the freshly built debug binary under test.
+      - name: Install denext's verified toolchain assets (esbuild)
+        working-directory: denext
+        run: deno run -A scripts/toolchain-deno.ts --version
       - name: This runtime as denext's Deno
         run: |
           mkdir -p "$RUNNER_TEMP/rt"
