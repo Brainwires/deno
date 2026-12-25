@@ -929,3 +929,23 @@ Deno.test("[node/module] _http_client and _http_incoming are built-ins", async (
     http.IncomingMessage,
   );
 });
+
+Deno.test("[node/module builtinModules] is a writable data property (subclass copyable)", () => {
+  const require = createRequire(import.meta.url);
+  const CjsModule = require("module");
+  const desc = Object.getOwnPropertyDescriptor(CjsModule, "builtinModules");
+  assert(desc !== undefined);
+  assertEquals(desc.writable, true);
+  assertEquals(desc.enumerable, true);
+  assertEquals(desc.configurable, true);
+  assertEquals(desc.get, undefined);
+  assertEquals(desc.set, undefined);
+  assert(Array.isArray(desc.value));
+
+  // Jest 29/30 pattern: copy static properties from Module onto a subclass.
+  class SubModule extends CjsModule {}
+  for (const [k, v] of Object.entries(CjsModule)) {
+    (SubModule as Record<string, unknown>)[k] = v;
+  }
+  assertEquals(SubModule.builtinModules, CjsModule.builtinModules);
+});

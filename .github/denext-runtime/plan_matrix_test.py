@@ -981,7 +981,7 @@ class Workflow(unittest.TestCase):
     def test_the_linux_jobs_take_the_picker(self):
         runners = job_block(self.text, "runners")
         self.assertIn("    name: pick runners\n", runners)
-        self.assertIn("    runs-on: ubuntu-latest\n", runners)
+        self.assertIn("    runs-on: ubuntu-24.04\n", runners)
         for job, key in (("guard", "guard"), ("setup", "setup"),
                          ("e2e-harness", "harness"), ("publish", "publish")):
             block = job_block(self.text, job)

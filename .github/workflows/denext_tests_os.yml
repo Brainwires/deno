@@ -61,7 +61,7 @@ jobs:
   plan:
     name: targeted plan
     if: ${{ inputs.only != '' }}
-    runs-on: ${{ (startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-latest' || fromJSON(vars.RUNNER_LINUX_X64 || '"ubuntu-latest"') }}
+    runs-on: ${{ (startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-24.04' || fromJSON(vars.RUNNER_LINUX_X64 || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -95,8 +95,8 @@ jobs:
     name: pick build runners
     if: ${{ inputs.pick_pool != '' || inputs.os == 'ubuntu-22.04' }}
     # Our Linux x64 pool, as denext_tests.yml's `pick runners` (see there); a
-    # fork's pull request, or RUNNER_LINUX_X64 unset: GitHub's ubuntu-latest.
-    runs-on: ${{ (startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-latest' || fromJSON(vars.RUNNER_LINUX_X64 || '"ubuntu-latest"') }}
+    # fork's pull request, or RUNNER_LINUX_X64 unset: GitHub's ubuntu-24.04.
+    runs-on: ${{ (startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-24.04' || fromJSON(vars.RUNNER_LINUX_X64 || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     permissions:
       actions: read # the repository's queued / running jobs
@@ -492,14 +492,22 @@ jobs:
             lean-node-spec-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/lean_node_specs/lean-toolchain', 'tests/lean_node_specs/lakefile.toml', 'tests/lean_node_specs/lake-manifest.json') }}-
             lean-node-spec-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/lean_node_specs/lean-toolchain') }}-
       - name: Install pinned Lean 4 toolchain
+        env:
+          ELAN_INIT_COMMIT: a39a93da45933cf1244b1cda1a300b5804366a15
+          ELAN_INIT_SHA256: 4e745b036b1b79a11c88efd607032cf10bf81ed51eada7a8428078975cb26727
         run: |
           set -euo pipefail
           export PATH="$HOME/.elan/bin:$PATH"
           if ! command -v elan >/dev/null 2>&1; then
+            init="$RUNNER_TEMP/elan-init.sh"
             curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 120 \
-              https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-              | sh -s -- -y --default-toolchain none --no-modify-path ||
+              -o "$init" "https://raw.githubusercontent.com/leanprover/elan/$ELAN_INIT_COMMIT/elan-init.sh" ||
+              { echo "::error::failed to download elan-init.sh"; exit 1; }
+            echo "$ELAN_INIT_SHA256  $init" | sha256sum -c - ||
+              { echo "::error::elan-init.sh does not match its pinned SHA-256"; exit 1; }
+            sh "$init" -y --default-toolchain none --no-modify-path ||
               { echo "::error::failed to install elan"; exit 1; }
+            rm -f "$init"
           fi
           echo "$HOME/.elan/bin" >>"$GITHUB_PATH"
           tc=$(tr -d '\r\n' < tests/lean_node_specs/lean-toolchain)
@@ -535,8 +543,8 @@ jobs:
     needs: [build, plan]
     if: ${{ !cancelled() && (inputs.node_suites || inputs.pick_all) && inputs.pick_pool != '' && needs.build.result == 'success' }}
     # Our Linux x64 pool, as denext_tests.yml's `pick runners` (see there); a
-    # fork's pull request, or RUNNER_LINUX_X64 unset: GitHub's ubuntu-latest.
-    runs-on: ${{ (startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-latest' || fromJSON(vars.RUNNER_LINUX_X64 || '"ubuntu-latest"') }}
+    # fork's pull request, or RUNNER_LINUX_X64 unset: GitHub's ubuntu-24.04.
+    runs-on: ${{ (startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-24.04' || fromJSON(vars.RUNNER_LINUX_X64 || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     permissions:
       actions: read # the repository's queued / running jobs

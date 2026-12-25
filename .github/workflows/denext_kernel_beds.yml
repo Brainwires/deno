@@ -87,7 +87,7 @@ jobs:
   # images at once (the shared pick-runners action).
   runners:
     name: pick runners
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: read # the repository's queued / running jobs

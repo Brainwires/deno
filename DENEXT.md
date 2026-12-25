@@ -26586,6 +26586,45 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
      - Version target: `3.0.0-denext.49`.
      - Node tests enabled: none.
 
+666. **`fix(node,node_shim,kernel,ci)`: `Module.builtinModules` writable data
+     property, absolute extensionless `node_shim` entrypoints, Linux
+     `--kernel-sandbox-report` translation gaps, and CI runner/elan pinning**
+     (`ext/node/polyfills/01_require.js`, `libs/node_shim/lib.rs`,
+     `cli/lib/kernel_plan.rs`, `tests/kernel_sandbox_beds/r4_preconditions.ts`,
+     `tests/unit_node/module_test.ts`, `.github/workflows/denext_*.yml`).
+     - `Module.builtinModules` (`ext/node/polyfills/01_require.js`): restored as
+       a writable, enumerable, configurable data property matching Node.js and
+       stock Deno (`Module.builtinModules = builtinModules`), fixing Jest 29/30
+       subclassing
+       (`class Module extends Base {}; for (const [k, v] of
+       Object.entries(Base)) Module[k] = v`)
+       that threw
+       `TypeError: Cannot set
+       property builtinModules ... which has only a getter`.
+       `syncExperimentalBuiltinModules()` continues to mutate `builtinModules`
+       in place at module load and in both `initialize()` paths.
+     - `node_shim::resolve_entrypoint` (`libs/node_shim/lib.rs`): stops
+       prepending `./` to absolute entrypoints (Unix `/...`, Windows drive
+       `C:\...` / `C:/...`, UNC `\\...` / `//...`) and already dot-relative
+       paths before shelling out to `resolve.js`, fixing absolute extensionless
+       entrypoints such as `node /abs/path/dist/main` spawned by `@nestjs/cli`.
+     - Kernel sandbox R4 preconditions (`cli/lib/kernel_plan.rs`,
+       `tests/kernel_sandbox_beds/r4_preconditions.ts`): `report_gaps()` now
+       also surfaces Linux plan-translation gaps (expansion limits, missing
+       `openat2`, unsupported rules) when compilation had no fatal gap and the
+       policy is not an unheld deny ceiling, closing a Precondition #6 silence
+       gap between `--kernel-sandbox-report`, `enforce`, and `warn`. Updated R4
+       precondition #4's `kernel-sandbox-migrating` check to verify the shipped
+       `--kernel-sandbox-report` and `denext doctor` commands instead of the
+       never-shipped `denext kernel-sandbox check` draft name.
+     - Release-pipeline hardening (`.github/workflows/denext_*.yml`): pinned all
+       remaining floating `ubuntu-latest` runners/fallbacks to `ubuntu-24.04`
+       (preserving self-hosted Fleet routing), and pinned `leanprover/elan`'s
+       `elan-init.sh` in `denext_tests_os.yml` to commit
+       `a39a93da45933cf1244b1cda1a300b5804366a15` with SHA-256 verification
+       instead of piping `master` into `sh`.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

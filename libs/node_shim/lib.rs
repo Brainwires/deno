@@ -3811,6 +3811,40 @@ fn has_permission_flag(args: &[String]) -> bool {
   args.iter().any(|a| is_permission_flag(a))
 }
 
+/// Whether `entrypoint` is an absolute filesystem path on Unix or Windows
+/// (leading `/` or `\`, Windows drive letter `C:\...` / `C:/...`, UNC
+/// `\\server\share` / `//server/share`, or host `Path::is_absolute`).
+fn is_absolute_entrypoint(entrypoint: &str) -> bool {
+  if std::path::Path::new(entrypoint).is_absolute()
+    || entrypoint.starts_with('/')
+    || entrypoint.starts_with('\\')
+  {
+    return true;
+  }
+  let bytes = entrypoint.as_bytes();
+  bytes.len() >= 3
+    && bytes[0].is_ascii_alphabetic()
+    && bytes[1] == b':'
+    && (bytes[2] == b'\\' || bytes[2] == b'/')
+}
+
+/// Format `entrypoint` for `resolve.js`'s `require.resolve(...)`:
+/// absolute paths and already dot-relative paths are passed through as-is,
+/// while bare relative paths get a `./` prefix so Node resolves them relative
+/// to cwd rather than `node_modules`.
+fn entrypoint_resolve_specifier(entrypoint: &str) -> String {
+  if is_absolute_entrypoint(entrypoint)
+    || entrypoint.starts_with("./")
+    || entrypoint.starts_with("../")
+    || entrypoint.starts_with(".\\")
+    || entrypoint.starts_with("..\\")
+  {
+    entrypoint.to_string()
+  } else {
+    format!("./{entrypoint}")
+  }
+}
+
 /// Resolve a Node-style entrypoint to a specifier that Deno's `run` subcommand
 /// understands.
 ///
@@ -3855,13 +3889,14 @@ pub fn resolve_entrypoint(
   };
 
   // Otherwise, shell out to `deno` to try to resolve the entrypoint.
+  let specifier = entrypoint_resolve_specifier(entrypoint);
   let mut command = std::process::Command::new(deno_exe);
   command
     .arg("eval")
     .arg("--no-config")
     .arg(include_str!("./resolve.js"))
     .arg(url.to_string())
-    .arg(format!("./{}", entrypoint))
+    .arg(specifier)
     .env_clear()
     // `deno_exe` may itself be a `node` shim: a symlink on macOS (where
     // `current_exe()` returns the link's path), a hardlink or a copy named
@@ -8225,5 +8260,73 @@ mod tests {
     let errors =
       parse_args(svec!["--check", "--eval", "console.log(42)"]).unwrap_err();
     assert!(!is_unsupported_build_flag_error(&errors), "{errors:?}");
+  }
+
+  #[test]
+  fn entrypoint_resolve_specifier_preserves_absolute_paths() {
+    assert_eq!(entrypoint_resolve_specifier("dist/main"), "./dist/main");
+    assert_eq!(entrypoint_resolve_specifier("./dist/main"), "./dist/main");
+    assert_eq!(entrypoint_resolve_specifier("../dist/main"), "../dist/main");
+    assert_eq!(
+      entrypoint_resolve_specifier("/abs/path/dist/main"),
+      "/abs/path/dist/main"
+    );
+    assert_eq!(
+      entrypoint_resolve_specifier(r"C:\abs\path\dist\main"),
+      r"C:\abs\path\dist\main"
+    );
+    assert_eq!(
+      entrypoint_resolve_specifier("C:/abs/path/dist/main"),
+      "C:/abs/path/dist/main"
+    );
+    assert_eq!(
+      entrypoint_resolve_specifier(r"\\server\share\dist\main"),
+      r"\\server\share\dist\main"
+    );
+  }
+
+  #[test]
+  fn resolve_run_entrypoint_resolves_absolute_extensionless_path() {
+    let dir = std::env::temp_dir()
+      .join(format!("deno_node_shim_abs_entry_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let dist = dir.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    let main_js = dist.join("main.js");
+    std::fs::write(&main_js, "console.log('ok');\n").unwrap();
+    let canonical_main =
+      std::fs::canonicalize(&main_js).unwrap_or_else(|_| main_js.clone());
+    let abs_extensionless = canonical_main.with_extension("");
+
+    // Find an absolute path to `deno` (resolve_entrypoint clears env/PATH, so
+    // it requires a concrete executable path, as cli/node_compat_shim.rs passes
+    // std::env::current_exe()).
+    let exe_name = if cfg!(windows) { "deno.exe" } else { "deno" };
+    let deno_exe = std::env::var_os("PATH").and_then(|paths| {
+      std::env::split_paths(&paths)
+        .map(|dir| dir.join(exe_name))
+        .find(|p| p.is_file())
+    });
+    if let Some(deno_exe) = deno_exe {
+      let mut args = svec![
+        "deno",
+        "run",
+        "-A",
+        abs_extensionless.to_string_lossy().as_ref()
+      ];
+      resolve_run_entrypoint(&deno_exe, &mut args);
+      let resolved = std::path::Path::new(&args[3]);
+      let resolved_canon = std::fs::canonicalize(resolved)
+        .unwrap_or_else(|_| resolved.to_path_buf());
+      assert_eq!(
+        resolved_canon,
+        canonical_main,
+        "expected absolute extensionless entrypoint to resolve to {}, got {}",
+        canonical_main.display(),
+        args[3]
+      );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
   }
 }

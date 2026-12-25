@@ -142,7 +142,7 @@ jobs:
   runners:
     name: pick runners
     # GitHub's image: the pick must not wait in the queue it shortens.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: read # the repository's queued / running jobs
