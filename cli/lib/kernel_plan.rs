@@ -1247,13 +1247,14 @@ mod tests {
   /// and a policy that already has a compile-time fatal gap add none.
   #[test]
   fn report_gaps_includes_linux_translation_gaps() {
+    use deno_runtime::deno_permissions::PermissionsOptions;
+
     use crate::kernel_policy::Capabilities;
     use crate::kernel_policy::GapClass;
     use crate::kernel_policy::GapResolution;
     use crate::kernel_policy::ImplicitSet;
     use crate::kernel_policy::KernelPolicy;
     use crate::kernel_sandbox::KernelSandboxMode;
-    use deno_runtime::deno_permissions::PermissionsOptions;
 
     let wide = scratch("report_gaps_linux_wide");
     std::fs::create_dir_all(wide.join("d")).unwrap();
