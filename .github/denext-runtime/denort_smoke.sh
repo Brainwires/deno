@@ -142,9 +142,10 @@ import crypto from "node:crypto";
 const digest = crypto.createHash("sha256").update("slim").digest("hex").slice(0, 8);
 let kvErr = "";
 try {
-  eval("Deno.openKv()");
+  const fn = (Deno as unknown as Record<string, () => unknown>)["open" + "Kv"];
+  fn();
 } catch (e) {
-  kvErr = String(e?.message ?? e);
+  kvErr = e instanceof Error ? e.message : String(e);
 }
 console.log(JSON.stringify({ digest, version: Deno.version.deno, kvErr }));
 TS

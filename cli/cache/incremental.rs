@@ -14,6 +14,7 @@ use super::cache_db::CacheDB;
 use super::cache_db::CacheDBConfiguration;
 use super::cache_db::CacheDBHash;
 use super::cache_db::CacheFailure;
+use super::cache_db::is_readonly_db;
 
 pub static INCREMENTAL_CACHE_DB: CacheDBConfiguration = CacheDBConfiguration {
   table_initializer: concat!(
@@ -160,7 +161,7 @@ impl SqlIncrementalCache {
     match self.get_source_hash_result(path) {
       Ok(option) => option,
       Err(err) => {
-        if cfg!(debug_assertions) {
+        if cfg!(debug_assertions) && !is_readonly_db(&err) {
           panic!("Error retrieving hash: {err}");
         } else {
           // fail silently when not debugging

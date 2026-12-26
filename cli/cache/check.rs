@@ -8,6 +8,7 @@ use super::cache_db::CacheDB;
 use super::cache_db::CacheDBConfiguration;
 use super::cache_db::CacheDBHash;
 use super::cache_db::CacheFailure;
+use super::cache_db::is_readonly_db;
 
 pub static TYPE_CHECK_CACHE_DB: CacheDBConfiguration = CacheDBConfiguration {
   table_initializer: concat!(
@@ -43,7 +44,7 @@ impl TypeCheckCache {
     match self.hash_check_hash_result(hash) {
       Ok(val) => val,
       Err(err) => {
-        if cfg!(debug_assertions) {
+        if cfg!(debug_assertions) && !is_readonly_db(&err) {
           panic!("Error retrieving hash: {err}");
         } else {
           log::debug!("Error retrieving hash: {}", err);
@@ -66,7 +67,7 @@ impl TypeCheckCache {
 
   pub fn add_check_hash(&self, check_hash: CacheDBHash) {
     if let Err(err) = self.add_check_hash_result(check_hash) {
-      if cfg!(debug_assertions) {
+      if cfg!(debug_assertions) && !is_readonly_db(&err) {
         panic!("Error saving check hash: {err}");
       } else {
         log::debug!("Error saving check hash: {}", err);
@@ -101,7 +102,7 @@ impl TypeCheckCache {
   pub fn set_tsbuildinfo(&self, specifier: &ModuleSpecifier, text: &str) {
     if let Err(err) = self.set_tsbuildinfo_result(specifier, text) {
       // should never error here, but if it ever does don't fail
-      if cfg!(debug_assertions) {
+      if cfg!(debug_assertions) && !is_readonly_db(&err) {
         panic!("Error saving tsbuildinfo: {err}");
       } else {
         log::debug!("Error saving tsbuildinfo: {}", err);

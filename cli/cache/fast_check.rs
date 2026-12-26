@@ -9,6 +9,7 @@ use super::cache_db::CacheDB;
 use super::cache_db::CacheDBConfiguration;
 use super::cache_db::CacheDBHash;
 use super::cache_db::CacheFailure;
+use super::cache_db::is_readonly_db;
 
 pub static FAST_CHECK_CACHE_DB: CacheDBConfiguration = CacheDBConfiguration {
   table_initializer: concat!(
@@ -41,7 +42,7 @@ impl FastCheckCache {
         // TODO(mmastrac): This behavior was inherited from before the refactoring but it probably makes sense to move it into the cache
         // at some point.
         // should never error here, but if it ever does don't fail
-        if cfg!(debug_assertions) {
+        if cfg!(debug_assertions) && !is_readonly_db(&err) {
           panic!("Error using fast check cache: {err:#}");
         } else {
           log::debug!("Error using fast check cache: {:#}", err);

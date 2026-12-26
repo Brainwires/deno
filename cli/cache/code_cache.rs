@@ -9,6 +9,7 @@ use super::cache_db::CacheDB;
 use super::cache_db::CacheDBConfiguration;
 use super::cache_db::CacheDBHash;
 use super::cache_db::CacheFailure;
+use super::cache_db::is_readonly_db;
 
 pub static CODE_CACHE_DB: CacheDBConfiguration = CacheDBConfiguration {
   table_initializer: concat!(
@@ -24,17 +25,6 @@ pub static CODE_CACHE_DB: CacheDBConfiguration = CacheDBConfiguration {
   preheat_queries: &[],
   on_failure: CacheFailure::Blackhole,
 };
-
-/// The cache file was opened read-only (SQLite opens a file it can't write
-/// that way).
-fn is_readonly_db(err: &AnyError) -> bool {
-  use deno_runtime::deno_webstorage::rusqlite;
-  matches!(
-    err.downcast_ref::<rusqlite::Error>(),
-    Some(rusqlite::Error::SqliteFailure(e, _))
-      if e.code == rusqlite::ErrorCode::ReadOnly
-  )
-}
 
 pub struct CodeCache {
   inner: CodeCacheInner,

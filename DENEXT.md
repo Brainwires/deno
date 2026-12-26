@@ -26848,6 +26848,18 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        stripped (−40.3% combined).
      - Node tests enabled: none.
 
+675. **`fix(cache)`: tolerate read-only SQLite cache in debug builds across all
+     `cli/cache` tables** (`cli/cache/cache_db.rs`, `cli/cache/code_cache.rs`,
+     `cli/cache/node.rs`, `cli/cache/check.rs`, `cli/cache/incremental.rs`,
+     `cli/cache/fast_check.rs`).
+     - Promotes `is_readonly_db` into `cli/cache/cache_db.rs` and applies the
+       same `SQLITE_READONLY` guard already used in `code_cache.rs` to
+       `node.rs`, `check.rs`, `incremental.rs`, and `fast_check.rs`, preventing
+       debug-build panics when a confined child process (e.g.
+       `test-process-execve-permission-granted.js` under `stage=r4`) inherits a
+       read-only `DENO_DIR`.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

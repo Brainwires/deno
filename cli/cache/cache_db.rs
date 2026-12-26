@@ -20,6 +20,17 @@ use deno_runtime::deno_webstorage::rusqlite::OptionalExtension;
 use deno_runtime::deno_webstorage::rusqlite::Params;
 use once_cell::sync::OnceCell;
 
+/// The cache file was opened read-only (SQLite opens a file it can't write
+/// that way, e.g. a read-only `DENO_DIR` or one left read-only by an
+/// enclosing kernel sandbox).
+pub(super) fn is_readonly_db(err: &AnyError) -> bool {
+  matches!(
+    err.downcast_ref::<rusqlite::Error>(),
+    Some(rusqlite::Error::SqliteFailure(e, _))
+      if e.code == rusqlite::ErrorCode::ReadOnly
+  )
+}
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub struct CacheDBHash(u64);
 
