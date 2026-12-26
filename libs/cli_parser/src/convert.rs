@@ -2475,6 +2475,7 @@ fn compile_parse(
     app_name: result.get_one("app-name").map(|s| s.to_string()),
     minify: result.get_bool("minify"),
     exclude_unused_npm: result.get_bool("exclude-unused-npm"),
+    full_runtime: result.get_bool("full-runtime"),
     engine: result
       .get_one("engine")
       .map(|value| value.parse().expect("engine is validated by the parser"))

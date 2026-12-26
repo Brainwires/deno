@@ -9,6 +9,7 @@ const ops = core.ops;
 import {
   op_bootstrap_args,
   op_bootstrap_is_from_unconfigured_runtime,
+  op_bootstrap_is_slim,
   op_bootstrap_no_color,
   op_bootstrap_pid,
   op_bootstrap_stderr_no_color,
@@ -1600,6 +1601,33 @@ function bootstrapMainRuntime(runtimeOptions, warmup = false) {
       },
     });
 
+    if (op_bootstrap_is_slim()) {
+      // In the slim standalone runtime, expose unstable-gated stripped APIs
+      // unconditionally as their throwing stubs so dynamic access (e.g.
+      // `eval("Deno.openKv()")`) gives the actionable `--full-runtime` error
+      // even when `--unstable-*` wasn't passed.
+      for (
+        const id of [
+          unstableIds.kv,
+          unstableIds.cron,
+          unstableIds.webgpu,
+        ]
+      ) {
+        const unstable = denoNsUnstableById[id];
+        if (unstable) {
+          ObjectDefineProperties(
+            finalDenoNs,
+            getSafeOwnPropertyDescriptors(unstable),
+          );
+        }
+      }
+      const htmlRewriterProps =
+        unstableForWindowOrWorkerGlobalScope[unstableIds.htmlRewriter];
+      if (htmlRewriterProps) {
+        core.defineGlobalProperties(globalThis, { ...htmlRewriterProps });
+      }
+    }
+
     for (let i = 0; i <= unstableFeatures.length; i++) {
       const id = unstableFeatures[i];
       const unstable = denoNsUnstableById[id];
@@ -1795,6 +1823,29 @@ function bootstrapWorkerRuntime(
 
     globalThis.pollForMessages = pollForMessages;
     globalThis.hasMessageEventListener = hasMessageEventListener;
+
+    if (op_bootstrap_is_slim()) {
+      for (
+        const id of [
+          unstableIds.kv,
+          unstableIds.cron,
+          unstableIds.webgpu,
+        ]
+      ) {
+        const unstable = denoNsUnstableById[id];
+        if (unstable) {
+          ObjectDefineProperties(
+            finalDenoNs,
+            getSafeOwnPropertyDescriptors(unstable),
+          );
+        }
+      }
+      const htmlRewriterProps =
+        unstableForWindowOrWorkerGlobalScope[unstableIds.htmlRewriter];
+      if (htmlRewriterProps) {
+        core.defineGlobalProperties(globalThis, { ...htmlRewriterProps });
+      }
+    }
 
     for (let i = 0; i <= unstableFeatures.length; i++) {
       const id = unstableFeatures[i];

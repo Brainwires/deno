@@ -34,7 +34,7 @@ deno_error.workspace = true
 deno_http_h1.workspace = true
 deno_net.workspace = true
 deno_os.workspace = true
-deno_telemetry.workspace = true
+deno_telemetry = { workspace = true, default-features = false }
 deno_websocket.workspace = true
 flate2.workspace = true
 http.workspace = true

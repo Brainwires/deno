@@ -52,6 +52,12 @@ denort_pattern = re.compile(
     + r"-(?P<target>[a-z0-9_]+-[a-z0-9_]+-[a-z0-9_]+(?:-[a-z0-9_]+)?)\.zip$"
 )
 
+denort_slim_pattern = re.compile(
+    r"^deno-denort-slim-"
+    + re.escape(version)
+    + r"-(?P<target>[a-z0-9_]+-[a-z0-9_]+-[a-z0-9_]+(?:-[a-z0-9_]+)?)\.zip$"
+)
+
 
 def describe(name, ext):
     path = os.path.join(dist, name)
@@ -141,11 +147,20 @@ def tsgolint_of(name, target):
 targets = {}
 cli_targets = {}
 denort_targets = {}
+denort_slim_targets = {}
 sums = []
 for name in sorted(os.listdir(dist)):
     m = pattern.match(name)
     if m:
         targets.setdefault(m["target"], {})[m["backend"]] = describe(name, m["ext"])
+        continue
+    m = denort_slim_pattern.match(name)
+    if m:
+        binary = "denort.exe" if m["target"].endswith("windows-msvc") else "denort"
+        with zipfile.ZipFile(os.path.join(dist, name)) as z:
+            if z.namelist() != [binary]:
+                sys.exit(f"{name} must hold just {binary}, not {z.namelist()}")
+        denort_slim_targets[m["target"]] = {"binary": binary, **describe(name, "zip")}
         continue
     m = denort_pattern.match(name)
     if m:
@@ -232,6 +247,12 @@ manifest = {
     "denort": {
         "version": version,
         "targets": dict(sorted(denort_targets.items())),
+    },
+    # The slim standalone runtime `deno compile` selects automatically when
+    # no heavy optional extensions are referenced (`DENORT_SLIM_BIN` overrides).
+    "denort_slim": {
+        "version": version,
+        "targets": dict(sorted(denort_slim_targets.items())),
     },
 }
 

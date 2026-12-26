@@ -26809,6 +26809,44 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        so each retry runs against a clean directory with no stale lock.
      - Node tests enabled: none.
 
+674. **`feat(compile,ci)`: lossless release stripping & on-demand `denort-slim`**
+     (`runtime/Cargo.toml`, `runtime/shared.rs`, `runtime/js/slim_stubs/`,
+     `ext/telemetry/`, `cli/snapshot/Cargo.toml`, `cli/rt/Cargo.toml`,
+     `cli/standalone/slim_detect.rs`, `cli/standalone/binary.rs`,
+     `libs/cli_parser/`, `.github/workflows/denext_runtime.yml`,
+     `.github/denext-runtime/`).
+     - **Lossless release stripping**: `denort`, `denort-slim`, and `deno` CLI
+       now run `strip -x -S` on macOS (after verifying `.dSYM` UUID match and
+       before `sign_macos.sh`, preserving N-API exports and Mach-O UUID) and
+       `strip --strip-all` on Linux (after `collect_symbols.sh` saves
+       `<bin>.debug` via `objcopy --only-keep-debug` beside `<bin>.dwp`, and
+       verifying `.dynsym` N-API exports remain intact). `libdenort.so` upgrades
+       from `strip --strip-debug` to `strip --strip-unneeded`. `symbolicate.py`
+       prefers `<bin>.debug` when present in a Linux symbol archive (keeping
+       100% lossless DWARF symbolication for stripped binaries while staying
+       backwards-compatible with older releases) and adds `--binary denort-slim`.
+     - **On-demand `denort-slim`**: gated 13 heavy optional extensions
+       (`deno_webgpu`, `deno_webrtc`, `deno_canvas`, `deno_image`, `deno_midi`,
+       `deno_ffi`, `deno_kv`, `deno_cron`, `deno_telemetry` OTel backend,
+       `deno_html_rewriter`, `deno_opfs`, `deno_pty`, `deno_sql`) behind
+       `deno_runtime`'s `full-extensions` default feature (leaving `deno` CLI,
+       `libdenort`, default `denort`, and workspace tests unchanged). Building
+       `denort` with `--no-default-features --features v8,slim` produces a
+       matching slim V8 snapshot keeping full V8, 100% Node.js compat, Web
+       Standards, `Deno.*` core, and the kernel sandbox, while exposing
+       lightweight throwing stubs for omitted APIs that direct users to
+       `--full-runtime`.
+     - **Automatic selection in `deno compile`**: statically scans the compiled
+       module graph and CLI flags (`--full-runtime`, `--allow-ffi`,
+       `--allow-midi`, `--unstable-kv`/`cron`/`webgpu`/`html-rewriter`/`otel`/
+       `ffi`, OTEL config) and selects `deno-denort-slim-<version>-<target>.zip`
+       (verified against `EMBEDDED_DENORT_SLIM_SHA256S`, with `DENORT_SLIM_BIN`
+       dev override) whenever no optional extension is referenced. Measured on
+       macOS arm64 (`--release`): full `denort` drops from 126.8 MiB raw to
+       86.0 MiB stripped (−32.2%), and `denort-slim` drops further to 75.7 MiB
+       stripped (−40.3% combined).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

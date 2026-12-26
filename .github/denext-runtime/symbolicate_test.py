@@ -109,6 +109,29 @@ class Names(unittest.TestCase):
         )
         self.assertEqual(len(sym.symbol_assets("3.0.0-denext.8")), 18)
         self.assertEqual(len(sym.symbol_assets("3.0.0-denext.7")), 12)
+        self.assertEqual(len(sym.symbol_assets("3.0.0-denext.53")), 18)
+        self.assertEqual(len(sym.symbol_assets("3.0.0-denext.54")), 24)
+        self.assertIn(
+            "denort-slim-symbols-3.0.0-denext.54-aarch64-apple-darwin.tar.gz",
+            sym.symbol_assets("3.0.0-denext.54"),
+        )
+        self.assertEqual(
+            sym.archives("3.0.0-denext.54", "denort-slim", "x86_64-unknown-linux-gnu"),
+            (
+                "deno-denort-slim-3.0.0-denext.54-x86_64-unknown-linux-gnu.zip",
+                "denort-slim-symbols-3.0.0-denext.54-x86_64-unknown-linux-gnu.tar.gz",
+            ),
+        )
+        self.assertEqual(
+            sym.binary_file("denort-slim", "x86_64-pc-windows-msvc"), "denort.exe"
+        )
+        self.assertEqual(
+            sym.binary_file("denort-slim", "x86_64-unknown-linux-gnu"), "denort"
+        )
+        self.assertEqual(
+            sym.linux_debug_obj_file("denort-slim", "x86_64-unknown-linux-gnu"),
+            "denort.debug",
+        )
 
     def test_debug_files(self):
         self.assertEqual(sym.debug_file("deno", "x86_64-unknown-linux-gnu"), "deno.dwp")
@@ -137,6 +160,20 @@ class Symbolizer(unittest.TestCase):
         self.assertIn("--obj=/x/deno", cmd)
         self.assertIn("--dwp=/x/deno.dwp", cmd)
         self.assertEqual(cmd[-2:], ["0x10", "0x20"])
+
+    def test_linux_prefers_separate_debug_obj_when_present(self):
+        cmd = sym.symbolizer_command(
+            "llvm-symbolizer",
+            "x86_64-unknown-linux-gnu",
+            "/x/deno",
+            "/x/deno.dwp",
+            [0x10],
+            debug_obj_path="/x/deno.debug",
+        )
+        self.assertIn("--obj=/x/deno.debug", cmd)
+        self.assertNotIn("--obj=/x/deno", cmd)
+        self.assertIn("--dwp=/x/deno.dwp", cmd)
+        self.assertEqual(cmd[-1], "0x10")
 
     def test_macos_adds_the_text_vmaddr(self):
         cmd = sym.symbolizer_command("llvm-symbolizer", "aarch64-apple-darwin", "/x/deno", "/x/DWARF/deno", [0x10])

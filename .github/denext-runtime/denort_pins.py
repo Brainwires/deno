@@ -78,6 +78,7 @@ def sha256_file(path):
 def check_cli(version, dist, release=False):
     clis = archives(dist, "deno-cli-", version)
     denorts = archives(dist, "deno-denort-", version)
+    denort_slims = archives(dist, "deno-denort-slim-", version)
     if not clis:
         raise PinError(f"no deno-cli-{version}-*.zip in {dist}")
     if not denorts:
@@ -85,9 +86,15 @@ def check_cli(version, dist, release=False):
     if release:
         require_release_targets("CLI archives", list(clis))
         require_release_targets("denort archives", list(denorts))
+        if denort_slims:
+            require_release_targets("denort-slim archives", list(denort_slims))
     entries = {
         target: f"{target}={sha256_file(os.path.join(dist, name))}".encode()
         for target, name in denorts.items()
+    }
+    slim_entries = {
+        target: f"{target}={sha256_file(os.path.join(dist, name))}".encode()
+        for target, name in denort_slims.items()
     }
     for target, name in sorted(clis.items()):
         binary = "deno.exe" if target.endswith("windows-msvc") else "deno"
@@ -99,6 +106,16 @@ def check_cli(version, dist, release=False):
         absent = sorted(t for t, entry in entries.items() if entry not in data)
         if absent:
             raise PinError(f"{name}: {binary} does not carry the denort SHA-256 of {absent}")
+        if slim_entries:
+            if target not in slim_entries:
+                raise PinError(f"{name}: no denort-slim archive for {target}")
+            absent_slim = sorted(
+                t for t, entry in slim_entries.items() if entry not in data
+            )
+            if absent_slim:
+                raise PinError(
+                    f"{name}: {binary} does not carry the denort-slim SHA-256 of {absent_slim}"
+                )
         print(f"{name}: carries {len(entries)} denort SHA-256s")
 
 
@@ -111,6 +128,10 @@ def check_manifest(manifest):
             raise PinError(f"{target}: runtime backends {backends}, want cef + webview")
     require_release_targets("CLI archives", list(manifest["cli"]["targets"]))
     require_release_targets("denort archives", list(manifest["denort"]["targets"]))
+    if "denort_slim" in manifest:
+        require_release_targets(
+            "denort-slim archives", list(manifest["denort_slim"]["targets"])
+        )
 
 
 def main(argv):

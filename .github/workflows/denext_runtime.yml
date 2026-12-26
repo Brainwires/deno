@@ -1219,7 +1219,7 @@ jobs:
               ;;
             *-linux-gnu)
               cp target/release/libdenort.so out/
-              strip --strip-debug out/libdenort.so
+              strip --strip-unneeded out/libdenort.so
               file out/libdenort.so
               ldd out/libdenort.so || true
               objdump -T out/libdenort.so | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -3
@@ -1518,7 +1518,40 @@ jobs:
           df -h . || true
           git diff --exit-code -- Cargo.lock
 
-      - name: Check binary
+      # The split debug info of denort (collected BEFORE stripping so Linux
+      # `collect_symbols.sh` saves `<bin>.debug` with skeleton CUs + `.symtab`
+      # alongside `<bin>.dwp`, and macOS verifies `.dSYM` UUID match).
+      - name: Debug symbols (denort)
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        run: bash .github/denext-runtime/collect_symbols.sh "denort-symbols-$VERSION-$TARGET" symbols ${{ runner.os == 'Windows' && 'denort.exe' || 'denort' }}
+
+      - name: Strip denort
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          b=target/release/denort
+          before=$(wc -c <"$b" | tr -d ' ')
+          case "$TARGET" in
+            *-apple-darwin)
+              strip -x -S "$b"
+              if [ -e "$b.dSYM" ]; then
+                bin_uuid=$(dwarfdump --uuid "$b" | awk '{print $2}' | head -1)
+                dsym_uuid=$(dwarfdump --uuid "$b.dSYM" | awk '{print $2}' | head -1)
+                test -n "$bin_uuid" && test "$bin_uuid" = "$dsym_uuid" ||
+                  { echo "::error::UUID mismatch after strip: $b ($bin_uuid) vs $b.dSYM ($dsym_uuid)"; exit 1; }
+              fi
+              ;;
+            *-linux-gnu)
+              strip --strip-all "$b"
+              # .dynsym exports (including N-API) must remain intact after strip.
+              nm -D "$b" | grep -q ' napi_module_register$' ||
+                { echo "::error::$b lost napi_module_register in .dynsym after strip"; exit 1; }
+              ;;
+          esac
+          after=$(wc -c <"$b" | tr -d ' ')
+          echo "stripped $b: $before -> $after bytes"
+
+      - name: Check binary (denort)
         run: |
           set -euo pipefail
           case "$TARGET" in
@@ -1531,11 +1564,9 @@ jobs:
               test "$(lipo -archs "$b")" = "$([ "${TARGET%%-*}" = aarch64 ] && echo arm64 || echo x86_64)" ||
                 { echo "::error::$b is $(lipo -archs "$b"), not $TARGET"; exit 1; }
               otool -L "$b"
-              # arm64 macOS refuses to run unsigned code. The arm64 linker
-              # signs ad hoc; sign the x86_64 binary the same way.
-              if ! codesign --verify "$b" 2>/dev/null; then
-                codesign --force --sign - "$b"
-              fi
+              # arm64 macOS refuses to run unsigned code. Stripping invalidates
+              # the linker's ad-hoc signature; re-sign ad hoc before checks.
+              codesign --force --sign - "$b"
               codesign --verify --verbose "$b"
               ;;
             *-linux-gnu)
@@ -1563,8 +1594,8 @@ jobs:
           esac
 
       # Signed before Assemble: the archive and its SHA-256 (the one the CLI
-      # is built with) are made from the signed binary.
-      - name: Sign (macOS)
+      # is built with) are made from the stripped, signed binary.
+      - name: Sign denort (macOS)
         if: runner.os == 'macOS'
         env:
           APPLE_DEVELOPER_ID_CERT: ${{ secrets.APPLE_DEVELOPER_ID_CERT }}
@@ -1574,7 +1605,7 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: bash .github/denext-runtime/sign_macos.sh --entitlements cli/entitlements.plist target/release/denort
 
-      - name: Sign (Windows)
+      - name: Sign denort (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -1582,11 +1613,112 @@ jobs:
           WINDOWS_CODESIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PFX_PASSWORD }}
         run: '& ./.github/denext-runtime/sign_windows.ps1 target/release/denort.exe'
 
-      # The split debug info of denort (see the denort job's "Debug
-      # symbols"). Tags (release assets) and dispatches only.
-      - name: Debug symbols
+      - name: Assemble denort
+        env:
+          DENORT_BIN: target/release/${{ runner.os == 'Windows' && 'denort.exe' || 'denort' }}
+          OUT_DIR: dist
+        run: bash .github/denext-runtime/assemble_denort.sh
+
+      # Slim standalone runtime (`denort-slim`): omits heavy optional extensions
+      # (WebGPU, WebRTC, Canvas, Image, MIDI, FFI, KV, Cron, OpenTelemetry,
+      # HTMLRewriter, OPFS, PTY, Deno.SQL) while keeping full V8, 100% Node.js
+      # compat, Web Standards, Deno core, and the kernel sandbox. Reuses this
+      # job's Cargo target/deps cache.
+      - name: Build denort-slim
+        env:
+          DENEXT_VERSION: ${{ needs.setup.outputs.version }}
+        run: |
+          set -euo pipefail
+          df -h . || true
+          cargo build --release --locked -p denort --bin denort --no-default-features --features v8,slim,panic-trace
+          df -h . || true
+          git diff --exit-code -- Cargo.lock
+
+      - name: Debug symbols (denort-slim)
         if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-        run: bash .github/denext-runtime/collect_symbols.sh "denort-symbols-$VERSION-$TARGET" symbols ${{ runner.os == 'Windows' && 'denort.exe' || 'denort' }}
+        run: bash .github/denext-runtime/collect_symbols.sh "denort-slim-symbols-$VERSION-$TARGET" symbols ${{ runner.os == 'Windows' && 'denort.exe' || 'denort' }}
+
+      - name: Strip denort-slim
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          b=target/release/denort
+          before=$(wc -c <"$b" | tr -d ' ')
+          case "$TARGET" in
+            *-apple-darwin)
+              strip -x -S "$b"
+              if [ -e "$b.dSYM" ]; then
+                bin_uuid=$(dwarfdump --uuid "$b" | awk '{print $2}' | head -1)
+                dsym_uuid=$(dwarfdump --uuid "$b.dSYM" | awk '{print $2}' | head -1)
+                test -n "$bin_uuid" && test "$bin_uuid" = "$dsym_uuid" ||
+                  { echo "::error::UUID mismatch after strip: $b ($bin_uuid) vs $b.dSYM ($dsym_uuid)"; exit 1; }
+              fi
+              ;;
+            *-linux-gnu)
+              strip --strip-all "$b"
+              nm -D "$b" | grep -q ' napi_module_register$' ||
+                { echo "::error::$b (slim) lost napi_module_register in .dynsym after strip"; exit 1; }
+              ;;
+          esac
+          after=$(wc -c <"$b" | tr -d ' ')
+          echo "stripped $b (slim): $before -> $after bytes"
+
+      - name: Check binary (denort-slim)
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            *-apple-darwin)
+              b=target/release/denort
+              file "$b"
+              lipo -info "$b"
+              test "$(lipo -archs "$b")" = "$([ "${TARGET%%-*}" = aarch64 ] && echo arm64 || echo x86_64)" ||
+                { echo "::error::$b (slim) is $(lipo -archs "$b"), not $TARGET"; exit 1; }
+              otool -L "$b"
+              codesign --force --sign - "$b"
+              codesign --verify --verbose "$b"
+              ;;
+            *-linux-gnu)
+              file target/release/denort
+              ldd target/release/denort || true
+              python3 -I .github/denext-runtime/glibc_ceiling.py "$GLIBC_CEILING" target/release/denort
+              python3 -I .github/denext-runtime/linux_needed.py target/release/denort
+              out=$(sudo chroot /sysroot "$PWD/target/release/denort" 2>&1 || true)
+              if ! grep -q 'Could not find standalone binary section' <<<"$out"; then
+                echo "::error::denort-slim did not start in the glibc 2.27 sysroot: $out"
+                exit 1
+              fi
+              ;;
+            *-windows-msvc)
+              ls -la target/release/denort.exe
+              case "$TARGET" in aarch64-*) machine=arm64 ;; *) machine=x64 ;; esac
+              python .github/denext-runtime/pe_deps.py "$machine" target/release/denort.exe
+              ;;
+          esac
+
+      - name: Sign denort-slim (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_DEVELOPER_ID_CERT: ${{ secrets.APPLE_DEVELOPER_ID_CERT }}
+          APPLE_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: bash .github/denext-runtime/sign_macos.sh --entitlements cli/entitlements.plist target/release/denort
+
+      - name: Sign denort-slim (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CODESIGN_PFX: ${{ secrets.WINDOWS_CODESIGN_PFX }}
+          WINDOWS_CODESIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PFX_PASSWORD }}
+        run: '& ./.github/denext-runtime/sign_windows.ps1 target/release/denort.exe'
+
+      - name: Assemble denort-slim
+        env:
+          ASSET_PREFIX: deno-denort-slim
+          DENORT_BIN: target/release/${{ runner.os == 'Windows' && 'denort.exe' || 'denort' }}
+          OUT_DIR: dist
+        run: bash .github/denext-runtime/assemble_denort.sh
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         id: attest_2
@@ -1626,12 +1758,6 @@ jobs:
           path: symbols/
           retention-days: 14
           if-no-files-found: warn
-
-      - name: Assemble
-        env:
-          DENORT_BIN: target/release/${{ runner.os == 'Windows' && 'denort.exe' || 'denort' }}
-          OUT_DIR: dist
-        run: bash .github/denext-runtime/assemble_denort.sh
 
       # What denort was built with. Not in the archive (it holds just the
       # binary, as Deno's own denort zips do): the cli job records it in its
@@ -1891,30 +2017,33 @@ jobs:
           ALL_TARGETS: ${{ inputs.targets == 'all' }}
         run: |
           set -euo pipefail
-          list=""
-          n=0
-          for zip in denort-dist/deno-denort-"$VERSION"-*.zip; do
-            name=$(basename "$zip" .zip)
-            target=${name#deno-denort-"$VERSION"-}
-            sum=$(sha256sum "$zip" 2>/dev/null || shasum -a 256 "$zip")
-            # The archive is the one its job hashed.
-            grep -qF "${sum%% *}" "$zip.sha256" ||
-              { echo "::error::$zip does not match $zip.sha256"; exit 1; }
-            list="$list${list:+,}$target=${sum%% *}"
-            n=$((n + 1))
-          done
-          echo "denort archives: $n"
-          echo "DENEXT_DENORT_SHA256S=$list"
-          case ",$list" in
-            *",$TARGET="*) ;;
-            *) echo "::error::no denort archive for $TARGET from the denort_bin job"; exit 1 ;;
-          esac
-          if [ "$RELEASE_TAG" = true ] || [ "$ALL_TARGETS" = true ]; then
-            # Exactly the release's targets, not just six archives.
-            py=python3; command -v python3 >/dev/null 2>&1 || py=python
-            "$py" -I .github/denext-runtime/denort_pins.py check-list "$list"
-          fi
-          echo "DENEXT_DENORT_SHA256S=$list" >>"$GITHUB_ENV"
+          collect_pins() {
+            local prefix=$1 out_var=$2 list="" n=0 zip name target sum
+            for zip in denort-dist/"${prefix}"-"$VERSION"-*.zip; do
+              name=$(basename "$zip" .zip)
+              target=${name#"${prefix}"-"$VERSION"-}
+              sum=$(sha256sum "$zip" 2>/dev/null || shasum -a 256 "$zip")
+              # The archive is the one its job hashed.
+              grep -qF "${sum%% *}" "$zip.sha256" ||
+                { echo "::error::$zip does not match $zip.sha256"; exit 1; }
+              list="$list${list:+,}$target=${sum%% *}"
+              n=$((n + 1))
+            done
+            echo "$prefix archives: $n"
+            echo "$out_var=$list"
+            case ",$list" in
+              *",$TARGET="*) ;;
+              *) echo "::error::no $prefix archive for $TARGET from the denort_bin job"; exit 1 ;;
+            esac
+            if [ "$RELEASE_TAG" = true ] || [ "$ALL_TARGETS" = true ]; then
+              # Exactly the release's targets, not just six archives.
+              py=python3; command -v python3 >/dev/null 2>&1 || py=python
+              "$py" -I .github/denext-runtime/denort_pins.py check-list "$list"
+            fi
+            echo "$out_var=$list" >>"$GITHUB_ENV"
+          }
+          collect_pins deno-denort DENEXT_DENORT_SHA256S
+          collect_pins deno-denort-slim DENEXT_DENORT_SLIM_SHA256S
 
       - name: Build deno
         env:
@@ -1930,10 +2059,12 @@ jobs:
           cargo build --release --locked --bin deno --features deno/panic-trace
           df -h . || true
           git diff --exit-code -- Cargo.lock
-          # The list is in the binary (cli/standalone/binary.rs,
-          # EMBEDDED_DENORT_SHA256S).
+          # Both lists are in the binary (cli/standalone/binary.rs,
+          # EMBEDDED_DENORT_SHA256S / EMBEDDED_DENORT_SLIM_SHA256S).
           grep -aqF "$DENEXT_DENORT_SHA256S" target/release/deno${{ runner.os == 'Windows' && '.exe' || '' }} ||
             { echo "::error::target/release/deno does not carry DENEXT_DENORT_SHA256S"; exit 1; }
+          grep -aqF "$DENEXT_DENORT_SLIM_SHA256S" target/release/deno${{ runner.os == 'Windows' && '.exe' || '' }} ||
+            { echo "::error::target/release/deno does not carry DENEXT_DENORT_SLIM_SHA256S"; exit 1; }
 
       # What deno was built with (BUILD_INFO.json's toolchain): the runner
       # image, rustc, cargo, the C compiler (the sysroot's clang on Linux)
@@ -1947,6 +2078,38 @@ jobs:
           "$py" -I .github/denext-runtime/toolchain_info.py --out "$RUNNER_TEMP/toolchain.json" \
             --require rustc --require cargo ${pkgs[@]+"${pkgs[@]}"}
 
+      # The split debug info of deno (collected BEFORE stripping so Linux
+      # `collect_symbols.sh` saves `deno.debug` with skeleton CUs + `.symtab`
+      # alongside `deno.dwp`, and macOS verifies `.dSYM` UUID match).
+      - name: Debug symbols
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        run: bash .github/denext-runtime/collect_symbols.sh "deno-symbols-$VERSION-$TARGET" symbols ${{ runner.os == 'Windows' && 'deno.exe' || 'deno' }}
+
+      - name: Strip deno
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          b=target/release/deno
+          before=$(wc -c <"$b" | tr -d ' ')
+          case "$TARGET" in
+            *-apple-darwin)
+              strip -x -S "$b"
+              if [ -e "$b.dSYM" ]; then
+                bin_uuid=$(dwarfdump --uuid "$b" | awk '{print $2}' | head -1)
+                dsym_uuid=$(dwarfdump --uuid "$b.dSYM" | awk '{print $2}' | head -1)
+                test -n "$bin_uuid" && test "$bin_uuid" = "$dsym_uuid" ||
+                  { echo "::error::UUID mismatch after strip: $b ($bin_uuid) vs $b.dSYM ($dsym_uuid)"; exit 1; }
+              fi
+              ;;
+            *-linux-gnu)
+              strip --strip-all "$b"
+              nm -D "$b" | grep -q ' napi_module_register$' ||
+                { echo "::error::$b lost napi_module_register in .dynsym after strip"; exit 1; }
+              ;;
+          esac
+          after=$(wc -c <"$b" | tr -d ' ')
+          echo "stripped $b: $before -> $after bytes"
+
       - name: Check binary
         run: |
           set -euo pipefail
@@ -1958,11 +2121,9 @@ jobs:
                 test "$(lipo -archs "$b")" = "$([ "${TARGET%%-*}" = aarch64 ] && echo arm64 || echo x86_64)" ||
                   { echo "::error::$b is $(lipo -archs "$b"), not $TARGET"; exit 1; }
                 otool -L "$b"
-                # arm64 macOS refuses to run unsigned code. The arm64 linker
-                # signs ad hoc; sign the x86_64 binary the same way.
-                if ! codesign --verify "$b" 2>/dev/null; then
-                  codesign --force --sign - "$b"
-                fi
+                # Stripping invalidates the linker's ad-hoc signature; re-sign
+                # ad hoc before checks (Developer ID sign runs next).
+                codesign --force --sign - "$b"
                 codesign --verify --verbose "$b"
               done
               ;;
@@ -1993,9 +2154,9 @@ jobs:
           esac
 
       # Developer ID + notarization (macOS) / Authenticode (Windows), before
-      # Assemble: the archive and its SHA-256 pin are made from the signed
-      # binary, and the smoke tests below run it (denort is signed in the
-      # denort_bin job).
+      # Assemble: the archive and its SHA-256 pin are made from the stripped,
+      # signed binary, and the smoke tests below run it (denort is signed in
+      # the denort_bin job).
       - name: Sign (macOS)
         if: runner.os == 'macOS'
         env:
@@ -2013,13 +2174,6 @@ jobs:
           WINDOWS_CODESIGN_PFX: ${{ secrets.WINDOWS_CODESIGN_PFX }}
           WINDOWS_CODESIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PFX_PASSWORD }}
         run: '& ./.github/denext-runtime/sign_windows.ps1 target/release/deno.exe'
-
-      # The split debug info of deno (see the denort job's "Debug
-      # symbols"; denort's is the denort_bin job's). Tags (release assets)
-      # and dispatches only.
-      - name: Debug symbols
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-        run: bash .github/denext-runtime/collect_symbols.sh "deno-symbols-$VERSION-$TARGET" symbols ${{ runner.os == 'Windows' && 'deno.exe' || 'deno' }}
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         id: attest_4
@@ -2119,8 +2273,9 @@ jobs:
         run: |
           set -euo pipefail
           bash .github/denext-runtime/assemble_cli.sh
-          # The denort archive the CLI was built with, released unchanged.
-          cp "denort-dist/deno-denort-$VERSION-$TARGET.zip" "denort-dist/deno-denort-$VERSION-$TARGET.zip.sha256" dist/
+          # The denort & denort-slim archives the CLI was built with, released unchanged.
+          cp "denort-dist/deno-denort-$VERSION-$TARGET.zip" "denort-dist/deno-denort-$VERSION-$TARGET.zip.sha256" \
+             "denort-dist/deno-denort-slim-$VERSION-$TARGET.zip" "denort-dist/deno-denort-slim-$VERSION-$TARGET.zip.sha256" dist/
 
       # `deno --version` and Deno.version.deno name the build,
       # `typeof Deno.SQL` is "function", a Vitest suite passes under
@@ -2141,6 +2296,7 @@ jobs:
         env:
           ARCHIVE: dist/deno-cli-${{ needs.setup.outputs.version }}-${{ matrix.target }}.zip
           DENORT_ARCHIVE: dist/deno-denort-${{ needs.setup.outputs.version }}-${{ matrix.target }}.zip
+          DENORT_SLIM_ARCHIVE: dist/deno-denort-slim-${{ needs.setup.outputs.version }}-${{ matrix.target }}.zip
           WORK_DIR: ${{ runner.temp }}/denort-smoke
           DENORT_PINNED: '1'
         run: bash .github/denext-runtime/denort_smoke.sh
@@ -3006,9 +3162,12 @@ jobs:
 
           \`deno-denort-*\` is the standalone runtime that CLI's \`deno compile\` builds onto (a zip
           holding \`denort\` / \`denort.exe\`), so a compiled app carries the same patches and
-          \`Deno.SQL\`; the CLI downloads it from this release by itself. Listed under \`denort\`.
+          \`Deno.SQL\`; the CLI downloads it from this release by itself. \`deno-denort-slim-*\` is
+          the smaller slim standalone runtime automatically selected when no heavy optional
+          extensions are statically referenced (\`--full-runtime\` forces the full runtime). Listed
+          under \`denort\` and \`denort_slim\`.
 
-          \`*-symbols-*.tar.gz\` hold the release binaries' debug info (\`.dSYM\` / \`.dwp\` / \`.pdb\`)
+          \`*-symbols-*.tar.gz\` hold the release binaries' debug info (\`.dSYM\` / \`.dwp\` + \`.debug\` / \`.pdb\`)
           for symbolicating a crash report (\`SYMBOLS.SHA256SUMS\`); they are not in \`manifest.json\`.
 
           Tag gate: full \`denext tests\` run [${FULL_RUN}](https://github.com/${REPO}/actions/runs/${FULL_RUN}).

@@ -60,19 +60,26 @@ pub fn create_runtime_snapshot(
     deno_telemetry::deno_telemetry::lazy_init(),
     deno_webidl::deno_webidl::lazy_init(),
     deno_web::deno_web::lazy_init(),
+    #[cfg(feature = "ext-webgpu")]
     deno_webgpu::deno_webgpu::lazy_init(),
+    #[cfg(feature = "ext-image")]
     deno_image::deno_image::lazy_init(),
+    #[cfg(feature = "ext-canvas")]
     deno_canvas::deno_canvas::lazy_init(),
     deno_fetch::deno_fetch::lazy_init(),
     deno_cache::deno_cache::lazy_init(),
     deno_websocket::deno_websocket::lazy_init(),
     deno_webstorage::deno_webstorage::lazy_init(),
+    #[cfg(feature = "ext-html-rewriter")]
     deno_html_rewriter::deno_html_rewriter::lazy_init(),
     deno_crypto::deno_crypto::lazy_init(),
+    #[cfg(feature = "ext-ffi")]
     deno_ffi::deno_ffi::lazy_init(),
     deno_net::deno_net::lazy_init(),
     deno_tls::deno_tls::lazy_init(),
+    #[cfg(feature = "ext-kv")]
     deno_kv::deno_kv::lazy_init(),
+    #[cfg(feature = "ext-cron")]
     deno_cron::deno_cron::init(Box::new(
       deno_cron::local::LocalCronHandler::new(),
     )),
@@ -84,10 +91,15 @@ pub fn create_runtime_snapshot(
     deno_process::deno_process::lazy_init(),
     deno_node_crypto::deno_node_crypto::lazy_init(),
     deno_node_sqlite::deno_node_sqlite::lazy_init(),
+    #[cfg(feature = "ext-sql")]
     deno_sql::deno_sql::lazy_init(),
+    #[cfg(feature = "ext-pty")]
     deno_pty::deno_pty::lazy_init(),
+    #[cfg(feature = "ext-midi")]
     deno_midi::deno_midi::lazy_init(),
+    #[cfg(feature = "ext-webrtc")]
     deno_webrtc::deno_webrtc::lazy_init(),
+    #[cfg(feature = "ext-opfs")]
     deno_opfs::deno_opfs::lazy_init(),
     deno_node::deno_node::lazy_init::<
       DenoInNpmPackageChecker,

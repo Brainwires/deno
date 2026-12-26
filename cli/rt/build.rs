@@ -7,5 +7,6 @@ fn main() {
   }
 
   deno_runtime::deno_napi::print_linker_flags("denort");
+  #[cfg(feature = "full-extensions")]
   deno_runtime::deno_webgpu::print_linker_flags("denort");
 }

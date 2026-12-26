@@ -11,7 +11,8 @@ archives (`deno-symbols-*`, `denort-symbols-*` / `deno-desktop-runtime-symbols-*
 against the release's SHA256SUMS / SYMBOLS.SHA256SUMS, and runs
 `llvm-symbolizer` on the addresses:
 
-  Linux    --obj=<binary> --dwp=<binary>.dwp <address>
+  Linux    --obj=<binary>.debug (when in the symbol archive, else <binary>)
+           --dwp=<binary>.dwp <address>
   macOS    --obj=<binary>.dSYM/Contents/Resources/DWARF/<binary>
            <0x100000000 + address> (the trace leaves `__TEXT`'s vmaddr out)
   Windows  --obj=<binary> --relative-address <address>, the .pdb beside it
@@ -21,7 +22,7 @@ release runner. No network is needed with `--from <dir>` (the archives
 already downloaded).
 
 Usage:
-  symbolicate.py <version> <target> <trace> [--binary deno|denort|libdenort]
+  symbolicate.py <version> <target> <trace> [--binary deno|denort|denort-slim|libdenort]
                  [--from <dir>] [--llvm-symbolizer <path>] [--addresses]
   symbolicate.py check-release <version> [--assets <file.json> | --dir <dir>]
 
@@ -109,6 +110,19 @@ def tag(version):
 # info is in `denort-symbols-*`; earlier releases put it in `deno-symbols-*`
 # beside the CLI's.
 DENORT_SYMBOLS_SINCE = (3, 0, 0, 8)
+# The first release that ships `denort-slim` alongside `denort`, with its own
+# `denort-slim-symbols-*` archive.
+DENORT_SLIM_SYMBOLS_SINCE = (3, 0, 0, 54)
+
+
+def _version_at_least(version, since):
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-denext\.(\d+))?", version)
+    if not m:
+        return False
+    core = tuple(int(g) for g in m.groups()[:3])
+    if core != since[:3]:
+        return core > since[:3]
+    return m[4] is not None and int(m[4]) >= since[3]
 
 
 def separate_denort_symbols(version):
@@ -116,14 +130,12 @@ def separate_denort_symbols(version):
     `denort-symbols-*` archive. `3.0.0-denext.N` from N = 8, and any later
     `x.y.z`; anything older or unparsable (`2.9.7-denext.22`, `3.0.0-rc.7`)
     does not."""
-    m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-denext\.(\d+))?", version)
-    if not m:
-        return False
-    core = tuple(int(g) for g in m.groups()[:3])
-    since = DENORT_SYMBOLS_SINCE
-    if core != since[:3]:
-        return core > since[:3]
-    return m[4] is not None and int(m[4]) >= since[3]
+    return _version_at_least(version, DENORT_SYMBOLS_SINCE)
+
+
+def separate_denort_slim_symbols(version):
+    """Whether a release of `version` ships `denort-slim-symbols-*`."""
+    return _version_at_least(version, DENORT_SLIM_SYMBOLS_SINCE)
 
 
 def symbol_assets(version):
@@ -133,6 +145,8 @@ def symbol_assets(version):
         names.append(f"deno-symbols-{version}-{target}.tar.gz")
         if separate_denort_symbols(version):
             names.append(f"denort-symbols-{version}-{target}.tar.gz")
+        if separate_denort_slim_symbols(version):
+            names.append(f"denort-slim-symbols-{version}-{target}.tar.gz")
         names.append(f"deno-desktop-runtime-symbols-{version}-{target}.tar.gz")
     return names
 
@@ -160,12 +174,20 @@ def is_macos(target):
 
 
 def binary_file(binary, target):
-    """The file name of `binary` (deno, denort, libdenort) on `target`."""
+    """The file name of `binary` (deno, denort, denort-slim, libdenort) on `target`."""
     if binary == "libdenort":
         if is_windows(target):
             return "denort.dll"
         return "libdenort.dylib" if is_macos(target) else "libdenort.so"
-    return f"{binary}.exe" if is_windows(target) else binary
+    exe = "denort" if binary == "denort-slim" else binary
+    return f"{exe}.exe" if is_windows(target) else exe
+
+
+def linux_debug_obj_file(binary, target):
+    """The separate `.debug` ELF (`objcopy --only-keep-debug`) inside a Linux
+    symbol archive, holding the skeleton CUs and `.symtab` stripped from the
+    shipped binary."""
+    return f"{binary_file(binary, target)}.debug"
 
 
 def debug_file(binary, target):
@@ -190,6 +212,11 @@ def archives(version, binary, target):
             f"deno-desktop-runtime-{version}-{target}-webview{ext}",
             f"deno-desktop-runtime-symbols-{version}-{target}.tar.gz",
         )
+    if binary == "denort-slim":
+        return (
+            f"deno-denort-slim-{version}-{target}.zip",
+            f"denort-slim-symbols-{version}-{target}.tar.gz",
+        )
     kind = "cli" if binary == "deno" else "denort"
     symbols = "deno"
     if binary == "denort" and separate_denort_symbols(version):
@@ -200,7 +227,9 @@ def archives(version, binary, target):
     )
 
 
-def symbolizer_command(llvm_symbolizer, target, binary_path, debug_path, addresses):
+def symbolizer_command(
+    llvm_symbolizer, target, binary_path, debug_path, addresses, debug_obj_path=None
+):
     """The llvm-symbolizer command line for `addresses` (image-relative)."""
     cmd = [llvm_symbolizer, "--functions=linkage", "--inlining", "--demangle"]
     if is_macos(target):
@@ -210,7 +239,8 @@ def symbolizer_command(llvm_symbolizer, target, binary_path, debug_path, address
         cmd += [f"--obj={binary_path}", "--relative-address"]
         cmd += [hex(a) for a in addresses]
     else:
-        cmd += [f"--obj={binary_path}", f"--dwp={debug_path}"]
+        obj = debug_obj_path or binary_path
+        cmd += [f"--obj={obj}", f"--dwp={debug_path}"]
         cmd += [hex(a) for a in addresses]
     return cmd
 
@@ -332,7 +362,11 @@ def main(argv):
     p.add_argument("version")
     p.add_argument("target", choices=TARGETS)
     p.add_argument("trace")
-    p.add_argument("--binary", default="deno", choices=("deno", "denort", "libdenort"))
+    p.add_argument(
+        "--binary",
+        default="deno",
+        choices=("deno", "denort", "denort-slim", "libdenort"),
+    )
     p.add_argument("--from", dest="from_dir", help="a directory holding the archives")
     p.add_argument("--llvm-symbolizer", default=os.environ.get("LLVM_SYMBOLIZER", "llvm-symbolizer"))
     p.add_argument("--addresses", action="store_true", help="print the decoded addresses only")
@@ -353,12 +387,24 @@ def main(argv):
         unpack(sym_path, out)
         binary = find(out, binary_file(args.binary, args.target))
         debug = find(out, debug_file(args.binary, args.target))
+        debug_obj = (
+            None
+            if (is_macos(args.target) or is_windows(args.target))
+            else find(out, linux_debug_obj_file(args.binary, args.target))
+        )
         if binary is None or debug is None:
             raise SystemExit(
                 f"error: {binary_file(args.binary, args.target)} or its debug file "
                 f"({debug_file(args.binary, args.target)}) is not in the archives"
             )
-        cmd = symbolizer_command(args.llvm_symbolizer, args.target, binary, debug, addresses)
+        cmd = symbolizer_command(
+            args.llvm_symbolizer,
+            args.target,
+            binary,
+            debug,
+            addresses,
+            debug_obj_path=debug_obj,
+        )
         return subprocess.run(cmd, check=False).returncode
 
 

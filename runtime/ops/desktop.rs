@@ -7,6 +7,7 @@
 //! builds), the ops silently no-op.
 
 use std::borrow::Cow;
+#[cfg(all(feature = "ext-webgpu", feature = "ext-canvas"))]
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
@@ -18,6 +19,7 @@ use std::sync::atomic::Ordering;
 use deno_core::FromV8;
 use deno_core::OpState;
 use deno_core::ToV8;
+#[cfg(all(feature = "ext-webgpu", feature = "ext-canvas"))]
 use deno_core::cppgc::SameObject;
 use deno_core::op2;
 use deno_core::v8;
@@ -5624,6 +5626,7 @@ impl DesktopBakedCapabilities {
 struct BrowserWindow {
   api: Arc<dyn DesktopApi>,
   window_id: u32,
+  #[cfg(all(feature = "ext-webgpu", feature = "ext-canvas"))]
   surface: SameObject<deno_canvas::byow::UnsafeWindowSurface>,
   /// Set when JS has taken a `getNativeWindow()` surface. Once a webgpu
   /// surface holds the underlying raw window handles, destroying the OS
@@ -5631,6 +5634,10 @@ struct BrowserWindow {
   /// (use-after-free at present). We refuse to destroy the window in that
   /// case and only hide it; the surface keeps the window alive until JS
   /// releases the BrowserWindow (cppgc) and with it the surface.
+  #[cfg_attr(
+    not(all(feature = "ext-webgpu", feature = "ext-canvas")),
+    allow(dead_code, reason = "only mutated when webgpu + canvas are enabled")
+  )]
   surface_taken: std::cell::Cell<bool>,
   /// The frame around the page (outer size minus page size) last seen while
   /// the window was in the normal state. `getNormalBounds` adds it to the
@@ -5652,6 +5659,7 @@ struct BrowserWindow {
 /// # Safety
 ///
 /// The handles must stay valid for the lifetime of the surface.
+#[cfg(all(feature = "ext-webgpu", feature = "ext-canvas"))]
 unsafe fn create_surface_on_ui_thread(
   api: &dyn DesktopApi,
   instance: &deno_webgpu::Instance,
@@ -5936,6 +5944,7 @@ impl BrowserWindow {
     let window = BrowserWindow {
       api,
       window_id,
+      #[cfg(all(feature = "ext-webgpu", feature = "ext-canvas"))]
       surface: SameObject::new(),
       surface_taken: std::cell::Cell::new(false),
       normal_chrome,
@@ -6527,67 +6536,80 @@ impl BrowserWindow {
     state: &OpState,
     scope: &mut v8::PinScope<'_, '_>,
   ) -> Result<v8::Global<v8::Object>, deno_error::JsErrorBox> {
-    let instance = state
-      .try_borrow::<deno_webgpu::Instance>()
-      .ok_or_else(|| {
-        deno_error::JsErrorBox::type_error(
-          "Cannot create surface outside of WebGPU context. Did you forget to call `navigator.gpu.requestAdapter()`?",
-        )
-      })?
-      .clone();
+    #[cfg(not(all(feature = "ext-webgpu", feature = "ext-canvas")))]
+    {
+      let _ = (state, scope);
+      return Err(deno_error::JsErrorBox::generic(
+        "BrowserWindow.getNativeWindow is not available in the slim standalone runtime. Recompile with --full-runtime to include optional extensions.",
+      ));
+    }
+    #[cfg(all(feature = "ext-webgpu", feature = "ext-canvas"))]
+    {
+      let instance = state
+        .try_borrow::<deno_webgpu::Instance>()
+        .ok_or_else(|| {
+          deno_error::JsErrorBox::type_error(
+            "Cannot create surface outside of WebGPU context. Did you forget to call `navigator.gpu.requestAdapter()`?",
+          )
+        })?
+        .clone();
 
-    let api = self.api.clone();
-    let window_id = self.window_id;
+      let api = self.api.clone();
+      let window_id = self.window_id;
 
-    // Hoisted out of the `surface.try_get` closure so the
-    // `get_raw_window_handle` failure path can bubble before we ever
-    // touch wgpu (and can't unwind across the laufey C ABI). It also stays on
-    // this thread rather than moving into the UI-thread hop below: laufey's
-    // winit backend blocks the caller until the UI thread has created the
-    // window, so asking from the UI thread would stall it.
-    let (win_handle, display_handle) = api.get_raw_window_handle(window_id)?;
+      // Hoisted out of the `surface.try_get` closure so the
+      // `get_raw_window_handle` failure path can bubble before we ever
+      // touch wgpu (and can't unwind across the laufey C ABI). It also stays on
+      // this thread rather than moving into the UI-thread hop below: laufey's
+      // winit backend blocks the caller until the UI thread has created the
+      // window, so asking from the UI thread would stall it.
+      let (win_handle, display_handle) =
+        api.get_raw_window_handle(window_id)?;
 
-    let result = self.surface.try_get(scope, move |_| {
-      // SAFETY: The raw handles are valid for the lifetime of the OS window.
-      // Once a surface has been taken (`note_surface_attached` below) every
-      // close path hides the window instead of destroying it
-      // (`native_close_action`), and the OS window outlives
-      // both the cached `SameObject<UnsafeWindowSurface>` and the
-      // BrowserWindow itself, so the handles remain valid for the surface's
-      // lifetime.
-      let surface_id = unsafe {
-        create_surface_on_ui_thread(
-          &*api,
-          &instance,
-          win_handle,
-          display_handle,
-        )
-      }
-      .map_err(|e| {
-        deno_error::JsErrorBox::generic(format!(
-          "failed to create wgpu surface: {e}"
-        ))
-      })?;
-      let (width, height) = api.get_window_size(window_id);
-      Ok::<_, deno_error::JsErrorBox>(deno_canvas::byow::UnsafeWindowSurface {
-        data: std::rc::Rc::new(RefCell::new(
-          deno_webgpu::canvas::SurfaceData {
-            id: surface_id,
-            width: width as u32,
-            height: height as u32,
-            instance,
+      let result = self.surface.try_get(scope, move |_| {
+        // SAFETY: The raw handles are valid for the lifetime of the OS window.
+        // Once a surface has been taken (`note_surface_attached` below) every
+        // close path hides the window instead of destroying it
+        // (`native_close_action`), and the OS window outlives
+        // both the cached `SameObject<UnsafeWindowSurface>` and the
+        // BrowserWindow itself, so the handles remain valid for the surface's
+        // lifetime.
+        let surface_id = unsafe {
+          create_surface_on_ui_thread(
+            &*api,
+            &instance,
+            win_handle,
+            display_handle,
+          )
+        }
+        .map_err(|e| {
+          deno_error::JsErrorBox::generic(format!(
+            "failed to create wgpu surface: {e}"
+          ))
+        })?;
+        let (width, height) = api.get_window_size(window_id);
+        Ok::<_, deno_error::JsErrorBox>(
+          deno_canvas::byow::UnsafeWindowSurface {
+            data: std::rc::Rc::new(RefCell::new(
+              deno_webgpu::canvas::SurfaceData {
+                id: surface_id,
+                width: width as u32,
+                height: height as u32,
+                instance,
+              },
+            )),
+            active_context: Default::default(),
           },
-        )),
-        active_context: Default::default(),
-      })
-    })?;
-    // Only suppress close() once the surface is actually live. If
-    // surface creation failed above, the window is still safe to close.
-    self.surface_taken.set(true);
-    // And the closes that don't go through `close()`: the user's (an
-    // answered or timed-out close request), DevTools.
-    self.api.note_surface_attached(self.window_id);
-    Ok(result)
+        )
+      })?;
+      // Only suppress close() once the surface is actually live. If
+      // surface creation failed above, the window is still safe to close.
+      self.surface_taken.set(true);
+      // And the closes that don't go through `close()`: the user's (an
+      // answered or timed-out close request), DevTools.
+      self.api.note_surface_attached(self.window_id);
+      Ok(result)
+    }
   }
 }
 
@@ -14809,6 +14831,7 @@ mod tests {
 
   #[tokio::test]
   async fn auth_session_cancel_ends_the_running_session_once() {
+    #[cfg(all(feature = "ext-webgpu", feature = "ext-canvas"))]
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::Arc;

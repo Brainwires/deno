@@ -25,14 +25,16 @@ path = "integration_tests_runner.rs"
 harness = false
 
 [features]
-default = ["v8"]
+default = ["v8", "full-extensions"]
+full-extensions = ["deno_runtime/full-extensions", "deno_snapshots/full-extensions"]
+slim = []
 quickjs = ["deno_core/quickjs", "v8/quickjs"]
 v8 = ["deno_core/v8", "v8/v8"]
 # denext: crash reports carry `deno_panic`'s stack trace (release builds).
 panic-trace = ["deno_runtime/panic-trace"]
 
 [build-dependencies]
-deno_runtime.workspace = true
+deno_runtime = { workspace = true, default-features = false }
 deno_core.workspace = true
 v8.workspace = true
 
@@ -52,9 +54,9 @@ deno_npmrc.workspace = true
 deno_package_json = { workspace = true, features = ["sync"] }
 deno_path_util.workspace = true
 deno_resolver = { workspace = true, features = ["sync"] }
-deno_runtime.workspace = true
+deno_runtime = { workspace = true, default-features = false }
 deno_semver.workspace = true
-deno_snapshots.workspace = true
+deno_snapshots = { workspace = true, default-features = false }
 deno_terminal.workspace = true
 import_map.workspace = true
 indexmap.workspace = true

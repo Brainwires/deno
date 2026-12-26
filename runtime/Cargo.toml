@@ -10,6 +10,38 @@ repository.workspace = true
 description = "Provides the deno runtime library"
 
 [features]
+default = ["full-extensions"]
+# Full set of optional extensions (default for `deno` CLI, `libdenort`, tests,
+# and full `denort`). Build `denort` with `--no-default-features --features
+# v8,slim` to omit these heavy optional extensions from the standalone runtime.
+full-extensions = [
+  "ext-canvas",
+  "ext-cron",
+  "ext-ffi",
+  "ext-html-rewriter",
+  "ext-image",
+  "ext-kv",
+  "ext-midi",
+  "ext-opfs",
+  "ext-pty",
+  "ext-sql",
+  "ext-telemetry",
+  "ext-webgpu",
+  "ext-webrtc",
+]
+ext-canvas = ["dep:deno_canvas", "ext-webgpu", "ext-image"]
+ext-cron = ["dep:deno_cron"]
+ext-ffi = ["dep:deno_ffi"]
+ext-html-rewriter = ["dep:deno_html_rewriter"]
+ext-image = ["dep:deno_image"]
+ext-kv = ["dep:deno_kv"]
+ext-midi = ["dep:deno_midi"]
+ext-opfs = ["dep:deno_opfs"]
+ext-pty = ["dep:deno_pty"]
+ext-sql = ["dep:deno_sql"]
+ext-telemetry = ["deno_telemetry/otel"]
+ext-webgpu = ["dep:deno_webgpu", "ext-image"]
+ext-webrtc = ["dep:deno_webrtc"]
 # "fake" feature that allows to generate docs on docs.rs
 docsrs = []
 # A feature that allows excluding `./js/99_main.js` from the exported extension.
@@ -42,45 +74,45 @@ color-print.workspace = true
 deno_ast = { workspace = true, optional = true }
 deno_bundle_runtime.workspace = true
 deno_cache.workspace = true
-deno_canvas.workspace = true
+deno_canvas = { workspace = true, optional = true }
 deno_core.workspace = true
-deno_cron.workspace = true
+deno_cron = { workspace = true, optional = true }
 deno_crypto.workspace = true
 deno_error.workspace = true
 deno_features.workspace = true
 deno_fetch.workspace = true
-deno_ffi.workspace = true
+deno_ffi = { workspace = true, optional = true }
 deno_fs = { workspace = true, features = ["sync_fs"] }
-deno_html_rewriter.workspace = true
+deno_html_rewriter = { workspace = true, optional = true }
 deno_http.workspace = true
-deno_image.workspace = true
+deno_image = { workspace = true, optional = true }
 deno_inspector_server.workspace = true
 deno_io.workspace = true
-deno_kv.workspace = true
-deno_midi.workspace = true
+deno_kv = { workspace = true, optional = true }
+deno_midi = { workspace = true, optional = true }
 deno_napi.workspace = true
 deno_net.workspace = true
 deno_node.workspace = true
 deno_node_crypto.workspace = true
 deno_node_sqlite.workspace = true
-deno_opfs.workspace = true
+deno_opfs = { workspace = true, optional = true }
 deno_os.workspace = true
 deno_panic = { version = "0.2.1", optional = true }
 deno_path_util.workspace = true
 deno_permissions.workspace = true
 deno_process.workspace = true
-deno_pty.workspace = true
+deno_pty = { workspace = true, optional = true }
 deno_resolver = { workspace = true, features = ["sync"] }
 deno_semver.workspace = true
 deno_signals.workspace = true
-deno_sql.workspace = true
-deno_telemetry.workspace = true
+deno_sql = { workspace = true, optional = true }
+deno_telemetry = { workspace = true, default-features = false }
 deno_terminal.workspace = true
 deno_tls.workspace = true
 deno_web.workspace = true
-deno_webgpu.workspace = true
+deno_webgpu = { workspace = true, optional = true }
 deno_webidl.workspace = true
-deno_webrtc.workspace = true
+deno_webrtc = { workspace = true, optional = true }
 deno_websocket.workspace = true
 deno_webstorage.workspace = true
 ed25519-dalek.workspace = true

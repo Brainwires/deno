@@ -34,11 +34,14 @@ use deno_core::SourceCodeCacheInfo;
 use deno_core::error::CoreError;
 use deno_core::error::JsError;
 use deno_core::v8;
+#[cfg(feature = "ext-cron")]
 use deno_cron::CronHandler;
+#[cfg(feature = "ext-cron")]
 use deno_cron::CronHandlerImpl;
 use deno_error::JsErrorBox;
 use deno_fs::FileSystem;
 use deno_io::Stdio;
+#[cfg(feature = "ext-kv")]
 use deno_kv::dynamic::MultiBackendDbHandler;
 use deno_napi::DenoRtNativeAddonLoaderRc;
 use deno_node::ExtNodeSys;
@@ -47,6 +50,7 @@ use deno_os::ExitCode;
 use deno_permissions::PermissionsContainer;
 use deno_process::NpmProcessStateProviderRc;
 use deno_tls::RootCertStoreProvider;
+#[cfg(feature = "ext-kv")]
 use deno_tls::TlsKeys;
 use deno_web::BlobStoreTrait;
 use deno_web::InMemoryBroadcastChannel;
@@ -539,13 +543,16 @@ impl MainWorker {
     let mut js_runtime = if let Some(u) = options.unconfigured_runtime {
       let js_runtime = u.hydrate(services.module_loader);
 
-      let op_state = js_runtime.op_state();
-      let current_handler =
-        op_state.borrow().borrow::<Rc<dyn CronHandler>>().clone();
-      if let Some(new_handler) = current_handler.maybe_reload() {
-        op_state
-          .borrow_mut()
-          .put::<Rc<dyn CronHandler>>(Rc::from(new_handler));
+      #[cfg(feature = "ext-cron")]
+      {
+        let op_state = js_runtime.op_state();
+        let current_handler =
+          op_state.borrow().borrow::<Rc<dyn CronHandler>>().clone();
+        if let Some(new_handler) = current_handler.maybe_reload() {
+          op_state
+            .borrow_mut()
+            .put::<Rc<dyn CronHandler>>(Rc::from(new_handler));
+        }
       }
 
       js_runtime
@@ -648,11 +655,13 @@ impl MainWorker {
           options.origin_storage_dir.clone(),
         ),
         deno_crypto::deno_crypto::args(options.seed),
+        #[cfg(feature = "ext-ffi")]
         deno_ffi::deno_ffi::args(services.deno_rt_native_addon_loader.clone()),
         deno_net::deno_net::args(
           services.root_cert_store_provider.clone(),
           options.unsafely_ignore_certificate_errors.clone(),
         ),
+        #[cfg(feature = "ext-kv")]
         deno_kv::deno_kv::args(
           Box::new(MultiBackendDbHandler::remote_or_sqlite(
             options.origin_storage_dir.clone(),
@@ -682,6 +691,7 @@ impl MainWorker {
         deno_fs::deno_fs::args(services.fs.clone()),
         deno_os::deno_os::args(Some(exit_code.clone())),
         deno_process::deno_process::args(services.npm_process_state_provider),
+        #[cfg(feature = "ext-opfs")]
         deno_opfs::deno_opfs::args(options.opfs_dir.clone()),
         deno_node::deno_node::args::<
           TInNpmPackageChecker,
@@ -1255,6 +1265,10 @@ pub(crate) struct DeployEnv {
   /// `DENO_CACHE_LSC_ENDPOINT`: `<endpoint>,<token>` for the Cache API.
   pub lsc_endpoint: Option<String>,
   /// `DENO_UNSTABLE_CRON_SOCK`: the `Deno.cron` scheduler socket.
+  #[cfg_attr(
+    not(feature = "ext-cron"),
+    allow(dead_code, reason = "only read when ext-cron is enabled")
+  )]
   pub cron_socket: Option<String>,
 }
 
@@ -1283,19 +1297,26 @@ fn common_extensions<
     // Web APIs
     deno_webidl::deno_webidl::init(),
     deno_web::deno_web::lazy_init(),
+    #[cfg(feature = "ext-webgpu")]
     deno_webgpu::deno_webgpu::init(),
+    #[cfg(feature = "ext-image")]
     deno_image::deno_image::init(),
+    #[cfg(feature = "ext-canvas")]
     deno_canvas::deno_canvas::init(),
     deno_fetch::deno_fetch::lazy_init(),
     deno_cache::deno_cache::lazy_init(),
     deno_websocket::deno_websocket::lazy_init(),
     deno_webstorage::deno_webstorage::lazy_init(),
+    #[cfg(feature = "ext-html-rewriter")]
     deno_html_rewriter::deno_html_rewriter::init(),
     deno_crypto::deno_crypto::lazy_init(),
+    #[cfg(feature = "ext-ffi")]
     deno_ffi::deno_ffi::lazy_init(),
     deno_net::deno_net::lazy_init(),
     deno_tls::deno_tls::init(),
+    #[cfg(feature = "ext-kv")]
     deno_kv::deno_kv::lazy_init(),
+    #[cfg(feature = "ext-cron")]
     deno_cron::deno_cron::init(Box::new(if unconfigured_runtime {
       // A pre-warmed runtime is created before its host sets the
       // environment; `MainWorker::from_options` reloads the handler when it
@@ -1312,10 +1333,15 @@ fn common_extensions<
     deno_process::deno_process::lazy_init(),
     deno_node_crypto::deno_node_crypto::init(),
     deno_node_sqlite::deno_node_sqlite::init(),
+    #[cfg(feature = "ext-sql")]
     deno_sql::deno_sql::init(),
+    #[cfg(feature = "ext-pty")]
     deno_pty::deno_pty::init(),
+    #[cfg(feature = "ext-midi")]
     deno_midi::deno_midi::init(),
+    #[cfg(feature = "ext-webrtc")]
     deno_webrtc::deno_webrtc::init(),
+    #[cfg(feature = "ext-opfs")]
     deno_opfs::deno_opfs::lazy_init(),
     deno_node::deno_node::lazy_init::<
       TInNpmPackageChecker,

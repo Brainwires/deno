@@ -101,6 +101,32 @@ class CheckCli(unittest.TestCase):
             with self.assertRaisesRegex(pins.PinError, "no deno-cli"):
                 pins.check_cli(V, dist)
 
+    def test_denort_slim_pins_checked_when_present(self):
+        with tempfile.TemporaryDirectory() as dist:
+            for t in TARGETS:
+                with zipfile.ZipFile(os.path.join(dist, f"deno-denort-{V}-{t}.zip"), "w") as z:
+                    z.writestr("denort", f"denort {t}")
+                with zipfile.ZipFile(os.path.join(dist, f"deno-denort-slim-{V}-{t}.zip"), "w") as z:
+                    z.writestr("denort", f"denort-slim {t}")
+            full_entries = [
+                f"{t}={pins.sha256_file(os.path.join(dist, f'deno-denort-{V}-{t}.zip'))}"
+                for t in TARGETS
+            ]
+            slim_entries = [
+                f"{t}={pins.sha256_file(os.path.join(dist, f'deno-denort-slim-{V}-{t}.zip'))}"
+                for t in TARGETS
+            ]
+            payload = (",".join(full_entries) + "\0" + ",".join(slim_entries)).encode()
+            for t in TARGETS:
+                binary = "deno.exe" if t.endswith("windows-msvc") else "deno"
+                with zipfile.ZipFile(os.path.join(dist, f"deno-cli-{V}-{t}.zip"), "w") as z:
+                    z.writestr(binary, b"\x7fELF " + payload)
+            pins.check_cli(V, dist, release=True)
+            with open(os.path.join(dist, f"deno-denort-slim-{V}-{TARGETS[0]}.zip"), "ab") as f:
+                f.write(b"x")
+            with self.assertRaisesRegex(pins.PinError, "denort-slim SHA-256"):
+                pins.check_cli(V, dist, release=True)
+
 
 class CheckManifest(unittest.TestCase):
     def manifest(self, targets=TARGETS):
@@ -108,13 +134,14 @@ class CheckManifest(unittest.TestCase):
             "targets": {t: {"runtimeLib": "x", "webview": {}, "cef": {}} for t in targets},
             "cli": {"targets": {t: {} for t in targets}},
             "denort": {"targets": {t: {} for t in targets}},
+            "denort_slim": {"targets": {t: {} for t in targets}},
         }
 
     def test_exact(self):
         pins.check_manifest(self.manifest())
 
     def test_wrong_name_in_each_section_is_refused(self):
-        for section in ("cli", "denort"):
+        for section in ("cli", "denort", "denort_slim"):
             m = self.manifest()
             m[section]["targets"].pop(TARGETS[0])
             m[section]["targets"]["x86_64-unknown-linux-musl"] = {}

@@ -23,6 +23,7 @@ deno_core::extension!(
     op_bootstrap_exec_argv,
     op_bootstrap_node_version,
     op_bootstrap_is_from_unconfigured_runtime,
+    op_bootstrap_is_slim,
     op_proto_set_attempted,
     op_proto_get_attempted,
     op_snapshot_options,
@@ -189,6 +190,11 @@ pub fn op_bootstrap_stderr_no_color(_state: &mut OpState) -> bool {
 #[op2(fast)]
 pub fn op_bootstrap_is_from_unconfigured_runtime(state: &mut OpState) -> bool {
   state.borrow::<IsFromUnconfiguredRuntime>().0
+}
+
+#[op2(fast)]
+pub fn op_bootstrap_is_slim() -> bool {
+  !cfg!(feature = "full-extensions")
 }
 
 // Called (at most once) from the disabled `Object.prototype.__proto__` setter

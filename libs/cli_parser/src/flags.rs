@@ -219,6 +219,11 @@ pub struct CompileFlags {
   /// analyzable dynamic imports may not appear in the graph; pass
   /// `--include npm:<pkg>` for any such packages.
   pub exclude_unused_npm: bool,
+  /// Always embed the full `denort` standalone runtime (including optional
+  /// extensions such as WebGPU, WebRTC, Canvas, Image, MIDI, FFI, KV, Cron,
+  /// OpenTelemetry, HTMLRewriter, OPFS, PTY, and Deno.SQL) instead of
+  /// auto-selecting `denort-slim` when none are statically referenced.
+  pub full_runtime: bool,
   /// JS engine the compiled binary should run on. Named `engine` because
   /// `deno desktop --backend` already means the render backend.
   pub engine: JavaScriptEngine,

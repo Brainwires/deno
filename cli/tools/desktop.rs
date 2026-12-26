@@ -645,6 +645,7 @@ async fn compile_desktop(
     bundle: false,
     minify: false,
     exclude_unused_npm: desktop_flags.exclude_unused_npm,
+    full_runtime: false,
     engine: desktop_flags.engine,
   };
 

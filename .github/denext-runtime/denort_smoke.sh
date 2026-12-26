@@ -15,7 +15,7 @@
 # Always, last: the refusals of runtime_refusal_smoke.sh (DENEXT.md item 216).
 #
 # Env: TARGET VERSION ARCHIVE DENORT_ARCHIVE WORK_DIR (a directory that does
-# not exist yet) [DENORT_PINNED]
+# not exist yet) [DENORT_SLIM_ARCHIVE] [DENORT_PINNED]
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/lib.sh"
@@ -127,6 +127,42 @@ PY
     *) echo "::error::deno compile failed on the changed archive, but not on its SHA-256" >&2; exit 1 ;;
   esac
   kill "$server" 2>/dev/null || true
+  echo "::endgroup::"
+fi
+
+if [ -n "${DENORT_SLIM_ARCHIVE:-}" ]; then
+  echo "::group::deno compile (denort-slim)"
+  mkdir -p "$work/rt-slim" "$work/app-slim"
+  unpack_to "$DENORT_SLIM_ARCHIVE" "$work/rt-slim"
+  test -f "$work/rt-slim/$rt" || { echo "::error::no $rt in $DENORT_SLIM_ARCHIVE" >&2; exit 1; }
+  test "$(ls -A "$work/rt-slim")" = "$rt" ||
+    { echo "::error::$DENORT_SLIM_ARCHIVE holds more than $rt" >&2; exit 1; }
+  cat >"$work/app-slim/main.ts" <<'TS'
+import crypto from "node:crypto";
+const digest = crypto.createHash("sha256").update("slim").digest("hex").slice(0, 8);
+let kvErr = "";
+try {
+  eval("Deno.openKv()");
+} catch (e) {
+  kvErr = String(e?.message ?? e);
+}
+console.log(JSON.stringify({ digest, version: Deno.version.deno, kvErr }));
+TS
+  case "$TARGET" in
+    *-windows-msvc) slim_app=slim_app.exe ;;
+    *) slim_app=slim_app ;;
+  esac
+  (cd "$work/app-slim" && DENORT_SLIM_BIN="$(native_path "$work/rt-slim/$rt")" "$deno" compile --no-config -o slim_app main.ts)
+  out=$("$work/app-slim/$slim_app" | tr -d '\r')
+  echo "compiled slim app: $out"
+  case "$out" in
+    *"--full-runtime"*) echo "slim runtime stub error verified" ;;
+    *) echo "::error::slim app did not report --full-runtime error: $out" >&2; exit 1 ;;
+  esac
+  case "$out" in
+    *"\"version\":\"$VERSION\""*) ;;
+    *) echo "::error::slim app version mismatch: $out" >&2; exit 1 ;;
+  esac
   echo "::endgroup::"
 fi
 

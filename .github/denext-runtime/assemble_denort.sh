@@ -8,12 +8,13 @@
 # (DENEXT_DENORT_SHA256S, DENEXT.md item 188), so the archive made here is the
 # one released (the `cli` job copies it into its artifact unchanged).
 #
-# Env: TARGET VERSION DENORT_BIN OUT_DIR
+# Env: TARGET VERSION DENORT_BIN OUT_DIR [ASSET_PREFIX]
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/lib.sh"
 
 : "${TARGET:?}" "${VERSION:?}" "${DENORT_BIN:?}" "${OUT_DIR:?}"
+asset_prefix=${ASSET_PREFIX:-deno-denort}
 
 export COPYFILE_DISABLE=1
 
@@ -23,7 +24,7 @@ out_dir=$(unix_path "$OUT_DIR")
 mkdir -p "$out_dir"
 out_dir=$(cd "$out_dir" && pwd)
 work=$(mktemp -d)
-rt_name="deno-denort-${VERSION}-${TARGET}"
+rt_name="${asset_prefix}-${VERSION}-${TARGET}"
 rt_archive="$out_dir/$rt_name.zip"
 test ! -e "$rt_archive" || { echo "$rt_archive already exists" >&2; exit 1; }
 case "$TARGET" in

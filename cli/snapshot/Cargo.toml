@@ -14,7 +14,9 @@ description = "v8 snapshot used by the Deno CLI"
 path = "lib.rs"
 
 [features]
+default = ["full-extensions"]
 disable = []
+full-extensions = ["deno_runtime/full-extensions"]
 
 [build-dependencies]
-deno_runtime = { workspace = true, features = ["snapshot"] }
+deno_runtime = { workspace = true, default-features = false, features = ["snapshot"] }

@@ -577,9 +577,12 @@ fn op_create_worker(
       // here releases its channels, locks and other resources promptly; the
       // executor holds the keepalive until the blocking pool has drained.
       worker.js_runtime.shutdown_task_spawner();
+      #[cfg(feature = "ext-ffi")]
       let keepalive = deno_ffi::take_native_call_keepalive(
         &mut worker.js_runtime.op_state().borrow_mut(),
       );
+      #[cfg(not(feature = "ext-ffi"))]
+      let keepalive = ();
       drop(worker);
       (result, keepalive)
     };

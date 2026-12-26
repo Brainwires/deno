@@ -1,35 +1,55 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
 pub use deno_cache;
+#[cfg(feature = "ext-canvas")]
 pub use deno_canvas;
 pub use deno_core;
+#[cfg(feature = "ext-cron")]
 pub use deno_cron;
 pub use deno_crypto;
 pub use deno_fetch;
+#[cfg(feature = "ext-ffi")]
 pub use deno_ffi;
 pub use deno_fs;
 pub use deno_http;
+#[cfg(feature = "ext-image")]
 pub use deno_image;
 pub use deno_inspector_server;
 pub use deno_io;
+#[cfg(feature = "ext-kv")]
 pub use deno_kv;
+#[cfg(feature = "ext-midi")]
 pub use deno_midi;
 pub use deno_napi;
 pub use deno_net;
 pub use deno_node;
+#[cfg(feature = "ext-opfs")]
 pub use deno_opfs;
 pub use deno_os;
 pub use deno_permissions;
 pub use deno_process;
+#[cfg(feature = "ext-pty")]
 pub use deno_pty;
+#[cfg(feature = "ext-sql")]
 pub use deno_sql;
 pub use deno_telemetry;
 pub use deno_terminal::colors;
 pub use deno_tls;
 pub use deno_web;
+#[cfg(feature = "ext-webgpu")]
 pub use deno_webgpu;
 pub use deno_webidl;
+#[cfg(feature = "ext-webrtc")]
 pub use deno_webrtc;
+#[cfg(not(feature = "ext-webrtc"))]
+pub mod deno_webrtc {
+  pub fn is_engine_log_target(_target: &str) -> bool {
+    false
+  }
+  pub fn engine_log_level() -> log::LevelFilter {
+    log::LevelFilter::Off
+  }
+}
 pub use deno_websocket;
 pub use deno_webstorage;
 

@@ -2,4 +2,5 @@
 
 pub mod binary;
 pub mod native_addons;
+pub mod slim_detect;
 mod virtual_fs;

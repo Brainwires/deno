@@ -40,10 +40,12 @@ use deno_core::serde::Deserialize;
 use deno_core::serde::Serialize;
 use deno_core::serde_json::json;
 use deno_core::v8;
+#[cfg(feature = "ext-cron")]
 use deno_cron::CronHandlerImpl;
 use deno_error::JsErrorClass;
 use deno_fs::FileSystem;
 use deno_io::Stdio;
+#[cfg(feature = "ext-kv")]
 use deno_kv::dynamic::MultiBackendDbHandler;
 use deno_napi::DenoRtNativeAddonLoaderRc;
 use deno_node::ExtNodeSys;
@@ -52,6 +54,7 @@ use deno_permissions::PermissionsContainer;
 use deno_process::NpmProcessStateProviderRc;
 use deno_terminal::colors;
 use deno_tls::RootCertStoreProvider;
+#[cfg(feature = "ext-kv")]
 use deno_tls::TlsKeys;
 use deno_web::Blob;
 use deno_web::BlobStoreTrait;
@@ -627,8 +630,11 @@ impl WebWorker {
         Default::default(),
         services.broadcast_channel,
       ),
+      #[cfg(feature = "ext-webgpu")]
       deno_webgpu::deno_webgpu::init(),
+      #[cfg(feature = "ext-image")]
       deno_image::deno_image::init(),
+      #[cfg(feature = "ext-canvas")]
       deno_canvas::deno_canvas::init(),
       deno_fetch::deno_fetch::init(deno_fetch::Options {
         user_agent: options.bootstrap.user_agent.clone(),
@@ -643,14 +649,17 @@ impl WebWorker {
       deno_cache::deno_cache::init(create_cache),
       deno_websocket::deno_websocket::init(),
       deno_webstorage::deno_webstorage::init(None).disable(),
+      #[cfg(feature = "ext-html-rewriter")]
       deno_html_rewriter::deno_html_rewriter::init(),
       deno_crypto::deno_crypto::init(options.seed),
+      #[cfg(feature = "ext-ffi")]
       deno_ffi::deno_ffi::init(services.deno_rt_native_addon_loader.clone()),
       deno_net::deno_net::init(
         services.root_cert_store_provider.clone(),
         options.unsafely_ignore_certificate_errors.clone(),
       ),
       deno_tls::deno_tls::init(),
+      #[cfg(feature = "ext-kv")]
       deno_kv::deno_kv::init(
         Box::new(MultiBackendDbHandler::remote_or_sqlite(
           None,
@@ -667,6 +676,7 @@ impl WebWorker {
         )),
         deno_kv::KvConfig::builder().build(),
       ),
+      #[cfg(feature = "ext-cron")]
       deno_cron::deno_cron::init(Box::new(CronHandlerImpl::from_socket(
         crate::worker::deploy_env().cron_socket.clone(),
       ))),
@@ -681,10 +691,15 @@ impl WebWorker {
       deno_process::deno_process::init(services.npm_process_state_provider),
       deno_node_crypto::deno_node_crypto::init(),
       deno_node_sqlite::deno_node_sqlite::init(),
+      #[cfg(feature = "ext-sql")]
       deno_sql::deno_sql::init(),
+      #[cfg(feature = "ext-pty")]
       deno_pty::deno_pty::init(),
+      #[cfg(feature = "ext-midi")]
       deno_midi::deno_midi::init(),
+      #[cfg(feature = "ext-webrtc")]
       deno_webrtc::deno_webrtc::init(),
+      #[cfg(feature = "ext-opfs")]
       deno_opfs::deno_opfs::init(options.opfs_dir.clone()),
       deno_node::deno_node::init::<
         TInNpmPackageChecker,

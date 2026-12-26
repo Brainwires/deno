@@ -211,6 +211,27 @@ class ManifestTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("has no typescript-lsp/LICENSE", result.stderr)
 
+    def test_denort_slim_archive_is_recorded_separately(self):
+        check, lsp = compiler("7.0.2"), compiler("7.1.0-dev.1")
+        with tempfile.TemporaryDirectory() as dist:
+            write_cli_zip(dist, check, lsp)
+            full_zip = f"deno-denort-{VERSION}-{TARGET}.zip"
+            slim_zip = f"deno-denort-slim-{VERSION}-{TARGET}.zip"
+            with zipfile.ZipFile(os.path.join(dist, full_zip), "w") as z:
+                z.writestr("denort", b"full denort")
+            with zipfile.ZipFile(os.path.join(dist, slim_zip), "w") as z:
+                z.writestr("denort", b"slim denort")
+            result = run_manifest(dist)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with open(os.path.join(dist, "manifest.json")) as f:
+                manifest = json.load(f)
+        self.assertEqual(manifest["denort"]["targets"][TARGET]["file"], full_zip)
+        self.assertEqual(manifest["denort_slim"]["targets"][TARGET]["file"], slim_zip)
+        self.assertNotEqual(
+            manifest["denort"]["targets"][TARGET]["sha256"],
+            manifest["denort_slim"]["targets"][TARGET]["sha256"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

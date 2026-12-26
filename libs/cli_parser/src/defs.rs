@@ -2038,6 +2038,10 @@ pub static COMPILE_SUBCOMMAND: CommandDef = CommandDef {
       .long("exclude-unused-npm")
       .set_true()
 .help("Embed only the npm packages reachable from the module graph (managed npm; no node_modules directory).\n  Without this flag the full managed npm snapshot from the lockfile / package.json is embedded.\n  Reduces binary size when the lockfile contains packages the entrypoint does not import.\n  Skips packages that are only reached through non-statically-analyzable dynamic imports;\n  pass those with --include npm:<pkg> if needed."),
+    ArgDef::new("full-runtime")
+      .long("full-runtime")
+      .set_true()
+.help("Embed the full standalone runtime with all optional extensions (WebGPU, WebRTC, Canvas, Image, MIDI, FFI, KV, Cron, OpenTelemetry, HTMLRewriter, OPFS, PTY, Deno.SQL).\n  By default `deno compile` uses the smaller slim runtime when none of those APIs are statically referenced.\n  Pass this flag if your application accesses them dynamically (e.g. via eval or plugins)."),
     ArgDef::new("check")
       .long("check")
       .action(ArgAction::Set)

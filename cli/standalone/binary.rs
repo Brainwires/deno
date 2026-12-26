@@ -554,9 +554,11 @@ impl<'a> DenoCompileBinaryWriter<'a> {
     &self,
     options: WriteBinOptions<'_>,
   ) -> Result<(), AnyError> {
-    // Select base binary based on target
-    let mut original_binary =
-      self.get_base_binary(options.compile_flags).await?;
+    // Select base binary based on target and whether optional extensions are
+    // referenced by the compiled module graph / flags.
+    let mut original_binary = self
+      .get_base_binary(options.compile_flags, options.graph)
+      .await?;
 
     if options.compile_flags.no_terminal {
       let target = resolve_compile_target(options.compile_flags);
@@ -595,16 +597,34 @@ impl<'a> DenoCompileBinaryWriter<'a> {
   async fn get_base_binary(
     &self,
     compile_flags: &CompileFlags,
+    graph: &ModuleGraph,
   ) -> Result<Vec<u8>, AnyError> {
     if self.is_desktop {
       return get_desktop_base_binary(compile_flags);
     }
 
-    // Used for testing.
+    let runtime_selection = super::slim_detect::select_compile_runtime(
+      self.cli_options,
+      compile_flags,
+      graph,
+    );
+    let use_slim = runtime_selection.is_slim();
+    match &runtime_selection {
+      super::slim_detect::RuntimeSelection::Slim => {
+        log::debug!(
+          "Selected slim standalone runtime (no optional extensions referenced)"
+        );
+      }
+      super::slim_detect::RuntimeSelection::Full(reason) => {
+        log::debug!("Selected full standalone runtime ({reason})");
+      }
+    }
+
+    // Used for testing / local development.
     //
     // Phase 2 of the 'min sized' deno compile RFC talks
     // about adding this as a flag.
-    if let Some(path) = get_dev_binary_path() {
+    if let Some(path) = get_dev_binary_path(use_slim) {
       if compile_flags.engine == JavaScriptEngine::QuickJs {
         log::warn!(
           "--engine quickjs is ignored when using the development denort at {}",
@@ -618,8 +638,11 @@ impl<'a> DenoCompileBinaryWriter<'a> {
     }
 
     let target = resolve_compile_target(compile_flags);
-    let binary_name =
-      runtime_archive_name("denort", &compile_flags.engine, &target);
+    let binary_name = runtime_archive_name(
+      if use_slim { "denort-slim" } else { "denort" },
+      &compile_flags.engine,
+      &target,
+    );
 
     // A denext build compiles onto its own release's denort (the runtime
     // patches, Deno.SQL, ...). There is no other runtime to fall back on.
@@ -635,15 +658,21 @@ impl<'a> DenoCompileBinaryWriter<'a> {
     let archive_data = {
       // denext (DENEXT.md item 130): the release's own denort, checked
       // against the same release's SHA256SUMS before it is used or cached.
-      let (binary_path_suffix, download_url) = denext_denort(version, &target);
+      let (binary_path_suffix, download_url) =
+        denext_denort_variant(version, &target, use_slim);
       let binary_path = download_directory.join(&binary_path_suffix);
       log::debug!("Resolved denort: {}", binary_path.display());
-      let asset = denext_denort_asset_name(version, &target);
+      let asset = denext_denort_asset_name_variant(version, &target, use_slim);
       let sums_url = denext_release_sums_url(&download_url);
       // denext (DENEXT.md item 188): a release build carries the SHA-256
       // of each target's denort archive and needs no SHA256SUMS for it; a
       // target missing from that list is refused (item 226).
-      let pinned = embedded_denort_sha256(EMBEDDED_DENORT_SHA256S, &target)
+      let embedded_list = if use_slim {
+        EMBEDDED_DENORT_SLIM_SHA256S
+      } else {
+        EMBEDDED_DENORT_SHA256S
+      };
+      let pinned = embedded_denort_sha256(embedded_list, &target)
         .context("Reading the denort SHA-256 this CLI was built with.")?;
       let fetch =
         async |what: DenortFetch| -> Result<Option<Vec<u8>>, AnyError> {
@@ -1939,23 +1968,36 @@ fn serialize_npm_snapshot(
   bytes
 }
 
-fn get_denort_path(deno_exe: PathBuf) -> Option<OsString> {
+fn get_denort_path_named(deno_exe: PathBuf, name: &str) -> Option<OsString> {
   let mut denort = deno_exe;
   denort.set_file_name(if cfg!(windows) {
-    "denort.exe"
+    format!("{name}.exe")
   } else {
-    "denort"
+    name.to_string()
   });
   denort.exists().then(|| denort.into_os_string())
 }
 
-/// Where a denext release keeps its `denort`: the asset
-/// `deno-denort-<version>-<target>.zip` (a zip holding `denort` /
+fn get_denort_path(deno_exe: PathBuf, slim: bool) -> Option<OsString> {
+  if slim
+    && let Some(path) = get_denort_path_named(deno_exe.clone(), "denort-slim")
+  {
+    return Some(path);
+  }
+  get_denort_path_named(deno_exe, "denort")
+}
+
+/// Where a denext release keeps its `denort` (or `denort-slim`): the asset
+/// `deno-denort[-slim]-<version>-<target>.zip` (a zip holding `denort` /
 /// `denort.exe`) of the GitHub release `denext-runtime-v<version>`, under
 /// DENEXT_DENORT_BASE_URL (default: the Brainwires/deno releases). Returns
 /// the cache path suffix under the DENO_DIR `dl` folder and the URL.
-fn denext_denort(version: &str, target: &str) -> (String, String) {
-  let asset = denext_denort_asset_name(version, target);
+fn denext_denort_variant(
+  version: &str,
+  target: &str,
+  slim: bool,
+) -> (String, String) {
+  let asset = denext_denort_asset_name_variant(version, target, slim);
   let base = env::var("DENEXT_DENORT_BASE_URL")
     .ok()
     .filter(|b| !b.is_empty())
@@ -1967,6 +2009,11 @@ fn denext_denort(version: &str, target: &str) -> (String, String) {
       base.trim_end_matches('/')
     ),
   )
+}
+
+#[cfg_attr(not(test), allow(dead_code, reason = "helper used by tests"))]
+fn denext_denort(version: &str, target: &str) -> (String, String) {
+  denext_denort_variant(version, target, false)
 }
 
 const DENEXT_DENORT_BASE_URL: &str =
@@ -2052,6 +2099,11 @@ fn desktop_runtime_refusal(asset: &str) -> AnyError {
 const EMBEDDED_DENORT_SHA256S: Option<&str> =
   option_env!("DENEXT_DENORT_SHA256S");
 
+/// denext: the SHA-256 of every `denort-slim` archive of this CLI's release,
+/// same format and security model as [`EMBEDDED_DENORT_SHA256S`].
+const EMBEDDED_DENORT_SLIM_SHA256S: Option<&str> =
+  option_env!("DENEXT_DENORT_SLIM_SHA256S");
+
 /// `target`'s SHA-256 in an embedded `<target>=<sha256>,...` list (see
 /// [`EMBEDDED_DENORT_SHA256S`]), lowercase. `None` only when there is no list
 /// (a build that falls back to the release's `SHA256SUMS`). An error for a
@@ -2099,8 +2151,21 @@ fn embedded_denort_sha256(
   }
 }
 
+fn denext_denort_asset_name_variant(
+  version: &str,
+  target: &str,
+  slim: bool,
+) -> String {
+  if slim {
+    format!("deno-denort-slim-{version}-{target}.zip")
+  } else {
+    format!("deno-denort-{version}-{target}.zip")
+  }
+}
+
+#[cfg_attr(not(test), allow(dead_code, reason = "helper used by tests"))]
 fn denext_denort_asset_name(version: &str, target: &str) -> String {
-  format!("deno-denort-{version}-{target}.zip")
+  denext_denort_asset_name_variant(version, target, false)
 }
 
 /// The `SHA256SUMS` asset of the release that `asset_url` (one of its
@@ -2306,14 +2371,17 @@ fn runtime_archive_name(
   format!("{prefix}{}-{target}.zip", engine.artifact_suffix())
 }
 
-fn get_dev_binary_path() -> Option<OsString> {
+fn get_dev_binary_path(slim: bool) -> Option<OsString> {
+  if slim && let Some(path) = env::var_os("DENORT_SLIM_BIN") {
+    return Some(path);
+  }
   env::var_os("DENORT_BIN").or_else(|| {
     env::current_exe().ok().and_then(|exec_path| {
       if exec_path
         .components()
         .any(|component| component == Component::Normal("target".as_ref()))
       {
-        get_denort_path(exec_path)
+        get_denort_path(exec_path, slim)
       } else {
         None
       }
@@ -2486,6 +2554,8 @@ mod tests {
   use super::default_app_name;
   use super::denext_denort;
   use super::denext_denort_asset_name;
+  use super::denext_denort_asset_name_variant;
+  use super::denext_denort_variant;
   use super::denext_release_sums_url;
   use super::embedded_denort_sha256;
   use super::load_verified_denext_denort;
@@ -2525,6 +2595,29 @@ mod tests {
           "denext/v2.9.7-denext.20/deno-denort-2.9.7-denext.20-aarch64-apple-darwin.zip"
             .to_string(),
           "https://github.com/Brainwires/deno/releases/download/denext-runtime-v2.9.7-denext.20/deno-denort-2.9.7-denext.20-aarch64-apple-darwin.zip"
+            .to_string()
+        )
+      );
+    }
+    assert_eq!(
+      denext_denort_asset_name_variant(
+        "3.0.0-denext.54",
+        "aarch64-apple-darwin",
+        true
+      ),
+      "deno-denort-slim-3.0.0-denext.54-aarch64-apple-darwin.zip"
+    );
+    if std::env::var_os("DENEXT_DENORT_BASE_URL").is_none() {
+      assert_eq!(
+        denext_denort_variant(
+          "3.0.0-denext.54",
+          "x86_64-unknown-linux-gnu",
+          true
+        ),
+        (
+          "denext/v3.0.0-denext.54/deno-denort-slim-3.0.0-denext.54-x86_64-unknown-linux-gnu.zip"
+            .to_string(),
+          "https://github.com/Brainwires/deno/releases/download/denext-runtime-v3.0.0-denext.54/deno-denort-slim-3.0.0-denext.54-x86_64-unknown-linux-gnu.zip"
             .to_string()
         )
       );

@@ -23,22 +23,29 @@ pub fn get_extensions_in_snapshot() -> Vec<Extension> {
       Default::default(),
       deno_web::InMemoryBroadcastChannel::default(),
     ),
+    #[cfg(feature = "ext-webgpu")]
     deno_webgpu::deno_webgpu::init(),
+    #[cfg(feature = "ext-image")]
     deno_image::deno_image::init(),
+    #[cfg(feature = "ext-canvas")]
     deno_canvas::deno_canvas::init(),
     deno_fetch::deno_fetch::init(Default::default()),
     deno_cache::deno_cache::init(None),
     deno_websocket::deno_websocket::init(),
     deno_webstorage::deno_webstorage::init(None),
+    #[cfg(feature = "ext-html-rewriter")]
     deno_html_rewriter::deno_html_rewriter::init(),
     deno_crypto::deno_crypto::init(None),
+    #[cfg(feature = "ext-ffi")]
     deno_ffi::deno_ffi::init(None),
     deno_net::deno_net::init(None, None),
     deno_tls::deno_tls::init(),
+    #[cfg(feature = "ext-kv")]
     deno_kv::deno_kv::init(
       Box::new(deno_kv::sqlite::SqliteDbHandler::new(None, None)),
       deno_kv::KvConfig::builder().build(),
     ),
+    #[cfg(feature = "ext-cron")]
     deno_cron::deno_cron::init(Box::new(
       deno_cron::local::LocalCronHandler::new(),
     )),
@@ -50,10 +57,15 @@ pub fn get_extensions_in_snapshot() -> Vec<Extension> {
     deno_process::deno_process::init(Default::default()),
     deno_node_crypto::deno_node_crypto::init(),
     deno_node_sqlite::deno_node_sqlite::init(),
+    #[cfg(feature = "ext-sql")]
     deno_sql::deno_sql::init(),
+    #[cfg(feature = "ext-pty")]
     deno_pty::deno_pty::init(),
+    #[cfg(feature = "ext-midi")]
     deno_midi::deno_midi::init(),
+    #[cfg(feature = "ext-webrtc")]
     deno_webrtc::deno_webrtc::init(),
+    #[cfg(feature = "ext-opfs")]
     deno_opfs::deno_opfs::init(None),
     deno_node::deno_node::init::<
       DenoInNpmPackageChecker,

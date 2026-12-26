@@ -13,34 +13,60 @@ description = "Telemetry for Deno"
 [lib]
 path = "lib.rs"
 
+[features]
+default = ["otel"]
+otel = [
+  "dep:async-trait",
+  "dep:deno_net",
+  "dep:deno_signals",
+  "dep:deno_terminal",
+  "dep:deno_tls",
+  "dep:flate2",
+  "dep:http-body-util",
+  "dep:hyper",
+  "dep:hyper-rustls",
+  "dep:hyper-util",
+  "dep:opentelemetry",
+  "dep:opentelemetry-http",
+  "dep:opentelemetry-otlp",
+  "dep:opentelemetry-proto",
+  "dep:opentelemetry-semantic-conventions",
+  "dep:opentelemetry_sdk",
+  "dep:pin-project",
+  "dep:prost",
+  "dep:tokio",
+  "dep:tokio-vsock",
+  "dep:tower-service",
+]
+
 [dependencies]
-async-trait.workspace = true
+async-trait = { workspace = true, optional = true }
 deno_core.workspace = true
 deno_error.workspace = true
-deno_net.workspace = true
-deno_signals.workspace = true
-deno_terminal.workspace = true
-deno_tls.workspace = true
-flate2 = { workspace = true, features = ["default"] }
-http-body-util.workspace = true
-hyper.workspace = true
-hyper-rustls.workspace = true
-hyper-util.workspace = true
+deno_net = { workspace = true, optional = true }
+deno_signals = { workspace = true, optional = true }
+deno_terminal = { workspace = true, optional = true }
+deno_tls = { workspace = true, optional = true }
+flate2 = { workspace = true, features = ["default"], optional = true }
+http-body-util = { workspace = true, optional = true }
+hyper = { workspace = true, optional = true }
+hyper-rustls = { workspace = true, optional = true }
+hyper-util = { workspace = true, optional = true }
 log.workspace = true
 once_cell.workspace = true
-opentelemetry.workspace = true
-opentelemetry-http.workspace = true
-opentelemetry-otlp.workspace = true
-opentelemetry-proto.workspace = true
-opentelemetry-semantic-conventions.workspace = true
-opentelemetry_sdk.workspace = true
-pin-project.workspace = true
-prost.workspace = true
+opentelemetry = { workspace = true, optional = true }
+opentelemetry-http = { workspace = true, optional = true }
+opentelemetry-otlp = { workspace = true, optional = true }
+opentelemetry-proto = { workspace = true, optional = true }
+opentelemetry-semantic-conventions = { workspace = true, optional = true }
+opentelemetry_sdk = { workspace = true, optional = true }
+pin-project = { workspace = true, optional = true }
+prost = { workspace = true, optional = true }
 serde.workspace = true
 sys_traits.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
-tower-service.workspace = true
+tokio = { workspace = true, optional = true }
+tower-service = { workspace = true, optional = true }
 
 [target.'cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))'.dependencies]
-tokio-vsock.workspace = true
+tokio-vsock = { workspace = true, optional = true }

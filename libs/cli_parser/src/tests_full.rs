@@ -5762,6 +5762,7 @@ fn compile() {
         app_name: None,
         minify: false,
         exclude_unused_npm: false,
+        full_runtime: false,
         engine: Default::default(),
       }),
       type_check_mode: TypeCheckMode::Local,
@@ -5769,6 +5770,17 @@ fn compile() {
       ..Flags::default()
     }
   );
+}
+
+#[test]
+fn compile_full_runtime_flag() {
+  let r =
+    flags_from_vec(svec!["deno", "compile", "--full-runtime", "main.ts",])
+      .unwrap();
+  match r.subcommand {
+    DenoSubcommand::Compile(c) => assert!(c.full_runtime),
+    other => panic!("expected Compile, got {other:?}"),
+  }
 }
 
 #[test]
@@ -5906,6 +5918,7 @@ fn compile_watch_with_no_clear_screen() {
         app_name: None,
         minify: false,
         exclude_unused_npm: false,
+        full_runtime: false,
         engine: Default::default(),
       }),
       type_check_mode: TypeCheckMode::Local,
@@ -5943,6 +5956,7 @@ fn compile_with_flags() {
         app_name: None,
         minify: false,
         exclude_unused_npm: false,
+        full_runtime: false,
         engine: Default::default(),
       }),
       import_map_path: Some("import_map.json".to_string()),
@@ -9101,6 +9115,7 @@ fn preload_flag_test() {
         app_name: None,
         minify: false,
         exclude_unused_npm: false,
+        full_runtime: false,
         engine: Default::default(),
       }),
       type_check_mode: TypeCheckMode::Local,
