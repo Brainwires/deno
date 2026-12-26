@@ -1606,14 +1606,13 @@ function bootstrapMainRuntime(runtimeOptions, warmup = false) {
       // unconditionally as their throwing stubs so dynamic access (e.g.
       // `eval("Deno.openKv()")`) gives the actionable `--full-runtime` error
       // even when `--unstable-*` wasn't passed.
-      for (
-        const id of [
-          unstableIds.kv,
-          unstableIds.cron,
-          unstableIds.webgpu,
-        ]
-      ) {
-        const unstable = denoNsUnstableById[id];
+      const slimUnstableIds = [
+        unstableIds.kv,
+        unstableIds.cron,
+        unstableIds.webgpu,
+      ];
+      for (let i = 0; i < slimUnstableIds.length; i++) {
+        const unstable = denoNsUnstableById[slimUnstableIds[i]];
         if (unstable) {
           ObjectDefineProperties(
             finalDenoNs,
@@ -1825,14 +1824,13 @@ function bootstrapWorkerRuntime(
     globalThis.hasMessageEventListener = hasMessageEventListener;
 
     if (op_bootstrap_is_slim()) {
-      for (
-        const id of [
-          unstableIds.kv,
-          unstableIds.cron,
-          unstableIds.webgpu,
-        ]
-      ) {
-        const unstable = denoNsUnstableById[id];
+      const slimUnstableIds = [
+        unstableIds.kv,
+        unstableIds.cron,
+        unstableIds.webgpu,
+      ];
+      for (let i = 0; i < slimUnstableIds.length; i++) {
+        const unstable = denoNsUnstableById[slimUnstableIds[i]];
         if (unstable) {
           ObjectDefineProperties(
             finalDenoNs,

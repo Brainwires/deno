@@ -26809,12 +26809,12 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        so each retry runs against a clean directory with no stale lock.
      - Node tests enabled: none.
 
-674. **`feat(compile,ci)`: lossless release stripping & on-demand `denort-slim`**
-     (`runtime/Cargo.toml`, `runtime/shared.rs`, `runtime/js/slim_stubs/`,
-     `ext/telemetry/`, `cli/snapshot/Cargo.toml`, `cli/rt/Cargo.toml`,
-     `cli/standalone/slim_detect.rs`, `cli/standalone/binary.rs`,
-     `libs/cli_parser/`, `.github/workflows/denext_runtime.yml`,
-     `.github/denext-runtime/`).
+674. **`feat(compile,ci)`: lossless release stripping & on-demand
+     `denort-slim`** (`runtime/Cargo.toml`, `runtime/shared.rs`,
+     `runtime/js/slim_stubs/`, `ext/telemetry/`, `cli/snapshot/Cargo.toml`,
+     `cli/rt/Cargo.toml`, `cli/standalone/slim_detect.rs`,
+     `cli/standalone/binary.rs`, `libs/cli_parser/`,
+     `.github/workflows/denext_runtime.yml`, `.github/denext-runtime/`).
      - **Lossless release stripping**: `denort`, `denort-slim`, and `deno` CLI
        now run `strip -x -S` on macOS (after verifying `.dSYM` UUID match and
        before `sign_macos.sh`, preserving N-API exports and Mach-O UUID) and
@@ -26824,7 +26824,8 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        from `strip --strip-debug` to `strip --strip-unneeded`. `symbolicate.py`
        prefers `<bin>.debug` when present in a Linux symbol archive (keeping
        100% lossless DWARF symbolication for stripped binaries while staying
-       backwards-compatible with older releases) and adds `--binary denort-slim`.
+       backwards-compatible with older releases) and adds
+       `--binary denort-slim`.
      - **On-demand `denort-slim`**: gated 13 heavy optional extensions
        (`deno_webgpu`, `deno_webrtc`, `deno_canvas`, `deno_image`, `deno_midi`,
        `deno_ffi`, `deno_kv`, `deno_cron`, `deno_telemetry` OTel backend,
@@ -26842,8 +26843,8 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `ffi`, OTEL config) and selects `deno-denort-slim-<version>-<target>.zip`
        (verified against `EMBEDDED_DENORT_SLIM_SHA256S`, with `DENORT_SLIM_BIN`
        dev override) whenever no optional extension is referenced. Measured on
-       macOS arm64 (`--release`): full `denort` drops from 126.8 MiB raw to
-       86.0 MiB stripped (−32.2%), and `denort-slim` drops further to 75.7 MiB
+       macOS arm64 (`--release`): full `denort` drops from 126.8 MiB raw to 86.0
+       MiB stripped (−32.2%), and `denort-slim` drops further to 75.7 MiB
        stripped (−40.3% combined).
      - Node tests enabled: none.
 

@@ -203,12 +203,10 @@ pub fn select_compile_runtime(
           ));
         }
       }
-      deno_graph::Module::Npm(m) => {
-        if m.pkg_req_ref.req().name == "node-pty" {
-          return RuntimeSelection::Full(
-            "npm:node-pty dependency (PTY)".to_string(),
-          );
-        }
+      deno_graph::Module::Npm(m) if m.pkg_req_ref.req().name == "node-pty" => {
+        return RuntimeSelection::Full(
+          "npm:node-pty dependency (PTY)".to_string(),
+        );
       }
       _ => {}
     }
