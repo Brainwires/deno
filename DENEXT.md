@@ -26805,8 +26805,8 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        shared directory, causing every subsequent flaky retry to time out for
        300 s as well (5 × 300 s = 25 min guaranteed failure on `windows-2022`).
      - Set `"tempDir": true`, `"PLAYWRIGHT_BROWSERS_PATH": ".ms-playwright"`,
-       and `"timeout": 120` so each retry runs against a clean directory with no
-       stale lock.
+       and `"timeout": 420` (cold `windows-2022` debug extraction takes ~224 s)
+       so each retry runs against a clean directory with no stale lock.
      - Node tests enabled: none.
 
 ## Permissions: least-privilege guardrails
