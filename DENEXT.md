@@ -26776,6 +26776,26 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `tests/node_compat/config.jsonc` for 8 GB `windows-11-arm` QEMU runners.
      - Node tests enabled: none.
 
+672. **`fix(node)`: read only the sliced byte range in
+     `fs.openAsBlob().slice()`** (`ext/node/polyfills/fs.ts`,
+     `tests/node_compat/config.jsonc`).
+     - `createFileBackedBlob()` previously called `op_fs_read_file_async()` to
+       read the entire backing file into RAM before slicing it with
+       `TypedArrayPrototypeSubarray(data, sliceStart, sliceEnd)`. On a 5 GiB
+       sparse file (`pummel/test-blob-large-file-backed.js`), slicing the last
+       10 bytes tried to allocate a 5 GiB buffer — OOM-killing Linux CI runners
+       and paging 8 GB `windows-11-arm` QEMU runners past the 180 s timeout.
+     - `readVerifiedBytes()` now returns an empty `Uint8Array` for zero-length
+       slices and performs positioned range reads (`op_node_open` +
+       `op_node_fs_read_deferred` at 64-bit `BigInt` offset +
+       `op_node_fs_close`) for sub-slices, reading only `sliceEnd - sliceStart`
+       bytes.
+     - Re-enabled `pummel/test-blob-large-file-backed.js` on Linux (now passes
+       with O(slice) memory) and gave `pummel/test-blob-large-file-backed.js`
+       and `pummel/test-buffer-large-size-buffer-alloc{,-unsafe}.js` headroom
+       for 8 GB `windows-11-arm` QEMU runners.
+     - Node tests enabled (Linux): `pummel/test-blob-large-file-backed.js`.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

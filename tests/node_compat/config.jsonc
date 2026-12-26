@@ -6986,9 +6986,8 @@
     "pseudo-tty/test-tty-window-size.js": {},
     "pseudo-tty/test-tty-wrap.js": {},
     "pummel/test-blob-large-file-backed.js": {
-      "linux": false,
-      "timeoutMs": 180000,
-      "reason": "OOM-killed (SIGKILL) on Linux CI runner; slow qcow2 file-backed writes on windows-11-arm exceed 60s"
+      "timeoutMs": 240000,
+      "reason": "creates a 5 GiB file (non-sparse zero-fill on Windows NTFS qcow2 on windows-11-arm can exceed 60s)"
     },
     "pummel/test-blob-slice-with-large-size.js": {
       "timeoutMs": 60000,
@@ -6996,12 +6995,12 @@
     },
     "pummel/test-buffer-large-size-buffer-alloc-unsafe-slow.js": {},
     "pummel/test-buffer-large-size-buffer-alloc-unsafe.js": {
-      "timeoutMs": 60000,
-      "reason": "allocates large buffers (>2 GiB) that can exceed the 10s default on an 8 GB windows-11-arm QEMU runner"
+      "timeoutMs": 120000,
+      "reason": "allocates large buffers (>2 GiB) that can take ~60s on an 8 GB windows-11-arm QEMU runner"
     },
     "pummel/test-buffer-large-size-buffer-alloc.js": {
-      "timeoutMs": 60000,
-      "reason": "allocates and zero-fills large buffers (>2 GiB) that can exceed the 10s default on an 8 GB windows-11-arm QEMU runner"
+      "timeoutMs": 90000,
+      "reason": "allocates and zero-fills large buffers (>2 GiB) that can exceed 60s on an 8 GB windows-11-arm QEMU runner"
     },
     "pummel/test-buffer-large-size-buffer-write.js": {},
     "pummel/test-buffer-large-size-slowbuffer.js": {},

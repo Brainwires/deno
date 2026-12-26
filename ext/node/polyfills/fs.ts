@@ -3392,11 +3392,38 @@ function createFileBackedBlob(
         "NotReadableError",
       );
     }
+    if (blobSize === 0) {
+      return new Uint8Array(0);
+    }
     try {
-      const data = await op_fs_read_file_async(pathStr, undefined, 0);
-      return sliceStart === 0 && sliceEnd === expectedSize
-        ? data
-        : TypedArrayPrototypeSubarray(data, sliceStart, sliceEnd);
+      if (sliceStart === 0 && sliceEnd === expectedSize) {
+        return await op_fs_read_file_async(pathStr, undefined, 0);
+      }
+      const fd = await op_node_open(pathStr, stringToFlags("r"), 0o666);
+      try {
+        const buffer = new Uint8Array(blobSize);
+        let totalRead = 0;
+        while (totalRead < blobSize) {
+          const chunkEnd = MathMin(totalRead + kIoMaxLength, blobSize);
+          const slice = TypedArrayPrototypeSubarray(
+            buffer,
+            totalRead,
+            chunkEnd,
+          );
+          const nread = await op_node_fs_read_deferred(
+            fd,
+            slice,
+            BigInt(sliceStart + totalRead),
+          );
+          if (nread === 0) break;
+          totalRead += nread;
+        }
+        return totalRead === blobSize
+          ? buffer
+          : TypedArrayPrototypeSubarray(buffer, 0, totalRead);
+      } finally {
+        op_node_fs_close(fd);
+      }
     } catch {
       throw new DOMException(
         "The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.",
