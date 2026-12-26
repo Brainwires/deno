@@ -26796,6 +26796,19 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        for 8 GB `windows-11-arm` QEMU runners.
      - Node tests enabled (Linux): `pummel/test-blob-large-file-backed.js`.
 
+673. **`fix(tests)`: isolate `specs::npm::playwright_compat` browser dir per
+     retry** (`tests/specs/npm/playwright_compat/__test__.jsonc`).
+     - `playwright_compat` previously wrote browsers into the shared repo-level
+       `../../../../.ms-playwright` without `tempDir: true`. When the `install`
+       step hit the known `yauzl` unzip stall and was killed at the 300 s step
+       timeout, Playwright left `__dirlock` / partial extraction state in that
+       shared directory, causing every subsequent flaky retry to time out for
+       300 s as well (5 × 300 s = 25 min guaranteed failure on `windows-2022`).
+     - Set `"tempDir": true`, `"PLAYWRIGHT_BROWSERS_PATH": ".ms-playwright"`,
+       and `"timeout": 120` so each retry runs against a clean directory with no
+       stale lock.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
