@@ -26755,6 +26755,27 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        handle passing and can exceed 20s under CI CPU contention).
      - Node tests enabled: none.
 
+671. **`fix(node)`: drain queued IPC handles and writes before `disconnect()`
+     tears down the channel** (`ext/node/polyfills/internal/child_process.ts`,
+     `tests/node_compat/config.jsonc`).
+     - Calling `child.disconnect()` while handle sends were still queued in
+       `handleQueue` (awaiting `NODE_HANDLE_ACK`) or writes were in flight
+       immediately dropped `handleQueue` and closed the IPC channel. On slower
+       CI legs such as `macos-15-intel` debug builds where forked children take
+       longer than 200 ms to boot, `test-child-process-fork-net.js` called
+       `child3.disconnect()` before `child3` acknowledged its first socket,
+       dropping the remaining sockets and hanging `server.close()`.
+     - `target.disconnect()` now marks `target.connected = false` synchronously
+       and defers `finishDisconnect()` (keeping the channel ref'd via
+       `kControlReadToEnd` and `readLoop()` alive for `NODE_HANDLE_ACK` / EOF)
+       until `handleQueue`, `pendingHandleInfo`, and `inFlightWrites` drain (or
+       the peer closes/exits). Also sets `pendingHandleInfo` eagerly before
+       `writeFn` resolves so a fast `NODE_HANDLE_ACK` cannot arrive before
+       `writePromise.then()` and leak the handle.
+     - Raised `timeoutMs` on four `pummel/*` large-buffer / stress tests in
+       `tests/node_compat/config.jsonc` for 8 GB `windows-11-arm` QEMU runners.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

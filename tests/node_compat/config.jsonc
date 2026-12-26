@@ -6987,16 +6987,22 @@
     "pseudo-tty/test-tty-wrap.js": {},
     "pummel/test-blob-large-file-backed.js": {
       "linux": false,
-      "timeoutMs": 60000,
-      "reason": "OOM-killed (SIGKILL) on Linux CI runner"
+      "timeoutMs": 180000,
+      "reason": "OOM-killed (SIGKILL) on Linux CI runner; slow qcow2 file-backed writes on windows-11-arm exceed 60s"
     },
     "pummel/test-blob-slice-with-large-size.js": {
       "timeoutMs": 60000,
       "reason": "allocates a 2 GiB buffer and copies it into the blob store, peaking above 4 GiB RSS; faulting that much memory in on a loaded CI runner regularly exceeds the default 10s timeout"
     },
     "pummel/test-buffer-large-size-buffer-alloc-unsafe-slow.js": {},
-    "pummel/test-buffer-large-size-buffer-alloc-unsafe.js": {},
-    "pummel/test-buffer-large-size-buffer-alloc.js": {},
+    "pummel/test-buffer-large-size-buffer-alloc-unsafe.js": {
+      "timeoutMs": 60000,
+      "reason": "allocates large buffers (>2 GiB) that can exceed the 10s default on an 8 GB windows-11-arm QEMU runner"
+    },
+    "pummel/test-buffer-large-size-buffer-alloc.js": {
+      "timeoutMs": 60000,
+      "reason": "allocates and zero-fills large buffers (>2 GiB) that can exceed the 10s default on an 8 GB windows-11-arm QEMU runner"
+    },
     "pummel/test-buffer-large-size-buffer-write.js": {},
     "pummel/test-buffer-large-size-slowbuffer.js": {},
     "pummel/test-child-process-spawn-loop.js": {},
@@ -7099,7 +7105,10 @@
     },
     "pummel/test-net-many-clients.js": {},
     "pummel/test-net-pause.js": {},
-    "pummel/test-net-pingpong-delay.js": {},
+    "pummel/test-net-pingpong-delay.js": {
+      "timeoutMs": 60000,
+      "reason": "ping-pong delay stress test can exceed the 10s default on a loaded windows-11-arm QEMU runner"
+    },
     "pummel/test-net-pingpong.js": {},
     "pummel/test-net-timeout.js": {},
     "pummel/test-net-timeout2.js": {},
