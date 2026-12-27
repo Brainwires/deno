@@ -104,6 +104,54 @@ class Dalek(unittest.TestCase):
         self.assertEqual(ai.check_toolchain('ignore = []\n', toolchain("nightly")), [])
 
 
+AUDIT_ZBUS = 'ignore = [\n  "RUSTSEC-2026-0724",\n]\n'
+
+LOCK_ZBUS_OPT = """\
+[[package]]
+name = "keyring"
+version = "3.6.3"
+dependencies = [
+ "dbus-secret-service",
+ "secret-service",
+]
+
+[[package]]
+name = "secret-service"
+version = "4.0.0"
+dependencies = [
+ "zbus",
+]
+"""
+
+
+class Zbus(unittest.TestCase):
+    def test_optional_keyring_zbus_passes(self):
+        def read(path):
+            if path == "cli/Cargo.toml":
+                return 'keyring = { version = "3.6.3", features = ["sync-secret-service"] }\n'
+            return None
+
+        self.assertEqual(ai.check_uncompiled_zbus(AUDIT_ZBUS, LOCK_ZBUS_OPT, read), [])
+
+    def test_async_secret_service_feature_fails(self):
+        def read(path):
+            if path == "cli/Cargo.toml":
+                return 'keyring = { version = "3.6.3", features = ["async-secret-service"] }\n'
+            return None
+
+        errors = ai.check_uncompiled_zbus(AUDIT_ZBUS, LOCK_ZBUS_OPT, read)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("RUSTSEC-2026-0724", errors[0])
+        self.assertIn("async-secret-service", errors[0])
+
+    def test_other_zbus_dependent_fails(self):
+        lock_extra = LOCK_ZBUS_OPT + '\n[[package]]\nname = "other"\nversion = "1.0.0"\ndependencies = [\n "zbus 4.4.0",\n]\n'
+        errors = ai.check_uncompiled_zbus(AUDIT_ZBUS, lock_extra, lambda _: None)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("other", errors[0])
+        self.assertEqual(ai.check_uncompiled_zbus('ignore = []\n', lock_extra, lambda _: None), [])
+
+
 class Script(unittest.TestCase):
     def run_script(self, audit, lock_text):
         with tempfile.TemporaryDirectory() as d:
@@ -131,7 +179,8 @@ class Script(unittest.TestCase):
         r = subprocess.run(
             [sys.executable, "-I", SCRIPT,
              "--audit-toml", os.path.join(root, ".cargo", "audit.toml"),
-             "--lock", os.path.join(root, "Cargo.lock")],
+             "--lock", os.path.join(root, "Cargo.lock"),
+             "--root", root],
             capture_output=True,
             text=True,
         )

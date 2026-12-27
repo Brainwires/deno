@@ -40,4 +40,15 @@ ignore = [
   # take yet. audit_ignores.py fails the cargo-audit job if the toolchain turns
   # nightly or curve25519-dalek reaches 5.0.0 (AVX-512 on stable).
   "RUSTSEC-2026-0620",
+  # zbus 4.4.0 (RUSTSEC-2026-0724): a D-Bus message with an unknown header
+  # field can cut a program off from D-Bus (fixed in >= 6.9.0). Unreachable /
+  # uncompiled here: zbus only enters Cargo.lock as an optional dependency of
+  # keyring 3.6.3 behind its disabled `async-secret-service` feature
+  # (`cli/Cargo.toml` enables `sync-secret-service`, which uses
+  # `dbus-secret-service` / `dbus`, not `secret-service` / `zbus`; `cargo tree
+  # --target all -i zbus` is empty). audit_ignores.py fails the cargo-audit job
+  # if any crate other than secret-service/keyring pulls zbus in Cargo.lock or
+  # if cli/Cargo.toml enables keyring's async-secret-service feature. Remove
+  # when keyring is upgraded to 4.x+ (or drops zbus 4).
+  "RUSTSEC-2026-0724",
 ]
