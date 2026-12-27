@@ -156,6 +156,8 @@ pub const DESKTOP_JS: &str = r#"
     op_desktop_webview_list_cookies,
     op_desktop_webview_delete_cookie,
     op_desktop_webview_set_now_playing,
+    op_desktop_webview_pause_all_media_playback,
+    op_desktop_webview_set_media_playback_suspended,
     op_desktop_menu_snapshot,
     op_desktop_webview_set_forward_keys,
     op_desktop_set_webauthn_provider,
@@ -1170,6 +1172,9 @@ pub const DESKTOP_JS: &str = r#"
     return id;
   }
   const WEBVIEW_CONTEXT_MENUS = ["native", "app"];
+  const WEBVIEW_AUTOPLAY_POLICIES = ["allow", "user-gesture", "no-audio"];
+  const WEBVIEW_BACKGROUND_COLOR =
+    /^(?:transparent|#[0-9a-f]{3}|#[0-9a-f]{6}|#[0-9a-f]{8})$/i;
   // Accelerators ("CmdOrCtrl+1") the view hands to the app as "key" events
   // instead of the page: at most 64, each 1 to 64 characters.
   function webViewForwardKeys(keys, name) {
@@ -1308,6 +1313,23 @@ pub const DESKTOP_JS: &str = r#"
       "options.contextMenu",
     );
     if (contextMenu !== undefined) out.contextMenu = contextMenu;
+    const autoplayPolicy = webViewChoice(
+      options.autoplayPolicy,
+      WEBVIEW_AUTOPLAY_POLICIES,
+      "options.autoplayPolicy",
+    );
+    if (autoplayPolicy !== undefined) out.autoplayPolicy = autoplayPolicy;
+    if (options.backgroundColor !== undefined) {
+      if (
+        typeof options.backgroundColor !== "string" ||
+        !WEBVIEW_BACKGROUND_COLOR.test(options.backgroundColor)
+      ) {
+        throw webViewInvalid(
+          "options.backgroundColor must be \"transparent\" or #RGB, #RRGGBB, or #RRGGBBAA",
+        );
+      }
+      out.backgroundColor = options.backgroundColor;
+    }
     if (options.forwardKeys !== undefined) {
       out.forwardKeys = webViewForwardKeys(
         options.forwardKeys,
@@ -1889,6 +1911,23 @@ pub const DESKTOP_JS: &str = r#"
       if (this.#closed) throw webViewError("closed", "the web view is closed");
       const json = metadata == null ? null : JSON.stringify(metadata);
       const outcome = op_desktop_webview_set_now_playing(this.#id, json);
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+    }
+    // API 73: per-view media playback pause and suspension.
+    pauseAllMediaPlayback() {
+      if (this.#closed) throw webViewError("closed", "the web view is closed");
+      const outcome = op_desktop_webview_pause_all_media_playback(this.#id);
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+    }
+    setMediaPlaybackSuspended(suspended) {
+      if (typeof suspended !== "boolean") {
+        throw webViewInvalid("suspended must be a boolean");
+      }
+      if (this.#closed) throw webViewError("closed", "the web view is closed");
+      const outcome = op_desktop_webview_set_media_playback_suspended(
+        this.#id,
+        suspended,
+      );
       if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
     }
     // Idempotent; "closed" fires once, when the backend reports it (at once
@@ -6923,6 +6962,16 @@ mod tests {
       DESKTOP_JS
         .contains("const WEBVIEW_CONTEXT_MENUS = [\"native\", \"app\"];")
     );
+    assert!(DESKTOP_JS.contains(
+      "const WEBVIEW_AUTOPLAY_POLICIES = [\"allow\", \"user-gesture\", \"no-audio\"];"
+    ));
+    assert!(
+      DESKTOP_JS
+        .contains("op_desktop_webview_pause_all_media_playback(this.#id);")
+    );
+    assert!(DESKTOP_JS.contains(
+      "op_desktop_webview_set_media_playback_suspended(\n        this.#id,\n        suspended,\n      );"
+    ));
     assert!(DESKTOP_JS.contains(
       "for (const key of [\"clipboardRead\", \"clipboardWrite\"]) {"
     ));

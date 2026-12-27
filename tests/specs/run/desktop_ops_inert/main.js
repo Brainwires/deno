@@ -343,6 +343,10 @@ const cases = {
     ),
   op_desktop_webview_set_now_playing: () =>
     ops.op_desktop_webview_set_now_playing(1, '{"title":"Track"}'),
+  op_desktop_webview_pause_all_media_playback: () =>
+    ops.op_desktop_webview_pause_all_media_playback(1),
+  op_desktop_webview_set_media_playback_suspended: () =>
+    ops.op_desktop_webview_set_media_playback_suspended(1, true),
   op_desktop_menu_snapshot: () => ops.op_desktop_menu_snapshot(0, 0),
   // The WebAuthn provider (laufey API 63) and the platform authenticator
   // (laufey API 64): no backend, so no hook, nothing to verify or sign.

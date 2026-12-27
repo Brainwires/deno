@@ -1699,6 +1699,12 @@ declare namespace Deno {
     cookies: boolean;
     /** Strict per-tab process isolation (`isolatedProcess: true`). */
     isolatedProcess: boolean;
+    /** Per-view autoplay policy (`autoplayPolicy: "allow" | "user-gesture" | "no-audio"`). */
+    autoplayPolicy: boolean;
+    /** Per-view initial background color (`backgroundColor: "#rgb" | "#rrggbb" | "#rrggbbaa" | "transparent"`). */
+    backgroundColor: boolean;
+    /** Per-view media playback pause and suspension (`pauseAllMediaPlayback()`, `setMediaPlaybackSuspended()`). */
+    mediaPlaybackSuspension: boolean;
   }
 
   /** A permission a page in a {@linkcode WebView} asked for
@@ -1901,6 +1907,12 @@ declare namespace Deno {
     /** Strict per-tab process isolation: unrelated tabs never coalesce onto a
      * shared web content process (only `window.opener` popups share). */
     isolatedProcess?: boolean;
+    /** Per-view media autoplay policy (`"allow"` default, `"user-gesture"`, or
+     * `"no-audio"`). Where `webViewCapabilities().autoplayPolicy`. */
+    autoplayPolicy?: "allow" | "user-gesture" | "no-audio";
+    /** Per-view initial background color (`"transparent"`, `"#rgb"`, `"#rrggbb"`,
+     * or `"#rrggbbaa"`). Where `webViewCapabilities().backgroundColor`. */
+    backgroundColor?: string;
   }
 
   /** A {@linkcode WebView}'s main-frame load state.
@@ -2401,6 +2413,12 @@ declare namespace Deno {
     /** Update (or pass `null` to clear) OS Now Playing metadata and playback
      * state for this view. */
     setNowPlaying(metadata: WebViewNowPlaying | null): void;
+    /** Pause all active media playback in this view without suspending future
+     * playback. Where `webViewCapabilities().mediaPlaybackSuspension`. */
+    pauseAllMediaPlayback(): void;
+    /** Suspend (`true`) or resume (`false`) all media playback in this view.
+     * Where `webViewCapabilities().mediaPlaybackSuspension`. */
+    setMediaPlaybackSuspended(suspended: boolean): void;
     /** Replace the accelerators the view hands to the app as `"key"`
      * events (see {@linkcode WebViewOptions.forwardKeys}). `false` where
      * unsupported (`webViewCapabilities().forwardKeys`) or once closed. */

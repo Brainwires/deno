@@ -446,8 +446,26 @@ async function api72Features(win: Deno.BrowserWindow, view: Deno.WebView) {
   );
 }
 
+// API 73: autoplayPolicy, backgroundColor, pauseAllMediaPlayback, setMediaPlaybackSuspended.
+function api73Features(win: Deno.BrowserWindow, view: Deno.WebView) {
+  const wc = d.webViewCapabilities();
+  const capsOk: boolean = wc.autoplayPolicy && wc.backgroundColor &&
+    wc.mediaPlaybackSuspension;
+  const styledView = win.createWebView({
+    url: "https://example.com",
+    bounds: { x: 0, y: 0, width: 400, height: 300 },
+    autoplayPolicy: "no-audio",
+    backgroundColor: "#112233cc",
+  });
+  view.pauseAllMediaPlayback();
+  view.setMediaPlaybackSuspended(true);
+  view.setMediaPlaybackSuspended(false);
+  console.log(capsOk, styledView.id);
+}
+
 export {
   api72Features,
+  api73Features,
   authSession,
   autofill,
   backdrop,

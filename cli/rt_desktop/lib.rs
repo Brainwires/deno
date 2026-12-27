@@ -58,7 +58,7 @@ use denort::run::RunOptions;
 /// makes the failure mode obvious instead of "the desktop app silently won't
 /// launch".
 const _: () = assert!(
-  laufey::LAUFEY_API_VERSION == 72,
+  laufey::LAUFEY_API_VERSION == 73,
   "LAUFEY_API_VERSION mismatch: update this assert and the prebuilt backend release pin in cli/tools/desktop.rs when laufey bumps its API version",
 );
 
@@ -2283,6 +2283,9 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
       capture_clip: ex.capture_clip(),
       cookies: ex.cookies(),
       isolated_process: ex.isolated_process(),
+      autoplay_policy: ex.autoplay_policy(),
+      background_color: ex.background_color(),
+      media_playback_suspension: ex.media_playback_suspension(),
     }
   }
 
@@ -2831,6 +2834,25 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
   ) -> Result<(), &'static str> {
     laufey::WebView::from_id(webview_id)
       .set_now_playing(metadata_json)
+      .map_err(|e| e.code())
+  }
+
+  fn webview_pause_all_media_playback(
+    &self,
+    webview_id: u32,
+  ) -> Result<(), &'static str> {
+    laufey::WebView::from_id(webview_id)
+      .pause_all_media_playback()
+      .map_err(|e| e.code())
+  }
+
+  fn webview_set_media_playback_suspended(
+    &self,
+    webview_id: u32,
+    suspended: bool,
+  ) -> Result<(), &'static str> {
+    laufey::WebView::from_id(webview_id)
+      .set_media_playback_suspended(suspended)
       .map_err(|e| e.code())
   }
 
@@ -3750,6 +3772,8 @@ fn laufey_webview_options(
     block_third_party_cookies: options.block_third_party_cookies,
     global_privacy_control: options.global_privacy_control,
     isolated_process: options.isolated_process,
+    autoplay_policy: options.autoplay_policy,
+    background_color: options.background_color,
   }
 }
 
@@ -7023,6 +7047,8 @@ mod tests {
       block_third_party_cookies: Some(true),
       global_privacy_control: Some(false),
       isolated_process: Some(true),
+      autoplay_policy: Some("no-audio".into()),
+      background_color: Some("#112233cc".into()),
     });
     assert_eq!(o.file_url.as_deref(), Some("file:///tmp/index.html"));
     assert_eq!(o.read_access_url.as_deref(), Some("file:///tmp"));
@@ -7030,6 +7056,8 @@ mod tests {
     assert_eq!(o.block_third_party_cookies, Some(true));
     assert_eq!(o.global_privacy_control, Some(false));
     assert_eq!(o.isolated_process, Some(true));
+    assert_eq!(o.autoplay_policy.as_deref(), Some("no-audio"));
+    assert_eq!(o.background_color.as_deref(), Some("#112233cc"));
     assert_eq!(o.url, "https://example.com/");
     assert_eq!(
       o.bounds,

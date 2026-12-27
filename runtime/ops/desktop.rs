@@ -2339,6 +2339,15 @@ pub struct WebViewCapabilitiesInfo {
   pub cookies: bool,
   /// Strict per-tab process isolation (`isolatedProcess: true`, laufey API 72).
   pub isolated_process: bool,
+  /// Per-view autoplay policy (`autoplayPolicy: "allow" | "user-gesture" | "no-audio"`,
+  /// laufey API 73).
+  pub autoplay_policy: bool,
+  /// Per-view initial background color (`backgroundColor: "#rgb" | "#rrggbb" | "#rrggbbaa" | "transparent"`,
+  /// laufey API 73).
+  pub background_color: bool,
+  /// Per-view media playback pause and suspension (`pauseAllMediaPlayback()`,
+  /// `setMediaPlaybackSuspended()`, laufey API 73).
+  pub media_playback_suspension: bool,
 }
 
 /// `Some(s)` as the string `s`, `None` as `false` (a capability that is
@@ -2410,6 +2419,12 @@ pub struct WebViewOptionsInfo {
   /// Strict per-tab process isolation (laufey API 72): unrelated tabs never
   /// share a web content process (only `window.opener` popups share).
   pub isolated_process: Option<bool>,
+  /// Per-view autoplay policy (laufey API 73): `"allow"`, `"user-gesture"`,
+  /// or `"no-audio"`.
+  pub autoplay_policy: Option<String>,
+  /// Per-view initial background color (laufey API 73): `"transparent"`,
+  /// `"#rgb"`, `"#rrggbb"`, or `"#rrggbbaa"`.
+  pub background_color: Option<String>,
 }
 
 /// The web view error codes (`WebViewError.code` in DESKTOP_JS).
@@ -3004,6 +3019,19 @@ pub fn validate_webview_options(
     &["native", "app"],
     "contextMenu must be \"native\" or \"app\"",
   )?;
+  one_of(
+    &options.autoplay_policy,
+    &["allow", "user-gesture", "no-audio"],
+    "autoplayPolicy must be \"allow\", \"user-gesture\" or \"no-audio\"",
+  )?;
+  if let Some(color) = &options.background_color
+    && !webview_background_color_valid(color)
+  {
+    return Err((
+      WEBVIEW_INVALID,
+      "backgroundColor must be \"transparent\" or #RGB, #RRGGBB, or #RRGGBBAA",
+    ));
+  }
   if let Some(keys) = &options.forward_keys
     && !webview_forward_keys_valid(keys)
   {
@@ -3040,6 +3068,20 @@ pub fn validate_webview_options(
     ));
   }
   Ok(())
+}
+
+/// Validates a `WebViewOptionsInfo::background_color` string (matching
+/// laufey's `ParseWebViewColor`: `"transparent"` case-insensitive, or `#RGB`,
+/// `#RRGGBB`, `#RRGGBBAA` hex).
+pub fn webview_background_color_valid(color: &str) -> bool {
+  if color.eq_ignore_ascii_case("transparent") {
+    return true;
+  }
+  let bytes = color.as_bytes();
+  if !matches!(bytes.len(), 4 | 7 | 9) || bytes[0] != b'#' {
+    return false;
+  }
+  bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Validates a `file://` URL and checks it is contained within
@@ -4910,6 +4952,21 @@ pub trait DesktopApi: Send + Sync + 'static {
     &self,
     _webview_id: u32,
     _metadata_json: Option<&str>,
+  ) -> Result<(), &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// Pause all active media playback in `webview_id` (laufey API 73).
+  fn webview_pause_all_media_playback(
+    &self,
+    _webview_id: u32,
+  ) -> Result<(), &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// Suspend or resume all media playback in `webview_id` (laufey API 73).
+  fn webview_set_media_playback_suspended(
+    &self,
+    _webview_id: u32,
+    _suspended: bool,
   ) -> Result<(), &'static str> {
     Err(WEBVIEW_UNSUPPORTED)
   }
@@ -8706,6 +8763,39 @@ fn op_desktop_webview_set_now_playing(
   }
 }
 
+/// `WebView.pauseAllMediaPlayback()` (laufey API 73).
+#[op2]
+#[serde]
+fn op_desktop_webview_pause_all_media_playback(
+  state: &mut OpState,
+  #[smi] webview_id: u32,
+) -> WebViewOutcome {
+  let Some(api) = state.try_borrow::<Arc<dyn DesktopApi>>() else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_pause_all_media_playback(webview_id) {
+    Ok(()) => WebViewOutcome::ok(),
+    Err(code) => WebViewOutcome::code(code),
+  }
+}
+
+/// `WebView.setMediaPlaybackSuspended(suspended)` (laufey API 73).
+#[op2]
+#[serde]
+fn op_desktop_webview_set_media_playback_suspended(
+  state: &mut OpState,
+  #[smi] webview_id: u32,
+  suspended: bool,
+) -> WebViewOutcome {
+  let Some(api) = state.try_borrow::<Arc<dyn DesktopApi>>() else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_set_media_playback_suspended(webview_id, suspended) {
+    Ok(()) => WebViewOutcome::ok(),
+    Err(code) => WebViewOutcome::code(code),
+  }
+}
+
 /// `Deno.desktop.setWebAuthnProvider(handler | null, flags)` (laufey API
 /// 63): become (`enabled`) or stop being the provider; `false` where the
 /// backend has no hook. The handler itself stays in DESKTOP_JS, which
@@ -11701,6 +11791,8 @@ deno_core::extension!(
     op_desktop_webview_list_cookies,
     op_desktop_webview_delete_cookie,
     op_desktop_webview_set_now_playing,
+    op_desktop_webview_pause_all_media_playback,
+    op_desktop_webview_set_media_playback_suspended,
     op_desktop_menu_snapshot,
     op_desktop_set_webauthn_provider,
     op_desktop_webauthn_provider_respond,
@@ -16227,7 +16319,10 @@ mod tests {
         "captureFullPage": false,
         "captureClip": false,
         "cookies": false,
-        "isolatedProcess": false
+        "isolatedProcess": false,
+        "autoplayPolicy": false,
+        "backgroundColor": false,
+        "mediaPlaybackSuspension": false
       }"#,
     )
     .unwrap();
@@ -16250,11 +16345,17 @@ mod tests {
       clear_data: true,
       content_blocking: true,
       content_blocked_count: true,
+      autoplay_policy: true,
+      background_color: true,
+      media_playback_suspension: true,
       ..Default::default()
     };
     let v = serde_json::to_value(caps).unwrap();
     assert_eq!(v["contentBlocking"], true);
     assert_eq!(v["contentBlockedCount"], true);
+    assert_eq!(v["autoplayPolicy"], true);
+    assert_eq!(v["backgroundColor"], true);
+    assert_eq!(v["mediaPlaybackSuspension"], true);
     assert_eq!(v["popupWindows"], true);
     assert_eq!(v["clearData"], true);
     assert_eq!(v["forwardKeysBeforeMenu"], true);
@@ -16282,6 +16383,8 @@ mod tests {
       "clipboardRead": true,
       "clipboardWrite": false,
       "forwardKeys": ["CmdOrCtrl+1", "Meta+Shift+L"],
+      "autoplayPolicy": "no-audio",
+      "backgroundColor": "#112233cc",
     }))
     .unwrap();
     assert_eq!(
@@ -16303,6 +16406,8 @@ mod tests {
       options.forward_keys.as_deref(),
       Some(&["CmdOrCtrl+1".to_string(), "Meta+Shift+L".to_string()][..])
     );
+    assert_eq!(options.autoplay_policy.as_deref(), Some("no-audio"));
+    assert_eq!(options.background_color.as_deref(), Some("#112233cc"));
     let bare: WebViewOptionsInfo = serde_json::from_value(json!({
       "url": "http://127.0.0.1:8000/",
       "bounds": { "x": 0, "y": 0, "width": 0, "height": 0 },
@@ -16486,6 +16591,69 @@ mod tests {
       }),
       Some("invalid")
     );
+    // API 73: autoplayPolicy and backgroundColor.
+    for v in ["allow", "user-gesture", "no-audio"] {
+      assert_eq!(
+        code(WebViewOptionsInfo {
+          autoplay_policy: Some(v.into()),
+          ..ok.clone()
+        }),
+        None,
+        "{v}"
+      );
+    }
+    for v in ["", "muted", "block", "ALLOW"] {
+      assert_eq!(
+        code(WebViewOptionsInfo {
+          autoplay_policy: Some(v.into()),
+          ..ok.clone()
+        }),
+        Some("invalid"),
+        "{v}"
+      );
+    }
+    for c in [
+      "transparent",
+      "Transparent",
+      "TRANSPARENT",
+      "#fff",
+      "#AbC",
+      "#112233",
+      "#112233cc",
+      "#00AABBFF",
+    ] {
+      assert_eq!(
+        code(WebViewOptionsInfo {
+          background_color: Some(c.into()),
+          ..ok.clone()
+        }),
+        None,
+        "{c}"
+      );
+    }
+    for c in [
+      "",
+      "red",
+      "rgba(0,0,0,0)",
+      "#",
+      "#12",
+      "#1234",
+      "#12345",
+      "#1234567",
+      "#123456789",
+      "#gggggg",
+      "112233",
+      "#fff\0",
+    ] {
+      assert_eq!(
+        code(WebViewOptionsInfo {
+          background_color: Some(c.into()),
+          ..ok.clone()
+        }),
+        Some("invalid"),
+        "{c}"
+      );
+    }
     // forwardKeys: at most 64 non-empty strings of at most 64 bytes.
     let keys = |v: Vec<String>| {
       code(WebViewOptionsInfo {
@@ -16648,5 +16816,296 @@ mod tests {
     }
     assert_eq!(super::WEBVIEW_ZOOM_MIN, 0.25);
     assert_eq!(super::WEBVIEW_ZOOM_MAX, 5.0);
+  }
+
+  #[test]
+  fn webview_media_playback_suspension_default_and_mock() {
+    use std::sync::Mutex;
+
+    use super::BindOrigins;
+    use super::DesktopApi;
+    use super::DesktopValue;
+    use super::DialogUnsupported;
+    use super::DockProgressMode;
+    use super::MenuItem;
+    use super::NotificationRequest;
+    use super::PermissionState;
+    use super::WEBVIEW_CLOSED;
+    use super::WEBVIEW_UNSUPPORTED;
+
+    macro_rules! stub_desktop_api_required {
+      () => {
+        fn create_window(
+          &self,
+          _: i32,
+          _: i32,
+          _: bool,
+          _: bool,
+          _: bool,
+          _: bool,
+          _: bool,
+          _: bool,
+          _: bool,
+          _: bool,
+        ) -> u32 {
+          unimplemented!()
+        }
+        fn close_window(&self, _: u32) {
+          unimplemented!()
+        }
+        fn is_closed(&self, _: u32) -> bool {
+          unimplemented!()
+        }
+        fn set_title(&self, _: u32, _: &str) {
+          unimplemented!()
+        }
+        fn get_window_size(&self, _: u32) -> (i32, i32) {
+          unimplemented!()
+        }
+        fn set_window_size(&self, _: u32, _: i32, _: i32) {
+          unimplemented!()
+        }
+        fn get_window_outer_size(&self, _: u32) -> (i32, i32) {
+          unimplemented!()
+        }
+        fn get_window_scale_factor(&self, _: u32) -> f64 {
+          unimplemented!()
+        }
+        fn get_window_position(&self, _: u32) -> (i32, i32) {
+          unimplemented!()
+        }
+        fn set_window_position(&self, _: u32, _: i32, _: i32) {
+          unimplemented!()
+        }
+        fn get_window_inner_position(&self, _: u32) -> (i32, i32) {
+          unimplemented!()
+        }
+        fn is_resizable(&self, _: u32) -> bool {
+          unimplemented!()
+        }
+        fn set_resizable(&self, _: u32, _: bool) {
+          unimplemented!()
+        }
+        fn is_always_on_top(&self, _: u32) -> bool {
+          unimplemented!()
+        }
+        fn set_always_on_top(&self, _: u32, _: bool) {
+          unimplemented!()
+        }
+        fn get_window_opacity(&self, _: u32) -> f64 {
+          unimplemented!()
+        }
+        fn set_window_opacity(&self, _: u32, _: f64) {
+          unimplemented!()
+        }
+        fn is_visible(&self, _: u32) -> bool {
+          unimplemented!()
+        }
+        fn show(&self, _: u32) {
+          unimplemented!()
+        }
+        fn hide(&self, _: u32) {
+          unimplemented!()
+        }
+        fn focus(&self, _: u32) {
+          unimplemented!()
+        }
+        fn bind(&self, _: u32, _: &str, _: BindOrigins) {
+          unimplemented!()
+        }
+        fn unbind(&self, _: u32, _: &str) {
+          unimplemented!()
+        }
+        fn navigate(&self, _: u32, _: &str) {
+          unimplemented!()
+        }
+        fn quit(&self) {
+          unimplemented!()
+        }
+        fn set_application_menu(&self, _: u32, _: Vec<MenuItem>) {
+          unimplemented!()
+        }
+        fn show_context_menu(&self, _: u32, _: i32, _: i32, _: Vec<MenuItem>) {
+          unimplemented!()
+        }
+        fn get_raw_window_handle(
+          &self,
+          _: u32,
+        ) -> Result<
+          (
+            raw_window_handle::RawWindowHandle,
+            raw_window_handle::RawDisplayHandle,
+          ),
+          deno_error::JsErrorBox,
+        > {
+          unimplemented!()
+        }
+        fn open_devtools(&self, _: u32, _: bool, _: bool) {
+          unimplemented!()
+        }
+        fn execute_js(
+          &self,
+          _: u32,
+          _: &str,
+          _: Box<
+            dyn FnOnce(Result<DesktopValue, DesktopValue>) + Send + 'static,
+          >,
+        ) {
+          unimplemented!()
+        }
+        fn alert(&self, _: &str, _: &str) -> Result<(), DialogUnsupported> {
+          unimplemented!()
+        }
+        fn confirm(&self, _: &str, _: &str) -> Result<bool, DialogUnsupported> {
+          unimplemented!()
+        }
+        fn prompt(
+          &self,
+          _: &str,
+          _: &str,
+          _: &str,
+        ) -> Result<Option<String>, DialogUnsupported> {
+          unimplemented!()
+        }
+        fn read_clipboard_text(&self) -> Option<String> {
+          unimplemented!()
+        }
+        fn write_clipboard_text(&self, _: &str) {
+          unimplemented!()
+        }
+        fn set_dock_badge(&self, _: &str) {
+          unimplemented!()
+        }
+        fn set_dock_progress(&self, _: Option<f64>, _: DockProgressMode) {
+          unimplemented!()
+        }
+        fn bounce_dock(&self, _: bool) {
+          unimplemented!()
+        }
+        fn set_dock_menu(&self, _: Option<Vec<MenuItem>>) {
+          unimplemented!()
+        }
+        fn set_dock_visible(&self, _: bool) {
+          unimplemented!()
+        }
+        fn create_tray(&self) -> u32 {
+          unimplemented!()
+        }
+        fn destroy_tray(&self, _: u32) {
+          unimplemented!()
+        }
+        fn set_tray_icon(&self, _: u32, _: &[u8]) {
+          unimplemented!()
+        }
+        fn set_tray_icon_dark(&self, _: u32, _: Option<&[u8]>) {
+          unimplemented!()
+        }
+        fn set_tray_tooltip(&self, _: u32, _: Option<&str>) {
+          unimplemented!()
+        }
+        fn set_tray_menu(&self, _: u32, _: Option<Vec<MenuItem>>) {
+          unimplemented!()
+        }
+        fn get_tray_bounds(&self, _: u32) -> Option<(i32, i32, i32, i32)> {
+          unimplemented!()
+        }
+        fn show_notification(&self, _: &NotificationRequest) -> u32 {
+          unimplemented!()
+        }
+        fn close_notification(&self, _: u32) {
+          unimplemented!()
+        }
+        fn request_notification_permission(
+          &self,
+          _: Box<dyn FnOnce(PermissionState) + Send + 'static>,
+        ) {
+          unimplemented!()
+        }
+        fn query_notification_permission(
+          &self,
+          _: Box<dyn FnOnce(PermissionState) + Send + 'static>,
+        ) {
+          unimplemented!()
+        }
+      };
+    }
+
+    struct DefaultBackend;
+    impl DesktopApi for DefaultBackend {
+      stub_desktop_api_required!();
+    }
+
+    let default_backend = DefaultBackend;
+    assert_eq!(
+      default_backend.webview_pause_all_media_playback(1),
+      Err(WEBVIEW_UNSUPPORTED)
+    );
+    assert_eq!(
+      default_backend.webview_set_media_playback_suspended(1, true),
+      Err(WEBVIEW_UNSUPPORTED)
+    );
+    assert_eq!(
+      default_backend.webview_set_media_playback_suspended(1, false),
+      Err(WEBVIEW_UNSUPPORTED)
+    );
+
+    struct RecordingBackend {
+      calls: Mutex<Vec<(&'static str, u32, Option<bool>)>>,
+    }
+    impl DesktopApi for RecordingBackend {
+      stub_desktop_api_required!();
+      fn webview_pause_all_media_playback(
+        &self,
+        webview_id: u32,
+      ) -> Result<(), &'static str> {
+        self.calls.lock().unwrap().push(("pause", webview_id, None));
+        if webview_id == 0 {
+          Err(WEBVIEW_CLOSED)
+        } else {
+          Ok(())
+        }
+      }
+      fn webview_set_media_playback_suspended(
+        &self,
+        webview_id: u32,
+        suspended: bool,
+      ) -> Result<(), &'static str> {
+        self.calls.lock().unwrap().push((
+          "suspend",
+          webview_id,
+          Some(suspended),
+        ));
+        if webview_id == 0 {
+          Err(WEBVIEW_CLOSED)
+        } else {
+          Ok(())
+        }
+      }
+    }
+
+    let mock = RecordingBackend {
+      calls: Mutex::new(Vec::new()),
+    };
+    assert_eq!(mock.webview_pause_all_media_playback(7), Ok(()));
+    assert_eq!(
+      mock.webview_pause_all_media_playback(0),
+      Err(WEBVIEW_CLOSED)
+    );
+    assert_eq!(mock.webview_set_media_playback_suspended(7, true), Ok(()));
+    assert_eq!(mock.webview_set_media_playback_suspended(7, false), Ok(()));
+    assert_eq!(
+      mock.webview_set_media_playback_suspended(0, true),
+      Err(WEBVIEW_CLOSED)
+    );
+    assert_eq!(
+      *mock.calls.lock().unwrap(),
+      vec![
+        ("pause", 7, None),
+        ("pause", 0, None),
+        ("suspend", 7, Some(true)),
+        ("suspend", 7, Some(false)),
+        ("suspend", 0, Some(true)),
+      ]
+    );
   }
 }

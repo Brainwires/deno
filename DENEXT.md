@@ -26921,6 +26921,31 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `GITHUB_REF_TYPE=tag` so release builds remain hermetic.
      - Node tests enabled: none.
 
+677. **`feat(desktop)`: laufey API 73: child web view `autoplayPolicy`,
+     `backgroundColor`, and media playback pause / suspension** (runtime; laufey
+     API 73 at `0dea6e35bea8`; `cli/rt_desktop/Cargo.toml`, `Cargo.lock`,
+     `.github/workflows/denext_runtime.yml`, `runtime/ops/desktop.rs`,
+     `runtime/js/99_main.js`, `cli/rt/desktop.rs`, `cli/rt_desktop/lib.rs`,
+     `cli/tsc/dts/lib.deno.desktop.d.ts`, `tests/unit/ops_test.ts`,
+     `tests/specs/run/desktop_ops_inert/main.js`,
+     `tests/specs/run/desktop_ops_inert/main.out`,
+     `tests/specs/check/desktop_types/valid.ts`).
+     - Creation-time options: extends `WebViewOptions` with
+       `autoplayPolicy?: "allow" | "user-gesture" | "no-audio"` and
+       `backgroundColor?: string` (`"transparent"`, `#RGB`, `#RRGGBB`, or
+       `#RRGGBBAA`), validated in both `DESKTOP_JS` and
+       `validate_webview_options` before reaching `laufey::WebViewOptions`.
+     - Media playback pause & suspension: exposes
+       `WebView.pauseAllMediaPlayback()` and
+       `WebView.setMediaPlaybackSuspended(suspended)` backed by
+       `op_desktop_webview_pause_all_media_playback` and
+       `op_desktop_webview_set_media_playback_suspended`.
+     - Capabilities: exposes `autoplayPolicy`, `backgroundColor`, and
+       `mediaPlaybackSuspension` on `Deno.desktop.webViewCapabilities()`.
+     - Ops: +2 desktop ops (`EXPECTED_OP_COUNT = 206`, `desktop_ops_inert` 172
+       exposed).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
