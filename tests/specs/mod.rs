@@ -597,6 +597,24 @@ fn should_run(if_cond: Option<&str>) -> bool {
           || (cfg!(target_os = "macos") && cfg!(target_arch = "x86_64"))
           || is_linux_x86_ci)
       }
+      // denext: playwright_compat's cold debug `npm:playwright install chromium`
+      // on windows-2022 repeatedly stalls in yauzl unzip for 5 x 420s (35m),
+      // poisoning release-gate runs; macos-15, ubuntu-22.04-arm and local/release
+      // Windows builds keep running it.
+      "notSlowPlaywrightCi" => {
+        let is_linux_x86_ci =
+          *IS_CI && cfg!(target_os = "linux") && cfg!(target_arch = "x86_64");
+        let is_windows_x86_debug_ci = *IS_CI
+          && cfg!(all(
+            target_os = "windows",
+            target_arch = "x86_64",
+            debug_assertions
+          ));
+        !((cfg!(target_os = "windows") && cfg!(target_arch = "aarch64"))
+          || (cfg!(target_os = "macos") && cfg!(target_arch = "x86_64"))
+          || is_linux_x86_ci
+          || is_windows_x86_debug_ci)
+      }
       value => panic!("Unknown if condition: {}", value),
     }
   } else {

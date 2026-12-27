@@ -237,10 +237,9 @@ SHARED_LABELS = {
 IMAGES = {t["os"] for t in ALL_TARGETS}
 
 
-def fresh_pools(value, now=None):
-    """DENEXT_POOL_HEALTH's `pools` map ({label: entry}) when `value` (schema
-    v1) parses and is fresh, else None (missing, unparsable or stale: the
-    plan behaves as without it)."""
+def _fresh_health(value, now=None):
+    """DENEXT_POOL_HEALTH (schema v1) when `value` parses and is fresh, else
+    None (missing, unparsable or stale: the plan behaves as without it)."""
     try:
         health = json.loads(value or "")
     except ValueError:
@@ -253,8 +252,40 @@ def fresh_pools(value, now=None):
     age = (time.time() if now is None else now) - at
     if age > HEALTH_MAX_AGE or age < -300:
         return None
+    return health
+
+
+def fresh_pools(value, now=None):
+    """DENEXT_POOL_HEALTH's `pools` map ({label: entry}) when `value` (schema
+    v1) parses and is fresh, else None (missing, unparsable or stale: the
+    plan behaves as without it)."""
+    health = _fresh_health(value, now)
+    if health is None:
+        return None
     pools = health.get("pools")
     return pools if isinstance(pools, dict) else None
+
+
+def github_off(value, now=None):
+    """DENEXT_POOL_HEALTH's `github_off` families (e.g. {"macos"}) when
+    `value` parses and is fresh, else an empty set."""
+    health = _fresh_health(value, now)
+    if health is None:
+        return set()
+    off = health.get("github_off")
+    if not isinstance(off, list):
+        return set()
+    return {f for f in off if isinstance(f, str) and f}
+
+
+def _os_family(image):
+    if image.startswith("macos"):
+        return "macos"
+    if image.startswith("ubuntu"):
+        return "linux"
+    if image.startswith("windows"):
+        return "windows"
+    return ""
 
 
 def parse_runner(value):
@@ -356,8 +387,9 @@ def allocate(targets, env):
     """Sets each target's `runs_on` (see the docstring)."""
     skip = set((env.get("SKIP_JOBS") or "").split())
     pools = fresh_pools(env.get("POOL_HEALTH"))
+    gh_off = github_off(env.get("POOL_HEALTH"))
     picked = picked_free(env)
-    cap = macos_cap(env)
+    cap = 0 if "macos" in gh_off else macos_cap(env)
     blocked = picked_blocked(env)
     hosted_macos = 0
     jobs = [j for j in JOBS if j[0] not in skip]
@@ -407,14 +439,22 @@ def allocate(targets, env):
                     free[pool] -= 1
                     chosen = (pool, runner)
                     break
-        if chosen is None and t["os"].startswith("macos") and candidates:
-            # an overflow (the leg had a pool, no slot). Past the cap, wait on a
-            # pool that is merely busy; never on a blocked one.
+        if chosen is None and candidates:
+            family = _os_family(t["os"])
             waitable = [c for c in candidates if c[0] not in blocked]
-            if hosted_macos >= cap and waitable:
-                chosen = waitable[0]
-            else:
-                hosted_macos += 1
+            if family in gh_off:
+                # GitHub-hosted family is saturated/off (DENEXT_POOL_HEALTH
+                # github_off): wait on a healthy self-hosted pool instead of
+                # overflowing to GitHub. Never wait on a blocked pool.
+                if waitable:
+                    chosen = waitable[0]
+            elif family == "macos":
+                # an overflow (the leg had a pool, no slot). Past the cap, wait on a
+                # pool that is merely busy; never on a blocked one.
+                if hosted_macos >= cap and waitable:
+                    chosen = waitable[0]
+                else:
+                    hosted_macos += 1
         if chosen is not None:
             held[(ti, k)] = chosen[0]
         t["runs_on"][k] = chosen[1] if chosen is not None else t["os"]
@@ -505,12 +545,22 @@ def plan(env):
         "windows-11-arm": env.get("RUNNER_WINDOWS_ARM_GUI", "")
         or env.get("RUNNER_WINDOWS_ARM", ""),
     }
+    gh_off = github_off(env.get("POOL_HEALTH"))
     laufey = {
         "x86_64-unknown-linux-gnu": env.get("RUNNER_LINUX_X64_2204", ""),
         "aarch64-unknown-linux-gnu": env.get("RUNNER_LINUX_ARM64", ""),
         "x86_64-pc-windows-msvc": env.get("RUNNER_WINDOWS_X64", ""),
         "aarch64-pc-windows-msvc": env.get("RUNNER_WINDOWS_ARM", ""),
     }
+    # When GitHub-hosted macOS is saturated (DENEXT_POOL_HEALTH.github_off
+    # contains "macos"), route aarch64-apple-darwin's laufey build to the
+    # self-hosted arm64 pool (when configured) so it does not time out waiting
+    # for a hosted macos-15 runner.
+    if (
+        "macos" in gh_off
+        and _label(_runner(env.get("RUNNER_MACOS_ARM", ""), "")) is not None
+    ):
+        laufey["aarch64-apple-darwin"] = env.get("RUNNER_MACOS_ARM", "")
     targets = []
     for t in ALL_TARGETS:
         t = dict(t)

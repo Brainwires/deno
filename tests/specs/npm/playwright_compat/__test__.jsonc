@@ -1,5 +1,5 @@
 {
-  "if": "notSlowCiShard",
+  "if": "notSlowPlaywrightCi",
   "tempDir": true,
   "envs": {
     // Isolate browsers inside each attempt's tempDir so a killed install step

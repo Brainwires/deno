@@ -848,6 +848,96 @@ class GuiOnArm(unittest.TestCase):
         self.assertEqual(x64["runs_on"]["e2e_fork"], "macos-15-intel")
 
 
+class GithubOff(unittest.TestCase):
+    """DENEXT_POOL_HEALTH.github_off keeps jobs off saturated GitHub-hosted
+    runner families when a healthy self-hosted pool exists."""
+
+    FULL = json.dumps({"denext-macos-arm64": 0, "denext-macos-x64": 0})
+
+    @staticmethod
+    def health_off(pools, off, age=60):
+        return json.dumps({
+            "v": 1,
+            "checked_at": int(time.time()) - age,
+            "pools": pools,
+            "github_off": off,
+        })
+
+    def test_macos_github_off_routes_arm64_laufey_and_waits_on_pools(self):
+        h = self.health_off(
+            {
+                "denext-macos-arm64": entry(slots=2, busy=2, healthy_slots=2),
+                "denext-macos-x64": entry(slots=2, busy=2, healthy_slots=2),
+            },
+            ["macos"],
+        )
+        m = by_target(plan_matrix.plan({
+            "TARGETS": "all",
+            **POOLS,
+            "POOL_HEALTH": h,
+            "POOL_FREE": self.FULL,
+            "MACOS_CAP": "3",
+        }))
+        arm = m["aarch64-apple-darwin"]
+        x64 = m["x86_64-apple-darwin"]
+        self.assertEqual(arm["laufey_runner"], ARM)
+        self.assertEqual(
+            on_pool(arm),
+            ["cli", "denort", "denort_bin", "e2e_fork", "laufey", "package"],
+        )
+        self.assertEqual(on_pool(x64), ["cli", "denort", "denort_bin"])
+        # x86_64 laufey has no Homebrew-writable pool; it stays on macos-15-intel.
+        self.assertEqual(x64["laufey_runner"], "macos-15-intel")
+
+    def test_macos_github_off_does_not_wait_on_blocked_pool(self):
+        h = self.health_off(
+            {"denext-macos-arm64": entry(slots=2, busy=0, ok=False)},
+            ["macos"],
+        )
+        m = by_target(plan_matrix.plan({
+            "TARGETS": "all",
+            **POOLS,
+            "POOL_HEALTH": h,
+            "POOL_FREE": self.FULL,
+            "POOL_BLOCKED": json.dumps(["denext-macos-arm64"]),
+        }))
+        self.assertEqual(on_pool(m["aarch64-apple-darwin"]), [])
+
+    def test_stale_github_off_is_ignored(self):
+        h = self.health_off(
+            {"denext-macos-arm64": entry(slots=2, busy=2, healthy_slots=2)},
+            ["macos"],
+            age=plan_matrix.HEALTH_MAX_AGE + 60,
+        )
+        m = by_target(plan_matrix.plan({
+            "TARGETS": "all",
+            **POOLS,
+            "POOL_HEALTH": h,
+            "POOL_FREE": self.FULL,
+            "MACOS_CAP": "3",
+        }))
+        self.assertEqual(m["aarch64-apple-darwin"]["laufey_runner"], "macos-15")
+        self.assertEqual(m["aarch64-apple-darwin"]["runs_on"]["denort"], "macos-15")
+
+    def test_linux_windows_github_off_waits_on_pools(self):
+        h = self.health_off(
+            {
+                "denext-linux-arm64": entry(slots=1, busy=1, healthy_slots=1),
+                "denext-windows-x64": entry(slots=1, busy=1, healthy_slots=1),
+            },
+            ["linux", "windows"],
+        )
+        free = json.dumps({"denext-linux-arm64": 0, "denext-windows-x64": 0})
+        m = by_target(plan_matrix.plan({
+            "TARGETS": "all",
+            **OURS,
+            "POOL_HEALTH": h,
+            "POOL_FREE": free,
+        }))
+        self.assertEqual(on_pool(m["aarch64-unknown-linux-gnu"]), ["e2e_fork", "laufey", "package"])
+        self.assertEqual(on_pool(m["x86_64-pc-windows-msvc"]), ["e2e_fork", "laufey"])
+
+
 def job_block(text, job):
     """The text of one top-level job of the workflow."""
     m = re.search(rf"^  {re.escape(job)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text, re.M | re.S)

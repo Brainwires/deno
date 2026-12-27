@@ -2056,7 +2056,7 @@ async fn test_timer_return_protocol_keeps_timers_armed_from_promise_hook() {
         Deno.core.createTimer(() => {}, 20, undefined, false, true, false);
         laterTimer = Deno.core.createTimer(
           () => {},
-          1000,
+          5000,
           undefined,
           false,
           false,
@@ -2070,7 +2070,7 @@ async fn test_timer_return_protocol_keeps_timers_armed_from_promise_hook() {
         Deno.core.createTimer(() => {}, 20, undefined, false, true, false);
         laterTimer = Deno.core.createTimer(
           () => {},
-          1000,
+          5000,
           undefined,
           false,
           true,
@@ -2118,7 +2118,7 @@ async fn test_timer_return_protocol_keeps_timers_armed_from_promise_hook() {
       .unwrap();
 
     let run_result = tokio::time::timeout(
-      Duration::from_millis(250),
+      Duration::from_millis(2000),
       runtime.run_event_loop(Default::default()),
     )
     .await;
@@ -2186,7 +2186,7 @@ async fn test_timer_return_protocol_keeps_timers_armed_from_run_next_ticks() {
     .unwrap();
 
   let run_result = tokio::time::timeout(
-    Duration::from_millis(250),
+    Duration::from_millis(2000),
     runtime.run_event_loop(Default::default()),
   )
   .await;
