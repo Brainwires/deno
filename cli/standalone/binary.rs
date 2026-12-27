@@ -639,7 +639,11 @@ impl<'a> DenoCompileBinaryWriter<'a> {
 
     let target = resolve_compile_target(compile_flags);
     let binary_name = runtime_archive_name(
-      if use_slim { "denort-slim" } else { "denort" },
+      if use_slim && compile_flags.engine == JavaScriptEngine::V8 {
+        "denort-slim"
+      } else {
+        "denort"
+      },
       &compile_flags.engine,
       &target,
     );
