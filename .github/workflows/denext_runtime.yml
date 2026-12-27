@@ -3,17 +3,23 @@
 # archive with the STOCK `deno desktop` CLI, runs the e2e suite, attests it,
 # builds and smoke-tests this fork's own `deno` CLI for the same targets,
 # and on a `denext-runtime-v*` tag publishes a GitHub Release with SHA256SUMS
-# and a manifest.json. It runs on a push to development-denext or a rel/**
-# branch that changes what the runtime is built from (the paths below: the
-# cli / runtime / ext / libs crates, the workspace manifests and toolchain,
-# the laufey pin — LAUFEY_SHA below and cli/rt_desktop/Cargo.toml — and this
-# workflow with its scripts), by hand, and on a tag (path filters are not
-# evaluated for tags), which publishes only when a full `denext tests` run
-# (every OS leg, not a branch's Linux-only run) passed on the tagged commit,
-# no run of it failed, an earlier run of this workflow on it built the pinned
-# laufey's hosts green on every target, and it is on development-denext or
-# rel/<version> (.github/denext-runtime/tag_gate.py), and only from an
-# annotated tag that was never moved. See DENEXT.md.
+# and a manifest.json. It runs on a push to development-denext (Linux x64
+# fast-smoke by default, to keep push feedback fast without 28-job storms) or
+# a rel/** branch (all 6 targets) that changes what the runtime is built from
+# (the paths below: the cli / runtime / ext / libs crates, the workspace
+# manifests and toolchain, the laufey pin — LAUFEY_SHA below and
+# cli/rt_desktop/Cargo.toml — and this workflow with its scripts), by hand
+# (workflow_dispatch, all 6 targets by default), and on a tag (all 6 targets;
+# path filters are not evaluated for tags), which publishes only when a full
+# `denext tests` run (every OS leg, not a branch's Linux-only run) passed on
+# the tagged commit, no run of it failed, an earlier trusted run of this
+# workflow built the pinned laufey's hosts green on every target, and it is on
+# development-denext or rel/<version> (.github/denext-runtime/tag_gate.py),
+# and only from an annotated tag that was never moved. Content-addressed stage
+# keys (`tag_reuse.py`) reuse unchanged laufey / libdenort / denort stages
+# across commits on CI runs, and reuse `cache=off` builds on release dispatches
+# and tags (laufey across commits; denort/denort_bin/cli on exact commit).
+# See DENEXT.md.
 name: denext runtime
 
 on:
@@ -45,6 +51,10 @@ on:
         default: false
       release_version:
         description: 'Release build: stamp the release version (no +ci.N) and use no build cache, so the denext-runtime-v<version> tag of this commit reuses these builds (tag_reuse.py)'
+        type: boolean
+        default: false
+      no_reuse:
+        description: 'Disable automatic stage reuse (tag_reuse.py) and build all selected stages fresh'
         type: boolean
         default: false
   push:
@@ -269,6 +279,7 @@ jobs:
             cli/lib/upstream_version.txt
             cli/rt_desktop/Cargo.toml
             Cargo.lock
+            .github/workflows/denext_runtime.yml
             .github/denext-runtime/tag_gate.py
             .github/denext-runtime/engine_staleness.py
             .github/denext-runtime/plan_matrix.py
@@ -285,6 +296,7 @@ jobs:
             cli/lib/upstream_version.txt
             cli/rt_desktop/Cargo.toml
             Cargo.lock
+            .github/workflows/denext_runtime.yml
             .github/denext-runtime/tag_gate.py
             .github/denext-runtime/engine_staleness.py
             .github/denext-runtime/plan_matrix.py
@@ -303,7 +315,8 @@ jobs:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGETS: ${{ inputs.targets || 'all' }}
+          EVENT_NAME: ${{ github.event_name }}
+          TARGETS: ${{ inputs.targets || '' }}
           LAUFEY_REF: ${{ inputs.laufey_ref }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
@@ -357,10 +370,13 @@ jobs:
           RUNNER_LINUX_ARM64_SLOTS: ${{ vars.RUNNER_LINUX_ARM64_SLOTS || '1' }}
           RUNNER_WINDOWS_X64_SLOTS: ${{ vars.RUNNER_WINDOWS_X64_SLOTS || '2' }}
           RUNNER_WINDOWS_ARM_SLOTS: ${{ vars.RUNNER_WINDOWS_ARM_SLOTS || '2' }}
-          # Tag reuse (tag_reuse.py): on unless this variable is 0 / false /
-          # off / no. RELEASE_VERSION: a dispatch that builds what a tag may
-          # reuse (the release version, no build cache).
+          # Stage reuse (tag_reuse.py): on unless this variable is 0 / false /
+          # off / no, or the dispatch passes no_reuse=true. RELEASE_VERSION: a
+          # dispatch that builds what a tag may reuse (the release version, no
+          # build cache).
           TAG_REUSE: ${{ vars.DENEXT_RUNTIME_TAG_REUSE }}
+          NO_REUSE: ${{ inputs.no_reuse && 'true' || '' }}
+          CLI_ONLY: ${{ inputs.cli_only && 'true' || '' }}
           RELEASE_VERSION: ${{ inputs.release_version && 'true' || '' }}
           REUSE_LAUFEY_RUN_ID: ${{ inputs.reuse_laufey_run_id }}
           REUSE_DENORT_RUN_ID: ${{ inputs.reuse_denort_run_id }}
@@ -409,6 +425,16 @@ jobs:
           python3 -I .github/denext-runtime/engine_staleness.py "${tag_flag[@]}" --cef "$cef_version" ||
             { echo "::error::the engine staleness gate refused this release (see above)"; exit 1; }
 
+          # Deterministic content-addressed stage keys from git tree hashes and
+          # denext_runtime.yml's job definitions (tag_reuse.py --keys).
+          keys_out=$(LAUFEY_SHA="$laufey_sha" GLIBC_CEILING="$GLIBC_CEILING" \
+            python3 -I .github/denext-runtime/tag_reuse.py --keys)
+          laufey_key=$(sed -n 's/^laufey_key=\([0-9a-f]\{16\}\)$/\1/p' <<<"$keys_out")
+          denort_key=$(sed -n 's/^denort_key=\([0-9a-f]\{16\}\)$/\1/p' <<<"$keys_out")
+          denort_bin_key=$(sed -n 's/^denort_bin_key=\([0-9a-f]\{16\}\)$/\1/p' <<<"$keys_out")
+          test -n "$laufey_key" && test -n "$denort_key" && test -n "$denort_bin_key" ||
+            { echo "::error::tag_reuse.py --keys failed to produce stage keys: $keys_out"; exit 1; }
+
           if [ "$REF_TYPE" = tag ]; then
             version=${REF_NAME#denext-runtime-v}
             test "$version" = "$deno_version" ||
@@ -442,10 +468,10 @@ jobs:
             # the tagged commit, no failed run or attempt of it at all (a
             # re-run that passes does not clear one), the commit on
             # development-denext or rel/<version>, LAUFEY_SHA equal to
-            # cli/rt_desktop/Cargo.toml's laufey rev, and an earlier
-            # `denext runtime` run of the commit (not this one) that built
-            # that laufey's native hosts green on every target (the
-            # `laufey / <target>` jobs). See tag_gate.py.
+            # cli/rt_desktop/Cargo.toml's laufey rev, and an earlier trusted
+            # `denext runtime` run (not this one) that built that laufey's
+            # native hosts green on every target (the `laufey / <target>` jobs).
+            # See tag_gate.py.
             # A `denext tests` run of the commit that is still going (the
             # branch push that came with the tag: a minute on the guard) is
             # waited for, up to 30 minutes, instead of refusing the tag at
@@ -466,10 +492,23 @@ jobs:
             # the tag will publish, so its run can take these builds
             # (tag_reuse.py). Only a tag's run publishes anything.
             version=$deno_version
+            if [ -z "$TARGETS" ]; then TARGETS=all; fi
           else
-            # Build metadata: the same precedence as the version it builds
-            # toward, never mistaken for a release (DENEXT.md "Versioning").
-            version="$deno_version+ci.$RUN_NUMBER"
+            # Build metadata keyed by denort_bin's content hash (8 hex chars),
+            # same precedence as the version it builds toward and never
+            # mistaken for a release: unchanged denort_bin across commits
+            # keeps the exact same version and archive names for reuse.
+            version="$deno_version+ci.${denort_bin_key:0:8}"
+            if [ -z "$TARGETS" ]; then
+              if [ "$EVENT_NAME" = push ] && [ "$REF_NAME" = development-denext ]; then
+                # Fast-smoke on development-denext pushes (Linux x64 only) to
+                # avoid 28-job storms across macOS/Windows pools; rel/**,
+                # workflow_dispatch and tags build all 6 targets.
+                TARGETS=x86_64-unknown-linux-gnu
+              else
+                TARGETS=all
+              fi
+            fi
           fi
           # A tag and a release build use no build cache (the jobs' cache
           # steps), which the plan marker records for tag_reuse.py.
@@ -477,31 +516,53 @@ jobs:
           if [ "$REF_TYPE" = tag ] || [ "$RELEASE_VERSION" = true ]; then cache=off; fi
 
           # The builds this run takes from an earlier run instead (empty:
-          # build here). A tag asks tag_reuse.py for the newest release build
-          # of the commit: same repository, commit, workflow blob, version,
-          # laufey and no cache; any doubt builds everything.
+          # build here). Tags and release_version dispatches take only
+          # cache=off trusted builds (laufey across commits by lk; denort,
+          # denort_bin and cli on the exact commit). Non-tag CI runs reuse
+          # laufey, denort and denort_bin across commits by lk / dk / bk.
           reuse_laufey=$REUSE_LAUFEY_RUN_ID
           reuse_denort=$REUSE_DENORT_RUN_ID
           reuse_denort_bin=
           reuse_cli=
           if [ "$REF_TYPE" = tag ]; then
-            case "$(tr '[:upper:]' '[:lower:]' <<<"${TAG_REUSE:-}" | tr -d '[:space:]')" in
-              0|false|off|no) echo "tag reuse: off (DENEXT_RUNTIME_TAG_REUSE)" ;;
-              *)
-                all=$(TARGETS=all python3 -I .github/denext-runtime/plan_matrix.py |
+            reuse_mode=tag
+          elif [ "$RELEASE_VERSION" = true ]; then
+            reuse_mode=release
+          else
+            reuse_mode=ci
+          fi
+          case "$(tr '[:upper:]' '[:lower:]' <<<"${TAG_REUSE:-}" | tr -d '[:space:]')" in
+            0|false|off|no) echo "stage reuse: off (DENEXT_RUNTIME_TAG_REUSE)" ;;
+            *)
+              if [ "$NO_REUSE" = true ]; then
+                echo "stage reuse: off (no_reuse=true)"
+              else
+                want_targets=$(TARGETS="$TARGETS" python3 -I .github/denext-runtime/plan_matrix.py |
                   python3 -c 'import json, sys; print(",".join(t["target"] for t in json.load(sys.stdin)))')
+                skip_kinds=()
+                if [ "$CLI_ONLY" = true ]; then skip_kinds+=(laufey denort); fi
+                if [ -n "$reuse_laufey" ]; then skip_kinds+=(laufey); fi
+                if [ -n "$reuse_denort" ]; then skip_kinds+=(denort); fi
+                skip_csv=$(IFS=,; echo "${skip_kinds[*]+"${skip_kinds[*]}"}")
                 if ! reuse=$(REPO="$REPO" SHA="$SHA" RUN_ID="$GITHUB_RUN_ID" VERSION="$version" \
-                  LAUFEY_SHA="$laufey_sha" TARGETS="$all" python3 -I .github/denext-runtime/tag_reuse.py); then
+                  LAUFEY_SHA="$laufey_sha" TARGETS="$want_targets" MODE="$reuse_mode" \
+                  LAUFEY_KEY="$laufey_key" DENORT_KEY="$denort_key" DENORT_BIN_KEY="$denort_bin_key" \
+                  SKIP_KINDS="$skip_csv" \
+                  python3 -I .github/denext-runtime/tag_reuse.py); then
                   reuse="::warning::tag_reuse.py failed: building everything"
                 fi
                 echo "$reuse"
-                reuse_laufey=$(sed -n 's/^reuse_laufey=\([0-9]*\)$/\1/p' <<<"$reuse")
-                reuse_denort=$(sed -n 's/^reuse_denort=\([0-9]*\)$/\1/p' <<<"$reuse")
+                if [ -z "$reuse_laufey" ]; then
+                  reuse_laufey=$(sed -n 's/^reuse_laufey=\([0-9]*\)$/\1/p' <<<"$reuse")
+                fi
+                if [ -z "$reuse_denort" ]; then
+                  reuse_denort=$(sed -n 's/^reuse_denort=\([0-9]*\)$/\1/p' <<<"$reuse")
+                fi
                 reuse_denort_bin=$(sed -n 's/^reuse_denort_bin=\([0-9]*\)$/\1/p' <<<"$reuse")
                 reuse_cli=$(sed -n 's/^reuse_cli=\([0-9]*\)$/\1/p' <<<"$reuse")
-                ;;
-            esac
-          fi
+              fi
+              ;;
+          esac
           # A reused job holds no pool slot (plan_matrix.py SKIP_JOBS).
           SKIP_JOBS="$SKIP_JOBS ${reuse_laufey:+laufey} ${reuse_denort:+denort} ${reuse_denort_bin:+denort_bin} ${reuse_cli:+cli}"
           export SKIP_JOBS
@@ -532,12 +593,14 @@ jobs:
             echo "reuse_denort_bin=$reuse_denort_bin"
             echo "reuse_cli=$reuse_cli"
             # This run's plan marker artifact (tag_reuse.py plan_marker).
-            echo "plan_marker=plan-v1_version=${version}_laufey=${laufey_sha}_cache=${cache}"
+            echo "plan_marker=plan-v2_version=${version}_laufey=${laufey_sha}_cache=${cache}_lk=${laufey_key}_dk=${denort_key}_bk=${denort_bin_key}"
           } >>"$GITHUB_OUTPUT"
-          echo "version=$version deno=$deno_version upstream=$upstream_version laufey=$laufey_sha cef=$cef_version"
+          echo "version=$version deno=$deno_version upstream=$upstream_version laufey=$laufey_sha cef=$cef_version targets=$TARGETS"
+          echo "stage keys: lk=$laufey_key dk=$denort_key bk=$denort_bin_key"
           echo "matrix=$matrix"
-          echo "reuse: laufey=${reuse_laufey:-build} denort=${reuse_denort:-build} denort_bin=${reuse_denort_bin:-build} cli=${reuse_cli:-build}"
-          printf '{"version":"%s","laufey_sha":"%s","cache":"%s","run_id":"%s"}\n' "$version" "$laufey_sha" "$cache" "$GITHUB_RUN_ID" >"$RUNNER_TEMP/plan.json"
+          echo "reuse ($reuse_mode): laufey=${reuse_laufey:-build} denort=${reuse_denort:-build} denort_bin=${reuse_denort_bin:-build} cli=${reuse_cli:-build}"
+          printf '{"version":"%s","laufey_sha":"%s","cache":"%s","lk":"%s","dk":"%s","bk":"%s","run_id":"%s"}\n' \
+            "$version" "$laufey_sha" "$cache" "$laufey_key" "$denort_key" "$denort_bin_key" "$GITHUB_RUN_ID" >"$RUNNER_TEMP/plan.json"
 
       # The plan marker: its name records what this run builds with, which a
       # later tag run of the commit reads (tag_reuse.py) without downloading.
@@ -667,6 +730,15 @@ jobs:
             { echo "::error::rust-toolchain.toml's channel '$tc' is not an exact Rust release (x.y.z)"; exit 1; }
           rustup toolchain install "$tc" --profile minimal --no-self-update ${force_non_host:+"$force_non_host"}
           echo "RUSTUP_TOOLCHAIN=$tc" >>"$GITHUB_ENV"
+
+      # Optional LAN sccache on self-hosted non-tag builds; forced off on tags
+      # and release_version builds so release artifacts stay hermetic.
+      - name: Configure sccache
+        if: runner.os == 'Linux'
+        env:
+          CACHE_OFF: ${{ github.ref_type == 'tag' || inputs.release_version }}
+          VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
+        run: bash denext-ci/.github/denext-runtime/setup_sccache.sh
 
       # On macOS and Windows the Makefile only checks that cargo exists
       # (check-deps). GitHub's images carry rustup; our self-hosted pools give
@@ -1100,6 +1172,14 @@ jobs:
           rustup toolchain install "$tc" --profile minimal --no-self-update ${force_non_host:+"$force_non_host"}
           echo "RUSTUP_TOOLCHAIN=$tc" >>"$GITHUB_ENV"
 
+      # Optional LAN sccache on self-hosted non-tag builds; forced off on tags
+      # and release_version builds so release artifacts stay hermetic.
+      - name: Configure sccache
+        env:
+          CACHE_OFF: ${{ github.ref_type == 'tag' || inputs.release_version }}
+          VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
+        run: bash .github/denext-runtime/setup_sccache.sh
+
       # Never on a tag: a cache any branch or pull request run could have
       # written must not reach a signed release (the production audit's P9).
       # A tag builds from a clean target/ and saves no cache.
@@ -1470,6 +1550,14 @@ jobs:
           fi
           rustup toolchain install "$tc" --profile minimal --no-self-update ${force_non_host:+"$force_non_host"}
           echo "RUSTUP_TOOLCHAIN=$tc" >>"$GITHUB_ENV"
+
+      # Optional LAN sccache on self-hosted non-tag builds; forced off on tags
+      # and release_version builds so release artifacts stay hermetic.
+      - name: Configure sccache
+        env:
+          CACHE_OFF: ${{ github.ref_type == 'tag' || inputs.release_version }}
+          VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
+        run: bash .github/denext-runtime/setup_sccache.sh
 
       # Never on a tag: a cache any branch or pull request run could have
       # written must not reach a signed release (the production audit's P9).
@@ -1962,6 +2050,14 @@ jobs:
           fi
           rustup toolchain install "$tc" --profile minimal --no-self-update ${force_non_host:+"$force_non_host"}
           echo "RUSTUP_TOOLCHAIN=$tc" >>"$GITHUB_ENV"
+
+      # Optional LAN sccache on self-hosted non-tag builds; forced off on tags
+      # and release_version builds so release artifacts stay hermetic.
+      - name: Configure sccache
+        env:
+          CACHE_OFF: ${{ github.ref_type == 'tag' || inputs.release_version }}
+          VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
+        run: bash .github/denext-runtime/setup_sccache.sh
 
       # Never on a tag: a cache any branch or pull request run could have
       # written must not reach a signed release (the production audit's P9).

@@ -322,6 +322,7 @@ jobs:
       - uses: ./.github/denext-tests/setup
         with:
           cache-key: lint
+          sccache-endpoint: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
       - name: format.js --check
         if: runner.os == 'Linux'
         run: deno run --allow-write --allow-read --allow-run --allow-net ./tools/format.js --check
@@ -343,6 +344,10 @@ jobs:
       - name: tag_gate_test.py
         if: runner.os == 'Linux'
         run: python3 -I .github/denext-runtime/tag_gate_test.py
+      # Content-addressed cross-commit stage reuse (denext_runtime.yml's setup job).
+      - name: tag_reuse_test.py
+        if: runner.os == 'Linux'
+        run: python3 -I .github/denext-runtime/tag_reuse_test.py
       # The targeted-run selector (`only` / `os`, the legs' targeted plan).
       - name: targeted_tests_test.py
         if: runner.os == 'Linux'
@@ -375,6 +380,10 @@ jobs:
       - name: setup_cache_test.py
         if: runner.os == 'Linux'
         run: python3 -I .github/denext-runtime/setup_cache_test.py
+      # Optional LAN sccache helper (setup_sccache.sh) and hermetic release guard.
+      - name: setup_sccache_test.py
+        if: runner.os == 'Linux'
+        run: python3 -I .github/denext-runtime/setup_sccache_test.py
       # Every assertion in the release and test scripts names what it checked
       # (DENEXT.md item 141): no bare test / [ / grep -q statements.
       - name: assert_guard.py

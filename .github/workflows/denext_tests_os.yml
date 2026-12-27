@@ -141,6 +141,7 @@ jobs:
       - uses: ./.github/denext-tests/setup
         with:
           cache-key: build
+          sccache-endpoint: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
       # Upstream's `Build debug` step, verbatim.
       - name: Build debug
         run: cargo build --locked -p deno -p denort -p test_server --bin deno --bin denort --bin test_server --features=deno/panic-trace
@@ -208,6 +209,7 @@ jobs:
       - uses: ./.github/denext-tests/setup
         with:
           cache-key: libs
+          sccache-endpoint: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: debug-bins-${{ inputs.os }}
@@ -442,6 +444,7 @@ jobs:
       - uses: ./.github/denext-tests/setup
         with:
           cache-key: webrtc-mdns
+          sccache-endpoint: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
       # deno_v8 in the same invocation: on its own Cargo doesn't unify its
       # `v8` feature in (see `Test libs`).
       - name: mDNS host candidates resolve between peers
@@ -680,6 +683,7 @@ jobs:
           # The node suites' test crates need no bindgen: a pool image without
           # VS's Clang component runs them.
           libclang: ${{ matrix.pick && 'false' || 'true' }}
+          sccache-endpoint: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22

@@ -26860,6 +26860,67 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        read-only `DENO_DIR`.
      - Node tests enabled: none.
 
+676. **`ci(runtime)`: content-addressed cross-commit stage reuse, fast-smoke
+     default on `development-denext` pushes, and optional self-hosted LAN
+     `sccache`** (`.github/denext-runtime/tag_reuse.py`,
+     `.github/denext-runtime/tag_reuse_test.py`,
+     `.github/denext-runtime/tag_gate.py`,
+     `.github/denext-runtime/tag_gate_test.py`,
+     `.github/denext-runtime/setup_sccache.sh`,
+     `.github/denext-runtime/setup_sccache_test.py`,
+     `.github/workflows/denext_runtime.yml`,
+     `.github/workflows/denext_tests_os.yml`,
+     `.github/workflows/denext_tests.yml`,
+     `.github/denext-tests/setup/action.yml`).
+     - **Content-addressed stage keys (`plan-v2_...`, backwards-compatible with
+       `plan-v1_...`)**: `tag_reuse.py --keys` computes three 16-hex-char
+       SHA-256 prefixes from `git ls-tree -r HEAD` and each job block in
+       `denext_runtime.yml`: `lk` (`laufey`: `LAUFEY_SHA`,
+       `rust-toolchain.toml`, laufey scripts, and the `laufey:` job), `dk`
+       (`denort` / `libdenort`: `LAUFEY_SHA`,
+       workspace/runtime/ext/libs/`cli/{rt,rt_desktop,snapshot,lib}`, denort
+       scripts, and the `denort:` job), and `bk` (`denort_bin`: `GLIBC_CEILING`,
+       workspace/runtime/ext/libs/`cli/{rt,snapshot,lib,entitlements.plist}`,
+       denort_bin scripts, and the `denort_bin:` job, excluding
+       `cli/standalone/`, `cli/tools/`, `cli/args/`, `cli/cache/`, `cli/tsc/`,
+       `tests/`, and `DENEXT.md`).
+     - **Cross-commit stage reuse without weakening release gates**:
+       - On release tags (`MODE=tag`) and `release_version=true` dispatches
+         (`MODE=release`), `laufey` (which embeds neither `VERSION` nor the deno
+         commit) may be reused from any recent trusted `cache=off` run on
+         `Brainwires/deno` (including prior `denext-runtime-v*` tags) matching
+         `LAUFEY_SHA` + `lk`. `denort`, `denort_bin`, and `cli` remain strictly
+         pinned to exact `head_sha`, exact workflow blob, `cache=off`, exact
+         `version`, live debug symbols, and `cli` only together with its own
+         `denort_bin`.
+       - On non-tag CI runs (`MODE=ci`: branch pushes and regular dispatches,
+         unless `no_reuse=true` or `DENEXT_RUNTIME_TAG_REUSE=false`),
+         non-release builds stamp `<deno_version>+ci.<bk[:8]>` so unchanged
+         `denort_bin` keeps matching archive names and `Deno.version.deno`
+         across commits; `laufey`, `denort` (`libdenort`), and `denort_bin`
+         reuse across commits from trusted runs on matching `lk`/`dk`/`bk`,
+         while `cli` rebuilds on the reused `denort_bin`.
+       - `tag_gate.py` checks the commit's own `denext runtime` runs first and
+         falls back to recent trusted runs on `Brainwires/deno` (never forks,
+         PRs, untrusted branches, or the tag's own run) verifying the
+         `Check out laufey <LAUFEY_SHA>` step passed on all 6 `LAUFEY_TARGETS`,
+         so unchanged `LAUFEY_SHA` pins do not block tags when `laufey` was
+         reused or `development-denext` ran fast-smoke.
+     - **Fast-smoke default on `development-denext` pushes**: pushes to
+       `development-denext` default `TARGETS` to `x86_64-unknown-linux-gnu`
+       instead of all 6 targets, preventing 28-job storms across macOS/Windows
+       pools on consecutive commits while `rel/**` pushes, `workflow_dispatch`
+       (`targets=all`, `release_version=...`), and `denext-runtime-v*` tags
+       remain full 6-target builds.
+     - **Optional self-hosted LAN `sccache`**: `setup_sccache.sh` enables
+       `RUSTC_WRAPPER=sccache` on self-hosted non-tag builds when `sccache` is
+       installed and `SCCACHE_WEBDAV_ENDPOINT` (runner env or
+       `vars.SCCACHE_WEBDAV_ENDPOINT`) is reachable, falling back cleanly if the
+       LAN server is down, while unconditionally clearing `RUSTC_WRAPPER` and
+       `CARGO_BUILD_RUSTC_WRAPPER` whenever `CACHE_OFF=true` or
+       `GITHUB_REF_TYPE=tag` so release builds remain hermetic.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

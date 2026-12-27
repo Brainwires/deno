@@ -10,6 +10,10 @@ inputs:
     description: Find libclang on Windows (bindgen); 'false' for a job that builds nothing that needs it (the unit_node and node_compat test crates), so a pool image without VS's Clang component can run it
     required: false
     default: 'true'
+  sccache-endpoint:
+    description: Optional LAN sccache WebDAV endpoint for self-hosted non-tag builds (falls back to the runner environment's SCCACHE_WEBDAV_ENDPOINT)
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -163,6 +167,15 @@ runs:
         if [ "$RUNNER_OS" = Windows ] && [ "$RUNNER_ARCH" = ARM64 ]; then tc="$tc-aarch64-pc-windows-msvc"; fi
         rustup toolchain install "$tc" --profile minimal --component rustfmt,clippy --no-self-update
         echo "RUSTUP_TOOLCHAIN=$tc" >>"$GITHUB_ENV"
+
+    # Optional LAN sccache on self-hosted non-tag builds; forced off on tags
+    # so release builds stay hermetic.
+    - name: Configure sccache
+      shell: bash
+      env:
+        CACHE_OFF: ${{ github.ref_type == 'tag' }}
+        VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ inputs.sccache-endpoint }}
+      run: bash .github/denext-runtime/setup_sccache.sh
 
     # The `v8` crate is Brainwires/rusty_v8 (Cargo.toml's [patch.crates-io]):
     # its prebuilt library and binding come from that repository's release,

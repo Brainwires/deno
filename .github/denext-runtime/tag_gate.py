@@ -38,11 +38,12 @@ A `denext-runtime-v*` tag publishes only when, for the tagged commit:
   dots>: train/denext22 for 3.0.0-denext.22, train/rc6 for 3.0.0-rc.6): a
   fix/* commit that was dispatched but never merged is not a release;
 - the pinned laufey's native backend hosts (webview and CEF, C++) built on
-  every release target: an earlier `denext runtime` run of exactly this
-  commit (a push or a dispatch, never the tag's own run) has a passed
-  `laufey / <target>` job for each of LAUFEY_TARGETS, and each of those jobs
-  checked out the pinned LAUFEY_SHA (its checkout step is named
-  `LAUFEY_STEP <sha>`). `denext tests` never compiles those hosts (the
+  every release target: an earlier `denext runtime` run of this commit — or,
+  when LAUFEY_SHA has not changed, a recent trusted `denext runtime` run on
+  this repository (never a fork, never a pull request, never the tag's own
+  run) — has a passed `laufey / <target>` job for each of LAUFEY_TARGETS, and
+  each of those jobs checked out the pinned LAUFEY_SHA (its checkout step is
+  named `LAUFEY_STEP <sha>`). `denext tests` never compiles those hosts (the
   `laufey` crate denort_desktop builds leaves backend-common/*.h out), so a
   Windows-only C++ error in a new laufey pin reached the tag build of
   3.0.0-denext.19 with every `denext tests` leg green. That build job is the
@@ -84,6 +85,9 @@ from datetime import datetime, timezone
 
 WORKFLOW = "denext_tests.yml"
 RUNTIME_WORKFLOW = "denext_runtime.yml"
+RUNTIME_WORKFLOW_PATH = ".github/workflows/denext_runtime.yml"
+TRUSTED_LAUFEY_BRANCH_PREFIXES = ("rel/", "train/", "denext-runtime-v")
+MAX_RECENT_LAUFEY_RUNS = 20
 # Every release target's `laufey / <target>` job (plan_matrix.py's
 # ALL_TARGETS; tag_gate_test.py checks the two agree).
 LAUFEY_TARGETS = (
@@ -339,14 +343,53 @@ def laufey_targets_built(jobs, laufey_sha):
     return [t for t in LAUFEY_TARGETS if t in built]
 
 
-def evaluate_laufey(runs, jobs_of, laufey_sha, repo, sha, branches):
+def trusted_laufey_run(run, repo, own_run):
+    """Whether a recent `denext runtime` run on another commit is trusted to
+    vouch that `LAUFEY_SHA` compiled on every release target: same repository
+    (never a fork), workflow path is denext_runtime.yml, not `own_run`, and a
+    trusted event/branch (dispatch, development-denext, rel/*, train/*, or an
+    earlier denext-runtime-v* tag)."""
+    if str(run.get("id")) == str(own_run or ""):
+        return False
+    if run.get("repository") != repo or run.get("head_repository") != repo:
+        return False
+    if run.get("path") != RUNTIME_WORKFLOW_PATH:
+        return False
+    event, branch = run.get("event"), run.get("head_branch") or ""
+    if event == "workflow_dispatch":
+        return branch == "development-denext" or branch.startswith(("rel/", "train/"))
+    if event == "push":
+        return branch == "development-denext" or branch.startswith(
+            TRUSTED_LAUFEY_BRANCH_PREFIXES
+        )
+    return False
+
+
+def evaluate_laufey(
+    runs,
+    jobs_of,
+    laufey_sha,
+    repo,
+    sha,
+    branches,
+    recent_runs=(),
+    own_run="",
+    max_recent=MAX_RECENT_LAUFEY_RUNS,
+):
     """(laufey_run_id or None, [errors]).
 
-    runs: the ids of the `denext runtime` runs of the commit, the tag build's
-    own run left out. jobs_of: run id -> its jobs (see laufey_targets_built).
+    runs: the ids of the commit's `denext runtime` runs, the tag build's
+      own run left out.
+    recent_runs: optional recent `denext runtime` run dicts (same repo, checked
+      via `trusted_laufey_run`) examined newest-first if no run of `sha` itself
+      built `laufey_sha` on every target (e.g. when `laufey` was reused across
+      commits or `development-denext` ran fast-smoke).
+    jobs_of: run id -> its jobs (see laufey_targets_built).
     branches: where the commit may be dispatched from (for the message).
     """
+    seen = set()
     for run_id in sorted(runs):
+        seen.add(run_id)
         built = laufey_targets_built(jobs_of(run_id), laufey_sha)
         missing = [t for t in LAUFEY_TARGETS if t not in built]
         if not missing:
@@ -355,9 +398,27 @@ def evaluate_laufey(runs, jobs_of, laufey_sha, repo, sha, branches):
             f"denext runtime run {run_id} did not build laufey {laufey_sha}"
             f" green for: {' '.join(missing)}"
         )
+    checked = 0
+    for run in sorted(recent_runs, key=lambda r: int(r["id"]), reverse=True):
+        run_id = run.get("id")
+        if run_id in seen or not trusted_laufey_run(run, repo, own_run):
+            continue
+        seen.add(run_id)
+        if checked >= max_recent:
+            break
+        checked += 1
+        built = laufey_targets_built(jobs_of(run_id), laufey_sha)
+        missing = [t for t in LAUFEY_TARGETS if t not in built]
+        if not missing:
+            print(
+                f"denext runtime run {run_id} (commit {run.get('head_sha', '')[:10]})"
+                f" built laufey {laufey_sha} green on every target"
+            )
+            return run_id, []
     return None, [
-        f"no denext runtime run of this commit built the pinned laufey"
-        f" ({laufey_sha}) green on every target ({', '.join(LAUFEY_TARGETS)})."
+        f"no denext runtime run of this commit (or recent trusted run) built"
+        f" the pinned laufey ({laufey_sha}) green on every target"
+        f" ({', '.join(LAUFEY_TARGETS)})."
         " 'denext tests' never compiles laufey's C++ backend hosts, so a"
         " release needs that build first. Dispatch it from a branch whose head"
         f" is {sha} ({' or '.join(branches)}): 'gh workflow run"
@@ -570,6 +631,24 @@ def gh_runtime_runs(repo, sha, own_run):
     return [int(i) for i in ids if i.strip() != str(own_run or "").strip()]
 
 
+def gh_recent_runtime_runs(repo):
+    """Newest page of `denext runtime` runs on `repo` (no pagination, capped
+    at 50) for cross-commit LAUFEY_SHA verification."""
+    return [
+        json.loads(line)
+        for line in gh_lines(
+            [
+                f"repos/{repo}/actions/workflows/{RUNTIME_WORKFLOW}/runs"
+                "?per_page=50",
+                "--jq",
+                ".workflow_runs[] | {id, event, head_branch, head_sha, path,"
+                " repository: .repository.full_name,"
+                " head_repository: .head_repository.full_name}",
+            ]
+        )
+    ]
+
+
 def gh_laufey_jobs(repo, run_id):
     return [
         json.loads(line)
@@ -613,14 +692,33 @@ def main():
     errors += pin_errors
     laufey_run = None
     if not pin_errors:
+        own_run = env.get("RUN_ID", "")
+        commit_runs = gh_runtime_runs(repo, sha, own_run)
         laufey_run, laufey_errors = evaluate_laufey(
-            gh_runtime_runs(repo, sha, env.get("RUN_ID", "")),
+            commit_runs,
             lambda run_id: gh_laufey_jobs(repo, run_id),
             laufey_sha,
             repo,
             sha,
             release_branches(version),
         )
+        if laufey_run is None:
+            checked_ids = set(commit_runs)
+            recent = [
+                r
+                for r in gh_recent_runtime_runs(repo)
+                if r.get("id") not in checked_ids
+            ]
+            laufey_run, laufey_errors = evaluate_laufey(
+                (),
+                lambda run_id: gh_laufey_jobs(repo, run_id),
+                laufey_sha,
+                repo,
+                sha,
+                release_branches(version),
+                recent_runs=recent,
+                own_run=own_run,
+            )
         errors += laufey_errors
     for error in errors:
         print(f"::error::{error}")

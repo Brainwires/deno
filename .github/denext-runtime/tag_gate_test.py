@@ -479,6 +479,56 @@ class Laufey(unittest.TestCase):
         run_id, errors = self.evaluate({4: laufey_jobs(**only), 9: laufey_jobs()})
         self.assertEqual((run_id, errors), (9, []))
 
+    def test_trusted_recent_run_on_another_commit_vouches_for_same_laufey(self):
+        prior = {
+            "id": 77,
+            "event": "push",
+            "head_branch": "denext-runtime-v3.0.0-denext.20",
+            "head_sha": "deadbeef" * 5,
+            "path": gate.RUNTIME_WORKFLOW_PATH,
+            "repository": "o/r",
+            "head_repository": "o/r",
+        }
+        run_id, errors = gate.evaluate_laufey(
+            [],
+            lambda rid: laufey_jobs() if rid == 77 else [],
+            LAUFEY,
+            "o/r",
+            "abc",
+            ["development-denext"],
+            recent_runs=[prior],
+            own_run="99",
+        )
+        self.assertEqual((run_id, errors), (77, []))
+
+    def test_untrusted_recent_runs_never_vouch(self):
+        bad = [
+            {"id": 99, "event": "push", "head_branch": "development-denext", "head_sha": "1" * 40,
+             "path": gate.RUNTIME_WORKFLOW_PATH, "repository": "o/r", "head_repository": "o/r"},
+            {"id": 71, "event": "push", "head_branch": "development-denext", "head_sha": "2" * 40,
+             "path": gate.RUNTIME_WORKFLOW_PATH, "repository": "o/r", "head_repository": "fork/r"},
+            {"id": 72, "event": "pull_request", "head_branch": "development-denext", "head_sha": "3" * 40,
+             "path": gate.RUNTIME_WORKFLOW_PATH, "repository": "o/r", "head_repository": "o/r"},
+            {"id": 73, "event": "push", "head_branch": "fix/foo", "head_sha": "4" * 40,
+             "path": gate.RUNTIME_WORKFLOW_PATH, "repository": "o/r", "head_repository": "o/r"},
+            {"id": 74, "event": "workflow_dispatch", "head_branch": "fix/foo", "head_sha": "5" * 40,
+             "path": gate.RUNTIME_WORKFLOW_PATH, "repository": "o/r", "head_repository": "o/r"},
+            {"id": 75, "event": "push", "head_branch": "development-denext", "head_sha": "6" * 40,
+             "path": ".github/workflows/other.yml", "repository": "o/r", "head_repository": "o/r"},
+        ]
+        run_id, errors = gate.evaluate_laufey(
+            [],
+            lambda _rid: laufey_jobs(),
+            LAUFEY,
+            "o/r",
+            "abc",
+            ["development-denext"],
+            recent_runs=bad,
+            own_run="99",
+        )
+        self.assertIsNone(run_id)
+        self.assertEqual(len(errors), 1)
+
     def test_pin_matches_the_crate(self):
         self.assertEqual(gate.pinned_rev(MANIFEST), LAUFEY)
         self.assertEqual(gate.check_pin(LAUFEY, MANIFEST), [])
@@ -592,6 +642,7 @@ REPO = "Brainwires/deno"
 SHA = "abc123"
 RUNS = f"repos/{REPO}/actions/workflows/denext_tests.yml/runs?head_sha={SHA}&per_page=100"
 RUNTIME_RUNS = f"repos/{REPO}/actions/workflows/denext_runtime.yml/runs?head_sha={SHA}&per_page=100"
+RECENT_RUNTIME_RUNS = f"repos/{REPO}/actions/workflows/denext_runtime.yml/runs?per_page=50"
 OWN_RUN = "99"
 
 
@@ -768,6 +819,7 @@ class Script(unittest.TestCase):
         # 3.0.0-denext.19: the full `denext tests` run was green, the pinned
         # laufey's Windows x64 host did not compile.
         answers = self.base()
+        answers[RECENT_RUNTIME_RUNS] = ""
         answers[f"repos/{REPO}/actions/runs/21/jobs?per_page=100"] = "".join(
             json.dumps(j) + "\n"
             for j in laufey_jobs(x86_64_pc_windows_msvc=laufey_job(
@@ -777,14 +829,52 @@ class Script(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("green for: x86_64-pc-windows-msvc", result.stdout)
         self.assertIn(
-            f"::error::no denext runtime run of this commit built the pinned laufey ({LAUFEY})",
+            f"::error::no denext runtime run of this commit (or recent trusted run) built the pinned laufey ({LAUFEY})",
             result.stdout,
         )
         self.assertIn(f"gh workflow run denext_runtime.yml -R {REPO} --ref <branch> -f targets=all", result.stdout)
 
+    def test_passes_with_trusted_recent_laufey_run_when_commit_reused_it(self):
+        answers = self.base()
+        answers[RUNTIME_RUNS] = f"{OWN_RUN}\n"
+        answers[RECENT_RUNTIME_RUNS] = (
+            json.dumps(
+                {
+                    "id": 42,
+                    "event": "workflow_dispatch",
+                    "head_branch": "rel/3.0.0-rc.6",
+                    "head_sha": "0" * 40,
+                    "path": gate.RUNTIME_WORKFLOW_PATH,
+                    "repository": REPO,
+                    "head_repository": REPO,
+                }
+            )
+            + "\n"
+        )
+        answers[f"repos/{REPO}/actions/runs/42/jobs?per_page=100"] = "".join(
+            json.dumps(j) + "\n" for j in laufey_jobs()
+        )
+        result = self.gate(answers)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("laufey_run=42", result.stdout)
+
     def test_the_tag_builds_own_run_never_vouches(self):
         answers = self.base()
         answers[RUNTIME_RUNS] = f"{OWN_RUN}\n"
+        answers[RECENT_RUNTIME_RUNS] = (
+            json.dumps(
+                {
+                    "id": int(OWN_RUN),
+                    "event": "push",
+                    "head_branch": "denext-runtime-v3.0.0-rc.7",
+                    "head_sha": SHA,
+                    "path": gate.RUNTIME_WORKFLOW_PATH,
+                    "repository": REPO,
+                    "head_repository": REPO,
+                }
+            )
+            + "\n"
+        )
         answers[f"repos/{REPO}/actions/runs/{OWN_RUN}/jobs?per_page=100"] = "".join(
             json.dumps(j) + "\n" for j in laufey_jobs()
         )
