@@ -35,6 +35,12 @@ use std::task::Context;
 use std::task::Poll;
 
 use base64::Engine as _;
+use deno_desktop_api::DesktopApi;
+use deno_desktop_api::DesktopFuture;
+use deno_desktop_api::WebViewCapabilitiesInfo;
+use deno_desktop_api::get_webview_partition;
+pub use deno_desktop_api::register_webview_partition;
+use deno_desktop_api::unregister_webview_partition;
 use fastwebsockets::Frame;
 use fastwebsockets::OpCode;
 use http::StatusCode;
@@ -54,13 +60,6 @@ use tokio::net::TcpStream;
 use tokio::sync::broadcast;
 use tokio::sync::oneshot;
 use uuid::Uuid;
-
-use deno_desktop_api::DesktopApi;
-use deno_desktop_api::DesktopFuture;
-use deno_desktop_api::WebViewCapabilitiesInfo;
-use deno_desktop_api::get_webview_partition;
-pub use deno_desktop_api::register_webview_partition;
-use deno_desktop_api::unregister_webview_partition;
 
 /// Narrow backend slice used by the local CDP server. Automatically
 /// implemented for any `Arc<dyn DesktopApi>`.
@@ -1534,9 +1533,10 @@ const DEVTOOLS_FRONTEND_HTML: &str = r#"<!doctype html>
 
 #[cfg(test)]
 mod tests {
-  use super::*;
   use deno_desktop_api::DesktopFuture;
   use deno_desktop_api::WebViewCapabilitiesInfo;
+
+  use super::*;
 
   struct FakeCdpDesktop {
     native: bool,

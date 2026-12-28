@@ -131,8 +131,9 @@ impl ExternalsMatcher {
 mod tests {
   use std::path::Path;
 
-  use super::ExternalsMatcher;
   use deno_cli_core::util::env::resolve_cwd;
+
+  use super::ExternalsMatcher;
 
   struct Matches {
     pre_resolve: Vec<String>,

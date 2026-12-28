@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::ops::AddAssign;
 
 use console_static_text::ansi::strip_ansi_codes;
+use deno_cli_core::util::path::to_percent_decoded_str;
 use deno_core::stats::RuntimeActivity;
 use deno_core::stats::RuntimeActivityDiff;
 use deno_core::stats::RuntimeActivityTrace;
@@ -12,7 +13,6 @@ use deno_runtime::fmt_errors::format_js_error;
 use phf::phf_map;
 
 use super::*;
-use deno_cli_core::util::path::to_percent_decoded_str;
 
 pub fn to_relative_path_or_remote_url(cwd: &Url, path_or_url: &str) -> String {
   let Ok(url) = Url::parse(path_or_url) else {

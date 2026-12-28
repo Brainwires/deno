@@ -32,7 +32,12 @@ full-extensions = [
 ]
 ext-canvas = ["dep:deno_canvas", "ext-webgpu", "ext-image", "deno_desktop?/webgpu-surface"]
 ext-cron = ["dep:deno_cron"]
-ext-desktop = ["dep:deno_desktop", "dep:deno_desktop_system_stats", "dep:deno_desktop_update", "dep:deno_desktop_webview"]
+ext-desktop = [
+  "dep:deno_desktop",
+  "dep:deno_desktop_system_stats",
+  "dep:deno_desktop_update",
+  "dep:deno_desktop_webview",
+]
 ext-ffi = ["dep:deno_ffi"]
 ext-html-rewriter = ["dep:deno_html_rewriter"]
 ext-image = ["dep:deno_image"]

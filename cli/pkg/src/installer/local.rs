@@ -3,14 +3,6 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use deno_core::anyhow::bail;
-use deno_core::error::AnyError;
-use deno_core::url::Url;
-use deno_npm::NpmPackageId;
-use deno_resolver::workspace::WorkspaceResolver;
-
-use super::InstallReporter;
-use super::print_install_report;
 use deno_cli_core::args::AddFlags;
 use deno_cli_core::args::CiFlags;
 use deno_cli_core::args::Flags;
@@ -19,6 +11,14 @@ use deno_cli_core::args::InstallTopLevelFlags;
 use deno_cli_core::factory::CliFactory;
 use deno_cli_core::npm::CliNpmResolver;
 use deno_cli_core::sys::CliSys;
+use deno_core::anyhow::bail;
+use deno_core::error::AnyError;
+use deno_core::url::Url;
+use deno_npm::NpmPackageId;
+use deno_resolver::workspace::WorkspaceResolver;
+
+use super::InstallReporter;
+use super::print_install_report;
 
 pub async fn install_local(
   flags: Arc<Flags>,

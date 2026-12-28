@@ -5,6 +5,7 @@ pub mod npm_compat;
 
 use std::sync::Arc;
 
+pub use augmentations::graph_augmentation_names;
 use deno_cli_core::args::Flags;
 use deno_cli_core::args::SyncTypesFlags;
 use deno_cli_core::factory::CliFactory;
@@ -12,8 +13,6 @@ use deno_cli_core::graph_container::CollectSpecifiersOptions;
 use deno_core::anyhow::bail;
 use deno_core::error::AnyError;
 use deno_core::url::Url;
-
-pub use augmentations::graph_augmentation_names;
 pub use npm_compat::npm_compat_dir;
 
 /// `deno sync-types`: generate a tsconfig + type mappings so stock TypeScript

@@ -4,11 +4,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use deno_core::ModuleSpecifier;
-use deno_core::error::AnyError;
-use deno_graph::ModuleGraph;
-use deno_terminal::colors;
-
 use deno_cli_core::args::CheckEngine;
 use deno_cli_core::args::CheckFlags;
 use deno_cli_core::args::CliOptions;
@@ -23,6 +18,10 @@ use deno_cli_core::graph_util::GraphRootsValidOptions;
 use deno_cli_core::tsc::Diagnostics;
 use deno_cli_core::util::extract;
 use deno_cli_core::util::file_watcher;
+use deno_core::ModuleSpecifier;
+use deno_core::error::AnyError;
+use deno_graph::ModuleGraph;
+use deno_terminal::colors;
 
 pub async fn check(
   flags: Arc<Flags>,

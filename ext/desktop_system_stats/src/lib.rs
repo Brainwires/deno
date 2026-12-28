@@ -30,9 +30,7 @@ fn check_system_stats(state: &OpState) -> Result<(), deno_error::JsErrorBox> {
 
 /// A `Deno.desktop.systemStats` sampler: its previous CPU snapshot (and, on
 /// Windows, its PDH query). Shared with the blocking task that samples.
-struct SystemStatsSamplerResource(
-  Arc<std::sync::Mutex<system_stats::Sampler>>,
-);
+struct SystemStatsSamplerResource(Arc<std::sync::Mutex<system_stats::Sampler>>);
 
 impl deno_core::Resource for SystemStatsSamplerResource {
   fn name(&self) -> Cow<'_, str> {
@@ -116,8 +114,6 @@ async fn op_desktop_system_stats(
   .map_err(|_| JsErrorBox::generic("sampling the system stats failed"))?;
   Ok(Some(stats))
 }
-
-
 
 deno_core::extension!(
   deno_desktop_system_stats,

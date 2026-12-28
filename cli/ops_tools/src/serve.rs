@@ -4,6 +4,14 @@ use std::num::NonZeroUsize;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use deno_cli_core::args::Flags;
+use deno_cli_core::args::ServeFlags;
+use deno_cli_core::args::WatchFlagsWithPaths;
+use deno_cli_core::args::WorkspaceMainModuleResolver;
+use deno_cli_core::args::parallelism_count;
+use deno_cli_core::factory::CliFactory;
+use deno_cli_core::util::file_watcher::WatcherRestartMode;
+use deno_cli_core::worker::CliMainWorkerFactory;
 use deno_core::ModuleSpecifier;
 use deno_core::error::AnyError;
 use deno_core::futures::FutureExt;
@@ -14,14 +22,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::run::check_permission_before_script;
 use crate::run::maybe_npm_install;
-use deno_cli_core::args::Flags;
-use deno_cli_core::args::ServeFlags;
-use deno_cli_core::args::WatchFlagsWithPaths;
-use deno_cli_core::args::WorkspaceMainModuleResolver;
-use deno_cli_core::args::parallelism_count;
-use deno_cli_core::factory::CliFactory;
-use deno_cli_core::util::file_watcher::WatcherRestartMode;
-use deno_cli_core::worker::CliMainWorkerFactory;
 
 pub async fn serve(
   flags: Arc<Flags>,

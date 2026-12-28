@@ -21,6 +21,20 @@ use deno_ast::swc::common::comments::CommentKind;
 use deno_ast::swc::ecma_visit::Visit;
 use deno_ast::swc::ecma_visit::VisitWith;
 use deno_ast::swc::ecma_visit::noop_visit_type;
+use deno_cli_core::args::CliOptions;
+use deno_cli_core::cdp;
+use deno_cli_core::cdp::RemoteObjectId;
+use deno_cli_core::colors;
+use deno_cli_core::npm::CliNpmInstaller;
+use deno_cli_core::resolver::CliResolver;
+use deno_cli_test::test::TestEventReceiver;
+use deno_cli_test::test::TestEventTracker;
+use deno_cli_test::test::TestFailureFormatOptions;
+use deno_cli_test::test::report_tests;
+use deno_cli_test::test::reporters::PrettyTestReporter;
+use deno_cli_test::test::reporters::TestReporter;
+use deno_cli_test::test::run_tests_for_worker;
+use deno_cli_test::test::worker_has_tests;
 use deno_core::LocalInspectorSession;
 use deno_core::anyhow::anyhow;
 use deno_core::error::AnyError;
@@ -50,21 +64,6 @@ use regex::Match;
 use regex::Regex;
 use tokio::sync::Mutex;
 use tokio::sync::oneshot;
-
-use deno_cli_core::args::CliOptions;
-use deno_cli_core::cdp;
-use deno_cli_core::cdp::RemoteObjectId;
-use deno_cli_core::colors;
-use deno_cli_core::npm::CliNpmInstaller;
-use deno_cli_core::resolver::CliResolver;
-use deno_cli_test::test::TestEventReceiver;
-use deno_cli_test::test::TestEventTracker;
-use deno_cli_test::test::TestFailureFormatOptions;
-use deno_cli_test::test::report_tests;
-use deno_cli_test::test::reporters::PrettyTestReporter;
-use deno_cli_test::test::reporters::TestReporter;
-use deno_cli_test::test::run_tests_for_worker;
-use deno_cli_test::test::worker_has_tests;
 
 fn comment_source_to_position_range(
   comment_start: SourcePos,

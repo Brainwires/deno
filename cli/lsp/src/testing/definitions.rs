@@ -1,5 +1,7 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
+use deno_cli_test::test::TestDescription;
+use deno_cli_test::test::TestStepDescription;
 use deno_core::ModuleSpecifier;
 use deno_core::error::AnyError;
 use deno_lib::util::checksum;
@@ -13,8 +15,6 @@ use super::lsp_custom::TestData;
 use crate::client::TestingNotification;
 use crate::logging::lsp_warn;
 use crate::urls::url_to_uri;
-use deno_cli_test::test::TestDescription;
-use deno_cli_test::test::TestStepDescription;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TestDefinition {

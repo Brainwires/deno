@@ -6,10 +6,9 @@ use std::sync::Arc;
 use deno_bundle_runtime as rt_bundle;
 use deno_bundle_runtime::BundleOptions as RtBundleOptions;
 use deno_bundle_runtime::BundleProvider;
-use deno_core::error::AnyError;
-
 use deno_cli_core::args::DenoSubcommand;
 use deno_cli_core::args::Flags;
+use deno_core::error::AnyError;
 
 pub struct CliBundleProvider {
   flags: Arc<Flags>,

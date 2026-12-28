@@ -4,14 +4,6 @@ use std::io;
 use std::io::Write;
 use std::sync::Arc;
 
-use deno_core::error::AnyError;
-use deno_core::futures::StreamExt;
-use deno_core::serde_json;
-use deno_core::unsync::spawn_blocking;
-use deno_lib::version::DENO_VERSION_INFO;
-use deno_runtime::WorkerExecutionMode;
-use rustyline::error::ReadlineError;
-
 use deno_cli_core::args::CliOptions;
 use deno_cli_core::args::Flags;
 use deno_cli_core::args::ReplFlags;
@@ -20,6 +12,13 @@ use deno_cli_core::colors;
 use deno_cli_core::factory::CliFactory;
 use deno_cli_core::file_fetcher::CliFileFetcher;
 use deno_cli_core::file_fetcher::TextDecodedFile;
+use deno_core::error::AnyError;
+use deno_core::futures::StreamExt;
+use deno_core::serde_json;
+use deno_core::unsync::spawn_blocking;
+use deno_lib::version::DENO_VERSION_INFO;
+use deno_runtime::WorkerExecutionMode;
+use rustyline::error::ReadlineError;
 
 mod channel;
 mod editor;
@@ -29,12 +28,11 @@ use channel::RustylineSyncMessage;
 use channel::RustylineSyncMessageHandler;
 use channel::RustylineSyncResponse;
 use channel::rustyline_channel;
+use deno_cli_test::test::create_single_test_event_channel;
 use editor::EditorHelper;
 use editor::ReplEditor;
 pub use session::EvaluationOutput;
 pub use session::ReplSession;
-
-use deno_cli_test::test::create_single_test_event_channel;
 
 struct Repl {
   session: ReplSession,

@@ -5,9 +5,8 @@
 
 use std::iter::Peekable;
 
-use typed_arena::Arena;
-
 use deno_cli_core::cdp;
+use typed_arena::Arena;
 
 pub struct RangeTreeArena<'a>(Arena<RangeTree<'a>>);
 

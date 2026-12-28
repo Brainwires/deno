@@ -4,9 +4,8 @@ use std::fmt::Display;
 
 use deno_ast::swc::common::DUMMY_SP;
 use deno_ast::swc::common::Span;
-use indexmap::IndexMap;
-
 use deno_cli_core::util::text_encoding::Utf16Map;
+use indexmap::IndexMap;
 
 /// Each property has this flag to mark what kind of value it holds-
 /// Plain objects and arrays are not supported yet, but could be easily

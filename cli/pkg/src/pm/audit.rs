@@ -3,6 +3,13 @@
 use std::io::Write;
 use std::sync::Arc;
 
+use deno_cli_core::args::AuditFlags;
+use deno_cli_core::args::Flags;
+use deno_cli_core::colors;
+use deno_cli_core::factory::CliFactory;
+use deno_cli_core::http_util;
+use deno_cli_core::http_util::HttpClient;
+use deno_cli_core::util::console::escape_terminal_control_chars;
 use deno_core::anyhow::Context;
 use deno_core::error::AnyError;
 use deno_core::futures;
@@ -14,14 +21,6 @@ use eszip::v2::Url;
 use http::header::HeaderName;
 use http::header::HeaderValue;
 use serde::Deserialize;
-
-use deno_cli_core::args::AuditFlags;
-use deno_cli_core::args::Flags;
-use deno_cli_core::colors;
-use deno_cli_core::factory::CliFactory;
-use deno_cli_core::http_util;
-use deno_cli_core::http_util::HttpClient;
-use deno_cli_core::util::console::escape_terminal_control_chars;
 
 struct FixableAction {
   module_name: String,

@@ -5,13 +5,6 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use deno_cli_desktop::DesktopAppIdentity;
-use deno_cli_desktop::DesktopHost;
-use deno_config::deno_json::DesktopConfig;
-use deno_core::anyhow::Context;
-use deno_core::error::AnyError;
-use deno_core::url::Url;
-
 use deno_cli_core::args::CliOptions;
 use deno_cli_core::args::CompileFlags;
 use deno_cli_core::args::DesktopFlags;
@@ -19,6 +12,12 @@ use deno_cli_core::args::Flags;
 use deno_cli_core::factory::CliFactory;
 use deno_cli_core::util::progress_bar::ProgressBar;
 use deno_cli_core::util::progress_bar::ProgressBarStyle;
+use deno_cli_desktop::DesktopAppIdentity;
+use deno_cli_desktop::DesktopHost;
+use deno_config::deno_json::DesktopConfig;
+use deno_core::anyhow::Context;
+use deno_core::error::AnyError;
+use deno_core::url::Url;
 
 struct CliDesktopHost {
   factory: CliFactory,

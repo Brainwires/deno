@@ -5,6 +5,12 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use console_static_text::TextItem;
+use deno_cli_core::args::ApproveScriptsFlags;
+use deno_cli_core::args::Flags;
+use deno_cli_core::args::npm_system_info;
+use deno_cli_core::factory::CliFactory;
+use deno_cli_core::npm::CliNpmResolver;
+use deno_cli_core::util::console::escape_terminal_control_chars;
 use deno_config::deno_json::AllowScriptsConfig;
 use deno_config::deno_json::AllowScriptsValueConfig;
 use deno_config::workspace::SupplyChainSettingsHome;
@@ -25,12 +31,6 @@ use crate::pm::ConfigKind;
 use crate::pm::ConfigUpdater;
 use crate::pm::create_deno_json;
 use crate::pm::interactive_picker;
-use deno_cli_core::args::ApproveScriptsFlags;
-use deno_cli_core::args::Flags;
-use deno_cli_core::args::npm_system_info;
-use deno_cli_core::factory::CliFactory;
-use deno_cli_core::npm::CliNpmResolver;
-use deno_cli_core::util::console::escape_terminal_control_chars;
 
 struct ScriptCandidate {
   req: PackageReq,

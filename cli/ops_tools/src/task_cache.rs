@@ -48,6 +48,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
+use deno_cli_core::sys::CliSys;
 use deno_config::glob::FileCollector;
 use deno_config::glob::FilePatterns;
 use deno_config::glob::PathOrPatternSet;
@@ -56,8 +57,6 @@ use serde::Deserialize;
 use serde::Serialize;
 use sha2::Digest;
 use sha2::Sha256;
-
-use deno_cli_core::sys::CliSys;
 
 /// Result of consulting the cache for a task.
 pub enum CacheLookup {

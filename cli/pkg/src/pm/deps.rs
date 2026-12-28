@@ -6,6 +6,18 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use deno_ast::ModuleSpecifier;
+use deno_cli_core::args::CliLockfile;
+use deno_cli_core::graph_container::MainModuleGraphContainer;
+use deno_cli_core::graph_container::ModuleGraphContainer;
+use deno_cli_core::graph_container::ModuleGraphUpdatePermit;
+use deno_cli_core::jsr::JsrFetchResolver;
+use deno_cli_core::module_loader::ModuleLoadPreparer;
+use deno_cli_core::npm::CliNpmInstaller;
+use deno_cli_core::npm::CliNpmResolver;
+use deno_cli_core::npm::NpmFetchResolver;
+use deno_cli_core::npm::PackageInfoLoadError;
+use deno_cli_core::util::progress_bar::ProgressBar;
+use deno_cli_core::util::sync::AtomicFlag;
 use deno_config::deno_json::ConfigFile;
 use deno_config::deno_json::ConfigFileRc;
 use deno_config::workspace::Workspace;
@@ -41,18 +53,6 @@ use import_map::SpecifierMapEntry;
 use tokio::sync::Semaphore;
 
 use super::ConfigUpdater;
-use deno_cli_core::args::CliLockfile;
-use deno_cli_core::graph_container::MainModuleGraphContainer;
-use deno_cli_core::graph_container::ModuleGraphContainer;
-use deno_cli_core::graph_container::ModuleGraphUpdatePermit;
-use deno_cli_core::jsr::JsrFetchResolver;
-use deno_cli_core::module_loader::ModuleLoadPreparer;
-use deno_cli_core::npm::CliNpmInstaller;
-use deno_cli_core::npm::CliNpmResolver;
-use deno_cli_core::npm::NpmFetchResolver;
-use deno_cli_core::npm::PackageInfoLoadError;
-use deno_cli_core::util::progress_bar::ProgressBar;
-use deno_cli_core::util::sync::AtomicFlag;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImportMapKind {

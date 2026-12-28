@@ -1460,7 +1460,6 @@ async fn op_desktop_authenticator_key(
   }
 }
 
-
 /// `WebView.print()`: the OS print dialog; false where unsupported.
 #[op2(fast)]
 fn op_desktop_webview_print(
@@ -1471,8 +1470,6 @@ fn op_desktop_webview_print(
     .try_borrow::<Arc<dyn DesktopApi>>()
     .is_some_and(|api| api.webview_print(webview_id))
 }
-
-
 
 deno_core::extension!(
   deno_desktop_webview,

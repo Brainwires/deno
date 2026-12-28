@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use deno_cli_core::util::display::human_size;
 use deno_lib::standalone::virtual_fs::BuiltVfs;
 use deno_lib::standalone::virtual_fs::DENO_COMPILE_GLOBAL_NODE_MODULES_DIR_NAME;
 use deno_lib::standalone::virtual_fs::OffsetWithLength;
@@ -14,8 +15,6 @@ use deno_lib::standalone::virtual_fs::VirtualFile;
 use deno_lib::standalone::virtual_fs::VirtualSymlinkParts;
 use deno_lib::standalone::virtual_fs::WindowsSystemRootablePath;
 use deno_resolver::display::DisplayTreeNode;
-
-use deno_cli_core::util::display::human_size;
 
 pub fn output_vfs(vfs: &BuiltVfs, executable_name: &str) {
   if !log::log_enabled!(log::Level::Info) {

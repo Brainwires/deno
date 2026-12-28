@@ -1140,7 +1140,6 @@ struct BrowserWindowOptions {
 /// The most rectangles `setHitRegion()` takes.
 const MAX_HIT_REGION_RECTS: usize = 256;
 
-
 /// State for the auto-update system, placed into OpState at init.
 pub struct AutoUpdateState {
   /// Path to the currently running dylib on disk.
@@ -2109,7 +2108,6 @@ fn op_desktop_native_tree_commit(
     .map_err(native_tree_commit_error)
 }
 
-
 fn create_webview_outcome(
   api: &dyn DesktopApi,
   window_id: u32,
@@ -2143,7 +2141,6 @@ fn create_webview_outcome(
   }
 }
 
-
 /// `BrowserWindow.getApplicationMenu()`, `Deno.desktop.getApplicationMenu()`
 /// and `Deno.dock.getMenu()` (laufey API 59): the native menu as a JSON
 /// array of items, or null. `kind` 0 is the application menu of `window_id`
@@ -2164,7 +2161,6 @@ fn op_desktop_menu_snapshot(
     .try_borrow::<Arc<dyn DesktopApi>>()
     .and_then(|api| api.menu_snapshot(kind, window_id))
 }
-
 
 /// `Deno.Tray.capabilities()` (laufey API 50).
 #[op2]
@@ -2754,7 +2750,6 @@ async fn op_desktop_write_clipboard_text(
   }
 }
 
-
 /// Runs a blocking clipboard call on the blocking pool with the clipboard
 /// timeout, for the same reasons as `op_desktop_read_clipboard_text`.
 async fn clipboard_blocking<T: Send + 'static>(
@@ -3265,7 +3260,6 @@ fn op_desktop_open_external(
   Ok(api.open_external(url))
 }
 
-
 /// The `Deno.desktop.secureStore` gate: the baked `secureStore` capability,
 /// else unscoped `--allow-sys`.
 fn check_secure_store(state: &OpState) -> Result<(), deno_error::JsErrorBox> {
@@ -3319,7 +3313,6 @@ async fn op_desktop_secret_request(
       });
   Ok(outcome.into())
 }
-
 
 /// `Deno.desktop.titleBarPreferences()` (laufey API 47): how the user set
 /// up title bars, for an app that draws its own; `null` outside a desktop app
@@ -3924,7 +3917,6 @@ fn dock_badge_text(text: Option<&str>) -> &str {
   text.unwrap_or("")
 }
 
-
 /// What `Dock.setProgress(value, mode)` hands
 /// `DesktopApi::set_dock_progress`: the value clamped to 0..=1 (`None` for
 /// `null` / `undefined`, which removes the bar), the mode ("normal" when
@@ -4284,7 +4276,6 @@ impl Notification {
   }
 }
 
-
 deno_core::extension!(
   deno_desktop,
   ops = [
@@ -4588,7 +4579,6 @@ mod tests {
       assert!(message.contains("--allow-sys"), "{message}");
     }
   }
-
 
   #[test]
   fn an_unshown_dialog_is_not_supported() {

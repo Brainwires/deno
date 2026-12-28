@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use deno_ast::SourceRange;
+use deno_cli_core::graph_util::CliJsrUrlProvider;
+use deno_cli_core::sys::CliSys;
 use deno_error::JsErrorBox;
 use deno_graph::Range;
 use deno_graph::source::ResolutionKind;
@@ -22,8 +24,6 @@ use deno_resolver::workspace::WorkspaceResolver;
 use text_lines::LineAndColumnIndex;
 
 use super::ExtendedLintRule;
-use deno_cli_core::graph_util::CliJsrUrlProvider;
-use deno_cli_core::sys::CliSys;
 
 #[derive(Debug)]
 pub struct NoSloppyImportsRule {

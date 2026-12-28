@@ -49,6 +49,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::Ordering;
 
+use deno_cli_core::http_util::HttpClientProvider;
+use deno_cli_core::tsc::IGNORED_DIAGNOSTIC_CODES;
+use deno_cli_core::tsc::native_pin;
 use deno_core::anyhow::anyhow;
 use deno_core::error::AnyError;
 use deno_core::parking_lot::Mutex;
@@ -73,9 +76,6 @@ use crate::logging::lsp_debug;
 use crate::logging::lsp_log;
 use crate::logging::lsp_warn;
 use crate::urls::normalize_uri;
-use deno_cli_core::http_util::HttpClientProvider;
-use deno_cli_core::tsc::IGNORED_DIAGNOSTIC_CODES;
-use deno_cli_core::tsc::native_pin;
 
 /// `DENO_UNSTABLE_TSGO_LSP=1` selects this backend for the whole process.
 pub const TSGO_LSP_ENV: &str = "DENO_UNSTABLE_TSGO_LSP";

@@ -7,6 +7,7 @@ use deno_ast::ParsedSource;
 use deno_ast::SourceRangedForSpanned;
 use deno_ast::SourceTextInfo;
 use deno_ast::swc::common::comments::CommentKind;
+use deno_cli_core::npm::CliNpmResolver;
 use deno_core::error::AnyError;
 use deno_core::url::Url;
 use deno_graph::ModuleEntryRef;
@@ -19,7 +20,6 @@ use deno_semver::npm::NpmPackageReqReference;
 
 use super::diagnostics::PublishDiagnostic;
 use super::diagnostics::PublishDiagnosticsCollector;
-use deno_cli_core::npm::CliNpmResolver;
 
 pub struct GraphDiagnosticsCollector {
   npm_resolver: CliNpmResolver,

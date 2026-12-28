@@ -20,6 +20,13 @@ use std::thread;
 
 use dashmap::DashMap;
 use deno_ast::MediaType;
+use deno_cli_core::args::FmtOptionsConfig;
+use deno_cli_core::args::jsr_url;
+use deno_cli_core::tsc::MISSING_DEPENDENCY_SPECIFIER;
+use deno_cli_core::tsc::ResolveArgs;
+use deno_cli_core::util::path::relative_specifier;
+use deno_cli_core::util::path::to_percent_decoded_str;
+use deno_cli_core::util::v8::convert;
 use deno_config::deno_json::CompilerOptions;
 use deno_core::JsRuntime;
 use deno_core::ModuleSpecifier;
@@ -98,13 +105,6 @@ use crate::documents::Document;
 use crate::logging::lsp_warn;
 use crate::resolver::SingleReferrerGraphResolver;
 use crate::urls::normalize_path;
-use deno_cli_core::args::FmtOptionsConfig;
-use deno_cli_core::args::jsr_url;
-use deno_cli_core::tsc::MISSING_DEPENDENCY_SPECIFIER;
-use deno_cli_core::tsc::ResolveArgs;
-use deno_cli_core::util::path::relative_specifier;
-use deno_cli_core::util::path::to_percent_decoded_str;
-use deno_cli_core::util::v8::convert;
 
 const QUICK_INFO_MAX_LENGTH: u32 = 1_000_000;
 
@@ -6720,6 +6720,7 @@ impl TscRequest {
 
 #[cfg(test)]
 mod tests {
+  use deno_cli_core::cache::HttpCache;
   use pretty_assertions::assert_eq;
   use test_util::TempDir;
 
@@ -6733,7 +6734,6 @@ mod tests {
   use crate::lint::LspLinterResolver;
   use crate::resolver::LspResolver;
   use crate::text::LineIndex;
-  use deno_cli_core::cache::HttpCache;
 
   #[test]
   fn test_find_mergeable_named_import() {

@@ -14,6 +14,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use deno_cli_core::args::Flags;
+use deno_cli_core::args::UPGRADE_USAGE;
+use deno_cli_core::args::UpgradeFlags;
+use deno_cli_core::colors;
+use deno_cli_core::factory::CliFactory;
+use deno_cli_core::http_util::HttpClient;
+use deno_cli_core::http_util::HttpClientProvider;
+use deno_cli_core::util::archive;
+use deno_cli_core::util::fs::canonicalize_path;
+use deno_cli_core::util::progress_bar::ProgressBar;
+use deno_cli_core::util::progress_bar::ProgressBarStyle;
 use deno_core::anyhow::Context;
 use deno_core::anyhow::bail;
 use deno_core::error::AnyError;
@@ -27,18 +38,6 @@ use once_cell::sync::Lazy;
 use sha2::Digest;
 use sys_traits::FsDirEntry;
 use sys_traits::FsMetadataValue;
-
-use deno_cli_core::args::Flags;
-use deno_cli_core::args::UPGRADE_USAGE;
-use deno_cli_core::args::UpgradeFlags;
-use deno_cli_core::colors;
-use deno_cli_core::factory::CliFactory;
-use deno_cli_core::http_util::HttpClient;
-use deno_cli_core::http_util::HttpClientProvider;
-use deno_cli_core::util::archive;
-use deno_cli_core::util::fs::canonicalize_path;
-use deno_cli_core::util::progress_bar::ProgressBar;
-use deno_cli_core::util::progress_bar::ProgressBarStyle;
 
 static RELEASE_URL: &str = "https://github.com/denoland/deno/releases";
 static CANARY_URL: &str = "https://dl.deno.land/canary";

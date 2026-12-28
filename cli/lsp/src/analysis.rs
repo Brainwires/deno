@@ -10,6 +10,9 @@ use std::sync::Arc;
 
 use deno_ast::SourceRange;
 use deno_ast::SourceTextInfo;
+use deno_cli_core::args::jsr_url;
+use deno_cli_core::util::path::relative_specifier;
+use deno_cli_quality::lint::CliLinter;
 use deno_core::ModuleSpecifier;
 use deno_core::anyhow::anyhow;
 use deno_core::error::AnyError;
@@ -54,9 +57,6 @@ use super::language_server;
 use super::resolver::LspResolver;
 use super::tsc;
 use crate::urls::uri_to_url;
-use deno_cli_core::args::jsr_url;
-use deno_cli_core::util::path::relative_specifier;
-use deno_cli_quality::lint::CliLinter;
 
 /// Diagnostic error codes which actually are the same, and so when grouping
 /// fixes we treat them the same.

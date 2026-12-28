@@ -5,6 +5,10 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use deno_cli_core::factory::CliFactory;
+use deno_cli_core::graph_container::ModuleGraphContainer;
+use deno_cli_core::graph_container::ModuleGraphUpdatePermit;
+use deno_cli_core::graph_util::BuildGraphWithNpmOptions;
 use deno_core::error::AnyError;
 use deno_core::futures::StreamExt;
 use deno_core::futures::stream::FuturesUnordered;
@@ -17,11 +21,6 @@ use deno_resolver::npm::version_req_matches_including_pre;
 use deno_semver::Version;
 use deno_semver::jsr::JsrPackageReqReference;
 use deno_semver::npm::NpmPackageReqReference;
-
-use deno_cli_core::factory::CliFactory;
-use deno_cli_core::graph_container::ModuleGraphContainer;
-use deno_cli_core::graph_container::ModuleGraphUpdatePermit;
-use deno_cli_core::graph_util::BuildGraphWithNpmOptions;
 
 pub struct CacheTopLevelDepsOptions {
   pub lockfile_only: bool,

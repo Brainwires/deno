@@ -6,6 +6,7 @@ use deno_ast::ParseDiagnostic;
 use deno_ast::SourceRange;
 use deno_ast::SourceTextInfo;
 use deno_ast::SourceTextProvider;
+use deno_cli_core::util::text_encoding::Utf16Map;
 use deno_core::FromV8;
 use deno_core::OpState;
 use deno_core::convert::Uint8Array;
@@ -20,7 +21,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::lint;
 use crate::lint::PluginLogger;
-use deno_cli_core::util::text_encoding::Utf16Map;
 
 deno_core::extension!(
   deno_lint_ext,

@@ -6,12 +6,12 @@ use std::fmt::Display;
 
 use deno_ast::swc::common::Span;
 use deno_ast::view::TruePlusMinus;
+use deno_cli_core::util::text_encoding::Utf16Map;
 
 use super::buffer::AstBufSerializer;
 use super::buffer::CommentKind;
 use super::buffer::NodeRef;
 use super::buffer::SerializeCtx;
-use deno_cli_core::util::text_encoding::Utf16Map;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AstNode {

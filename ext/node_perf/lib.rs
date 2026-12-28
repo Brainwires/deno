@@ -26,10 +26,7 @@ deno_core::extension!(
     inspector::op_inspector_enabled,
     inspector::op_inspector_port,
   ],
-  objects = [
-    perf_hooks::EldHistogram,
-    perf_hooks::BaseHistogram,
-  ],
+  objects = [perf_hooks::EldHistogram, perf_hooks::BaseHistogram,],
   state = |state| {
     state.put(perf_hooks::NodeEnvironmentStart(std::time::Instant::now()));
   },

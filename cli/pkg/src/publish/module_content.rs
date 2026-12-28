@@ -8,6 +8,7 @@ use deno_ast::MediaType;
 use deno_ast::ParsedSource;
 use deno_ast::SourceTextInfo;
 use deno_ast::TextChange;
+use deno_cli_core::sys::CliSys;
 use deno_core::anyhow::Context;
 use deno_core::error::AnyError;
 use deno_core::url::Url;
@@ -25,7 +26,6 @@ use super::unfurl::SpecifierUnfurler;
 use super::unfurl::SpecifierUnfurlerDiagnostic;
 use super::unfurl::SpecifierUnfurlerSys;
 use crate::unfurl_utils::is_safe_unquoted_comment_value;
-use deno_cli_core::sys::CliSys;
 
 fn jsx_pragma(name: &str, value: &str) -> Result<String, AnyError> {
   if !is_safe_unquoted_comment_value(value) {

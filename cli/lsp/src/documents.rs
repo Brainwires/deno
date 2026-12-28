@@ -21,6 +21,11 @@ use deno_ast::MediaType;
 use deno_ast::ParsedSource;
 use deno_ast::SourceTextInfo;
 use deno_ast::swc::ecma_visit::VisitWith;
+use deno_cli_core::graph_util::CliJsrUrlProvider;
+use deno_cli_core::tsc::BYTES_IMPORT_SOURCE;
+use deno_cli_core::tsc::CSS_IMPORT_SOURCE;
+use deno_cli_core::tsc::RawImportKind;
+use deno_cli_core::tsc::TEXT_IMPORT_SOURCE;
 use deno_core::ModuleSpecifier;
 use deno_core::error::AnyError;
 use deno_core::futures::FutureExt;
@@ -66,11 +71,6 @@ use super::urls::uri_to_url;
 use super::urls::url_to_uri;
 use crate::compiler_options::LspCompilerOptionsData;
 use crate::compiler_options::LspCompilerOptionsResolver;
-use deno_cli_core::graph_util::CliJsrUrlProvider;
-use deno_cli_core::tsc::BYTES_IMPORT_SOURCE;
-use deno_cli_core::tsc::CSS_IMPORT_SOURCE;
-use deno_cli_core::tsc::RawImportKind;
-use deno_cli_core::tsc::TEXT_IMPORT_SOURCE;
 
 #[derive(Debug)]
 pub struct OpenDocument {

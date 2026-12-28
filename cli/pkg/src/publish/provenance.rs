@@ -9,6 +9,9 @@ use aws_lc_rs::signature::KeyPair;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use base64::prelude::BASE64_STANDARD;
+use deno_cli_core::http_util;
+use deno_cli_core::http_util::HttpClient;
+use deno_cli_core::registry::OidcTokenResponse;
 use deno_core::anyhow;
 use deno_core::anyhow::anyhow;
 use deno_core::anyhow::bail;
@@ -26,9 +29,6 @@ use spki::der::pem::LineEnding;
 
 use super::auth::gha_oidc_token;
 use super::auth::is_gha;
-use deno_cli_core::http_util;
-use deno_cli_core::http_util::HttpClient;
-use deno_cli_core::registry::OidcTokenResponse;
 
 const PAE_PREFIX: &str = "DSSEv1";
 

@@ -8,6 +8,16 @@ use std::thread;
 use console_static_text::ansi::strip_ansi_codes;
 use deno_ast::MediaType;
 use deno_ast::diagnostics::Diagnostic as _;
+use deno_cli_core::args::Flags;
+use deno_cli_core::args::InternalFlags;
+use deno_cli_core::args::PermissionFlags;
+use deno_cli_core::args::TypeCheckMode;
+use deno_cli_core::factory::CliFactory;
+use deno_cli_core::graph_util::CreatePublishGraphOptions;
+use deno_cli_core::sys::CliSys;
+use deno_cli_core::type_checker::ambient_modules_to_regex_string;
+use deno_cli_core::util::path::to_percent_decoded_str;
+use deno_cli_quality::lint::collect_no_slow_type_diagnostics;
 use deno_core::ModuleSpecifier;
 use deno_core::anyhow::anyhow;
 use deno_core::error::AnyError;
@@ -61,16 +71,6 @@ use crate::language_server::OnceCellMap;
 use crate::lint::LspLinter;
 use crate::logging::lsp_warn;
 use crate::urls::uri_to_url;
-use deno_cli_core::args::Flags;
-use deno_cli_core::args::InternalFlags;
-use deno_cli_core::args::PermissionFlags;
-use deno_cli_core::args::TypeCheckMode;
-use deno_cli_core::factory::CliFactory;
-use deno_cli_core::graph_util::CreatePublishGraphOptions;
-use deno_cli_core::sys::CliSys;
-use deno_cli_core::type_checker::ambient_modules_to_regex_string;
-use deno_cli_core::util::path::to_percent_decoded_str;
-use deno_cli_quality::lint::collect_no_slow_type_diagnostics;
 
 #[derive(Debug)]
 pub struct DiagnosticsUpdateMessage {

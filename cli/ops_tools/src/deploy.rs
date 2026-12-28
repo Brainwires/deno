@@ -2,6 +2,10 @@
 
 use std::sync::Arc;
 
+use deno_cli_core::args::ConfigFlag;
+use deno_cli_core::args::DeployFlags;
+use deno_cli_core::args::Flags;
+use deno_cli_core::factory::CliFactory;
 use deno_config::deno_json::NewestDependencyDate;
 use deno_config::deno_json::NodeModulesDirMode;
 use deno_core::error::AnyError;
@@ -13,10 +17,6 @@ use deno_runtime::WorkerExecutionMode;
 use deno_runtime::deno_permissions::PermissionsContainer;
 
 use crate::ops;
-use deno_cli_core::args::ConfigFlag;
-use deno_cli_core::args::DeployFlags;
-use deno_cli_core::args::Flags;
-use deno_cli_core::factory::CliFactory;
 
 pub async fn deploy(
   mut flags: Flags,

@@ -1,5 +1,6 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
+use deno_cli_core::util::text_encoding::Utf16Map;
 use deno_core::error::AnyError;
 use imara_diff::Algorithm;
 use imara_diff::Diff;
@@ -9,8 +10,6 @@ use text_size::TextSize;
 use tower_lsp::jsonrpc;
 use tower_lsp::lsp_types as lsp;
 use tower_lsp::lsp_types::TextEdit;
-
-use deno_cli_core::util::text_encoding::Utf16Map;
 
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub struct LineIndex {

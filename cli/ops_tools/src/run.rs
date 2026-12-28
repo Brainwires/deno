@@ -5,6 +5,14 @@ use std::sync::Arc;
 
 use deno_ast::ModuleSpecifier;
 use deno_cache_dir::file_fetcher::File;
+use deno_cli_core::args::EvalFlags;
+use deno_cli_core::args::Flags;
+use deno_cli_core::args::RunFlags;
+use deno_cli_core::args::WatchFlagsWithPaths;
+use deno_cli_core::factory::CliFactory;
+pub use deno_cli_core::npm::set_npm_user_agent;
+use deno_cli_core::util;
+use deno_cli_core::util::file_watcher::WatcherRestartMode;
 use deno_config::deno_json::NodeModulesDirMode;
 use deno_core::anyhow::Context;
 use deno_core::error::AnyError;
@@ -15,16 +23,6 @@ use deno_npm_installer::graph::NpmCachingStrategy;
 use deno_path_util::resolve_url_or_path;
 use deno_runtime::WorkerExecutionMode;
 use deno_semver::npm::NpmPackageReqReference;
-
-use deno_cli_core::args::EvalFlags;
-use deno_cli_core::args::Flags;
-use deno_cli_core::args::RunFlags;
-use deno_cli_core::args::WatchFlagsWithPaths;
-use deno_cli_core::factory::CliFactory;
-use deno_cli_core::util;
-use deno_cli_core::util::file_watcher::WatcherRestartMode;
-
-pub use deno_cli_core::npm::set_npm_user_agent;
 
 pub fn check_permission_before_script(flags: &Flags) {
   if !flags.has_permission() && flags.has_permission_in_argv() {

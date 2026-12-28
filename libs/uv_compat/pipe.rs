@@ -495,9 +495,8 @@ pub unsafe fn uv_pipe_init(
     // Match libuv: handles start ref'd so they keep the event loop alive.
     (*pipe).flags = super::UV_HANDLE_REF;
     let shared = super::get_inner(loop_).shared.clone();
-    (*pipe).internal_waker = Some(
-      crate::waker::PipeHandleWaker::new(pipe as usize, shared),
-    );
+    (*pipe).internal_waker =
+      Some(crate::waker::PipeHandleWaker::new(pipe as usize, shared));
   }
   0
 }

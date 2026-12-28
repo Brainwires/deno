@@ -11,6 +11,8 @@ use deno_ast::swc::parser::token::BinOpToken;
 use deno_ast::swc::parser::token::Token;
 use deno_ast::swc::parser::token::Word;
 use deno_ast::view::AssignOp;
+use deno_cli_core::cdp;
+use deno_cli_core::colors;
 use deno_core::anyhow::Context as _;
 use deno_core::error::AnyError;
 use deno_core::parking_lot::Mutex;
@@ -38,8 +40,6 @@ use rustyline_derive::Helper;
 use rustyline_derive::Hinter;
 
 use super::channel::RustylineSyncMessageSender;
-use deno_cli_core::cdp;
-use deno_cli_core::colors;
 
 // Provides helpers to the editor like validation for multi-line edits, completion candidates for
 // tab completion.

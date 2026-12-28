@@ -10,17 +10,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use deno_cache_dir::GlobalOrLocalHttpCache;
-use deno_core::anyhow::Context;
-use deno_core::anyhow::bail;
-use deno_core::error::AnyError;
-use deno_core::url::Url;
-use deno_graph::ModuleGraph;
-use deno_graph::packages::PackageSpecifiers;
-use deno_npm_installer::graph::NpmCachingStrategy;
-use sys_traits::FsCanonicalize;
-use sys_traits::FsCreateDirAll;
-use walkdir::WalkDir;
-
 use deno_cli_core::args::CleanFlags;
 use deno_cli_core::args::Flags;
 use deno_cli_core::colors;
@@ -35,6 +24,16 @@ use deno_cli_core::util::fs::FsCleaner;
 use deno_cli_core::util::progress_bar::ProgressBar;
 use deno_cli_core::util::progress_bar::ProgressBarStyle;
 use deno_cli_core::util::progress_bar::ProgressMessagePrompt;
+use deno_core::anyhow::Context;
+use deno_core::anyhow::bail;
+use deno_core::error::AnyError;
+use deno_core::url::Url;
+use deno_graph::ModuleGraph;
+use deno_graph::packages::PackageSpecifiers;
+use deno_npm_installer::graph::NpmCachingStrategy;
+use sys_traits::FsCanonicalize;
+use sys_traits::FsCreateDirAll;
+use walkdir::WalkDir;
 
 pub async fn clean(
   flags: Arc<Flags>,
@@ -761,13 +760,13 @@ mod tests {
   use std::path::Path;
   use std::path::PathBuf;
 
+  use deno_cli_core::util::fs::FsCleaner;
+  use deno_cli_core::util::windows::LockingProcess;
   use test_util::TempDir;
 
   use super::Found::*;
   use super::clean_node_modules;
   use super::format_locked_files_message;
-  use deno_cli_core::util::fs::FsCleaner;
-  use deno_cli_core::util::windows::LockingProcess;
 
   #[test]
   fn locked_files_message_without_processes() {

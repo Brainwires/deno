@@ -8,6 +8,12 @@ use ::tokio_util::sync::CancellationToken;
 use deno_ast::ModuleSpecifier;
 use deno_ast::ParsedSource;
 use deno_ast::SourceTextInfo;
+use deno_cli_core::args::DenoSubcommand;
+use deno_cli_core::args::Flags;
+use deno_cli_core::args::LintFlags;
+use deno_cli_core::args::PermissionFlags;
+use deno_cli_core::factory::CliFactory;
+use deno_cli_core::util::text_encoding::Utf16Map;
 use deno_core::FromV8;
 use deno_core::PollEventLoopOptions;
 use deno_core::anyhow::bail;
@@ -27,12 +33,6 @@ use tokio::sync::oneshot;
 
 use crate::lint::serialize_ast_to_buffer;
 use crate::ops::lint::LintPluginContainer;
-use deno_cli_core::args::DenoSubcommand;
-use deno_cli_core::args::Flags;
-use deno_cli_core::args::LintFlags;
-use deno_cli_core::args::PermissionFlags;
-use deno_cli_core::factory::CliFactory;
-use deno_cli_core::util::text_encoding::Utf16Map;
 
 #[derive(Debug)]
 pub enum PluginHostRequest {

@@ -6,6 +6,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use deno_ast::MediaType;
+use deno_cli_core::sys::CliSys;
+use deno_cli_core::util::fs::CollectSpecifiersOptions;
+use deno_cli_core::util::fs::canonicalize_path_maybe_not_exists;
+use deno_cli_core::util::fs::collect_specifiers;
 use deno_config::deno_json::CompilerOptions;
 use deno_config::glob::FilePatterns;
 use deno_config::glob::WalkEntry;
@@ -21,10 +25,6 @@ use deno_resolver::deno_json::get_base_compiler_options_for_emit;
 use crate::config::Config;
 use crate::logging::lsp_warn;
 use crate::resolver::LspResolver;
-use deno_cli_core::sys::CliSys;
-use deno_cli_core::util::fs::CollectSpecifiersOptions;
-use deno_cli_core::util::fs::canonicalize_path_maybe_not_exists;
-use deno_cli_core::util::fs::collect_specifiers;
 
 #[derive(Debug, Clone)]
 pub struct LspCompilerOptionsData {

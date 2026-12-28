@@ -17,6 +17,9 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::path::PathBuf;
 
+use deno_cli_core::file_fetcher::CliFileFetcher;
+use deno_cli_core::http_util::HttpClient;
+use deno_cli_core::npm::CliNpmResolver;
 use deno_core::anyhow::anyhow;
 use deno_core::error::AnyError;
 use deno_core::serde_json;
@@ -27,10 +30,6 @@ use deno_runtime::deno_permissions::PermissionsContainer;
 use deno_semver::Version;
 use deno_semver::VersionReq;
 use flate2::read::GzDecoder;
-
-use deno_cli_core::file_fetcher::CliFileFetcher;
-use deno_cli_core::http_util::HttpClient;
-use deno_cli_core::npm::CliNpmResolver;
 
 /// The `@types/node` version installed for projects that don't bring their own.
 ///

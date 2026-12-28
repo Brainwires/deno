@@ -11,13 +11,12 @@ use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
 use crossterm::terminal;
-use deno_core::anyhow;
-use deno_terminal::colors;
-use unicode_width::UnicodeWidthStr;
-
 use deno_cli_core::util::console::HideCursorGuard;
 use deno_cli_core::util::console::RawMode;
 use deno_cli_core::util::console::new_console_static_text;
+use deno_core::anyhow;
+use deno_terminal::colors;
+use unicode_width::UnicodeWidthStr;
 
 pub fn select_items<T, TRender>(
   instructions_line: &str,

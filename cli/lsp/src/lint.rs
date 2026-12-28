@@ -6,6 +6,12 @@ use std::sync::Arc;
 
 use dashmap::DashMap;
 use deno_ast::SourceRangedForSpanned;
+use deno_cli_core::args::LintFlags;
+use deno_cli_core::args::LintOptions;
+use deno_cli_quality::lint::CliLinter;
+use deno_cli_quality::lint::CliLinterOptions;
+use deno_cli_quality::lint::LintRuleProvider;
+use deno_cli_quality::lint::PluginHostProxy;
 use deno_config::glob::FilePatterns;
 use deno_config::workspace::WorkspaceDirLintConfig;
 use deno_core::error::AnyError;
@@ -25,12 +31,6 @@ use crate::documents::DocumentModule;
 use crate::logging::lsp_log;
 use crate::logging::lsp_warn;
 use crate::resolver::LspResolver;
-use deno_cli_core::args::LintFlags;
-use deno_cli_core::args::LintOptions;
-use deno_cli_quality::lint::CliLinter;
-use deno_cli_quality::lint::CliLinterOptions;
-use deno_cli_quality::lint::LintRuleProvider;
-use deno_cli_quality::lint::PluginHostProxy;
 
 #[derive(Debug)]
 pub struct LspLinter {

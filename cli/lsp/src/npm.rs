@@ -3,6 +3,10 @@
 use std::sync::Arc;
 
 use dashmap::DashMap;
+use deno_cli_core::file_fetcher::CliFileFetcher;
+use deno_cli_core::file_fetcher::TextDecodedFile;
+use deno_cli_core::npm::NpmFetchResolver;
+use deno_cli_core::sys::CliSys;
 use deno_core::anyhow::anyhow;
 use deno_core::error::AnyError;
 use deno_core::serde_json;
@@ -15,10 +19,6 @@ use once_cell::sync::Lazy;
 use serde::Deserialize;
 
 use super::search::PackageSearchApi;
-use deno_cli_core::file_fetcher::CliFileFetcher;
-use deno_cli_core::file_fetcher::TextDecodedFile;
-use deno_cli_core::npm::NpmFetchResolver;
-use deno_cli_core::sys::CliSys;
 
 #[derive(Debug)]
 pub struct CliNpmSearchApi {

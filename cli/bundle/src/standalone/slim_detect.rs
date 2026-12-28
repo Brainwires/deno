@@ -8,11 +8,10 @@
 // Conservative by design: any false positive merely selects full `denort`,
 // never breaks a working application.
 
-use deno_graph::ModuleGraph;
-use deno_runtime::deno_telemetry::OtelConsoleConfig;
-
 use deno_cli_core::args::CliOptions;
 use deno_cli_core::args::CompileFlags;
+use deno_graph::ModuleGraph;
+use deno_runtime::deno_telemetry::OtelConsoleConfig;
 
 /// Selected runtime variant for `deno compile`.
 #[derive(Debug, Clone, PartialEq, Eq)]

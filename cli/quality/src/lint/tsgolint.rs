@@ -49,6 +49,12 @@ use std::sync::LazyLock;
 use deno_ast::ModuleSpecifier;
 use deno_ast::SourceRange;
 use deno_ast::SourceTextInfo;
+use deno_cli_core::cache::DenoDir;
+use deno_cli_core::factory::CliFactory;
+use deno_cli_core::http_util::HttpClient;
+use deno_cli_core::tsc::native::TOOLCHAIN_CACHE_NAME;
+use deno_cli_core::tsc::native::toolchain_version_key;
+use deno_cli_core::tsc::native_pin;
 use deno_config::deno_json::LintRulesConfig;
 use deno_core::anyhow::Context;
 use deno_core::anyhow::anyhow;
@@ -62,13 +68,6 @@ use deno_lint::diagnostic::LintDiagnosticRange;
 use deno_lint::diagnostic::LintDocsUrl;
 use serde::Deserialize;
 use sha2::Digest;
-
-use deno_cli_core::cache::DenoDir;
-use deno_cli_core::factory::CliFactory;
-use deno_cli_core::http_util::HttpClient;
-use deno_cli_core::tsc::native::TOOLCHAIN_CACHE_NAME;
-use deno_cli_core::tsc::native::toolchain_version_key;
-use deno_cli_core::tsc::native_pin;
 
 /// Environment variable naming a tsgolint binary to use instead of the pinned
 /// one.

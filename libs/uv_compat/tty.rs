@@ -1513,10 +1513,7 @@ pub unsafe fn uv_tty_init(
     let shared = super::get_inner(loop_).shared.clone();
     write(
       addr_of_mut!((*tty).internal_waker),
-      Some(crate::waker::TtyHandleWaker::new(
-        tty as usize,
-        shared,
-      )),
+      Some(crate::waker::TtyHandleWaker::new(tty as usize, shared)),
     );
   }
   0

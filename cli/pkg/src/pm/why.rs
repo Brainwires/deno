@@ -5,16 +5,15 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use deno_cli_core::args::Flags;
+use deno_cli_core::args::WhyFlags;
+use deno_cli_core::colors;
+use deno_cli_core::factory::CliFactory;
 use deno_core::anyhow::bail;
 use deno_core::error::AnyError;
 use deno_package_json::PackageJsonDepValue;
 use deno_semver::jsr::JsrDepPackageReq;
 use deno_semver::package::PackageKind;
-
-use deno_cli_core::args::Flags;
-use deno_cli_core::args::WhyFlags;
-use deno_cli_core::colors;
-use deno_cli_core::factory::CliFactory;
 
 const MAX_PATHS_PER_VERSION: usize = 15;
 

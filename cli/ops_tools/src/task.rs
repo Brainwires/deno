@@ -11,6 +11,19 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use console_static_text::ansi::strip_ansi_codes;
+use deno_cli_core::args::CliLockfile;
+use deno_cli_core::args::CliOptions;
+use deno_cli_core::args::Flags;
+use deno_cli_core::args::TaskFlags;
+use deno_cli_core::colors;
+use deno_cli_core::factory::CliFactory;
+use deno_cli_core::node::CliNodeResolver;
+use deno_cli_core::npm::CliNpmInstaller;
+use deno_cli_core::npm::CliNpmResolver;
+use deno_cli_core::task_runner;
+use deno_cli_core::task_runner::run_future_forwarding_signals;
+use deno_cli_core::util::fs::canonicalize_path;
+use deno_cli_core::util::progress_bar::ProgressBar;
 use deno_config::workspace::FolderConfigs;
 use deno_config::workspace::TaskDefinition;
 use deno_config::workspace::TaskOrScript;
@@ -34,20 +47,6 @@ use deno_task_shell::ShellCommand;
 use indexmap::IndexMap;
 use indexmap::IndexSet;
 use regex::Regex;
-
-use deno_cli_core::args::CliLockfile;
-use deno_cli_core::args::CliOptions;
-use deno_cli_core::args::Flags;
-use deno_cli_core::args::TaskFlags;
-use deno_cli_core::colors;
-use deno_cli_core::factory::CliFactory;
-use deno_cli_core::node::CliNodeResolver;
-use deno_cli_core::npm::CliNpmInstaller;
-use deno_cli_core::npm::CliNpmResolver;
-use deno_cli_core::task_runner;
-use deno_cli_core::task_runner::run_future_forwarding_signals;
-use deno_cli_core::util::fs::canonicalize_path;
-use deno_cli_core::util::progress_bar::ProgressBar;
 
 #[derive(Debug)]
 struct PackageTaskInfo {

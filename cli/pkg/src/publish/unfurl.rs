@@ -23,6 +23,10 @@ use deno_ast::diagnostics::DiagnosticSourceRange;
 use deno_ast::swc::ecma_visit::Visit;
 use deno_ast::swc::ecma_visit::VisitWith;
 use deno_ast::swc::ecma_visit::noop_visit_type;
+use deno_cli_core::node::CliNodeResolver;
+use deno_cli_core::node::CliPackageJsonResolver;
+use deno_cli_core::resolver::CliNpmReqResolver;
+use deno_cli_core::sys::CliSys;
 use deno_config::workspace::WorkspaceDirectory;
 use deno_core::ModuleSpecifier;
 use deno_core::anyhow;
@@ -50,10 +54,6 @@ use crate::unfurl_utils::SpecifierTextContext;
 use crate::unfurl_utils::dynamic_argument_prefix_range;
 use crate::unfurl_utils::specifier_text_change;
 use crate::unfurl_utils::to_range;
-use deno_cli_core::node::CliNodeResolver;
-use deno_cli_core::node::CliPackageJsonResolver;
-use deno_cli_core::resolver::CliNpmReqResolver;
-use deno_cli_core::sys::CliSys;
 
 #[derive(Debug, Clone)]
 pub enum SpecifierUnfurlerDiagnostic {

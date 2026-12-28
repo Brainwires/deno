@@ -11,6 +11,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use deno_ast::MediaType;
+use deno_cli_core::args::CliLockfile;
+use deno_cli_core::args::ConfigFile;
+use deno_cli_core::cache::DenoDir;
+use deno_cli_core::file_fetcher::CliFileFetcher;
+use deno_cli_core::http_util::HttpClientProvider;
+use deno_cli_core::npm::CliNpmCacheHttpClient;
+use deno_cli_core::sys::CliSys;
+use deno_cli_core::util::fs::canonicalize_path;
+use deno_cli_core::util::fs::canonicalize_path_maybe_not_exists;
+use deno_cli_core::util::progress_bar::ProgressBar;
+use deno_cli_core::util::progress_bar::ProgressBarStyle;
 use deno_config::deno_json::DenoJsonCache;
 use deno_config::deno_json::FmtConfig;
 use deno_config::deno_json::FmtOptionsConfig;
@@ -66,17 +77,6 @@ use super::lsp_custom;
 use super::urls::uri_to_url;
 use super::urls::url_to_uri;
 use crate::logging::lsp_warn;
-use deno_cli_core::args::CliLockfile;
-use deno_cli_core::args::ConfigFile;
-use deno_cli_core::cache::DenoDir;
-use deno_cli_core::file_fetcher::CliFileFetcher;
-use deno_cli_core::http_util::HttpClientProvider;
-use deno_cli_core::npm::CliNpmCacheHttpClient;
-use deno_cli_core::sys::CliSys;
-use deno_cli_core::util::fs::canonicalize_path;
-use deno_cli_core::util::fs::canonicalize_path_maybe_not_exists;
-use deno_cli_core::util::progress_bar::ProgressBar;
-use deno_cli_core::util::progress_bar::ProgressBarStyle;
 
 pub const SETTINGS_SECTION: &str = "deno";
 

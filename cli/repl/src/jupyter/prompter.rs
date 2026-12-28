@@ -1,12 +1,11 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
+use deno_cli_core::ops::jupyter::PendingInputRequest;
+use deno_cli_core::ops::jupyter::request_input_blocking;
 use deno_runtime::deno_permissions::prompter::GetFormattedStackFn;
 use deno_runtime::deno_permissions::prompter::PermissionPrompter;
 use deno_runtime::deno_permissions::prompter::PromptResponse;
 use tokio::sync::mpsc;
-
-use deno_cli_core::ops::jupyter::PendingInputRequest;
-use deno_cli_core::ops::jupyter::request_input_blocking;
 
 /// denext: asks the notebook frontend, over Jupyter's `stdin` channel, for
 /// the permission a cell needs, instead of the terminal a kernel does not

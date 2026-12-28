@@ -10,6 +10,19 @@ use std::sync::Arc;
 
 use deno_ast::MediaType;
 use deno_ast::ModuleSpecifier;
+use deno_cli_core::args::CliOptions;
+use deno_cli_core::args::CompileFlags;
+use deno_cli_core::args::ConfigFlag;
+use deno_cli_core::args::DenoSubcommand;
+use deno_cli_core::args::Flags;
+use deno_cli_core::args::TypeCheckMode;
+use deno_cli_core::bin_name_resolver::BinNameResolver;
+use deno_cli_core::factory::CliFactory;
+use deno_cli_core::graph_util::ModuleGraphCreator;
+use deno_cli_core::util::file_watcher;
+use deno_cli_core::util::file_watcher::WatcherCommunicator;
+use deno_cli_core::util::fs::canonicalize_path_maybe_not_exists;
+use deno_cli_core::util::temp::create_temp_node_modules_dir;
 use deno_config::deno_json::CompileArgSeparator;
 use deno_config::deno_json::NodeModulesDirMode;
 use deno_core::anyhow::Context;
@@ -29,19 +42,6 @@ use rand::Rng;
 
 use crate::standalone::binary::WriteBinOptions;
 use crate::standalone::binary::is_standalone_binary;
-use deno_cli_core::args::CliOptions;
-use deno_cli_core::args::CompileFlags;
-use deno_cli_core::args::ConfigFlag;
-use deno_cli_core::args::DenoSubcommand;
-use deno_cli_core::args::Flags;
-use deno_cli_core::args::TypeCheckMode;
-use deno_cli_core::bin_name_resolver::BinNameResolver;
-use deno_cli_core::factory::CliFactory;
-use deno_cli_core::graph_util::ModuleGraphCreator;
-use deno_cli_core::util::file_watcher;
-use deno_cli_core::util::file_watcher::WatcherCommunicator;
-use deno_cli_core::util::fs::canonicalize_path_maybe_not_exists;
-use deno_cli_core::util::temp::create_temp_node_modules_dir;
 
 pub async fn compile(
   flags: Flags,
@@ -1460,12 +1460,12 @@ fn get_os_specific_filepath(
 
 #[cfg(test)]
 mod test {
+  use deno_cli_core::http_util::HttpClientProvider;
+  use deno_cli_core::util::env::resolve_cwd;
   use deno_npm::registry::TestNpmRegistryApi;
   use deno_npm::resolution::NpmVersionResolver;
 
   pub use super::*;
-  use deno_cli_core::http_util::HttpClientProvider;
-  use deno_cli_core::util::env::resolve_cwd;
 
   fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|s| s.to_string()).collect()

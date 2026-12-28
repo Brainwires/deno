@@ -3,6 +3,18 @@
 #[path = "tools/desktop.rs"]
 mod desktop;
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::env;
+use std::future::Future;
+use std::io::IsTerminal;
+use std::io::Write as _;
+use std::ops::Deref;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use args::TaskFlags;
 use deno_cli_core::args;
 use deno_cli_core::boot_phase;
 use deno_cli_core::cache;
@@ -17,19 +29,6 @@ use deno_cli_core::sys;
 use deno_cli_core::tsc;
 use deno_cli_core::util;
 use deno_cli_core::worker;
-
-use std::borrow::Cow;
-use std::collections::HashMap;
-use std::env;
-use std::future::Future;
-use std::io::IsTerminal;
-use std::io::Write as _;
-use std::ops::Deref;
-use std::path::Path;
-use std::path::PathBuf;
-use std::sync::Arc;
-
-use args::TaskFlags;
 use deno_config::glob::FilePatterns;
 use deno_core::anyhow::Context;
 use deno_core::error::AnyError;

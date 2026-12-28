@@ -5,6 +5,13 @@ use std::sync::Arc;
 
 use deno_cache_dir::GlobalOrLocalHttpCache;
 use deno_cache_dir::file_fetcher::CacheSetting;
+use deno_cli_core::args::Flags;
+use deno_cli_core::args::ListFlags;
+use deno_cli_core::factory::CliFactory;
+use deno_cli_core::file_fetcher::CreateCliFileFetcherOptions;
+use deno_cli_core::file_fetcher::create_cli_file_fetcher;
+use deno_cli_core::jsr::JsrFetchResolver;
+use deno_cli_core::npm::NpmFetchResolver;
 use deno_core::anyhow::bail;
 use deno_core::error::AnyError;
 use deno_semver::package::PackageKind;
@@ -15,13 +22,6 @@ use super::deps::DepKind;
 use super::deps::DepManager;
 use super::deps::DepManagerArgs;
 use super::outdated::filter::FilterSet;
-use deno_cli_core::args::Flags;
-use deno_cli_core::args::ListFlags;
-use deno_cli_core::factory::CliFactory;
-use deno_cli_core::file_fetcher::CreateCliFileFetcherOptions;
-use deno_cli_core::file_fetcher::create_cli_file_fetcher;
-use deno_cli_core::jsr::JsrFetchResolver;
-use deno_cli_core::npm::NpmFetchResolver;
 
 /// Internal id for a package across npm and jsr lockfile entries. The string is
 /// the lockfile key, e.g. `express@4.22.1` (npm, may carry a peer suffix) or

@@ -8,6 +8,10 @@ use deno_ast::EmitOptions;
 use deno_ast::MediaType;
 use deno_ast::SourceMapOption;
 use deno_ast::TranspileModuleOptions;
+use deno_cli_core::args::Flags;
+use deno_cli_core::args::SourceMapMode;
+use deno_cli_core::args::TranspileFlags;
+use deno_cli_core::factory::CliFactory;
 use deno_core::ModuleSpecifier;
 use deno_core::anyhow;
 use deno_core::anyhow::Context;
@@ -17,11 +21,6 @@ use deno_graph::ModuleGraph;
 use deno_resolver::emit::patch_public_decorator_access_has;
 use deno_terminal::colors;
 use sys_traits::PathsInErrorsExt;
-
-use deno_cli_core::args::Flags;
-use deno_cli_core::args::SourceMapMode;
-use deno_cli_core::args::TranspileFlags;
-use deno_cli_core::factory::CliFactory;
 
 pub async fn transpile(
   flags: Arc<Flags>,

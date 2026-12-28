@@ -50,9 +50,6 @@ use deno_core::v8;
 use deno_core::v8_static_strings;
 use deno_node_crypto::x509::Certificate;
 use deno_node_crypto::x509::CertificateObject;
-use deno_tls::rustls;
-use deno_tls::rustls_pemfile;
-
 use deno_node_streams::handle_wrap::AsyncWrap;
 use deno_node_streams::handle_wrap::HandleWrap;
 use deno_node_streams::handle_wrap::OwnedPtr;
@@ -62,6 +59,9 @@ use deno_node_streams::stream_wrap::StreamBaseState;
 use deno_node_streams::stream_wrap::call_fatal_exception;
 use deno_node_streams::stream_wrap::free_uv_buf;
 use deno_node_streams::stream_wrap_state::ReadInterceptor;
+use deno_tls::rustls;
+use deno_tls::rustls_pemfile;
+
 use crate::tls::NodeTlsState;
 use crate::tls_session::ClientSessionLink;
 use crate::tls_session::NodeClientSessionStore;

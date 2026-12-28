@@ -394,9 +394,7 @@ impl LibUvStreamWrap {
     clippy::not_unsafe_ptr_arg_deref,
     reason = "internal stream_wrap helper called with libuv stream pointer"
   )]
-  pub fn read_start_intercepted_for_stream(
-    stream: *mut uv_stream_t,
-  ) -> i32 {
+  pub fn read_start_intercepted_for_stream(stream: *mut uv_stream_t) -> i32 {
     let Some(handle_data_ptr) = Self::stable_handle_data(stream) else {
       return UV_EBADF;
     };

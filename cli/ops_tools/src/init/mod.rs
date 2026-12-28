@@ -7,6 +7,15 @@ use std::path::Path;
 
 use color_print::cformat;
 use color_print::cstr;
+use deno_cli_core::args::DenoSubcommand;
+use deno_cli_core::args::Flags;
+use deno_cli_core::args::InitFlags;
+use deno_cli_core::args::InternalFlags;
+use deno_cli_core::args::PermissionFlags;
+use deno_cli_core::args::RunFlags;
+use deno_cli_core::colors;
+use deno_cli_core::util::env::resolve_cwd;
+use deno_cli_core::util::temp::create_temp_node_modules_dir;
 use deno_config::deno_json::NodeModulesDirMode;
 use deno_core::anyhow::Context;
 use deno_core::anyhow::bail;
@@ -18,16 +27,6 @@ use deno_npm_installer::PackagesAllowedScripts;
 use deno_runtime::WorkerExecutionMode;
 use deno_semver::jsr::JsrPackageReqReference;
 use log::info;
-
-use deno_cli_core::args::DenoSubcommand;
-use deno_cli_core::args::Flags;
-use deno_cli_core::args::InitFlags;
-use deno_cli_core::args::InternalFlags;
-use deno_cli_core::args::PermissionFlags;
-use deno_cli_core::args::RunFlags;
-use deno_cli_core::colors;
-use deno_cli_core::util::env::resolve_cwd;
-use deno_cli_core::util::temp::create_temp_node_modules_dir;
 
 pub async fn init_project(
   flags: Flags,

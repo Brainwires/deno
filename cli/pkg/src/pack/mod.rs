@@ -8,15 +8,6 @@ use std::sync::Arc;
 use deno_ast::MediaType;
 use deno_ast::ModuleSpecifier;
 use deno_ast::diagnostics::Diagnostic;
-use deno_config::glob::FileCollector;
-use deno_config::workspace::JsrPackageConfig;
-use deno_core::anyhow::Context;
-use deno_core::anyhow::bail;
-use deno_core::error::AnyError;
-use deno_graph::Module;
-use deno_graph::ModuleGraph;
-use deno_terminal::colors;
-
 use deno_cli_core::args::CliOptions;
 use deno_cli_core::args::Flags;
 use deno_cli_core::args::PackFlags;
@@ -26,6 +17,14 @@ use deno_cli_core::graph_util::CreatePublishGraphOptions;
 use deno_cli_core::graph_util::collect_no_slow_type_diagnostics;
 use deno_cli_core::sys::CliSys;
 use deno_cli_core::util::display::human_size;
+use deno_config::glob::FileCollector;
+use deno_config::workspace::JsrPackageConfig;
+use deno_core::anyhow::Context;
+use deno_core::anyhow::bail;
+use deno_core::error::AnyError;
+use deno_graph::Module;
+use deno_graph::ModuleGraph;
+use deno_terminal::colors;
 
 mod extensions;
 mod npm_tarball;
@@ -241,10 +240,9 @@ async fn create_graph(
   package: &JsrPackageConfig,
   pack_flags: &PackFlags,
 ) -> Result<ModuleGraph, AnyError> {
-  use deno_graph::WorkspaceFastCheckOption;
-
   use deno_cli_core::args::config_to_deno_graph_workspace_member;
   use deno_cli_core::graph_util::BuildFastCheckGraphOptions;
+  use deno_graph::WorkspaceFastCheckOption;
 
   // Build initial graph without fast check DTS
   let mut graph = module_graph_creator

@@ -13,23 +13,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use deno_cache_dir::file_fetcher::CacheSetting;
-use deno_config::deno_json::NodeModulesDirMode;
-use deno_core::anyhow::Context;
-use deno_core::anyhow::anyhow;
-use deno_core::anyhow::bail;
-use deno_core::error::AnyError;
-use deno_core::serde_json;
-use deno_core::url::Url;
-use deno_npm_installer::PackagesAllowedScripts;
-use deno_path_util::resolve_url_or_path;
-use deno_semver::jsr::JsrPackageReqReference;
-use deno_semver::npm::NpmPackageReqReference;
-use jsonc_parser::cst::CstInputValue;
-use log::Level;
-use once_cell::sync::Lazy;
-use regex::Regex;
-use regex::RegexBuilder;
-
 use deno_cli_core::args::CompileFlags;
 use deno_cli_core::args::ConfigFlag;
 use deno_cli_core::args::DenoSubcommand;
@@ -51,6 +34,22 @@ use deno_cli_core::file_fetcher::create_cli_file_fetcher;
 use deno_cli_core::jsr::JsrFetchResolver;
 use deno_cli_core::util::env::resolve_cwd;
 use deno_cli_core::util::fs::canonicalize_path_maybe_not_exists;
+use deno_config::deno_json::NodeModulesDirMode;
+use deno_core::anyhow::Context;
+use deno_core::anyhow::anyhow;
+use deno_core::anyhow::bail;
+use deno_core::error::AnyError;
+use deno_core::serde_json;
+use deno_core::url::Url;
+use deno_npm_installer::PackagesAllowedScripts;
+use deno_path_util::resolve_url_or_path;
+use deno_semver::jsr::JsrPackageReqReference;
+use deno_semver::npm::NpmPackageReqReference;
+use jsonc_parser::cst::CstInputValue;
+use log::Level;
+use once_cell::sync::Lazy;
+use regex::Regex;
+use regex::RegexBuilder;
 
 pub async fn install_global(
   flags: Arc<Flags>,
@@ -1499,18 +1498,18 @@ fn tarball_url_matches_registry(tarball_url: &Url, registry_url: &Url) -> bool {
 mod tests {
   use std::process::Command;
 
-  use deno_lib::args::UnstableConfig;
-  use deno_npm::resolution::NpmVersionResolver;
-  use test_util::TempDir;
-  use test_util::testdata_path;
-
-  use super::*;
   use deno_cli_core::args::ConfigFlag;
   use deno_cli_core::args::PermissionFlags;
   use deno_cli_core::args::UninstallFlagsGlobal;
   use deno_cli_core::http_util::HttpClientProvider;
   use deno_cli_core::util::env::resolve_cwd;
   use deno_cli_core::util::fs::canonicalize_path;
+  use deno_lib::args::UnstableConfig;
+  use deno_npm::resolution::NpmVersionResolver;
+  use test_util::TempDir;
+  use test_util::testdata_path;
+
+  use super::*;
 
   async fn create_install_shim(
     flags: &Flags,

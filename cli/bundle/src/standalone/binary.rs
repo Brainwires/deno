@@ -18,6 +18,26 @@ use deno_ast::MediaType;
 use deno_ast::ModuleKind;
 use deno_ast::ModuleSpecifier;
 use deno_cache_dir::CACHE_PERM;
+use deno_cli_core::args::CliOptions;
+use deno_cli_core::args::CompileFlags;
+use deno_cli_core::args::JavaScriptEngine;
+use deno_cli_core::args::get_default_v8_flags;
+use deno_cli_core::args::resolve_compile_target;
+use deno_cli_core::cache::DenoDir;
+use deno_cli_core::file_fetcher::CliFileFetcher;
+use deno_cli_core::http_util::HttpClientProvider;
+use deno_cli_core::module_loader::CliEmitter;
+use deno_cli_core::node::CliCjsModuleExportAnalyzer;
+use deno_cli_core::npm::CliNpmResolver;
+use deno_cli_core::resolver::CliCjsTracker;
+use deno_cli_core::sys::CliSys;
+use deno_cli_core::util::archive;
+use deno_cli_core::util::env::handle_dotenv_error;
+use deno_cli_core::util::env::handle_dotenv_io_error;
+use deno_cli_core::util::env::handle_dotenv_not_found;
+use deno_cli_core::util::progress_bar::ProgressBar;
+use deno_cli_core::util::progress_bar::ProgressBarStyle;
+use deno_cli_core::util::progress_bar::ProgressMessagePrompt;
 use deno_core::anyhow::Context;
 use deno_core::anyhow::bail;
 use deno_core::error::AnyError;
@@ -67,26 +87,6 @@ use node_resolver::analyze::ResolvedCjsAnalysis;
 use sys_traits::FsRead;
 
 use super::virtual_fs::output_vfs;
-use deno_cli_core::args::CliOptions;
-use deno_cli_core::args::CompileFlags;
-use deno_cli_core::args::JavaScriptEngine;
-use deno_cli_core::args::get_default_v8_flags;
-use deno_cli_core::args::resolve_compile_target;
-use deno_cli_core::cache::DenoDir;
-use deno_cli_core::file_fetcher::CliFileFetcher;
-use deno_cli_core::http_util::HttpClientProvider;
-use deno_cli_core::module_loader::CliEmitter;
-use deno_cli_core::node::CliCjsModuleExportAnalyzer;
-use deno_cli_core::npm::CliNpmResolver;
-use deno_cli_core::resolver::CliCjsTracker;
-use deno_cli_core::sys::CliSys;
-use deno_cli_core::util::archive;
-use deno_cli_core::util::env::handle_dotenv_error;
-use deno_cli_core::util::env::handle_dotenv_io_error;
-use deno_cli_core::util::env::handle_dotenv_not_found;
-use deno_cli_core::util::progress_bar::ProgressBar;
-use deno_cli_core::util::progress_bar::ProgressBarStyle;
-use deno_cli_core::util::progress_bar::ProgressMessagePrompt;
 
 /// A URL that can be designated as the base for relative URLs.
 ///
@@ -2535,6 +2535,7 @@ mod tests {
   use std::cell::Cell;
   use std::path::Path;
 
+  use deno_cli_core::args::JavaScriptEngine;
   use deno_core::error::AnyError;
 
   use super::DenextDenortSource;
@@ -2554,7 +2555,6 @@ mod tests {
   use super::sha256_hex;
   use super::sha256sums_entry;
   use super::update_public_key_from_config;
-  use deno_cli_core::args::JavaScriptEngine;
 
   #[test]
   fn denext_denort_is_the_release_asset() {

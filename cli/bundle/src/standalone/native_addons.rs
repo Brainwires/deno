@@ -18,11 +18,10 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::path::PathBuf;
 
+use deno_cli_core::npm::CliNpmResolver;
 use deno_core::error::AnyError;
 use deno_npm::NpmPackageId;
 use deno_npm::NpmSystemInfo;
-
-use deno_cli_core::npm::CliNpmResolver;
 
 #[derive(Debug, Clone)]
 #[allow(

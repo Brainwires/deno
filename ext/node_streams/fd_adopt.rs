@@ -96,11 +96,7 @@ fn has_unscoped_read_write(state: &OpState, api_name: &str) -> bool {
 /// at startup (see the module docs). Checked before the fd is claimed, so a
 /// refused isolate never takes it from one that may use it.
 #[cfg(unix)]
-pub fn may_adopt_inherited(
-  state: &OpState,
-  fd: i32,
-  api_name: &str,
-) -> bool {
+pub fn may_adopt_inherited(state: &OpState, fd: i32, api_name: &str) -> bool {
   use std::os::fd::FromRawFd;
   if has_process_wide_grant(state, api_name) {
     return true;

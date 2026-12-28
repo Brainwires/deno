@@ -6,6 +6,12 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use deno_cli_core::args::CliOptions;
+use deno_cli_core::args::Flags;
+use deno_cli_core::args::VersionFlags;
+use deno_cli_core::args::VersionIncrement;
+use deno_cli_core::factory::CliFactory;
+use deno_cli_core::util::git::run_git;
 use deno_config::workspace::JsrPackageConfig;
 use deno_core::anyhow::Context;
 use deno_core::anyhow::bail;
@@ -17,13 +23,6 @@ use jsonc_parser::cst::CstObject;
 use jsonc_parser::cst::CstRootNode;
 use jsonc_parser::json;
 use log::info;
-
-use deno_cli_core::args::CliOptions;
-use deno_cli_core::args::Flags;
-use deno_cli_core::args::VersionFlags;
-use deno_cli_core::args::VersionIncrement;
-use deno_cli_core::factory::CliFactory;
-use deno_cli_core::util::git::run_git;
 
 struct ConfigUpdater {
   cst: CstRootNode,

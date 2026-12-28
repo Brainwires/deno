@@ -21,21 +21,6 @@ use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use deno_ast::ParsedSource;
-use deno_config::deno_json::NewLineKind;
-use deno_config::glob::FileCollector;
-use deno_config::glob::FilePatterns;
-use deno_core::anyhow::Context;
-use deno_core::anyhow::anyhow;
-use deno_core::anyhow::bail;
-use deno_core::error::AnyError;
-use deno_core::futures;
-use deno_core::parking_lot::Mutex;
-use deno_core::unsync::spawn_blocking;
-use log::debug;
-use log::info;
-use log::warn;
-
-use crate::fmt_editorconfig::EditorConfigCache;
 use deno_cli_core::args::CliOptions;
 use deno_cli_core::args::Flags;
 use deno_cli_core::args::FmtFlags;
@@ -53,6 +38,21 @@ use deno_cli_core::util;
 use deno_cli_core::util::file_watcher;
 use deno_cli_core::util::fs::canonicalize_path;
 use deno_cli_core::util::path::get_extension;
+use deno_config::deno_json::NewLineKind;
+use deno_config::glob::FileCollector;
+use deno_config::glob::FilePatterns;
+use deno_core::anyhow::Context;
+use deno_core::anyhow::anyhow;
+use deno_core::anyhow::bail;
+use deno_core::error::AnyError;
+use deno_core::futures;
+use deno_core::parking_lot::Mutex;
+use deno_core::unsync::spawn_blocking;
+use log::debug;
+use log::info;
+use log::warn;
+
+use crate::fmt_editorconfig::EditorConfigCache;
 
 /// Format JavaScript/TypeScript files.
 pub async fn format(

@@ -5,6 +5,13 @@ use std::sync::Arc;
 
 use dashmap::DashMap;
 use deno_cache_dir::HttpCache;
+use deno_cli_core::args::jsr_api_url;
+use deno_cli_core::args::jsr_url;
+use deno_cli_core::file_fetcher::CliFileFetcher;
+use deno_cli_core::file_fetcher::TextDecodedFile;
+use deno_cli_core::jsr::JsrFetchResolver;
+use deno_cli_core::jsr::partial_jsr_package_version_info_from_slice;
+use deno_cli_core::sys::CliSys;
 use deno_core::anyhow::anyhow;
 use deno_core::error::AnyError;
 use deno_core::serde_json;
@@ -24,13 +31,6 @@ use serde::Deserialize;
 
 use super::config::ConfigData;
 use super::search::PackageSearchApi;
-use deno_cli_core::args::jsr_api_url;
-use deno_cli_core::args::jsr_url;
-use deno_cli_core::file_fetcher::CliFileFetcher;
-use deno_cli_core::file_fetcher::TextDecodedFile;
-use deno_cli_core::jsr::JsrFetchResolver;
-use deno_cli_core::jsr::partial_jsr_package_version_info_from_slice;
-use deno_cli_core::sys::CliSys;
 
 #[derive(Debug)]
 struct WorkspacePackage {

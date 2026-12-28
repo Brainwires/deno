@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use deno_ast::ModuleSpecifier;
+use deno_cli_core::sys::CliSys;
 use deno_config::deno_json::LintRulesConfig;
 use deno_config::workspace::WorkspaceDirectory;
 use deno_core::anyhow::bail;
@@ -14,8 +15,6 @@ use deno_lint::diagnostic::LintDiagnostic;
 use deno_lint::rules::LintRule;
 use deno_lint::tags;
 use deno_resolver::workspace::WorkspaceResolver;
-
-use deno_cli_core::sys::CliSys;
 
 mod no_sloppy_imports;
 mod no_slow_types;
@@ -277,8 +276,9 @@ fn filtered_rules(
 
 #[cfg(test)]
 mod test {
-  use super::*;
   use deno_cli_core::args::LintRulesConfig;
+
+  use super::*;
 
   #[test]
   fn recommended_rules_when_no_tags_in_config() {

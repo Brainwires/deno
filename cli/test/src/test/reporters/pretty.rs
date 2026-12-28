@@ -2,10 +2,11 @@
 
 use std::io::IsTerminal;
 
+use deno_cli_core::util::console::filter_destructive_ansi;
+
 use super::common;
 use super::fmt::to_relative_path_or_remote_url;
 use super::*;
-use deno_cli_core::util::console::filter_destructive_ansi;
 
 pub struct PrettyTestReporter {
   parallel: bool,

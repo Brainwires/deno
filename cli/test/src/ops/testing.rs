@@ -6,6 +6,14 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use deno_cli_core::vitest::mocks::op_vitest_mock_keys;
+use deno_cli_core::vitest::mocks::op_vitest_mock_resolve;
+use deno_cli_core::vitest::mocks::op_vitest_mock_set;
+use deno_cli_core::vitest::mocks::op_vitest_mocks_enable;
+use deno_cli_core::vitest::mocks::op_vitest_mocks_poll;
+use deno_cli_core::vitest::mocks::op_vitest_mocks_respond;
+use deno_cli_core::vitest::mocks::op_vitest_mocks_set_generation;
+use deno_cli_core::vitest::mocks::op_vitest_resolve_import;
 use deno_core::ModuleSpecifier;
 use deno_core::OpState;
 use deno_core::op2;
@@ -28,14 +36,6 @@ use crate::test::TestLocation;
 use crate::test::TestSnapshotSummary;
 use crate::test::TestStepDescription;
 use crate::test::TestStepResult;
-use deno_cli_core::vitest::mocks::op_vitest_mock_keys;
-use deno_cli_core::vitest::mocks::op_vitest_mock_resolve;
-use deno_cli_core::vitest::mocks::op_vitest_mock_set;
-use deno_cli_core::vitest::mocks::op_vitest_mocks_enable;
-use deno_cli_core::vitest::mocks::op_vitest_mocks_poll;
-use deno_cli_core::vitest::mocks::op_vitest_mocks_respond;
-use deno_cli_core::vitest::mocks::op_vitest_mocks_set_generation;
-use deno_cli_core::vitest::mocks::op_vitest_resolve_import;
 
 deno_core::extension!(deno_test,
   ops = [

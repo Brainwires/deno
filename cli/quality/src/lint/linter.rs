@@ -11,6 +11,9 @@ use deno_ast::MediaType;
 use deno_ast::ModuleSpecifier;
 use deno_ast::ParsedSource;
 use deno_ast::SourceTextInfo;
+use deno_cli_core::sys::CliSys;
+use deno_cli_core::util::fs::specifier_from_file_path;
+use deno_cli_core::util::text_encoding::Utf16Map;
 use deno_core::anyhow::Context;
 use deno_core::error::AnyError;
 use deno_core::futures::FutureExt as _;
@@ -32,9 +35,6 @@ use super::plugins::PluginHostProxy;
 use super::rules::FileOrPackageLintRule;
 use super::rules::PackageLintRule;
 use super::tsgolint::TsgolintResults;
-use deno_cli_core::sys::CliSys;
-use deno_cli_core::util::fs::specifier_from_file_path;
-use deno_cli_core::util::text_encoding::Utf16Map;
 
 pub struct CliLinterOptions {
   pub configured_rules: ConfiguredRules,

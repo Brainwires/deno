@@ -6,18 +6,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use deno_cache_dir::file_fetcher::CacheSetting;
-use deno_config::deno_json::MinimumDependencyAgeConfig;
-use deno_config::deno_json::NewestDependencyDate;
-use deno_core::anyhow;
-use deno_core::error::AnyError;
-use deno_core::serde_json;
-use deno_npm_installer::PackagesAllowedScripts;
-use deno_semver::jsr::JsrPackageReqReference;
-use deno_semver::npm::NpmPackageReqReference;
-use deno_semver::package::PackageReq;
-use node_resolver::BinValue;
-
-use crate::pm::CacheTopLevelDepsOptions;
 use deno_cli_core::args::CliOptions;
 use deno_cli_core::args::ConfigFlag;
 use deno_cli_core::args::DenoXShimName;
@@ -33,6 +21,18 @@ use deno_cli_core::util::console::ConfirmOptions;
 use deno_cli_core::util::console::confirm;
 use deno_cli_core::util::draw_thread::DrawThread;
 use deno_cli_core::util::fs::canonicalize_path;
+use deno_config::deno_json::MinimumDependencyAgeConfig;
+use deno_config::deno_json::NewestDependencyDate;
+use deno_core::anyhow;
+use deno_core::error::AnyError;
+use deno_core::serde_json;
+use deno_npm_installer::PackagesAllowedScripts;
+use deno_semver::jsr::JsrPackageReqReference;
+use deno_semver::npm::NpmPackageReqReference;
+use deno_semver::package::PackageReq;
+use node_resolver::BinValue;
+
+use crate::pm::CacheTopLevelDepsOptions;
 
 /// Renders the `--minimum-dependency-age` argument for the re-run `deno run`
 /// subprocess, but only when the user passed the flag EXPLICITLY on the CLI.

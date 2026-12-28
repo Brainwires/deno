@@ -2,12 +2,6 @@
 
 use std::sync::Arc;
 
-use deno_core::error::AnyError;
-use deno_lib::version::NODE_VERSION;
-use deno_lib::version::upstream_deno_version;
-use deno_package_json::EngineMismatchKind;
-use deno_resolver::workspace::WorkspaceResolver;
-
 pub use deno_cli_core::args::Flags;
 use deno_cli_core::args::InstallEntrypointsFlags;
 use deno_cli_core::args::InstallFlags;
@@ -20,6 +14,11 @@ pub use deno_cli_core::install_reporter::InstallReporter;
 use deno_cli_core::npm::CliNpmResolver;
 use deno_cli_core::sys::CliSys;
 use deno_cli_core::util::display;
+use deno_core::error::AnyError;
+use deno_lib::version::NODE_VERSION;
+use deno_lib::version::upstream_deno_version;
+use deno_package_json::EngineMismatchKind;
+use deno_resolver::workspace::WorkspaceResolver;
 
 mod global;
 mod local;

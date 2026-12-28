@@ -7,6 +7,8 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use deno_ast::ModuleSpecifier;
+use deno_cli_core::args::CliOptions;
+use deno_cli_core::sys::CliSys;
 use deno_config::glob::FileCollector;
 use deno_config::glob::FilePatterns;
 use deno_core::error::AnyError;
@@ -14,8 +16,6 @@ use thiserror::Error;
 
 use super::diagnostics::PublishDiagnostic;
 use super::diagnostics::PublishDiagnosticsCollector;
-use deno_cli_core::args::CliOptions;
-use deno_cli_core::sys::CliSys;
 
 /// A package path, like '/foo' or '/foo/bar'. The path is prefixed with a slash
 /// and does not end with a slash.

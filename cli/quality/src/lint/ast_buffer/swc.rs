@@ -91,6 +91,7 @@ use deno_ast::view::TsTypeOperatorOp;
 use deno_ast::view::UnaryOp;
 use deno_ast::view::UpdateOp;
 use deno_ast::view::VarDeclKind;
+use deno_cli_core::util::text_encoding::Utf16Map;
 
 use super::buffer::AstBufSerializer;
 use super::buffer::CommentKind;
@@ -102,7 +103,6 @@ use super::ts_estree::SourceKind;
 use super::ts_estree::TsEsTreeBuilder;
 use super::ts_estree::TsKeywordKind;
 use super::ts_estree::TsModuleKind;
-use deno_cli_core::util::text_encoding::Utf16Map;
 
 pub fn serialize_swc_to_buffer(
   parsed_source: &ParsedSource,

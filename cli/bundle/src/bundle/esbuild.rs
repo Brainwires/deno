@@ -4,6 +4,11 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use deno_cli_core::cache::DenoDir;
+use deno_cli_core::npm::CliNpmCache;
+use deno_cli_core::npm::CliNpmCacheHttpClient;
+use deno_cli_core::npm::CliNpmRegistryInfoProvider;
+use deno_cli_core::sys::CliSys;
 use deno_core::anyhow;
 use deno_core::anyhow::Context;
 use deno_core::error::AnyError;
@@ -12,12 +17,6 @@ use deno_npm_cache::TarballCache;
 use deno_npmrc::ResolvedNpmRc;
 use deno_resolver::workspace::WorkspaceNpmLinkPackagesRc;
 use deno_semver::package::PackageNv;
-
-use deno_cli_core::cache::DenoDir;
-use deno_cli_core::npm::CliNpmCache;
-use deno_cli_core::npm::CliNpmCacheHttpClient;
-use deno_cli_core::npm::CliNpmRegistryInfoProvider;
-use deno_cli_core::sys::CliSys;
 
 pub const ESBUILD_VERSION: &str = "0.25.5";
 // Bump when helper acquisition semantics change so an existing executable is

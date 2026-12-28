@@ -6,13 +6,12 @@ use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
+use deno_cli_core::util::fs::canonicalize_path;
 use deno_core::anyhow::Context;
 use deno_core::anyhow::bail;
 use deno_core::error::AnyError;
 use deno_core::serde_json;
 use deno_core::serde_json::json;
-
-use deno_cli_core::util::fs::canonicalize_path;
 
 static TEST_ENV_VAR_NAME: &str = "DENO_TEST_JUPYTER_PATH";
 

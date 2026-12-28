@@ -9,6 +9,9 @@ use std::io::{self};
 use std::path::Path;
 use std::path::PathBuf;
 
+use deno_cli_core::args::CoverageType;
+use deno_cli_core::colors;
+use deno_cli_core::util::fs::canonicalize_path;
 use deno_core::error::AnyError;
 use deno_core::url::Url;
 use deno_lib::version::DENO_VERSION_INFO;
@@ -17,9 +20,6 @@ use deno_print::drop_println;
 
 use super::CoverageReport;
 use super::util;
-use deno_cli_core::args::CoverageType;
-use deno_cli_core::colors;
-use deno_cli_core::util::fs::canonicalize_path;
 
 #[derive(Default, Debug)]
 pub struct CoverageStats<'a> {

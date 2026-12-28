@@ -8,9 +8,10 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::iter::Peekable;
 
+use deno_cli_core::cdp;
+
 use super::range_tree::RangeTree;
 use super::range_tree::RangeTreeArena;
-use deno_cli_core::cdp;
 
 #[derive(Eq, PartialEq, Clone, Debug)]
 pub struct ProcessCoverage {

@@ -2817,7 +2817,9 @@ impl ContentRulesOutcome {
 /// A refused content rule call that answers at once (`set`,
 /// `setForPartition`, `allowSites`), as a [`WebViewOutcome`]: laufey's
 /// `no_window` is the public `closed`.
-pub fn content_rules_outcome(result: Result<(), &'static str>) -> WebViewOutcome {
+pub fn content_rules_outcome(
+  result: Result<(), &'static str>,
+) -> WebViewOutcome {
   match result {
     Ok(()) => WebViewOutcome::ok(),
     Err(code) => {
@@ -3966,7 +3968,10 @@ impl PendingCloses {
 /// embedded NUL (`"a\0b"`) cannot cross it: the laufey crate panicked on one,
 /// and a panic there exits the whole app. Every op that hands a string to the
 /// backend refuses one first, with a TypeError naming the argument.
-pub fn reject_nul(what: &str, value: &str) -> Result<(), deno_error::JsErrorBox> {
+pub fn reject_nul(
+  what: &str,
+  value: &str,
+) -> Result<(), deno_error::JsErrorBox> {
   if value.contains('\0') {
     Err(deno_error::JsErrorBox::type_error(format!(
       "{what} must not contain a NUL character"
@@ -5638,7 +5643,6 @@ impl DesktopBakedCapabilities {
   }
 }
 
-
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MenuItem {
@@ -5671,7 +5675,6 @@ pub enum MenuItem {
   },
 }
 
-
 /// `BrowserWindow.createWebView()`'s work: validate, then ask the backend.
 /// `allowPopups: "window"` (laufey 0.14) where the engine opens no popup
 /// windows (`webViewCapabilities().popupWindows`): refused as
@@ -5684,7 +5687,6 @@ pub fn popup_windows_refused(
   options.allow_popups.as_deref() == Some("window")
     && !capabilities().popup_windows
 }
-
 
 pub fn desktop_api(
   state: &std::rc::Rc<std::cell::RefCell<OpState>>,
@@ -5750,7 +5752,6 @@ pub fn check_desktop_integration(
     .map_err(deno_error::JsErrorBox::from_err)
 }
 
-
 /// A `Deno.desktop.secureStore` call (laufey API 47).
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -5812,7 +5813,6 @@ impl From<SecretOutcome> for SecretResultInfo {
   }
 }
 
-
 /// What [`DesktopApi::any_window_visible`] answers for the app's open windows'
 /// visibilities: `false` only when there is at least one window and every one
 /// is hidden. An app with no window at all (a tray-only app, or one between
@@ -5829,7 +5829,6 @@ pub fn windows_visibility(visible: impl IntoIterator<Item = bool>) -> bool {
   !any_window
 }
 
-
 /// How `Dock.setProgress` draws its bar (laufey's `DockProgressMode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DockProgressMode {
@@ -5840,7 +5839,6 @@ pub enum DockProgressMode {
   /// Yellow (macOS, Windows).
   Paused,
 }
-
 
 fn webview_partitions() -> &'static Mutex<HashMap<u32, String>> {
   static PARTITIONS: OnceLock<Mutex<HashMap<u32, String>>> = OnceLock::new();

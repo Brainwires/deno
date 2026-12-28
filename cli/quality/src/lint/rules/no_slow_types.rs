@@ -4,6 +4,7 @@ use std::borrow::Cow;
 
 use deno_ast::ModuleSpecifier;
 use deno_ast::diagnostics::Diagnostic;
+pub use deno_cli_core::graph_util::collect_no_slow_type_diagnostics;
 use deno_graph::ModuleGraph;
 use deno_lint::diagnostic::LintDiagnostic;
 use deno_lint::diagnostic::LintDiagnosticDetails;
@@ -12,7 +13,6 @@ use deno_lint::diagnostic::LintDocsUrl;
 use deno_lint::tags;
 
 use super::PackageLintRule;
-pub use deno_cli_core::graph_util::collect_no_slow_type_diagnostics;
 
 const CODE: &str = "no-slow-types";
 

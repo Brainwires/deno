@@ -8,6 +8,17 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
+use deno_cli_core::args::DenoSubcommand;
+use deno_cli_core::args::flags_from_vec;
+use deno_cli_core::args::parallelism_count;
+use deno_cli_core::factory::CliFactory;
+use deno_cli_core::util::env::WatchEnvTracker;
+use deno_cli_core::util::env::resolve_cwd_or_fallback;
+use deno_cli_test::test;
+use deno_cli_test::test::FailFastTracker;
+use deno_cli_test::test::TestFailure;
+use deno_cli_test::test::TestFailureFormatOptions;
+use deno_cli_test::test::create_test_event_channel;
 use deno_core::ModuleSpecifier;
 use deno_core::anyhow::anyhow;
 use deno_core::error::AnyError;
@@ -36,17 +47,6 @@ use crate::logging::lsp_log;
 use crate::urls::uri_parse_unencoded;
 use crate::urls::uri_to_url;
 use crate::urls::url_to_uri;
-use deno_cli_core::args::DenoSubcommand;
-use deno_cli_core::args::flags_from_vec;
-use deno_cli_core::args::parallelism_count;
-use deno_cli_core::factory::CliFactory;
-use deno_cli_core::util::env::WatchEnvTracker;
-use deno_cli_core::util::env::resolve_cwd_or_fallback;
-use deno_cli_test::test;
-use deno_cli_test::test::FailFastTracker;
-use deno_cli_test::test::TestFailure;
-use deno_cli_test::test::TestFailureFormatOptions;
-use deno_cli_test::test::create_test_event_channel;
 
 /// Logic to convert a test request into a set of test modules to be tested and
 /// any filters to be applied to those tests

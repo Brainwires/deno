@@ -6,6 +6,18 @@ use std::sync::Arc;
 
 use deno_cache_dir::GlobalOrLocalHttpCache;
 use deno_cache_dir::file_fetcher::CacheSetting;
+use deno_cli_core::args::AddFlags;
+use deno_cli_core::args::CliOptions;
+use deno_cli_core::args::Flags;
+use deno_cli_core::args::LinkFlags;
+use deno_cli_core::args::RemoveFlags;
+use deno_cli_core::args::UnlinkFlags;
+use deno_cli_core::factory::CliFactory;
+use deno_cli_core::file_fetcher::CreateCliFileFetcherOptions;
+use deno_cli_core::file_fetcher::create_cli_file_fetcher;
+use deno_cli_core::jsr::JsrFetchResolver;
+use deno_cli_core::npm::NpmFetchResolver;
+use deno_cli_core::npm::PackageInfoLoadError;
 use deno_core::anyhow::Context;
 use deno_core::anyhow::bail;
 use deno_core::error::AnyError;
@@ -25,19 +37,6 @@ use jsonc_parser::cst::CstObject;
 use jsonc_parser::cst::CstObjectProp;
 use jsonc_parser::cst::CstRootNode;
 use jsonc_parser::json;
-
-use deno_cli_core::args::AddFlags;
-use deno_cli_core::args::CliOptions;
-use deno_cli_core::args::Flags;
-use deno_cli_core::args::LinkFlags;
-use deno_cli_core::args::RemoveFlags;
-use deno_cli_core::args::UnlinkFlags;
-use deno_cli_core::factory::CliFactory;
-use deno_cli_core::file_fetcher::CreateCliFileFetcherOptions;
-use deno_cli_core::file_fetcher::create_cli_file_fetcher;
-use deno_cli_core::jsr::JsrFetchResolver;
-use deno_cli_core::npm::NpmFetchResolver;
-use deno_cli_core::npm::PackageInfoLoadError;
 
 mod approve_scripts;
 mod audit;
