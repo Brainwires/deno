@@ -18,11 +18,9 @@ uv_compat_export = []
 [dependencies]
 deno_net_route.workspace = true
 futures.workspace = true
+libc.workspace = true
 smallvec.workspace = true
 tokio.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 sys_traits = { workspace = true, features = ["real"] }

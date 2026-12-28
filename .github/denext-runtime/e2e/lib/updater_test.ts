@@ -1,5 +1,5 @@
 // Copyright 2026 the Denext authors. MIT license.
-// runtime/ops/desktop_update/updater.js's download loop, without a runtime:
+// ext/desktop_update/src/updater.js's download loop, without a runtime:
 // the script is evaluated against fake ops and a fake fetch.
 //
 //   deno test -A --no-config --no-lock .github/denext-runtime/e2e/lib/
@@ -8,7 +8,7 @@
 
 const SOURCE = await Deno.readTextFile(
   new URL(
-    "../../../../runtime/ops/desktop_update/updater.js",
+    "../../../../ext/desktop_update/src/updater.js",
     import.meta.url,
   ),
 );

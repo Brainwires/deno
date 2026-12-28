@@ -642,7 +642,7 @@ jobs:
           # updater.js: lib/updater_test.ts evaluates it against fake ops
           sparse-checkout: |
             .github/denext-runtime
-            runtime/ops/desktop_update/updater.js
+            ext/desktop_update/src/updater.js
           sparse-checkout-cone-mode: false
       # Once more when it failed: a sparse or partial clone fetches its blobs lazily, outside
       # actions/checkout's own fetch retries (a GitHub HTTP/2 stream reset killed .36's e2e checkout).
@@ -652,7 +652,7 @@ jobs:
           # updater.js: lib/updater_test.ts evaluates it against fake ops
           sparse-checkout: |
             .github/denext-runtime
-            runtime/ops/desktop_update/updater.js
+            ext/desktop_update/src/updater.js
           sparse-checkout-cone-mode: false
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         env:
