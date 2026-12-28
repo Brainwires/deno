@@ -229,7 +229,8 @@ fn run(args: &[String]) -> Result<(), String> {
       let stamped = stamp_binary_bytes(original, payload.clone())?;
       verify_binary_bytes(&stamped, &payload)?;
       write_atomic(&input, &output, &stamped)?;
-      println!(
+      let _ = writeln!(
+        std::io::stdout(),
         "stamped {SECTION_NAME} ({} bytes) into {}",
         payload.len(),
         output.display()
@@ -241,7 +242,8 @@ fn run(args: &[String]) -> Result<(), String> {
       let bytes = fs::read(&binary)
         .map_err(|e| format!("read {}: {e}", binary.display()))?;
       verify_binary_bytes(&bytes, &payload)?;
-      println!(
+      let _ = writeln!(
+        std::io::stdout(),
         "verified {SECTION_NAME} ({} bytes) in {}",
         payload.len(),
         binary.display()
@@ -256,7 +258,7 @@ fn main() -> ExitCode {
   match run(&args) {
     Ok(()) => ExitCode::SUCCESS,
     Err(err) => {
-      eprintln!("denort_pin_stamper: {err}");
+      let _ = writeln!(std::io::stderr(), "denort_pin_stamper: {err}");
       ExitCode::FAILURE
     }
   }
