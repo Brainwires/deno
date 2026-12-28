@@ -24,7 +24,7 @@ v8_enable_v8_checks = ["v8/v8_enable_v8_checks"]
 unsafe_runtime_options = []
 unsafe_use_unprotected_platform = []
 snapshot_flags_eager_parse = []
-uv_compat_export = []
+uv_compat_export = ["deno_uv_compat/uv_compat_export"]
 v8 = ["v8/v8", "serde_v8/v8"]
 
 [dependencies]
@@ -37,10 +37,10 @@ bytes.workspace = true
 cooked-waker.workspace = true
 deno_core_icudata = { workspace = true, optional = true }
 deno_error = { workspace = true, features = ["serde_json", "serde", "url", "tokio"] }
-deno_net_route.workspace = true
 deno_ops.workspace = true
 deno_path_util.workspace = true
 deno_unsync = { workspace = true, features = ["tokio"] }
+deno_uv_compat.workspace = true
 futures.workspace = true
 indexmap.workspace = true
 inventory = "0.3.21"
@@ -62,9 +62,6 @@ url.workspace = true
 uuid.workspace = true
 v8.workspace = true
 wasm_dep_analyzer = "0.4.0"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Security_Authorization"] }
 
 [dev-dependencies]
 bencher.workspace = true

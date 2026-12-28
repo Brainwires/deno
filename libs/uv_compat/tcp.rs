@@ -11,52 +11,52 @@ use std::task::Context;
 use std::task::Poll;
 
 #[cfg(unix)]
-pub(crate) use libc::AF_INET;
+pub use libc::AF_INET;
 #[cfg(unix)]
 use libc::AF_INET6;
 #[cfg(unix)]
-pub(crate) use libc::sockaddr_in;
+pub use libc::sockaddr_in;
 #[cfg(unix)]
 use libc::sockaddr_in6;
 #[cfg(unix)]
 type sa_family_t = libc::sa_family_t;
 #[cfg(windows)]
-pub(crate) use win_sock::AF_INET;
+pub use win_sock::AF_INET;
 #[cfg(windows)]
 use win_sock::AF_INET6;
 #[cfg(windows)]
-pub(crate) use win_sock::sockaddr_in;
+pub use win_sock::sockaddr_in;
 #[cfg(windows)]
 use win_sock::sockaddr_in6;
 
-use crate::uv_compat::UV_EADDRINUSE;
-use crate::uv_compat::UV_EAGAIN;
-use crate::uv_compat::UV_EALREADY;
-use crate::uv_compat::UV_ECANCELED;
-use crate::uv_compat::UV_EINVAL;
-use crate::uv_compat::UV_ENOBUFS;
-use crate::uv_compat::UV_ENOTCONN;
+use crate::UV_EADDRINUSE;
+use crate::UV_EAGAIN;
+use crate::UV_EALREADY;
+use crate::UV_ECANCELED;
+use crate::UV_EINVAL;
+use crate::UV_ENOBUFS;
+use crate::UV_ENOTCONN;
 #[cfg(unix)]
-use crate::uv_compat::UV_ENOTSUP;
-use crate::uv_compat::UV_EOF;
-use crate::uv_compat::UV_EPIPE;
-use crate::uv_compat::UV_HANDLE_ACTIVE;
-use crate::uv_compat::UV_HANDLE_REF;
-use crate::uv_compat::get_inner;
-use crate::uv_compat::uv_alloc_cb;
-use crate::uv_compat::uv_buf_t;
-use crate::uv_compat::uv_connect_cb;
-use crate::uv_compat::uv_connect_t;
-use crate::uv_compat::uv_connection_cb;
-use crate::uv_compat::uv_handle_t;
-use crate::uv_compat::uv_handle_type;
-use crate::uv_compat::uv_loop_t;
-use crate::uv_compat::uv_read_cb;
-use crate::uv_compat::uv_shutdown_cb;
-use crate::uv_compat::uv_shutdown_t;
-use crate::uv_compat::uv_stream_t;
-use crate::uv_compat::uv_write_cb;
-use crate::uv_compat::uv_write_t;
+use crate::UV_ENOTSUP;
+use crate::UV_EOF;
+use crate::UV_EPIPE;
+use crate::UV_HANDLE_ACTIVE;
+use crate::UV_HANDLE_REF;
+use crate::get_inner;
+use crate::uv_alloc_cb;
+use crate::uv_buf_t;
+use crate::uv_connect_cb;
+use crate::uv_connect_t;
+use crate::uv_connection_cb;
+use crate::uv_handle_t;
+use crate::uv_handle_type;
+use crate::uv_loop_t;
+use crate::uv_read_cb;
+use crate::uv_shutdown_cb;
+use crate::uv_shutdown_t;
+use crate::uv_stream_t;
+use crate::uv_write_cb;
+use crate::uv_write_t;
 #[cfg(windows)]
 type sa_family_t = win_sock::sa_family_t;
 
@@ -114,8 +114,8 @@ pub struct uv_tcp_t {
   /// Deferred bind error (e.g. EADDRINUSE). Reported from listen/connect,
   /// matching libuv's `delayed_error` semantics.
   pub(crate) internal_delayed_error: c_int,
-  pub(crate) internal_stream: Option<tokio::net::TcpStream>,
-  pub(crate) internal_listener: Option<tokio::net::TcpListener>,
+  pub internal_stream: Option<tokio::net::TcpStream>,
+  pub internal_listener: Option<tokio::net::TcpListener>,
   pub(crate) internal_listener_addr: Option<SocketAddr>,
   pub(crate) internal_nodelay: bool,
   /// Desired SO_KEEPALIVE state `(enable, delay_secs)`. Stored so the
@@ -123,7 +123,7 @@ pub struct uv_tcp_t {
   /// when `uv_tcp_keepalive` is called before the connect future
   /// resolves, the option is applied from `poll_tcp_handle` after the
   /// stream is created. Mirrors how `internal_nodelay` is carried.
-  pub(crate) internal_keepalive: Option<(bool, c_uint)>,
+  pub internal_keepalive: Option<(bool, c_uint)>,
   pub(crate) internal_alloc_cb: Option<uv_alloc_cb>,
   pub(crate) internal_read_cb: Option<uv_read_cb>,
   pub(crate) internal_reading: bool,
@@ -143,7 +143,7 @@ pub struct uv_tcp_t {
   /// becomes ready. `None` on handles constructed via `new_tcp()`
   /// (tests, temporary values); real handles get one in `uv_tcp_init`.
   pub(crate) internal_waker:
-    Option<std::sync::Arc<crate::uv_compat::waker::TcpHandleWaker>>,
+    Option<std::sync::Arc<crate::waker::TcpHandleWaker>>,
 }
 
 impl uv_tcp_t {
@@ -422,8 +422,8 @@ pub unsafe fn uv_tcp_init(loop_: *mut uv_loop_t, tcp: *mut uv_tcp_t) -> c_int {
     write(addr_of_mut!((*tcp).internal_connection_cb), None);
     write(addr_of_mut!((*tcp).internal_backlog), VecDeque::new());
     write(addr_of_mut!((*tcp).internal_shutdown), None);
-    let shared = crate::uv_compat::get_inner(loop_).shared.clone();
-    let w = crate::uv_compat::waker::TcpHandleWaker::new(tcp as usize, shared);
+    let shared = crate::get_inner(loop_).shared.clone();
+    let w = crate::waker::TcpHandleWaker::new(tcp as usize, shared);
     write(addr_of_mut!((*tcp).internal_waker), Some(w));
   }
   0
@@ -472,7 +472,7 @@ unsafe fn check_tcp_open(tcp: *mut uv_tcp_t, fd: c_int) -> c_int {
     let loop_ = (*tcp).loop_;
     if !loop_.is_null() && get_inner(loop_).fd_exists(fd, tcp as *const c_void)
     {
-      return crate::uv_compat::UV_EEXIST;
+      return crate::UV_EEXIST;
     }
   }
   // The registration is dropped at once; `from_std` makes the real one.
@@ -1691,7 +1691,7 @@ pub(crate) unsafe fn poll_tcp_handle(
       // The connect path sets ACTIVE, but if the JS side doesn't start
       // reading (e.g. socket.pause() before connect), the flag must be
       // cleared so the handle doesn't keep the event loop alive.
-      crate::uv_compat::stream::maybe_clear_tcp_active(tcp_ptr);
+      crate::stream::maybe_clear_tcp_active(tcp_ptr);
     }
   }
 
@@ -1776,7 +1776,7 @@ pub(crate) unsafe fn poll_tcp_handle(
             Ok(0) => {
               read_cb(tcp_ptr as *mut uv_stream_t, UV_EOF as isize, &buf);
               (*tcp_ptr).internal_reading = false;
-              crate::uv_compat::stream::maybe_clear_tcp_active(tcp_ptr);
+              crate::stream::maybe_clear_tcp_active(tcp_ptr);
               break;
             }
             Ok(n) => {
@@ -1836,8 +1836,8 @@ pub(crate) unsafe fn poll_tcp_handle(
                 let raw = io_error_to_uv(e);
                 #[cfg(windows)]
                 {
-                  if raw == crate::uv_compat::UV_ECONNABORTED {
-                    crate::uv_compat::UV_ECONNRESET
+                  if raw == crate::UV_ECONNABORTED {
+                    crate::UV_ECONNRESET
                   } else {
                     raw
                   }
@@ -1849,7 +1849,7 @@ pub(crate) unsafe fn poll_tcp_handle(
               };
               read_cb(tcp_ptr as *mut uv_stream_t, status as isize, &buf);
               (*tcp_ptr).internal_reading = false;
-              crate::uv_compat::stream::maybe_clear_tcp_active(tcp_ptr);
+              crate::stream::maybe_clear_tcp_active(tcp_ptr);
               break;
             }
           }
@@ -2065,7 +2065,7 @@ pub(crate) unsafe fn poll_tcp_handle(
       && (*tcp_ptr).internal_shutdown.is_some()
       && (*tcp_ptr).internal_stream.is_some()
     {
-      crate::uv_compat::stream::complete_shutdown(tcp_ptr, cx);
+      crate::stream::complete_shutdown(tcp_ptr, cx);
       any_work = true;
     }
   }

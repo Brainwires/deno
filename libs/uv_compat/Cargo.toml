@@ -1,0 +1,37 @@
+# Copyright 2026 the Denext authors. MIT license.
+
+[package]
+name = "deno_uv_compat"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Drop-in replacement for libuv integrated with deno_core's event loop"
+
+[lib]
+path = "lib.rs"
+
+[features]
+uv_compat_export = []
+
+[dependencies]
+deno_net_route.workspace = true
+futures.workspace = true
+smallvec.workspace = true
+tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+sys_traits = { workspace = true, features = ["real"] }
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+] }

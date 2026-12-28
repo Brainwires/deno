@@ -49,7 +49,7 @@ pub struct uv_pipe_t {
   /// exclusive with `internal_stream` and `internal_listener`, which own
   /// their descriptors through Tokio wrappers.
   #[cfg(unix)]
-  pub(crate) internal_fd: Option<RawFd>,
+  pub internal_fd: Option<RawFd>,
   /// denext: this handle's claim on `internal_fd` (see [`RawFdClaim`]).
   /// Revoked once another handle of the thread opens the same descriptor.
   #[cfg(unix)]
@@ -59,7 +59,7 @@ pub struct uv_pipe_t {
   pub(crate) internal_async_fd: Option<tokio::io::unix::AsyncFd<RawFdWrapper>>,
 
   #[cfg(windows)]
-  pub(crate) internal_handle: Option<std::os::windows::io::RawHandle>,
+  pub internal_handle: Option<std::os::windows::io::RawHandle>,
   /// The pending read of `internal_handle` (a pipe without
   /// `FILE_FLAG_OVERLAPPED`), on its own thread; see [`WinPipeRead`].
   #[cfg(windows)]
@@ -134,11 +134,11 @@ pub struct uv_pipe_t {
 
   // Connected stream (from connect or accept)
   #[cfg(unix)]
-  pub(crate) internal_stream: Option<tokio::net::UnixStream>,
+  pub internal_stream: Option<tokio::net::UnixStream>,
 
   // Server listener
   #[cfg(unix)]
-  pub(crate) internal_listener: Option<tokio::net::UnixListener>,
+  pub internal_listener: Option<tokio::net::UnixListener>,
   pub(crate) internal_bind_path: Option<String>,
 
   // Pending connect
@@ -146,7 +146,7 @@ pub struct uv_pipe_t {
 
   // Connection backlog
   #[cfg(unix)]
-  pub(crate) internal_backlog: VecDeque<tokio::net::UnixStream>,
+  pub internal_backlog: VecDeque<tokio::net::UnixStream>,
   pub(crate) internal_connection_cb: Option<super::stream::uv_connection_cb>,
 
   pub(crate) internal_alloc_cb: Option<uv_alloc_cb>,
@@ -157,7 +157,7 @@ pub struct uv_pipe_t {
   pub(crate) pending_instances: i32,
   pub(crate) ipc: bool,
   pub(crate) internal_waker:
-    Option<std::sync::Arc<crate::uv_compat::waker::PipeHandleWaker>>,
+    Option<std::sync::Arc<crate::waker::PipeHandleWaker>>,
 }
 
 /// In-flight pipe connect operation.
@@ -496,7 +496,7 @@ pub unsafe fn uv_pipe_init(
     (*pipe).flags = super::UV_HANDLE_REF;
     let shared = super::get_inner(loop_).shared.clone();
     (*pipe).internal_waker = Some(
-      crate::uv_compat::waker::PipeHandleWaker::new(pipe as usize, shared),
+      crate::waker::PipeHandleWaker::new(pipe as usize, shared),
     );
   }
   0
@@ -1484,7 +1484,7 @@ pub unsafe fn uv_pipe_connect(
 /// continues until success or `WaitNamedPipeW` itself fails (e.g. the
 /// server is gone).
 #[cfg(windows)]
-pub(crate) fn wait_named_pipe_and_open(
+pub fn wait_named_pipe_and_open(
   path: &str,
 ) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
   use std::os::windows::ffi::OsStrExt;
@@ -1685,8 +1685,10 @@ pub(crate) unsafe fn close_pipe(pipe: *mut uv_pipe_t) {
   }
 }
 
+/// # Safety
+/// `pipe` must be a valid pointer to an initialized `uv_pipe_t`.
 #[cfg(unix)]
-pub(crate) unsafe fn read_start_pipe(
+pub unsafe fn read_start_pipe(
   pipe: *mut uv_pipe_t,
   alloc_cb: Option<uv_alloc_cb>,
   read_cb: Option<uv_read_cb>,
@@ -1731,16 +1733,20 @@ pub(crate) unsafe fn read_start_pipe(
   0
 }
 
+/// # Safety
+/// `pipe` must be a valid pointer to an initialized `uv_pipe_t`.
 #[cfg(unix)]
-pub(crate) unsafe fn read_stop_pipe(pipe: *mut uv_pipe_t) -> c_int {
+pub unsafe fn read_stop_pipe(pipe: *mut uv_pipe_t) -> c_int {
   unsafe {
     (*pipe).internal_reading = false;
   }
   0
 }
 
+/// # Safety
+/// `pipe` must be a valid pointer to an initialized `uv_pipe_t`.
 #[cfg(windows)]
-pub(crate) unsafe fn read_start_pipe(
+pub unsafe fn read_start_pipe(
   pipe: *mut uv_pipe_t,
   alloc_cb: Option<uv_alloc_cb>,
   read_cb: Option<uv_read_cb>,
@@ -1777,8 +1783,10 @@ pub(crate) unsafe fn read_start_pipe(
   0
 }
 
+/// # Safety
+/// `pipe` must be a valid pointer to an initialized `uv_pipe_t`.
 #[cfg(windows)]
-pub(crate) unsafe fn read_stop_pipe(pipe: *mut uv_pipe_t) -> c_int {
+pub unsafe fn read_stop_pipe(pipe: *mut uv_pipe_t) -> c_int {
   unsafe {
     (*pipe).internal_reading = false;
     // denext: a pending read of a raw handle keeps going: its result is

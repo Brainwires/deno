@@ -2785,10 +2785,10 @@ dependencies = [
  "deno_ast",
  "deno_core_icudata",
  "deno_error",
- "deno_net_route",
  "deno_ops",
  "deno_path_util",
  "deno_unsync",
+ "deno_uv_compat",
  "deno_v8",
  "futures",
  "indexmap",
@@ -2815,7 +2815,6 @@ dependencies = [
  "url",
  "uuid",
  "wasm_dep_analyzer",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4421,6 +4420,19 @@ dependencies = [
 [[package]]
 name = "deno_url"
 version = "0.222.0"
+
+[[package]]
+name = "deno_uv_compat"
+version = "0.1.0"
+dependencies = [
+ "deno_net_route",
+ "futures",
+ "libc",
+ "smallvec",
+ "sys_traits",
+ "tokio",
+ "windows-sys 0.59.0",
+]
 
 [[package]]
 name = "deno_v8"

@@ -2,16 +2,27 @@
 
 // Drop-in replacement for libuv integrated with deno_core's event loop.
 
-mod pipe;
+#![deny(clippy::print_stderr)]
+#![deny(clippy::print_stdout)]
+#![deny(clippy::unused_async)]
+#![deny(clippy::unnecessary_wraps)]
+#![allow(
+  non_camel_case_types,
+  non_upper_case_globals,
+  reason = "libuv C API naming"
+)]
+#![allow(
+  clippy::undocumented_unsafe_blocks,
+  reason = "TODO: add safety comments"
+)]
+
+pub mod pipe;
 #[cfg(windows)]
 mod pipe_security;
 mod stream;
 mod tcp;
-mod tty;
+pub mod tty;
 mod waker;
-
-#[cfg(all(not(miri), test))]
-mod tests;
 
 use std::cell::Cell;
 use std::cell::RefCell;
@@ -270,7 +281,7 @@ struct TimerKey {
   id: u64,
 }
 
-pub(crate) struct UvLoopInner {
+pub struct UvLoopInner {
   timers: RefCell<BTreeSet<TimerKey>>,
   next_timer_id: Cell<u64>,
   timer_handles: RefCell<HashMap<u64, *mut uv_timer_t>>,
@@ -338,7 +349,7 @@ impl UvLoopInner {
     }
   }
 
-  pub(crate) fn set_waker(&self, waker: &Waker) {
+  pub fn set_waker(&self, waker: &Waker) {
     let mut slot = self.waker.borrow_mut();
     match slot.as_ref() {
       Some(existing) if existing.will_wake(waker) => {}
@@ -376,7 +387,7 @@ impl UvLoopInner {
   /// Re-read the wall clock and update the cached time.
   /// Matches libuv's `uv_update_time()`.
   #[inline]
-  pub(crate) fn update_time(&self) {
+  pub fn update_time(&self) {
     let ms = Instant::now().duration_since(self.time_origin).as_millis() as u64;
     self.cached_time_ms.set(ms);
   }
@@ -390,7 +401,7 @@ impl UvLoopInner {
   /// when the earliest deadline changes and avoid re-arming its wakeup every
   /// tick. `timers` is ordered by `(deadline_ms, id)`, so the front entry is
   /// always the soonest.
-  pub(crate) fn next_timeout(&self) -> Option<(u64, Duration)> {
+  pub fn next_timeout(&self) -> Option<(u64, Duration)> {
     let deadline = self.timers.borrow().iter().next()?.deadline_ms;
     Some((
       deadline,
@@ -400,13 +411,13 @@ impl UvLoopInner {
 
   /// Whether any stream handle (TCP, pipe or TTY) exists, ref'd or not:
   /// what the reactor may have readiness for.
-  pub(crate) fn has_io_handles(&self) -> bool {
+  pub fn has_io_handles(&self) -> bool {
     !self.tcp_handles.borrow().is_empty()
       || !self.pipe_handles.borrow().is_empty()
       || !self.tty_handles.borrow().is_empty()
   }
 
-  pub(crate) fn has_alive_handles(&self) -> bool {
+  pub fn has_alive_handles(&self) -> bool {
     for handle_ptr in self.timer_handles.borrow().values() {
       // SAFETY: Handle pointers in timer_handles are kept valid by the C caller until uv_close.
       let handle = unsafe { &**handle_ptr };
@@ -475,7 +486,7 @@ impl UvLoopInner {
 
   /// ### Safety
   /// All timer handle pointers stored in `timer_handles` must be valid.
-  pub(crate) unsafe fn run_timers(&self) {
+  pub unsafe fn run_timers(&self) {
     let now = self.now_ms();
     let mut expired = Vec::new();
     {
@@ -525,7 +536,7 @@ impl UvLoopInner {
 
   /// ### Safety
   /// All idle handle pointers stored in `idle_handles` must be valid.
-  pub(crate) unsafe fn run_idle(&self) {
+  pub unsafe fn run_idle(&self) {
     let mut i = 0;
     loop {
       let handle_ptr = {
@@ -549,7 +560,7 @@ impl UvLoopInner {
 
   /// ### Safety
   /// All prepare handle pointers stored in `prepare_handles` must be valid.
-  pub(crate) unsafe fn run_prepare(&self) {
+  pub unsafe fn run_prepare(&self) {
     let mut i = 0;
     loop {
       let handle_ptr = {
@@ -573,7 +584,7 @@ impl UvLoopInner {
 
   /// ### Safety
   /// All check handle pointers stored in `check_handles` must be valid.
-  pub(crate) unsafe fn run_check(&self) {
+  pub unsafe fn run_check(&self) {
     let mut i = 0;
     loop {
       let handle_ptr = {
@@ -597,7 +608,7 @@ impl UvLoopInner {
 
   /// ### Safety
   /// All handle pointers in `closing_handles` must be valid.
-  pub(crate) unsafe fn run_close(&self) {
+  pub unsafe fn run_close(&self) {
     let mut closing = self.closing_handles.borrow_mut();
     let snapshot: Vec<_> = closing.drain(..).collect();
     drop(closing);
@@ -688,7 +699,7 @@ impl UvLoopInner {
   ///
   /// # Safety
   /// All TCP handle pointers in `tcp_handles` must be valid.
-  pub(crate) unsafe fn run_io(&self) -> bool {
+  pub unsafe fn run_io(&self) -> bool {
     // Drain ready queues once. Each popped handle is polled with a
     // `Context` built from its own per-handle waker; tokio re-registers
     // interest under that waker so the next readiness signal re-queues
@@ -1541,7 +1552,7 @@ pub unsafe extern "C" fn uv_check_stop(handle: *mut uv_check_t) -> c_int {
 ///   liveness. Started when refed immediates exist (keeps the loop alive),
 ///   stopped when none remain (allows exit). This matches Node.js's
 ///   `immediate_idle_handle_` + `ToggleImmediateRef()`.
-pub(crate) struct ImmediateCheckHandle {
+pub struct ImmediateCheckHandle {
   check_handle: *mut uv_check_t,
   idle_handle: *mut uv_idle_t,
 }

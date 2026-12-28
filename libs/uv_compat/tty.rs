@@ -60,7 +60,7 @@ pub enum uv_tty_vtermstate_t {
 // ---- AsyncFd wrapper (Unix) ----
 
 #[cfg(unix)]
-pub(crate) struct TtyFd(RawFd);
+pub struct TtyFd(RawFd);
 
 #[cfg(unix)]
 /// Registers a terminal descriptor with the reactor.
@@ -94,7 +94,7 @@ impl AsRawFd for TtyFd {
 // `uv__stream_try_select` which is called from both tty.c and pipe.c.
 
 #[cfg(unix)]
-pub(crate) enum TtyReactor {
+pub enum TtyReactor {
   /// Normal path: the TTY fd is registered directly with tokio.
   Normal(AsyncFd<TtyFd>),
   /// macOS fallback: a background thread polls with select(2) and
@@ -133,7 +133,7 @@ pub(crate) const SELECT_INTEREST_WRITE: u8 = 2;
 ///   Main thread writes to fake_fd   → select thread reads int_fd (interrupt/shutdown)
 /// ```
 #[cfg(target_os = "macos")]
-pub(crate) struct SelectFallbackState {
+pub struct SelectFallbackState {
   /// AsyncFd wrapping the "fake" end of the socketpair. Readiness on
   /// this fd means the real TTY fd is ready. Wrapped in Option so
   /// `shutdown_select_fallback` can take it to deregister from kqueue
@@ -205,26 +205,26 @@ pub struct uv_tty_t {
   pub flags: u32,
 
   // TTY mode
-  pub(crate) mode: uv_tty_mode_t,
+  pub mode: uv_tty_mode_t,
 
   // Stream-like fields for read/write
   pub(crate) internal_alloc_cb: Option<uv_alloc_cb>,
   pub(crate) internal_read_cb: Option<uv_read_cb>,
-  pub(crate) internal_reading: bool,
+  pub internal_reading: bool,
   pub(crate) internal_write_queue: VecDeque<WritePending>,
   pub(crate) internal_shutdown: Option<ShutdownPending>,
 
   // Unix-specific
   #[cfg(unix)]
-  pub(crate) internal_fd: RawFd,
+  pub internal_fd: RawFd,
   #[cfg(unix)]
-  pub(crate) internal_reactor: Option<TtyReactor>,
+  pub internal_reactor: Option<TtyReactor>,
   #[cfg(unix)]
   pub(crate) internal_orig_termios: Option<libc::termios>,
 
   // Windows-specific
   #[cfg(windows)]
-  pub(crate) internal_handle: *mut c_void, // HANDLE
+  pub internal_handle: *mut c_void, // HANDLE
   #[cfg(windows)]
   pub(crate) internal_readable: bool,
   #[cfg(windows)]
@@ -232,7 +232,7 @@ pub struct uv_tty_t {
   #[cfg(windows)]
   pub(crate) internal_handle_owned: bool, // true if we duplicated (fd <= 2)
   #[cfg(windows)]
-  pub(crate) internal_fd: c_int, // original CRT fd
+  pub internal_fd: c_int, // original CRT fd
 
   // Raw mode read state (mirrors libuv's tty.rd fields)
   #[cfg(windows)]
@@ -264,7 +264,7 @@ pub struct uv_tty_t {
   pub(crate) internal_line_read_pending: bool,
 
   pub(crate) internal_waker:
-    Option<std::sync::Arc<crate::uv_compat::waker::TtyHandleWaker>>,
+    Option<std::sync::Arc<crate::waker::TtyHandleWaker>>,
 }
 
 #[cfg(windows)]
@@ -1513,7 +1513,7 @@ pub unsafe fn uv_tty_init(
     let shared = super::get_inner(loop_).shared.clone();
     write(
       addr_of_mut!((*tty).internal_waker),
-      Some(crate::uv_compat::waker::TtyHandleWaker::new(
+      Some(crate::waker::TtyHandleWaker::new(
         tty as usize,
         shared,
       )),

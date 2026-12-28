@@ -82,6 +82,7 @@ members = [
   "libs/resolver",
   "libs/sandbox",
   "libs/serde_v8",
+  "libs/uv_compat",
   "runtime",
   "runtime/features",
   "runtime/permissions",
@@ -219,6 +220,7 @@ deno_snapshots = { version = "0.75.0", path = "./cli/snapshot" }
 deno_subprocess_windows = { path = "./runtime/subprocess_windows", version = "0.55.0" }
 deno_supply_chain = { version = "0.1.0", path = "./cli/supply_chain" }
 deno_tsc_assets = { version = "0.1.0", path = "./cli/tsc_assets" }
+deno_uv_compat = { version = "0.1.0", path = "./libs/uv_compat" }
 eszip = { version = "0.138.0", path = "./libs/eszip" }
 napi_sym = { version = "0.190.0", path = "./ext/napi/sym" }
 node_resolver = { version = "0.98.0", path = "./libs/node_resolver" }
@@ -674,6 +676,8 @@ opt-level = 3
 [profile.release.package.deno_bench_util]
 opt-level = 3
 [profile.release.package.deno_core]
+opt-level = 3
+[profile.release.package.deno_uv_compat]
 opt-level = 3
 [profile.release.package.deno_crypto]
 opt-level = 3
