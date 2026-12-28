@@ -9,6 +9,7 @@ members = [
   "cli/rt",
   "cli/rt_desktop",
   "cli/snapshot",
+  "cli/supply_chain",
   "cli/tsc_assets",
   "ext/bundle",
   "ext/cache",
@@ -216,6 +217,7 @@ deno_runtime = { version = "0.268.0", path = "./runtime" }
 deno_sandbox = { version = "0.1.0", path = "./libs/sandbox" }
 deno_snapshots = { version = "0.75.0", path = "./cli/snapshot" }
 deno_subprocess_windows = { path = "./runtime/subprocess_windows", version = "0.55.0" }
+deno_supply_chain = { version = "0.1.0", path = "./cli/supply_chain" }
 deno_tsc_assets = { version = "0.1.0", path = "./cli/tsc_assets" }
 eszip = { version = "0.138.0", path = "./libs/eszip" }
 napi_sym = { version = "0.190.0", path = "./ext/napi/sym" }

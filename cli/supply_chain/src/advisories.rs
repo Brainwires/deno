@@ -19,21 +19,19 @@ use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
-use deno_core::anyhow::anyhow;
-use deno_core::anyhow::bail;
-use deno_core::error::AnyError;
-use deno_core::serde_json;
-use deno_core::serde_json::json;
+use anyhow::Error as AnyError;
+use anyhow::anyhow;
+use anyhow::bail;
 use deno_error::JsErrorBox;
 use deno_npm_installer::NpmInstallGate;
 use deno_npmrc::AdvisoryCheck;
 use deno_semver::package::PackageNv;
 use serde::Deserialize;
 use serde::Serialize;
+use serde_json::json;
 
+use crate::SupplyChainHttpClient;
 use crate::colors;
-use crate::http_util;
-use crate::http_util::HttpClientProvider;
 
 /// Env var naming another OSV API base URL (a mirror, or the spec tests'
 /// fixture server).
@@ -51,7 +49,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub struct OsvInstallGate {
-  http_client_provider: Arc<HttpClientProvider>,
+  http_client: Arc<dyn SupplyChainHttpClient>,
   /// For the low-download check `deno add` arms over the dependencies an
   /// install resolves (see [`super::downloads::set_dependency_check`]).
   npmrc: Arc<deno_npmrc::ResolvedNpmRc>,
@@ -123,14 +121,14 @@ fn cache_ttl() -> Duration {
 
 impl OsvInstallGate {
   pub fn new(
-    http_client_provider: Arc<HttpClientProvider>,
+    http_client: Arc<dyn SupplyChainHttpClient>,
     npmrc: Arc<deno_npmrc::ResolvedNpmRc>,
     mode: AdvisoryCheck,
     cache_path: Option<PathBuf>,
     offline: bool,
   ) -> Self {
     Self {
-      http_client_provider,
+      http_client,
       npmrc,
       mode,
       cache_path,
@@ -208,7 +206,6 @@ impl OsvInstallGate {
   ) -> Result<(), AnyError> {
     let base = super::service_url_from_env(OSV_URL_ENV_VAR, OSV_DEFAULT_URL);
     let url = base.join("v1/querybatch")?;
-    let client = self.http_client_provider.get_or_create()?;
     // (index into `packages`, page token) of the queries still to send
     let mut pending: Vec<(usize, Option<String>)> =
       (0..packages.len()).map(|i| (i, None)).collect();
@@ -233,17 +230,15 @@ impl OsvInstallGate {
             query
           }).collect::<Vec<_>>(),
         });
-        let request = client.post_json(url.clone(), &body)?;
-        let response = tokio::time::timeout(REQUEST_TIMEOUT, request.send())
-          .await
-          .map_err(|_| {
-            anyhow!("timed out after {}s", REQUEST_TIMEOUT.as_secs())
-          })??;
-        let status = response.status();
+        let response = self
+          .http_client
+          .post_json(url.clone(), &body, REQUEST_TIMEOUT)
+          .await?;
+        let status = response.status;
         if !status.is_success() {
           bail!("{url} answered {status}");
         }
-        let text = http_util::body_to_string(response).await?;
+        let text = response.body;
         let response: QueryBatchResponse = serde_json::from_str(&text)
           .map_err(|err| anyhow!("unexpected response from {url}: {err}"))?;
         if response.results.len() != chunk.len() {
@@ -390,7 +385,7 @@ impl NpmInstallGate for OsvInstallGate {
       .await
       .map_err(|err| JsErrorBox::generic(format!("{err:#}")))?;
     super::downloads::check_dependencies(
-      &self.http_client_provider,
+      self.http_client.as_ref(),
       &self.npmrc,
       names,
     )

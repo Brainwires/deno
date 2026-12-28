@@ -299,8 +299,7 @@ pub fn real_env_vars() -> HashMap<OsString, OsString> {
 }
 
 // WARNING: Do not depend on this env var in user code. It's not stable API.
-pub(crate) static USE_PKG_JSON_HIDDEN_ENV_VAR_NAME: &str =
-  "DENO_INTERNAL_TASK_USE_PKG_JSON";
+pub(crate) use deno_supply_chain::node_headers::USE_PKG_JSON_HIDDEN_ENV_VAR_NAME;
 
 pub struct NpmCommand;
 
@@ -495,7 +494,7 @@ fn node_shim_command(
 /// change installs; fetched from the npm registry on first use and checked
 /// against the registry's sha512 integrity like any npm package.
 /// `DENO_NODE_GYP` names another one (an `npm:` specifier or a path).
-pub const NODE_GYP_NPM_SPECIFIER: &str = "npm:node-gyp@13.1.0";
+pub use deno_supply_chain::node_headers::NODE_GYP_NPM_SPECIFIER;
 
 pub struct NodeGypCommand;
 

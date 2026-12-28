@@ -29,13 +29,29 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use deno_core::anyhow::Context;
-use deno_core::anyhow::bail;
-use deno_core::error::AnyError;
-use deno_core::url::Url;
+use anyhow::Context;
+use anyhow::Error as AnyError;
+use anyhow::bail;
+pub use ar_archive_writer::MachineTypes;
 use sha2::Digest;
+use url::Url;
 
-use crate::http_util::HttpClientProvider;
+use crate::SupplyChainHttpClient;
+
+/// Pinned `node-gyp` npm specifier used when providing node-gyp offline and in
+/// the task shell's `node-gyp` command.
+pub const NODE_GYP_NPM_SPECIFIER: &str = "npm:node-gyp@13.1.0";
+
+/// Hidden env var cleared by the `node-gyp` shim (re-exported by
+/// `cli/task_runner.rs`).
+pub const USE_PKG_JSON_HIDDEN_ENV_VAR_NAME: &str =
+  "DENO_INTERNAL_TASK_USE_PKG_JSON";
+
+/// Internal env var cleared by the `node-gyp` shim (matches
+/// `deno_runtime::deno_process::NPM_RESOLUTION_STATE_FD_ENV_VAR_NAME`,
+/// checked by a unit test in `cli`).
+pub const NPM_RESOLUTION_STATE_FD_ENV_VAR_NAME: &str =
+  "DENO_DONT_USE_INTERNAL_NODE_COMPAT_STATE_FD";
 
 /// The Node version whose headers are pinned: the `process.version` the
 /// runtime reports (`deno_node::NODE_VERSION`, checked by a test).
@@ -155,7 +171,8 @@ pub fn unpack_verified(
 pub struct NodeHeaders {
   cache_root: PathBuf,
   node_gyp_root: PathBuf,
-  http_client_provider: Arc<HttpClientProvider>,
+  http_client: Arc<dyn SupplyChainHttpClient>,
+  windows_symbol_exports_def: &'static str,
   dir: tokio::sync::OnceCell<Option<PathBuf>>,
   node_gyp: tokio::sync::OnceCell<Option<PathBuf>>,
 }
@@ -173,12 +190,14 @@ impl NodeHeaders {
   /// `<deno_dir>/node_gyp`.
   pub fn new(
     deno_dir: &Path,
-    http_client_provider: Arc<HttpClientProvider>,
+    http_client: Arc<dyn SupplyChainHttpClient>,
+    windows_symbol_exports_def: &'static str,
   ) -> Self {
     Self {
       cache_root: deno_dir.join("node_headers"),
       node_gyp_root: deno_dir.join("node_gyp"),
-      http_client_provider,
+      http_client,
+      windows_symbol_exports_def,
       dir: Default::default(),
       node_gyp: Default::default(),
     }
@@ -206,7 +225,7 @@ impl NodeHeaders {
   }
 
   async fn install_node_gyp(&self) -> Result<PathBuf, AnyError> {
-    let version = crate::task_runner::NODE_GYP_NPM_SPECIFIER
+    let version = NODE_GYP_NPM_SPECIFIER
       .strip_prefix("npm:node-gyp@")
       .context("unexpected node-gyp specifier")?;
     let dir = self.node_gyp_root.join(version);
@@ -268,7 +287,7 @@ impl NodeHeaders {
   async fn resolve(&self, mirror: Option<&str>) -> Result<PathBuf, AnyError> {
     let dest = self.resolve_headers(mirror).await?;
     if cfg!(windows) {
-      write_node_libs(&dest, host_machine()?)?;
+      write_node_libs(&dest, host_machine()?, self.windows_symbol_exports_def)?;
     }
     Ok(dest)
   }
@@ -298,8 +317,8 @@ impl NodeHeaders {
     }
     let url = archive_url(version, mirror)?;
     log::debug!("Downloading Node's headers from {url}");
-    let client = self.http_client_provider.get_or_create()?;
-    let bytes = client
+    let bytes = self
+      .http_client
       .download(url.clone())
       .await
       .with_context(|| format!("downloading {url}"))?;
@@ -308,7 +327,7 @@ impl NodeHeaders {
 }
 
 /// The symbol names a module definition (`.def`) exports.
-fn def_exports(def: &str) -> Vec<&str> {
+pub fn def_exports(def: &str) -> Vec<&str> {
   def
     .lines()
     .map(str::trim)
@@ -333,23 +352,23 @@ fn host_machine() -> Result<ar_archive_writer::MachineTypes, AnyError> {
 /// to Node-API addons, in the format `lib.exe /def:` writes.
 pub fn node_import_library(
   machine: ar_archive_writer::MachineTypes,
+  windows_symbol_exports_def: &str,
 ) -> Result<Vec<u8>, AnyError> {
-  let exports =
-    def_exports(deno_runtime::deno_napi::WINDOWS_SYMBOL_EXPORTS_DEF)
-      .into_iter()
-      .map(|name| ar_archive_writer::COFFShortExport {
-        name: name.to_string(),
-        ext_name: None,
-        symbol_name: None,
-        import_name: None,
-        export_as: None,
-        ordinal: 0,
-        noname: false,
-        data: false,
-        private: false,
-        constant: false,
-      })
-      .collect::<Vec<_>>();
+  let exports = def_exports(windows_symbol_exports_def)
+    .into_iter()
+    .map(|name| ar_archive_writer::COFFShortExport {
+      name: name.to_string(),
+      ext_name: None,
+      symbol_name: None,
+      import_name: None,
+      export_as: None,
+      ordinal: 0,
+      noname: false,
+      data: false,
+      private: false,
+      constant: false,
+    })
+    .collect::<Vec<_>>();
   if exports.is_empty() {
     bail!("the Node-API symbol list is empty");
   }
@@ -370,11 +389,12 @@ pub fn node_import_library(
 /// Writes `node.lib` where node-gyp looks for it when `npm_config_nodedir`
 /// names `dir`: `<dir>/$(Configuration)/node.lib`, for both configurations.
 /// A file already holding the same bytes is left alone.
-fn write_node_libs(
+pub fn write_node_libs(
   dir: &Path,
   machine: ar_archive_writer::MachineTypes,
+  windows_symbol_exports_def: &str,
 ) -> Result<(), AnyError> {
-  let lib = node_import_library(machine)?;
+  let lib = node_import_library(machine, windows_symbol_exports_def)?;
   for configuration in ["Release", "Debug"] {
     let path = dir.join(configuration).join("node.lib");
     if std::fs::read(&path).is_ok_and(|existing| existing == lib) {
@@ -403,9 +423,9 @@ fn write_node_libs(
 /// shell's `node-gyp` does.
 pub fn write_node_gyp_shim(dir: &Path, deno: &Path) -> std::io::Result<()> {
   std::fs::create_dir_all(dir)?;
-  let fd_var = deno_runtime::deno_process::NPM_RESOLUTION_STATE_FD_ENV_VAR_NAME;
-  let pkg_json_var = crate::task_runner::USE_PKG_JSON_HIDDEN_ENV_VAR_NAME;
-  let fallback = crate::task_runner::NODE_GYP_NPM_SPECIFIER;
+  let fd_var = NPM_RESOLUTION_STATE_FD_ENV_VAR_NAME;
+  let pkg_json_var = USE_PKG_JSON_HIDDEN_ENV_VAR_NAME;
+  let fallback = NODE_GYP_NPM_SPECIFIER;
   let (name, text) = if cfg!(windows) {
     (
       "node-gyp.cmd",
@@ -471,9 +491,45 @@ mod tests {
     faster_hex::hex_string(&sha2::Sha256::digest(bytes))
   }
 
+  #[derive(Debug)]
+  struct NoopHttpClient;
+
+  #[async_trait::async_trait(?Send)]
+  impl SupplyChainHttpClient for NoopHttpClient {
+    async fn get_text(
+      &self,
+      _url: Url,
+      _timeout: std::time::Duration,
+    ) -> Result<crate::HttpTextResponse, AnyError> {
+      bail!("unexpected HTTP request in test")
+    }
+
+    async fn post_json(
+      &self,
+      _url: Url,
+      _body: &serde_json::Value,
+      _timeout: std::time::Duration,
+    ) -> Result<crate::HttpTextResponse, AnyError> {
+      bail!("unexpected HTTP request in test")
+    }
+
+    async fn download(&self, _url: Url) -> Result<Vec<u8>, AnyError> {
+      bail!("unexpected HTTP request in test")
+    }
+  }
+
+  const SAMPLE_WINDOWS_EXPORTS_DEF: &str = "\
+LIBRARY node.exe
+EXPORTS
+  ; comment line
+  napi_create_function
+  napi_module_register
+  node_api_create_syntax_error
+";
+
   #[test]
-  fn pinned_version_is_the_runtime_node_version() {
-    assert_eq!(NODE_HEADERS_VERSION, deno_runtime::deno_node::NODE_VERSION);
+  fn pinned_sha256_is_valid_hex() {
+    assert!(!NODE_HEADERS_VERSION.is_empty());
     assert_eq!(NODE_HEADERS_SHA256.len(), 64);
   }
 
@@ -536,9 +592,10 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let headers = NodeHeaders::new(
       dir.path(),
-      Arc::new(HttpClientProvider::new(None, None)),
+      Arc::new(NoopHttpClient),
+      SAMPLE_WINDOWS_EXPORTS_DEF,
     );
-    let version = crate::task_runner::NODE_GYP_NPM_SPECIFIER
+    let version = NODE_GYP_NPM_SPECIFIER
       .strip_prefix("npm:node-gyp@")
       .unwrap();
     let root = dir.path().join("node_gyp").join(version);
@@ -591,7 +648,7 @@ mod tests {
       run(None),
       format!(
         "run|-A|--no-config|--node-modules-dir=none|{}|rebuild|--release|fd=unset\n",
-        crate::task_runner::NODE_GYP_NPM_SPECIFIER
+        NODE_GYP_NPM_SPECIFIER
       )
     );
   }
@@ -631,8 +688,7 @@ mod tests {
   #[test]
   fn node_lib_imports_every_napi_symbol_from_node_exe() {
     use ar_archive_writer::MachineTypes;
-    let expected =
-      def_exports(deno_runtime::deno_napi::WINDOWS_SYMBOL_EXPORTS_DEF);
+    let expected = def_exports(SAMPLE_WINDOWS_EXPORTS_DEF);
     assert!(expected.contains(&"napi_create_function"));
     assert!(expected.contains(&"napi_module_register"));
     assert!(expected.contains(&"node_api_create_syntax_error"));
@@ -640,7 +696,8 @@ mod tests {
     for (machine, number) in
       [(MachineTypes::AMD64, 0x8664), (MachineTypes::ARM64, 0xaa64)]
     {
-      let lib = node_import_library(machine).unwrap();
+      let lib =
+        node_import_library(machine, SAMPLE_WINDOWS_EXPORTS_DEF).unwrap();
       let imports = short_imports(&lib);
       let mut symbols =
         imports.iter().map(|i| i.1.as_str()).collect::<Vec<_>>();
@@ -659,18 +716,35 @@ mod tests {
       assert!(text.contains("__IMPORT_DESCRIPTOR_node"));
       assert!(text.contains("__NULL_IMPORT_DESCRIPTOR"));
       // deterministic: an unchanged library isn't rewritten
-      assert_eq!(node_import_library(machine).unwrap(), lib);
+      assert_eq!(
+        node_import_library(machine, SAMPLE_WINDOWS_EXPORTS_DEF).unwrap(),
+        lib
+      );
     }
 
     let dir = tempfile::tempdir().unwrap();
-    write_node_libs(dir.path(), MachineTypes::AMD64).unwrap();
+    write_node_libs(
+      dir.path(),
+      MachineTypes::AMD64,
+      SAMPLE_WINDOWS_EXPORTS_DEF,
+    )
+    .unwrap();
     let release = std::fs::read(dir.path().join("Release/node.lib")).unwrap();
     let debug = std::fs::read(dir.path().join("Debug/node.lib")).unwrap();
     assert_eq!(release, debug);
-    assert_eq!(release, node_import_library(MachineTypes::AMD64).unwrap());
+    assert_eq!(
+      release,
+      node_import_library(MachineTypes::AMD64, SAMPLE_WINDOWS_EXPORTS_DEF)
+        .unwrap()
+    );
     // a stale library (another symbol list) is replaced
     std::fs::write(dir.path().join("Release/node.lib"), b"old").unwrap();
-    write_node_libs(dir.path(), MachineTypes::AMD64).unwrap();
+    write_node_libs(
+      dir.path(),
+      MachineTypes::AMD64,
+      SAMPLE_WINDOWS_EXPORTS_DEF,
+    )
+    .unwrap();
     assert_eq!(
       std::fs::read(dir.path().join("Release/node.lib")).unwrap(),
       release

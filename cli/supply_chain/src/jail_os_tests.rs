@@ -197,7 +197,7 @@ fn jail_seatbelt_deny_holds_in_any_case() {
     return;
   }
   let dir = tempfile::tempdir().unwrap();
-  let real = crate::util::fs::canonicalize_path(dir.path()).unwrap();
+  let real = crate::canonicalize_path(dir.path()).unwrap();
   let secret = real.join("Secret");
   std::fs::create_dir(&secret).unwrap();
   std::fs::write(secret.join("key"), "x").unwrap();
@@ -1015,7 +1015,7 @@ mod linux {
   fn two_dirs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let real = crate::util::fs::canonicalize_path(dir.path()).unwrap();
+    let real = crate::canonicalize_path(dir.path()).unwrap();
     let inside = real.join("inside");
     let outside = real.join("outside");
     for d in [&inside, &outside] {

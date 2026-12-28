@@ -128,6 +128,10 @@ WEBRTC_PREFIXES = (
 # Kernel-policy domain paths (extracted from cli/lib into libs/kernel_policy).
 KERNEL_POLICY_PREFIXES = ("libs/kernel_policy/",)
 
+# Supply-chain domain paths (extracted from cli into cli/supply_chain).
+SUPPLY_CHAIN_PREFIXES = ("cli/supply_chain/",)
+SUPPLY_CHAIN_EXACT_PATHS = {"cli/supply_chain.rs"}
+
 # Split integration test file -> binary target name.
 INTEGRATION_FILE_TO_TARGET = {
     "tests/integration/kernel_sandbox_tests.rs": "integration_sandbox",
@@ -398,6 +402,17 @@ def classify_changes(
             add_item("libs:deno_lib")
             add_item("integration_sandbox")
             add_item("specs:kernel_sandbox")
+            continue
+
+        # 3c. Supply-chain domain
+        if path in SUPPLY_CHAIN_EXACT_PATHS or any(
+            path.startswith(p) for p in SUPPLY_CHAIN_PREFIXES
+        ):
+            add_domain("supply_chain")
+            add_item("libs:deno_supply_chain")
+            add_item("specs:npm")
+            add_item("specs:add")
+            add_item("specs:install")
             continue
 
         # 4. Specs category

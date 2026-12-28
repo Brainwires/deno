@@ -2374,7 +2374,6 @@ name = "deno"
 version = "3.0.0-denext.54"
 dependencies = [
  "anstream",
- "ar_archive_writer",
  "async-trait",
  "aws-lc-rs",
  "base64 0.22.1",
@@ -2424,6 +2423,7 @@ dependencies = [
  "deno_signals",
  "deno_snapshots",
  "deno_subprocess_windows",
+ "deno_supply_chain",
  "deno_task_shell",
  "deno_telemetry",
  "deno_terminal",
@@ -4242,6 +4242,39 @@ dependencies = [
  "pretty_assertions",
  "rand 0.8.6",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "deno_supply_chain"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ar_archive_writer",
+ "async-trait",
+ "deno_cli_parser",
+ "deno_config",
+ "deno_error",
+ "deno_npm_installer",
+ "deno_npmrc",
+ "deno_path_util",
+ "deno_permissions",
+ "deno_sandbox",
+ "deno_semver",
+ "deno_task_shell",
+ "deno_terminal",
+ "faster-hex",
+ "flate2",
+ "futures",
+ "http",
+ "libc",
+ "log",
+ "serde",
+ "serde_json",
+ "sha2 0.10.8",
+ "tar",
+ "tempfile",
+ "tokio",
+ "url",
 ]
 
 [[package]]

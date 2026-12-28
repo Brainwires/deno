@@ -58,25 +58,23 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
+use anyhow::Context;
+use anyhow::Error as AnyError;
+use anyhow::bail;
+use deno_cli_parser::flags::DenoSubcommand;
+use deno_cli_parser::flags::Flags;
 use deno_config::deno_json::JailNetConfig;
 use deno_config::deno_json::JailPackageConfig;
 use deno_config::deno_json::is_home_relative_path;
-use deno_core::anyhow::Context;
-use deno_core::anyhow::bail;
-use deno_core::error::AnyError;
-use deno_core::serde_json;
-use deno_runtime::deno_permissions::PermissionsOptions;
+use deno_permissions::PermissionsOptions;
 use deno_task_shell::KillSignal;
 use serde::Deserialize;
 use serde::Serialize;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 
-use crate::args::DenoSubcommand;
-use crate::args::Flags;
+use crate::canonicalize_path;
 use crate::colors;
-use crate::task_runner::TaskResult;
-use crate::util::fs::canonicalize_path;
 
 /// Set in a jailed script's environment: the permissions every `deno` it
 /// starts clamps itself to (JSON [`JailPermissions`]).
@@ -363,10 +361,7 @@ pub fn jail_from_env() -> Option<JailPermissions> {
       // every process this one starts gets the jail as read here, whatever
       // environment its caller passes (a `node:child_process` spawn with
       // `env: {}`, or a value set later through `Deno.env`)
-      deno_runtime::deno_process::pin_child_env_var(
-        JAIL_ENV_VAR.into(),
-        value.clone().into(),
-      );
+      crate::pin_child_env_var(JAIL_ENV_VAR.into(), value.clone().into());
       match serde_json::from_str(&value) {
         Ok(jail) => Some(jail),
         // unreadable: the narrowest jail rather than none
@@ -567,7 +562,7 @@ pub fn clamp_permissions(
   }
   options.prompt = false;
   if let Some(roots) = jail_symlink_roots(jail) {
-    deno_runtime::deno_permissions::set_jail_symlink_roots(roots.to_vec());
+    deno_permissions::set_jail_symlink_roots(roots.to_vec());
   }
 }
 
@@ -1692,7 +1687,7 @@ fn declared_net_hosts(package_folder: &Path) -> Vec<String> {
   if let Some(binary) = json.get("binary").and_then(|b| b.as_object()) {
     for key in ["host", "staging_host", "production_host"] {
       if let Some(url) = binary.get(key).and_then(|v| v.as_str())
-        && let Ok(url) = deno_core::url::Url::parse(url)
+        && let Ok(url) = url::Url::parse(url)
         && let Some(host) = url.host_str()
       {
         let host = match url.port() {
@@ -1826,7 +1821,7 @@ fn strip_url_credentials(value: &str) -> String {
   if !value.contains("://") {
     return value.to_string();
   }
-  match deno_core::url::Url::parse(value.trim()) {
+  match url::Url::parse(value.trim()) {
     Ok(mut url) if !url.username().is_empty() || url.password().is_some() => {
       let _ = url.set_username("");
       let _ = url.set_password(None);
@@ -2242,21 +2237,29 @@ pub struct JailedScript<'a> {
 
 /// The jailed script's process reads this from stdin.
 #[derive(Serialize, Deserialize)]
-struct ChildSpec {
-  task_name: String,
-  script: String,
-  cwd: PathBuf,
-  init_cwd: PathBuf,
-  env: Vec<(String, String)>,
-  bins: Vec<(String, PathBuf)>,
-  node_modules_bin_dirs: Vec<PathBuf>,
+pub struct ChildSpec {
+  pub task_name: String,
+  pub script: String,
+  pub cwd: PathBuf,
+  pub init_cwd: PathBuf,
+  pub env: Vec<(String, String)>,
+  pub bins: Vec<(String, PathBuf)>,
+  pub node_modules_bin_dirs: Vec<PathBuf>,
+}
+
+/// Output captured from a jailed lifecycle script.
+#[derive(Debug, Clone)]
+pub struct JailedScriptResult {
+  pub exit_code: i32,
+  pub stdout: Option<Vec<u8>>,
+  pub stderr: Option<Vec<u8>>,
 }
 
 /// Runs one lifecycle script jailed, with its output captured.
 pub async fn run_jailed_script(
   config: &JailConfig,
   s: JailedScript<'_>,
-) -> Result<TaskResult, AnyError> {
+) -> Result<JailedScriptResult, AnyError> {
   let sandbox = os_sandbox();
   if let Err(reason) = &sandbox {
     if config.paranoid {
@@ -2315,7 +2318,7 @@ async fn run_in_dirs(
   s: &JailedScript<'_>,
   dirs: &JailDirs,
   os_sandbox: bool,
-) -> Result<TaskResult, AnyError> {
+) -> Result<JailedScriptResult, AnyError> {
   let package = config.packages.get(s.package_name);
   let canonical = |p: &Path| resolve_existing_prefix(p);
 
@@ -2373,7 +2376,7 @@ async fn run_in_dirs(
         !declared && package.is_some_and(|package| package.allow_private);
       Some(
         super::jail_proxy::AllowList::parse(hosts)
-          .map_err(|err| deno_core::anyhow::anyhow!("jail-scripts: {err}"))?
+          .map_err(|err| anyhow::anyhow!("jail-scripts: {err}"))?
           .with_allow_private(allow_private)
           .with_declared(declared),
       )
@@ -2658,7 +2661,7 @@ async fn run_in_dirs(
     node_modules_bin_dirs: s.node_modules_bin_dirs.clone(),
   };
 
-  let current_exe = crate::node_compat_shim::current_deno_exe()
+  let current_exe = crate::current_deno_exe()
     .context("Failed to resolve the deno executable")?;
   // `node-gyp` on PATH for the build's own children (node-gyp-build), after
   // the dependencies' bins, so a node-gyp the project installs wins
@@ -2886,7 +2889,7 @@ async fn run_in_dirs(
     log::warn!("{} {}", colors::yellow("Warning"), no_shm_hint(&reason));
   }
   refuse_new_executables(s, package, started, &mut stderr, &mut exit_code);
-  Ok(TaskResult {
+  Ok(JailedScriptResult {
     exit_code,
     stdout: Some(stdout),
     stderr: Some(stderr),
@@ -3040,71 +3043,16 @@ fn refuse_new_executables(
 ) {
 }
 
-/// The jailed script's process: reads the script from stdin and runs it with
-/// the task shell, as the lifecycle-script executor would in-process.
-pub async fn run_child() -> i32 {
-  match run_child_inner().await {
-    Ok(code) => code,
-    Err(err) => {
-      log::error!("{} {err:#}", colors::red_bold("error:"));
-      1
-    }
-  }
-}
-
-async fn run_child_inner() -> Result<i32, AnyError> {
+/// Reads the [`ChildSpec`] from stdin inside the jailed script's process,
+/// verifying that the process is actually confined by the jail env var.
+pub async fn read_child_spec() -> Result<ChildSpec, AnyError> {
   if jail_from_env().is_none() {
     bail!("not a jailed lifecycle script");
   }
   let mut input = Vec::new();
   tokio::io::stdin().read_to_end(&mut input).await?;
   let spec: ChildSpec = serde_json::from_slice(&input)?;
-  let mut commands = crate::task_runner::TaskCustomCommands::new();
-  commands.insert(
-    "npx".to_string(),
-    std::rc::Rc::new(crate::task_runner::NpxCommand),
-  );
-  commands.insert(
-    "npm".to_string(),
-    std::rc::Rc::new(crate::task_runner::NpmCommand),
-  );
-  commands.insert(
-    "node".to_string(),
-    std::rc::Rc::new(crate::task_runner::NodeCommand),
-  );
-  commands.insert(
-    "node-gyp".to_string(),
-    std::rc::Rc::new(crate::task_runner::NodeGypCommand),
-  );
-  for (name, path) in spec.bins {
-    commands.insert(
-      name.clone(),
-      std::rc::Rc::new(crate::task_runner::NodeModulesFileRunCommand {
-        command_name: name,
-        path,
-      }),
-    );
-  }
-  let env_vars = spec
-    .env
-    .into_iter()
-    .map(|(k, v)| (OsString::from(k), OsString::from(v)))
-    .collect();
-  let result =
-    crate::task_runner::run_task(crate::task_runner::RunTaskOptions {
-      task_name: &spec.task_name,
-      script: &spec.script,
-      cwd: spec.cwd,
-      env_vars,
-      custom_commands: commands,
-      init_cwd: &spec.init_cwd,
-      argv: &[],
-      node_modules_bin_dirs: &spec.node_modules_bin_dirs,
-      stdio: None,
-      kill_signal: KillSignal::default(),
-    })
-    .await?;
-  Ok(result.exit_code)
+  Ok(spec)
 }
 
 #[cfg(test)]

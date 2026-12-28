@@ -88,6 +88,7 @@ deno_sandbox = { workspace = true, features = ["proxy"] }
 deno_semver.workspace = true
 deno_signals.workspace = true
 deno_snapshots.workspace = true
+deno_supply_chain.workspace = true
 deno_task_shell.workspace = true
 deno_telemetry.workspace = true
 deno_terminal.workspace = true
@@ -100,7 +101,6 @@ v8.workspace = true
 winres.workspace = true
 
 anstream.workspace = true
-ar_archive_writer.workspace = true
 async-trait.workspace = true
 aws-lc-rs.workspace = true
 base64.workspace = true

@@ -25,18 +25,16 @@ use std::io::IsTerminal;
 use std::io::Write;
 use std::time::Duration;
 
-use deno_core::anyhow::anyhow;
-use deno_core::anyhow::bail;
-use deno_core::error::AnyError;
-use deno_core::serde_json;
+use anyhow::Error as AnyError;
+use anyhow::anyhow;
+use anyhow::bail;
 use deno_npmrc::LowDownloadCheck;
 use deno_npmrc::ResolvedNpmRc;
 use deno_npmrc::SupplyChainConfig;
 use serde::Deserialize;
 
+use crate::SupplyChainHttpClient;
 use crate::colors;
-use crate::http_util;
-use crate::http_util::HttpClientProvider;
 
 /// Env var naming another downloads API base URL. When it is set, packages
 /// from the default registry are checked against it whatever that registry is
@@ -147,26 +145,15 @@ enum Answer {
 }
 
 async fn get_answer(
-  http_client_provider: &HttpClientProvider,
-  url: &deno_core::url::Url,
+  http_client: &dyn SupplyChainHttpClient,
+  url: &url::Url,
 ) -> Result<Answer, AnyError> {
-  let client = http_client_provider.get_or_create()?;
   let mut retries = 0;
   loop {
-    let response =
-      tokio::time::timeout(REQUEST_TIMEOUT, client.get(url.clone())?.send())
-        .await
-        .map_err(|_| {
-          anyhow!("timed out after {}s", REQUEST_TIMEOUT.as_secs())
-        })??;
-    let status = response.status();
+    let response = http_client.get_text(url.clone(), REQUEST_TIMEOUT).await?;
+    let status = response.status;
     if status == http::StatusCode::TOO_MANY_REQUESTS {
-      let retry_after = response
-        .headers()
-        .get(http::header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-      match retry_after_delay(retry_after.as_deref()) {
+      match retry_after_delay(response.retry_after.as_deref()) {
         Some(delay) if retries < RATE_LIMIT_RETRIES => {
           retries += 1;
           tokio::time::sleep(delay).await;
@@ -182,14 +169,14 @@ async fn get_answer(
     if !status.is_success() {
       bail!("{url} answered {status}");
     }
-    return Ok(Answer::Body(http_util::body_to_string(response).await?));
+    return Ok(Answer::Body(response.body));
   }
 }
 
 /// The weekly downloads of `names`, fetched in one request (see
 /// [`plan_requests`]).
 async fn weekly_downloads(
-  http_client_provider: &HttpClientProvider,
+  http_client: &dyn SupplyChainHttpClient,
   names: &[&str],
 ) -> Vec<Count> {
   let base =
@@ -202,7 +189,7 @@ async fn weekly_downloads(
     .join(",");
   let result = match base.join(&format!("downloads/point/last-week/{path}")) {
     Ok(url) => {
-      get_answer(http_client_provider, &url)
+      get_answer(http_client, &url)
         .await
         .and_then(|answer| match answer {
           Answer::Body(text) => parse_counts(names, &text)
@@ -229,13 +216,13 @@ fn is_interactive() -> bool {
 }
 
 fn confirm(question: &str) -> bool {
-  crate::util::draw_thread::DrawThread::hide();
+  crate::draw_thread_hide();
   let mut stderr = std::io::stderr();
   let _ = write!(stderr, "{question} [y/N] ");
   let _ = stderr.flush();
   let mut line = String::new();
   let read = std::io::stdin().read_line(&mut line);
-  crate::util::draw_thread::DrawThread::show();
+  crate::draw_thread_show();
   read.is_ok() && matches!(line.trim(), "y" | "Y" | "yes" | "Yes" | "YES")
 }
 
@@ -251,7 +238,7 @@ enum Origin {
 /// Runs the gate over the npm packages `deno add` is about to add. An error
 /// refuses the add (nothing has been written yet).
 pub async fn check_added_packages(
-  http_client_provider: &HttpClientProvider,
+  http_client: &dyn SupplyChainHttpClient,
   npmrc: &ResolvedNpmRc,
   config: &SupplyChainConfig,
   options: LowDownloadsOptions<'_>,
@@ -264,7 +251,7 @@ pub async fn check_added_packages(
     .map(|p| p.name.clone())
     .collect::<Vec<_>>();
   check_names(
-    http_client_provider,
+    http_client,
     npmrc,
     config,
     options.allow_flag,
@@ -298,7 +285,7 @@ pub fn set_dependency_check(check: Option<DependencyCheck>) {
 /// install; a no-op when `deno add` armed none. Checked names are added to
 /// `known`, so a later resolution in the same install skips them.
 pub async fn check_dependencies(
-  http_client_provider: &HttpClientProvider,
+  http_client: &dyn SupplyChainHttpClient,
   npmrc: &ResolvedNpmRc,
   names: impl IntoIterator<Item = String>,
 ) -> Result<(), AnyError> {
@@ -319,7 +306,7 @@ pub async fn check_dependencies(
     return Ok(());
   }
   check_names(
-    http_client_provider,
+    http_client,
     npmrc,
     &npmrc.supply_chain,
     allow_flag.as_deref(),
@@ -333,14 +320,14 @@ pub async fn check_dependencies(
 const CONCURRENT_REQUESTS: usize = 8;
 
 async fn check_names(
-  http_client_provider: &HttpClientProvider,
+  http_client: &dyn SupplyChainHttpClient,
   npmrc: &ResolvedNpmRc,
   config: &SupplyChainConfig,
   allow_flag: Option<&[String]>,
   names: &[String],
   origin: Origin,
 ) -> Result<(), AnyError> {
-  use deno_core::futures::StreamExt;
+  use futures::StreamExt;
 
   let mode = config.low_download_check;
   if config.low_download_threshold == 0 || mode == LowDownloadCheck::Off {
@@ -368,9 +355,9 @@ async fn check_names(
     .iter()
     .map(|name| name.as_str())
     .collect::<Vec<_>>();
-  let counts = deno_core::futures::stream::iter(plan_requests(&to_check))
+  let counts = futures::stream::iter(plan_requests(&to_check))
     .map(|names| async move {
-      let counts = weekly_downloads(http_client_provider, &names).await;
+      let counts = weekly_downloads(http_client, &names).await;
       names.into_iter().zip(counts).collect::<Vec<_>>()
     })
     .buffered(CONCURRENT_REQUESTS)

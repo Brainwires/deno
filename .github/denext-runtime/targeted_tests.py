@@ -79,7 +79,7 @@ LIB_CRATES = (
     " deno_crash_report deno_crypto_provider deno_v8 deno_dotenv eszip"
     " deno_http_h1 deno_inspector_server deno_kernel_policy deno_lockfile deno_maybe_sync"
     " napi_sys node_resolver deno_npm deno_npm_cache deno_npm_installer"
-    " deno_npmrc deno_package_json deno_print deno_resolver deno_sandbox"
+    " deno_npmrc deno_package_json deno_print deno_resolver deno_sandbox deno_supply_chain"
     " deno_runtime deno_features deno_permissions deno_subprocess_windows"
     " deno_os deno_process deno_html_rewriter deno_tls test_util"
 ).split()

@@ -1,0 +1,7 @@
+disallowed-methods = [
+  { path = "std::fs::canonicalize", reason = "use crate::canonicalize_path instead" },
+  { path = "std::path::Path::canonicalize", reason = "use crate::canonicalize_path instead" },
+  { path = "std::env::current_dir", reason = "avoid reading process cwd implicitly" },
+  { path = "sys_traits::EnvCurrentDir::env_current_dir", reason = "avoid reading process cwd implicitly" },
+  { path = "std::process::exit", reason = "avoid exiting directly from library code" },
+]

@@ -30,6 +30,7 @@ SAMPLE_METADATA = {
         "deno_webrtc",
         "deno_cli_parser",
         "deno_kernel_policy",
+        "deno_supply_chain",
         "deno_core",
         "deno_runtime",
         "deno_lib",
@@ -145,6 +146,14 @@ SAMPLE_METADATA = {
             ],
         },
         {
+            "id": "deno_supply_chain",
+            "name": "deno_supply_chain",
+            "manifest_path": os.path.join(
+                at.REPO_ROOT, "cli/supply_chain/Cargo.toml"
+            ),
+            "dependencies": [],
+        },
+        {
             "id": "deno",
             "name": "deno",
             "manifest_path": os.path.join(at.REPO_ROOT, "cli/Cargo.toml"),
@@ -152,6 +161,7 @@ SAMPLE_METADATA = {
                 {"name": "deno_lib"},
                 {"name": "deno_cli_desktop"},
                 {"name": "deno_cli_parser"},
+                {"name": "deno_supply_chain"},
             ],
         },
         {
@@ -315,6 +325,20 @@ class NarrowDomains(unittest.TestCase):
         self.assertEqual(
             res["only"],
             "libs:deno_kernel_policy libs:deno_lib integration_sandbox specs:kernel_sandbox",
+        )
+        self.assertFalse(res["run_lean_node"])
+        self.assertFalse(res["run_wpt_webrtc"])
+
+    def test_supply_chain_domain_runs_supply_chain_and_npm_specs(self):
+        res = classify(
+            ["cli/supply_chain/src/jail.rs"],
+            ref="refs/heads/fix/jail",
+            event="pull_request",
+        )
+        self.assertEqual(res["mode"], "narrow")
+        self.assertEqual(
+            res["only"],
+            "libs:deno_supply_chain specs:npm specs:add specs:install",
         )
         self.assertFalse(res["run_lean_node"])
         self.assertFalse(res["run_wpt_webrtc"])
