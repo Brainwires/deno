@@ -184,6 +184,10 @@ pub fn init_binary(info: BinaryInfo) {
 /// value prints one warning, without the value, and turns reporting off;
 /// start-up never fails because of it. Returns whether reports are on.
 #[allow(clippy::print_stderr, reason = "a start-up warning")]
+#[allow(
+  clippy::disallowed_methods,
+  reason = "reads process-wide crash-report opt-in env vars before any runtime exists"
+)]
 pub fn install(info: BinaryInfo) -> bool {
   init_binary(info);
   let config = ENV_CONFIG.get_or_init(|| {
@@ -324,6 +328,10 @@ fn trace_impl() -> Option<String> {
   None
 }
 
+#[allow(
+  clippy::disallowed_methods,
+  reason = "panic hook reads HOME/cwd/app env vars directly; DenoCacheEnv is unreachable from a panic hook"
+)]
 fn panic_report_body(
   info: &std::panic::PanicHookInfo<'_>,
   desktop_app_version: Option<Option<&str>>,
@@ -336,10 +344,6 @@ fn panic_report_body(
       .is_some_and(|c| c.selftest);
   let home =
     std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok();
-  #[allow(
-    clippy::disallowed_methods,
-    reason = "only to scrub the panic message"
-  )]
   let cwd = std::env::current_dir()
     .ok()
     .and_then(|p| p.to_str().map(str::to_string));
@@ -390,6 +394,10 @@ struct PanicReport {
 }
 
 impl PanicReport {
+  #[allow(
+    clippy::disallowed_methods,
+    reason = "wall-clock timestamp for a panic report; DenoCacheEnv is unreachable from a panic hook"
+  )]
   fn to_value(&self, trace: Option<&str>) -> serde_json::Value {
     let mut value = json!({
       "schema": SCHEMA,
