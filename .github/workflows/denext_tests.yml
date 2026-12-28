@@ -147,6 +147,10 @@ on:
         description: 'With only: the legs, comma-separated, no spaces: linux, linux-arm, macos, macos-x64, windows, windows-arm'
         type: string
         default: linux
+      no_carry_forward:
+        description: 'Disable content-addressed suite carry-forward and version-bump fast-path; force a completely fresh run'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -236,6 +240,8 @@ jobs:
       run_lean_node: ${{ steps.affected.outputs.run_lean_node || 'true' }}
       run_wpt_webrtc: ${{ steps.affected.outputs.run_wpt_webrtc || 'true' }}
       run_webrtc_mdns: ${{ steps.affected.outputs.run_webrtc_mdns || 'true' }}
+      test_plan_marker: ${{ steps.test_plan.outputs.test_plan_marker || '' }}
+      no_carry_forward: ${{ inputs.no_carry_forward && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'push' && github.ref == 'refs/heads/development-denext'
@@ -244,6 +250,7 @@ jobs:
           sparse-checkout: |
             .github/denext-runtime/guard_verified.py
             .github/denext-runtime/tag_gate.py
+            .github/denext-runtime/test_carry_forward.py
           sparse-checkout-cone-mode: false
       - id: check
         if: github.event_name == 'push' && github.ref == 'refs/heads/development-denext'
@@ -312,6 +319,34 @@ jobs:
               echo "run_webrtc_mdns=true"
             } >>"$GITHUB_OUTPUT"
           fi
+      # Record deterministic input-closure suite keys (`test-plan-v1_...`) on
+      # non-targeted runs so subsequent runs and `tag_gate.py` can verify
+      # content-addressed suite carry-forward without re-walking old trees.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.check.outputs.verified != 'true' && !(github.event_name == 'workflow_dispatch' && inputs.only != '') && !(github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/development-denext' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/rel/') && !startsWith(github.ref, 'refs/tags/')))
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/denext-runtime/test_carry_forward.py
+          sparse-checkout-cone-mode: false
+      - id: test_plan
+        if: steps.check.outputs.verified != 'true' && !(github.event_name == 'workflow_dispatch' && inputs.only != '')
+        env:
+          SHA: ${{ github.sha }}
+          NO_CARRY_FORWARD: ${{ inputs.no_carry_forward && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          out=$(python3 -I .github/denext-runtime/test_carry_forward.py --keys --write-json "$RUNNER_TEMP/test-plan.json")
+          printf '%s\n' "$out"
+          marker=$(sed -n 's/^test_plan_marker=\(.*\)$/\1/p' <<<"$out")
+          test -n "$marker" || { echo "::error::test_carry_forward.py --keys emitted no test_plan_marker"; exit 1; }
+          echo "test_plan_marker=$marker" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.test_plan.outputs.test_plan_marker != ''
+        with:
+          name: ${{ steps.test_plan.outputs.test_plan_marker }}
+          path: ${{ runner.temp }}/test-plan.json
+          retention-days: 30
 
   # A targeted run (`only`, see the header): checks `only` and `os` and lists
   # what each leg runs. Nothing needs it; each leg's `targeted plan` checks
@@ -396,6 +431,10 @@ jobs:
       - name: tag_reuse_test.py
         if: runner.os == 'Linux'
         run: python3 -I .github/denext-runtime/tag_reuse_test.py
+      # Content-addressed suite carry-forward & version-bump equivalence checks.
+      - name: test_carry_forward_test.py
+        if: runner.os == 'Linux'
+        run: python3 -I .github/denext-runtime/test_carry_forward_test.py
       # The targeted-run selector (`only` / `os`, the legs' targeted plan).
       - name: targeted_tests_test.py
         if: runner.os == 'Linux'

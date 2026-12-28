@@ -283,6 +283,7 @@ jobs:
             Cargo.lock
             .github/workflows/denext_runtime.yml
             .github/denext-runtime/tag_gate.py
+            .github/denext-runtime/test_carry_forward.py
             .github/denext-runtime/engine_staleness.py
             .github/denext-runtime/plan_matrix.py
             .github/denext-runtime/tag_reuse.py
@@ -300,6 +301,7 @@ jobs:
             Cargo.lock
             .github/workflows/denext_runtime.yml
             .github/denext-runtime/tag_gate.py
+            .github/denext-runtime/test_carry_forward.py
             .github/denext-runtime/engine_staleness.py
             .github/denext-runtime/plan_matrix.py
             .github/denext-runtime/tag_reuse.py

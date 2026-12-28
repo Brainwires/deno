@@ -83,6 +83,11 @@ import sys
 import time
 from datetime import datetime, timezone
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+import test_carry_forward as tcf  # noqa: E402
+
 WORKFLOW = "denext_tests.yml"
 RUNTIME_WORKFLOW = "denext_runtime.yml"
 RUNTIME_WORKFLOW_PATH = ".github/workflows/denext_runtime.yml"
@@ -226,7 +231,14 @@ def is_latest(version, others):
     return all(mine >= k for k in keys)
 
 
-def evaluate(runs, legs_of, contained_in):
+def evaluate(
+    runs,
+    legs_of,
+    contained_in,
+    carry_forward=None,
+    head_suites=None,
+    version_bump=None,
+):
     """The verdict for one commit.
 
     runs: every `denext tests` run of the commit, each a dict with `id`,
@@ -236,6 +248,14 @@ def evaluate(runs, legs_of, contained_in):
       dispatch (`is_targeted`): such a run is left out.
     legs_of: run id -> the OS legs that have a passed job in that run.
     contained_in: branch name -> whether it contains the commit.
+    carry_forward: optional mapping `{(leg, family): {"run_id", "sha", "family", "key"}}`
+      from `test_carry_forward.select_carry_forward(...)` over trusted ancestor
+      runs whose closure keys match HEAD.
+    head_suites: optional mapping `{leg: set(passed_families)}` from HEAD's own
+      green runs, combined with `carry_forward`.
+    version_bump: optional dict `{"ok": bool, "detail": str, "parent_sha": str,
+      "parent_full_run": int|None, "head_run_id": int|None, "head_jobs": [...]}`
+      for the strict version-bump fast-path.
     Returns (full_run_id or None, [errors]).
     """
     errors = []
@@ -282,6 +302,53 @@ def evaluate(runs, legs_of, contained_in):
             full_run = r["id"]
             break
         print(f"denext tests run {r['id']} lacks: {' '.join(missing)}")
+
+    # Input-closure carry-forward and strict version-bump fast-path: ONLY when
+    # HEAD has zero red attempts and zero pending runs.
+    if full_run is None and not red and not pending:
+        if carry_forward:
+            head_covered = head_suites or {}
+            uncovered = []
+            used_entries = []
+            for leg in REQUIRED_LEGS:
+                for fam in tcf.LEG_REQUIRED_FAMILIES.get(leg, ()):
+                    if fam in head_covered.get(leg, ()):
+                        continue
+                    entry = carry_forward.get((leg, fam))
+                    if entry is not None:
+                        used_entries.append((leg, fam, entry))
+                    else:
+                        uncovered.append(f"{leg}:{fam}")
+            if not uncovered and used_entries:
+                by_run = {}
+                for leg, fam, entry in used_entries:
+                    rid = entry["run_id"]
+                    by_run.setdefault(rid, []).append(f"{leg}:{fam}={entry['key']}")
+                for rid in sorted(by_run):
+                    print(
+                        f"carry-forward accepted from run {rid}: "
+                        + ", ".join(by_run[rid])
+                    )
+                full_run = max(by_run)
+        if full_run is None and version_bump and version_bump.get("ok"):
+            parent_run = version_bump.get("parent_full_run")
+            smoke_ok, missing_smoke = tcf.head_passed_version_bump_smoke(
+                version_bump.get("head_jobs") or ()
+            )
+            if parent_run is not None and smoke_ok:
+                print(
+                    f"version-bump fast-path accepted ({version_bump.get('detail', '')}): "
+                    f"parent {(version_bump.get('parent_sha') or '')[:10]} passed full matrix "
+                    f"in run {parent_run}; HEAD passed lint + libs:deno_lib + specs:cli::version "
+                    f"(run {version_bump.get('head_run_id')})"
+                )
+                full_run = parent_run
+            elif parent_run is not None:
+                print(
+                    "version-bump fast-path not satisfied: HEAD missing "
+                    + ", ".join(missing_smoke)
+                )
+
     if full_run is None:
         errors.append(
             "no successful full 'denext tests' run (legs: "
@@ -664,6 +731,142 @@ def gh_laufey_jobs(repo, run_id):
     ]
 
 
+def gh_recent_test_runs(repo):
+    """Newest page of `denext_tests.yml` runs on `repo` for carry-forward lookup."""
+    return [
+        json.loads(line)
+        for line in gh_lines(
+            [
+                f"repos/{repo}/actions/workflows/{WORKFLOW}/runs?per_page=50",
+                "--jq",
+                ".workflow_runs[] | {id, event, head_branch, head_sha, path,"
+                " status, conclusion, run_attempt, display_title,"
+                " repository: .repository.full_name,"
+                " head_repository: .head_repository.full_name}",
+            ]
+        )
+    ]
+
+
+def gh_test_run_details(repo, run_id):
+    jobs = [
+        json.loads(line)
+        for line in gh_lines(
+            [
+                "--paginate",
+                f"repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100",
+                "--jq",
+                ".jobs[] | {name, conclusion}",
+            ]
+        )
+    ]
+    artifacts = [
+        json.loads(line)
+        for line in gh_lines(
+            [
+                "--paginate",
+                f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100",
+                "--jq",
+                ".artifacts[] | {name, expired}",
+            ]
+        )
+    ]
+    return {"jobs": jobs, "artifacts": artifacts}
+
+
+def _probe_carry_forward_and_version_bump(repo, sha, head_runs, no_carry_forward=False):
+    """Best-effort, fail-closed probe of trusted ancestor carry-forward and the
+    strict version-bump fast-path. Any API or git error returns `(None, None, None)`."""
+    if no_carry_forward:
+        return None, None, None
+    try:
+        head_jobs = []
+        head_green_run = None
+        for r in sorted(head_runs, key=lambda x: x["id"], reverse=True):
+            if r.get("stuck") or r.get("targeted"):
+                continue
+            if r["status"] == "completed" and r["conclusion"] == "success":
+                head_green_run = r["id"]
+                head_jobs.extend(gh_test_run_details(repo, r["id"])["jobs"])
+        head_suites = tcf.passed_suites_by_leg(head_jobs)
+
+        # 1. Input-closure carry-forward from trusted ancestor runs.
+        carried = None
+        try:
+            head_keys = tcf.compute_closure_keys(os.getcwd())
+            recent = gh_recent_test_runs(repo)
+            for anc in recent:
+                last = int(anc.get("run_attempt") or 1)
+                anc["attempts"] = [
+                    attempt_conclusion(
+                        repo,
+                        anc["id"],
+                        n,
+                        gh_lines(
+                            [
+                                f"repos/{repo}/actions/runs/{anc['id']}/attempts/{n}",
+                                "--jq",
+                                ".conclusion",
+                            ]
+                        )[0],
+                    )
+                    for n in range(1, last)
+                ]
+            carried, _ = tcf.select_carry_forward(
+                head_runs=head_runs,
+                head_keys=head_keys,
+                ancestor_runs=recent,
+                ancestor_details=lambda rid: gh_test_run_details(repo, rid),
+                repo=repo,
+                head_sha=sha,
+                no_carry_forward=no_carry_forward,
+            )
+        except Exception:  # noqa: BLE001 - fail closed
+            carried = None
+
+        # 2. Strict version-bump fast-path against parent commit.
+        version_bump = None
+        try:
+            parents = gh_lines(
+                [f"repos/{repo}/commits/{sha}", "--jq", ".parents[].sha"]
+            )
+            if len(parents) == 1:
+                parent_sha = parents[0].strip()
+                compare_raw = gh_lines(
+                    [
+                        f"repos/{repo}/compare/{parent_sha}...{sha}",
+                        "--jq",
+                        "{files: [.files[] | {filename, status, patch}]}",
+                    ]
+                )
+                compare_obj = json.loads("\n".join(compare_raw))
+                ok, detail = tcf.check_version_bump_only_compare_files(
+                    compare_obj.get("files") or ()
+                )
+                if ok:
+                    parent_runs = gh_runs(repo, parent_sha)
+                    parent_full, parent_errs = evaluate(
+                        parent_runs,
+                        lambda rid: gh_legs(repo, rid),
+                        {"parent": True},
+                    )
+                    if parent_full is not None and not parent_errs:
+                        version_bump = {
+                            "ok": True,
+                            "detail": detail,
+                            "parent_sha": parent_sha,
+                            "parent_full_run": parent_full,
+                            "head_run_id": head_green_run,
+                            "head_jobs": head_jobs,
+                        }
+        except Exception:  # noqa: BLE001 - fail closed
+            version_bump = None
+
+        return carried, head_suites, version_bump
+    except Exception:  # noqa: BLE001 - fail closed
+        return None, None, None
+
+
 def read_manifest(path):
     try:
         with open(path, encoding="utf-8") as f:
@@ -676,6 +879,12 @@ def main():
     env = os.environ
     repo, sha, version = env["REPO"], env["SHA"], env["VERSION"]
     laufey_sha = env.get("LAUFEY_SHA", "")
+    no_cf = (env.get("NO_CARRY_FORWARD") or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
     runs = wait_for_pending(
         lambda: gh_runs(repo, sha), pending_wait(env.get("PENDING_WAIT"))
     )
@@ -686,6 +895,19 @@ def main():
     full_run, errors = evaluate(
         runs, lambda run_id: gh_legs(repo, run_id), contained_in
     )
+    if full_run is None and not tcf.head_has_red_attempts(runs) and not pending_runs(runs):
+        carried, head_suites, version_bump = _probe_carry_forward_and_version_bump(
+            repo, sha, runs, no_carry_forward=no_cf
+        )
+        if carried or version_bump:
+            full_run, errors = evaluate(
+                runs,
+                lambda run_id: gh_legs(repo, run_id),
+                contained_in,
+                carry_forward=carried,
+                head_suites=head_suites,
+                version_bump=version_bump,
+            )
     pin_errors = check_pin(
         laufey_sha, read_manifest(env.get("LAUFEY_MANIFEST", LAUFEY_MANIFEST))
     )

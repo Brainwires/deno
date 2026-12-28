@@ -887,6 +887,153 @@ class Script(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("move both to the same commit", result.stdout)
 
+    def test_version_bump_fast_path_via_script(self):
+        parent_sha = "def456"
+        answers = self.base()
+        # HEAD only ran linux-x64 lint + libs + specs (not all 6 OS legs).
+        answers[f"repos/{REPO}/actions/runs/11/jobs?per_page=100"] = (
+            "lint / ubuntu-22.04\n"
+            "ubuntu-22.04 / test libs\n"
+            "ubuntu-22.04 / test specs (1/2)\n"
+        )
+        answers[f"repos/{REPO}/actions/runs/11/jobs?filter=latest&per_page=100"] = (
+            '{"name":"lint / ubuntu-22.04","conclusion":"success"}\n'
+            '{"name":"ubuntu-22.04 / test libs","conclusion":"success"}\n'
+            '{"name":"ubuntu-22.04 / test specs (1/2)","conclusion":"success"}\n'
+        )
+        answers[f"repos/{REPO}/actions/runs/11/artifacts?per_page=100"] = ""
+        answers[f"repos/{REPO}/actions/workflows/denext_tests.yml/runs?per_page=50"] = ""
+        answers[f"repos/{REPO}/commits/{SHA}"] = f"{parent_sha}\n"
+        answers[f"repos/{REPO}/compare/{parent_sha}...{SHA}"] = json.dumps(
+            {
+                "files": [
+                    {
+                        "filename": "cli/lib/version.txt",
+                        "status": "modified",
+                        "patch": "@@ -1 +1 @@\n-3.0.0-denext.54\n+3.0.0-denext.55\n",
+                    },
+                    {
+                        "filename": "cli/Cargo.toml",
+                        "status": "modified",
+                        "patch": '@@ -3,3 +3,3 @@\n [package]\n-version = "3.0.0-denext.54"\n+version = "3.0.0-denext.55"\n',
+                    },
+                ]
+            }
+        ) + "\n"
+        answers[
+            f"repos/{REPO}/actions/workflows/denext_tests.yml/runs?head_sha={parent_sha}&per_page=100"
+        ] = '{"id":7,"status":"completed","conclusion":"success","run_attempt":1}\n'
+        answers[f"repos/{REPO}/actions/runs/7/jobs?per_page=100"] = jobs(
+            *gate.REQUIRED_LEGS
+        )
+        result = self.gate(answers)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("version-bump fast-path accepted", result.stdout)
+        self.assertIn("full_run=7", result.stdout)
+
+
+class CarryForwardAndVersionBump(unittest.TestCase):
+    def _full_carry(self, rid=50):
+        out = {}
+        for leg in gate.REQUIRED_LEGS:
+            for fam in gate.tcf.LEG_REQUIRED_FAMILIES[leg]:
+                out[(leg, fam)] = {
+                    "run_id": rid,
+                    "sha": "b" * 40,
+                    "family": fam,
+                    "key": "a" * 16,
+                }
+        return out
+
+    def test_carry_forward_accepts_when_all_missing_suites_covered(self):
+        cf = self._full_carry(rid=55)
+        # HEAD ran ubuntu-22.04 libs/unit/specs; ancestor 55 covers the rest.
+        full, errors = gate.evaluate(
+            [run(100)],
+            legs({100: {"ubuntu-22.04"}}),
+            ON_DEV,
+            carry_forward=cf,
+            head_suites={"ubuntu-22.04": {"libs", "unit", "specs"}},
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(full, 55)
+
+    def test_carry_forward_refused_if_any_red_attempt_on_head(self):
+        cf = self._full_carry(rid=55)
+        full, errors = gate.evaluate(
+            [run(100, attempts=["failure"])],
+            legs({100: {"ubuntu-22.04"}}),
+            ON_DEV,
+            carry_forward=cf,
+            head_suites={"ubuntu-22.04": {"libs"}},
+        )
+        self.assertIsNone(full)
+        self.assertTrue(any("failed on this commit" in e for e in errors))
+
+    def test_carry_forward_refused_if_any_suite_uncovered(self):
+        cf = self._full_carry(rid=55)
+        del cf[("windows-11-arm", "unit")]
+        full, errors = gate.evaluate(
+            [run(100)],
+            legs({100: {"ubuntu-22.04"}}),
+            ON_DEV,
+            carry_forward=cf,
+            head_suites={"ubuntu-22.04": {"libs"}},
+        )
+        self.assertIsNone(full)
+        self.assertTrue(any("no successful full" in e for e in errors))
+
+    def test_version_bump_fast_path_requires_smoke_and_zero_red_attempts(self):
+        smoke_jobs = [
+            {"name": "lint / ubuntu-22.04", "conclusion": "success"},
+            {"name": "ubuntu-22.04 / test libs", "conclusion": "success"},
+            {"name": "ubuntu-22.04 / test specs (cli::version)", "conclusion": "success"},
+        ]
+        vb = {
+            "ok": True,
+            "detail": "version bump 3.0.0-denext.54 -> 3.0.0-denext.55",
+            "parent_sha": "b" * 40,
+            "parent_full_run": 42,
+            "head_run_id": 100,
+            "head_jobs": smoke_jobs,
+        }
+        full, errors = gate.evaluate(
+            [run(100)], legs({100: {"ubuntu-22.04"}}), ON_DEV, version_bump=vb
+        )
+        self.assertEqual((full, errors), (42, []))
+
+        # Missing specs:cli::version -> refused.
+        vb_no_specs = {**vb, "head_jobs": smoke_jobs[:2]}
+        full2, errors2 = gate.evaluate(
+            [run(100)], legs({100: {"ubuntu-22.04"}}), ON_DEV, version_bump=vb_no_specs
+        )
+        self.assertIsNone(full2)
+        self.assertEqual(len(errors2), 1)
+
+        # Red attempt on HEAD -> refused even with version_bump ok!
+        full3, errors3 = gate.evaluate(
+            [run(100, attempts=["timed_out"])],
+            legs({100: {"ubuntu-22.04"}}),
+            ON_DEV,
+            version_bump=vb,
+        )
+        self.assertIsNone(full3)
+        self.assertTrue(any("failed on this commit" in e for e in errors3))
+
+    def test_workflows_wire_carry_forward_and_override(self):
+        tests_wf = os.path.join(HERE, "..", "workflows", "denext_tests.yml")
+        with open(tests_wf, encoding="utf-8") as f:
+            t_text = f.read()
+        self.assertIn("no_carry_forward:", t_text)
+        self.assertIn("test_carry_forward.py --keys", t_text)
+        self.assertIn("test_plan_marker", t_text)
+        self.assertIn("test_carry_forward_test.py", t_text)
+
+        rt_wf = os.path.join(HERE, "..", "workflows", "denext_runtime.yml")
+        with open(rt_wf, encoding="utf-8") as f:
+            r_text = f.read()
+        self.assertIn(".github/denext-runtime/test_carry_forward.py", r_text)
+
 
 if __name__ == "__main__":
     unittest.main()
