@@ -4,6 +4,7 @@
 resolver = "2"
 members = [
   "cli",
+  "cli/core",
   "cli/desktop",
   "cli/lib",
   "cli/rt",
@@ -207,6 +208,7 @@ denort_helper = { version = "0.58.0", path = "./ext/rt_helper" }
 deno_bench_util = { version = "0.254.0", path = "./tests/bench_util" }
 deno_build_info = { version = "0.1.0", path = "./libs/build_info" }
 deno_cache_dir = { version = "0.52.0", path = "./libs/cache_dir" }
+deno_cli_core = { version = "0.1.0", path = "./cli/core" }
 deno_cli_desktop = { version = "0.1.0", path = "./cli/desktop" }
 deno_cli_parser = { version = "0.10.0", path = "./libs/cli_parser" }
 deno_cli_types = { version = "0.1.0", path = "./libs/cli_types" }

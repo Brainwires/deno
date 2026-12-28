@@ -227,7 +227,7 @@ fn uncovered_by(cli_options: &CliOptions) -> Option<Uncovered> {
     DenoSubcommand::Test(test_flags) => {
       let options = cli_options.resolve_workspace_test_options(test_flags);
       if options.vitest_compat
-        && crate::tools::test::vitest::has_test_config(
+        && crate::vitest::has_test_config(
           cli_options.initial_cwd(),
           test_flags.vitest.config.as_deref(),
         )

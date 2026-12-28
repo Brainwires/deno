@@ -266,7 +266,7 @@ impl CacheDB {
 
   /// Useful for testing: re-create this cache DB with a different current version.
   #[cfg(test)]
-  pub(crate) fn recreate_with_version(mut self, version: &'static str) -> Self {
+  pub fn recreate_with_version(mut self, version: &'static str) -> Self {
     // By taking the lock, we know there are no initialization threads alive
     drop(self.conn.lock());
 

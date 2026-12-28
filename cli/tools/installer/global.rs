@@ -30,7 +30,7 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use regex::RegexBuilder;
 
-use super::bin_name_resolver::BinNameResolver;
+use crate::bin_name_resolver::BinNameResolver;
 use crate::args::CompileFlags;
 use crate::args::ConfigFlag;
 use crate::args::DenoSubcommand;
@@ -405,7 +405,7 @@ async fn install_global_compiled(
   new_flags.internal.is_global_install = true;
   new_flags.subcommand = DenoSubcommand::Compile(compile_flags.clone());
 
-  crate::tools::compile::compile(new_flags, compile_flags).await?;
+  crate::hooks::run_compile(new_flags, compile_flags).await?;
 
   log::info!("Successfully installed {}", output);
 

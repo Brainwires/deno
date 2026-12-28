@@ -21,7 +21,6 @@ use crate::graph_container::CheckSpecifiersOptions;
 use crate::graph_container::CollectSpecifiersOptions;
 use crate::graph_util::GraphRootsValidOptions;
 use crate::tsc::Diagnostics;
-use crate::type_checker::TypeChecker;
 use crate::util::extract;
 use crate::util::file_watcher;
 
@@ -184,29 +183,7 @@ async fn native_check(
   }
 }
 
-/// One native type check: the graph Deno resolved (for its check cache and
-/// its own diagnostics) and the roots the external compiler is pinned to.
-#[derive(Clone)]
-pub(crate) struct NativeCheck<'a> {
-  pub flags: &'a Arc<Flags>,
-  pub cli_options: &'a CliOptions,
-  pub type_checker: &'a TypeChecker,
-  /// `DENO_DIR`, where denext's toolchain cache may hold the compiler.
-  pub deno_dir_root: Option<PathBuf>,
-  pub graph: &'a ModuleGraph,
-  pub roots: &'a [ModuleSpecifier],
-  /// The roots to generate the config and materialize types for, as
-  /// `deno sync-types` takes them (paths, globs, remote URLs); none means the
-  /// whole project.
-  pub sync_roots: Vec<String>,
-  pub lib: TsTypeLib,
-  pub type_check_mode: TypeCheckMode,
-  pub reload: bool,
-  /// `deno check` falls back to the generated config's whole-project
-  /// `include` when no root maps to a file the compiler can load (an
-  /// extensionless remote module); the other commands check nothing then.
-  pub whole_project_fallback: bool,
-}
+pub(crate) use crate::type_checker::NativeCheck;
 
 /// Type-checks `check.roots` with the native TypeScript compiler, behind
 /// Deno's check cache: an unchanged graph that checked clean before skips the

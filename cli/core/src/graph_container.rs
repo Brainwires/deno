@@ -21,6 +21,7 @@ pub trait ModuleGraphContainer: Clone + 'static {
   /// Acquires a permit to modify the module graph without other code
   /// having the chance to modify it. In the meantime, other code may
   /// still read from the existing module graph.
+  #[allow(async_fn_in_trait, reason = "internal workspace trait")]
   async fn acquire_update_permit(&self) -> impl ModuleGraphUpdatePermit;
   /// Gets a copy of the graph.
   fn graph(&self) -> Arc<ModuleGraph>;

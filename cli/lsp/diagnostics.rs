@@ -343,29 +343,25 @@ impl DiagnosticsServer {
   }
 }
 
-impl<'a> From<&'a crate::tsc::DiagnosticCategory> for lsp::DiagnosticSeverity {
-  fn from(category: &'a crate::tsc::DiagnosticCategory) -> Self {
-    match category {
-      crate::tsc::DiagnosticCategory::Error => lsp::DiagnosticSeverity::ERROR,
-      crate::tsc::DiagnosticCategory::Warning => {
-        lsp::DiagnosticSeverity::WARNING
-      }
-      crate::tsc::DiagnosticCategory::Suggestion => {
-        lsp::DiagnosticSeverity::HINT
-      }
-      crate::tsc::DiagnosticCategory::Message => {
-        lsp::DiagnosticSeverity::INFORMATION
-      }
+fn tsc_category_to_lsp_severity(
+  category: &crate::tsc::DiagnosticCategory,
+) -> lsp::DiagnosticSeverity {
+  match category {
+    crate::tsc::DiagnosticCategory::Error => lsp::DiagnosticSeverity::ERROR,
+    crate::tsc::DiagnosticCategory::Warning => {
+      lsp::DiagnosticSeverity::WARNING
+    }
+    crate::tsc::DiagnosticCategory::Suggestion => lsp::DiagnosticSeverity::HINT,
+    crate::tsc::DiagnosticCategory::Message => {
+      lsp::DiagnosticSeverity::INFORMATION
     }
   }
 }
 
-impl<'a> From<&'a crate::tsc::Position> for lsp::Position {
-  fn from(pos: &'a crate::tsc::Position) -> Self {
-    Self {
-      line: pos.line as u32,
-      character: pos.character as u32,
-    }
+fn tsc_position_to_lsp_position(pos: &crate::tsc::Position) -> lsp::Position {
+  lsp::Position {
+    line: pos.line as u32,
+    character: pos.character as u32,
   }
 }
 
@@ -384,8 +380,8 @@ fn to_lsp_range(
   end: &crate::tsc::Position,
 ) -> lsp::Range {
   lsp::Range {
-    start: start.into(),
-    end: end.into(),
+    start: tsc_position_to_lsp_position(start),
+    end: tsc_position_to_lsp_position(end),
   }
 }
 
@@ -438,7 +434,7 @@ pub fn ts_json_to_diagnostics(
       if let (Some(start), Some(end)) = (&d.start, &d.end) {
         Some(lsp::Diagnostic {
           range: to_lsp_range(start, end),
-          severity: Some((&d.category).into()),
+          severity: Some(tsc_category_to_lsp_severity(&d.category)),
           code: Some(lsp::NumberOrString::Number(d.code as i32)),
           code_description: None,
           source: Some(DiagnosticSource::Ts.as_lsp_source().to_string()),

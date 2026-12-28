@@ -105,11 +105,10 @@ use crate::resolver::CliCjsTracker;
 use crate::resolver::CliNpmReqResolver;
 use crate::resolver::CliResolver;
 use crate::resolver::on_resolve_diagnostic;
-use crate::standalone::binary::DenoCompileBinaryWriter;
+use crate::bin_name_resolver::BinNameResolver;
+use crate::hmr::HmrRunnerState;
+use crate::install_reporter::InstallReporter;
 use crate::sys::CliSys;
-use crate::tools::installer::BinNameResolver;
-use crate::tools::lint::LintRuleProvider;
-use crate::tools::run::hmr::HmrRunnerState;
 use crate::tsc::TypeCheckingCjsTracker;
 use crate::type_checker::TypeChecker;
 use crate::util::file_watcher::WatcherCommunicator;
@@ -327,8 +326,7 @@ struct CliFactoryServices {
   text_only_progress_bar: Deferred<ProgressBar>,
   type_checker: Deferred<Arc<TypeChecker>>,
   workspace_factory: Deferred<Arc<CliWorkspaceFactory>>,
-  install_reporter:
-    Deferred<Option<Arc<crate::tools::installer::InstallReporter>>>,
+  install_reporter: Deferred<Option<Arc<InstallReporter>>>,
   osv_install_gate:
     Deferred<Arc<crate::supply_chain::advisories::OsvInstallGate>>,
 }
@@ -887,8 +885,7 @@ impl CliFactory {
 
   pub fn install_reporter(
     &self,
-  ) -> Result<Option<&Arc<crate::tools::installer::InstallReporter>>, AnyError>
-  {
+  ) -> Result<Option<&Arc<InstallReporter>>, AnyError> {
     self
       .services
       .install_reporter
@@ -896,9 +893,7 @@ impl CliFactory {
         DenoSubcommand::Install(InstallFlags::Local(_, _))
         | DenoSubcommand::Add(_)
         | DenoSubcommand::Cache(_)
-        | DenoSubcommand::Ci(_) => Ok(Some(Arc::new(
-          crate::tools::installer::InstallReporter::new(),
-        ))),
+        | DenoSubcommand::Ci(_) => Ok(Some(Arc::new(InstallReporter::new()))),
         _ => Ok(None),
       })
       .map(|opt| opt.as_ref())
@@ -1006,12 +1001,6 @@ impl CliFactory {
 
   pub fn emitter(&self) -> Result<&Arc<CliEmitter>, AnyError> {
     self.resolver_factory()?.emitter()
-  }
-
-  pub async fn lint_rule_provider(&self) -> Result<LintRuleProvider, AnyError> {
-    Ok(LintRuleProvider::new(Some(
-      self.workspace_resolver().await?.clone(),
-    )))
   }
 
   pub async fn node_resolver(&self) -> Result<&Arc<CliNodeResolver>, AnyError> {
@@ -1230,26 +1219,6 @@ impl CliFactory {
     })
   }
 
-  pub async fn create_compile_binary_writer(
-    &self,
-    is_desktop: bool,
-  ) -> Result<DenoCompileBinaryWriter<'_>, AnyError> {
-    let cli_options = self.cli_options()?;
-    Ok(DenoCompileBinaryWriter::new(
-      self.resolver_factory()?.cjs_module_export_analyzer()?,
-      self.cjs_tracker()?,
-      self.cli_options()?,
-      self.deno_dir()?,
-      self.emitter()?,
-      self.file_fetcher()?,
-      self.http_client_provider(),
-      self.npm_resolver().await?,
-      self.workspace_resolver().await?.as_ref(),
-      cli_options.npm_system_info(),
-      is_desktop,
-    ))
-  }
-
   pub fn root_permissions_container(
     &self,
   ) -> Result<&PermissionsContainer, AnyError> {
@@ -1426,9 +1395,7 @@ impl CliFactory {
       self.sys(),
       self.create_lib_main_worker_options()?,
       roots,
-      Some(Arc::new(crate::tools::bundle::CliBundleProvider::new(
-        self.flags.clone(),
-      ))),
+      crate::hooks::create_bundle_provider(self.flags.clone()),
     );
 
     Ok(CliMainWorkerFactory::new(

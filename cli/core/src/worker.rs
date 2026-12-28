@@ -38,8 +38,8 @@ use crate::args::CliLockfile;
 use crate::npm::CliNpmInstaller;
 use crate::npm::CliNpmResolver;
 use crate::sys::CliSys;
-use crate::tools::run::hmr::HmrRunner;
-use crate::tools::run::hmr::HmrRunnerState;
+use crate::hmr::HmrRunner;
+use crate::hmr::HmrRunnerState;
 use crate::util::file_watcher::WatcherCommunicator;
 use crate::util::file_watcher::WatcherRestartMode;
 use crate::util::progress_bar::ProgressBar;
@@ -781,7 +781,7 @@ impl CliMainWorkerFactory {
         ($($file:literal),*) => {
           $(worker.js_runtime().lazy_load_es_module_with_code(
             concat!("ext:cli/", $file),
-            deno_core::ascii_str_include!(concat!("js/", $file)),
+            deno_core::ascii_str_include!(concat!("../../js/", $file)),
           )?;)*
         }
       }
@@ -888,6 +888,8 @@ mod tests {
   #[tokio::test]
   async fn execute_mod_circular() {
     let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+      .parent()
+      .unwrap()
       .parent()
       .unwrap()
       .join("tests/circular1.js");

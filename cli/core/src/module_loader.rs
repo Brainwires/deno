@@ -765,7 +765,7 @@ impl CliModuleLoaderFactory {
     let hook_registry =
       deno_runtime::deno_node::ops::module_hooks::LoaderHookRegistry::default();
     let vitest_mocks =
-      Rc::new(crate::tools::test::vitest::mocks::VitestMocks::default());
+      Rc::new(crate::vitest::mocks::VitestMocks::default());
     let module_loader =
       Rc::new(CliModuleLoader(Rc::new(CliModuleLoaderInner {
         lib,
@@ -925,7 +925,7 @@ struct CliModuleLoaderInner<TGraphContainer: ModuleGraphContainer> {
   /// `prepare_load`.
   maybe_main_module_blob: Option<(ModuleSpecifier, Arc<Blob>)>,
   /// `deno test`'s Vitest module mocks for this worker.
-  vitest_mocks: Rc<crate::tools::test::vitest::mocks::VitestMocks>,
+  vitest_mocks: Rc<crate::vitest::mocks::VitestMocks>,
 }
 
 // Recursive CJS analysis must not prompt for or acquire new read access. This
@@ -1899,8 +1899,8 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
       return deno_core::ModuleLoadResponse::Sync(Err(err));
     }
 
-    if specifier.scheme() == crate::tools::test::vitest::SCHEME {
-      use crate::tools::test::vitest::mocks::MockSource;
+    if specifier.scheme() == crate::vitest::SCHEME {
+      use crate::vitest::mocks::MockSource;
       let module_source = |source: String, specifier: &ModuleSpecifier| {
         deno_core::ModuleSource::new(
           deno_core::ModuleType::JavaScript,
@@ -1925,14 +1925,14 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
         None => {}
       }
       return deno_core::ModuleLoadResponse::Sync(
-        crate::tools::test::vitest::load_module(specifier),
+        crate::vitest::load_module(specifier),
       );
     }
 
     // A fresh instance of a module (after Vitest's `vi.resetModules()`) has
     // the code of the module without the generation query.
     if let Some(base) =
-      crate::tools::test::vitest::mocks::generation_base(specifier)
+      crate::vitest::mocks::generation_base(specifier)
     {
       let specifier = specifier.clone();
       let maybe_referrer = maybe_referrer.map(|r| r.specifier.clone());
@@ -2141,7 +2141,7 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
           inner
             .prepare_hooked_specifier(&specifier, options.is_dynamic_import)
             .await;
-        } else if crate::tools::test::vitest::dependency_aliases_active()
+        } else if crate::vitest::dependency_aliases_active()
           && maybe_referrer.as_ref().is_some_and(|r| {
             inner.shared.in_npm_pkg_checker.in_npm_package(&r.specifier)
           })
@@ -2282,7 +2282,7 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
     }
 
     // `deno test`'s built-in Vitest modules are not part of the graph.
-    if specifier.scheme() == crate::tools::test::vitest::SCHEME {
+    if specifier.scheme() == crate::vitest::SCHEME {
       self.0.shared.has_js_execution_started_flag.raise();
       return Box::pin(deno_core::futures::future::ready(Ok(())));
     }
@@ -2295,7 +2295,7 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
     // A fresh module instance after Vitest's `vi.resetModules()` is loaded
     // from the module without the generation query.
     let specifier =
-      crate::tools::test::vitest::mocks::generation_base(specifier)
+      crate::vitest::mocks::generation_base(specifier)
         .unwrap_or_else(|| specifier.clone());
     let inner = self.0.clone();
     let is_synchronous = options.is_synchronous;
@@ -2567,7 +2567,7 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
   fn get_source_map(&self, file_name: &str) -> Option<Cow<'_, [u8]>> {
     let specifier = resolve_url(file_name).ok()?;
     let specifier =
-      crate::tools::test::vitest::mocks::generation_base(&specifier)
+      crate::vitest::mocks::generation_base(&specifier)
         .unwrap_or(specifier);
     match specifier.scheme() {
       // we should only be looking for emits for schemes that denote external
@@ -2631,7 +2631,7 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
   ) -> Option<String> {
     let specifier = resolve_url(file_name).ok()?;
     let specifier =
-      crate::tools::test::vitest::mocks::generation_base(&specifier)
+      crate::vitest::mocks::generation_base(&specifier)
         .unwrap_or(specifier);
     let graph = self.0.graph_container.graph();
 
@@ -2833,7 +2833,7 @@ struct CliNodeRequireLoader<TGraphContainer: ModuleGraphContainer> {
   in_npm_pkg_checker: DenoInNpmPackageChecker,
   npm_registry_permission_checker:
     Arc<NpmRegistryReadPermissionChecker<CliSys>>,
-  vitest_mocks: Rc<crate::tools::test::vitest::mocks::VitestMocks>,
+  vitest_mocks: Rc<crate::vitest::mocks::VitestMocks>,
 }
 
 impl<TGraphContainer: ModuleGraphContainer> NodeRequireLoader

@@ -94,7 +94,8 @@ pub async fn lint(
 
   let factory = CliFactory::from_flags(flags);
   let cli_options = factory.cli_options()?;
-  let lint_rule_provider = factory.lint_rule_provider().await?;
+  let lint_rule_provider =
+    LintRuleProvider::new(Some(factory.workspace_resolver().await?.clone()));
   let is_stdin = lint_flags.is_stdin();
   let compiler_options_resolver = factory.compiler_options_resolver()?;
   let workspace_lint_options =
@@ -199,7 +200,7 @@ async fn lint_with_watch_inner(
   };
   let mut linter = WorkspaceLinter::new(
     factory.caches()?.clone(),
-    factory.lint_rule_provider().await?,
+    LintRuleProvider::new(Some(factory.workspace_resolver().await?.clone())),
     factory.module_graph_creator().await?.clone(),
     factory.compiler_options_resolver()?.clone(),
     cli_options.start_dir.clone(),

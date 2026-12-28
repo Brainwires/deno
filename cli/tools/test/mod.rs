@@ -95,7 +95,7 @@ mod channel;
 pub mod fmt;
 pub mod reporters;
 mod sanitizers;
-pub mod vitest;
+pub(crate) use crate::vitest;
 
 pub use channel::TestEventReceiver;
 pub use channel::TestEventSender;
@@ -774,7 +774,6 @@ async fn configure_main_worker(
       permissions_container,
       [
         ops::testing::deno_test::init(worker_sender.sender),
-        ops::lint::deno_lint_ext_for_test::init(),
         ops::jupyter::deno_jupyter_for_test::init(
           sender,
           // deno test does not service stdin requests; supplying a sender keeps
@@ -784,6 +783,7 @@ async fn configure_main_worker(
         ),
       ]
       .into_iter()
+      .chain(crate::hooks::lint_test_extension())
       // the runner's own reads, for a Vitest test file
       .chain(vitest_preload.map(|_| {
         vitest::runner_reads::deno_vitest_runner::init(

@@ -27,7 +27,7 @@ use crate::util::fs::canonicalize_path;
 
 /// Why `--watch-hmr` restarts instead of replacing a module: V8 15.6 removed
 /// live edit, so `Debugger.setScriptSource` always fails (DENEXT.md item 218).
-pub(crate) const LIVE_EDIT_UNAVAILABLE: &str =
+pub const LIVE_EDIT_UNAVAILABLE: &str =
   "this V8 cannot replace a running module (no live edit); restarting";
 
 static NEXT_MSG_ID: AtomicI32 = AtomicI32::new(0);

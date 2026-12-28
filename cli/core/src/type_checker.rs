@@ -35,9 +35,34 @@ use crate::args::CheckFlags;
 use crate::args::CliOptions;
 use crate::args::CompilerOptions;
 use crate::args::DenoSubcommand;
+use crate::args::Flags;
 use crate::args::FlagsExt;
 use crate::args::TsTypeLib;
 use crate::args::TypeCheckMode;
+
+/// One native type check: the graph Deno resolved (for its check cache and
+/// its own diagnostics) and the roots the external compiler is pinned to.
+#[derive(Clone)]
+pub struct NativeCheck<'a> {
+  pub flags: &'a Arc<Flags>,
+  pub cli_options: &'a CliOptions,
+  pub type_checker: &'a TypeChecker,
+  /// `DENO_DIR`, where denext's toolchain cache may hold the compiler.
+  pub deno_dir_root: Option<PathBuf>,
+  pub graph: &'a ModuleGraph,
+  pub roots: &'a [ModuleSpecifier],
+  /// The roots to generate the config and materialize types for, as
+  /// `deno sync-types` takes them (paths, globs, remote URLs); none means the
+  /// whole project.
+  pub sync_roots: Vec<String>,
+  pub lib: TsTypeLib,
+  pub type_check_mode: TypeCheckMode,
+  pub reload: bool,
+  /// `deno check` falls back to the generated config's whole-project
+  /// `include` when no root maps to a file the compiler can load (an
+  /// extensionless remote module); the other commands check nothing then.
+  pub whole_project_fallback: bool,
+}
 use crate::cache::CacheDBHash;
 use crate::cache::Caches;
 use crate::cache::TypeCheckCache;
@@ -338,21 +363,19 @@ impl TypeChecker {
     let flags = Arc::new(flags);
     // Boxed: the native check's future is large, and every command that
     // type-checks awaits this one (clippy::large_futures).
-    let clean = Box::pin(crate::tools::check::run_native_check(
-      crate::tools::check::NativeCheck {
-        flags: &flags,
-        cli_options: &self.cli_options,
-        type_checker: self,
-        deno_dir_root: self.caches.deno_dir_root(),
-        graph: &graph,
-        roots: &roots,
-        sync_roots,
-        lib: options.lib,
-        type_check_mode: options.type_check_mode,
-        reload: options.reload,
-        whole_project_fallback: false,
-      },
-    ))
+    let clean = Box::pin(crate::hooks::run_native_check(NativeCheck {
+      flags: &flags,
+      cli_options: &self.cli_options,
+      type_checker: self,
+      deno_dir_root: self.caches.deno_dir_root(),
+      graph: &graph,
+      roots: &roots,
+      sync_roots,
+      lib: options.lib,
+      type_check_mode: options.type_check_mode,
+      reload: options.reload,
+      whole_project_fallback: false,
+    }))
     .await
     .map_err(|err| {
       CheckErrorKind::Other(JsErrorBox::generic(format!("{err:#}")))
@@ -379,7 +402,7 @@ impl TypeChecker {
   /// CommonJS detection) and a Vitest config's aliases have no stock
   /// equivalent. Such a graph keeps the in-process checker, with its exact
   /// diagnostics, rather than reporting the gaps of the stock project model.
-  pub(crate) fn native_unsupported(
+  pub fn native_unsupported(
     &self,
     graph: &ModuleGraph,
   ) -> Option<&'static str> {
@@ -413,7 +436,7 @@ impl TypeChecker {
       && options
         .resolve_workspace_test_options(&Default::default())
         .vitest_compat
-      && crate::tools::test::vitest::has_test_config(
+      && crate::vitest::has_test_config(
         options.initial_cwd(),
         test_flags.vitest.config.as_deref(),
       )
@@ -586,7 +609,7 @@ impl TypeChecker {
   /// nothing the compiler sees has changed, and the spawn can be skipped.
   /// denext: also whether any root needs checking at all (the in-process
   /// checker skips a group whose roots are all plain JavaScript, say).
-  pub(crate) fn walk_graph_for_native_check(
+  pub fn walk_graph_for_native_check(
     &self,
     graph: &ModuleGraph,
     lib: TsTypeLib,
@@ -657,7 +680,7 @@ impl TypeChecker {
 
   /// The type-check cache, used by the native check path to skip re-running the
   /// external compiler when the graph hash is unchanged.
-  pub(crate) fn type_check_cache(&self) -> TypeCheckCache {
+  pub fn type_check_cache(&self) -> TypeCheckCache {
     TypeCheckCache::new(self.caches.type_checking_cache_db())
   }
 
@@ -1337,7 +1360,7 @@ impl DiagnosticsByFolderRealIterator<'_> {
 const BUILT_IN_TYPES_ENTRIES: [&str; 2] = ["node", "deno"];
 
 /// What [`TypeChecker::walk_graph_for_native_check`] found.
-pub(crate) struct NativeGraphWalk {
+pub struct NativeGraphWalk {
   /// Deno's own graph diagnostics (missing modules + hints).
   pub missing_diagnostics: tsc::Diagnostics,
   /// denext: the `compilerOptions.types` entries nothing resolves, each with
@@ -1349,14 +1372,14 @@ pub(crate) struct NativeGraphWalk {
   pub any_roots: bool,
 }
 
-pub(crate) struct TscRoots {
-  pub(crate) roots: Vec<(ModuleSpecifier, MediaType)>,
-  pub(crate) missing_diagnostics: tsc::Diagnostics,
+pub struct TscRoots {
+  pub roots: Vec<(ModuleSpecifier, MediaType)>,
+  pub missing_diagnostics: tsc::Diagnostics,
   /// denext: the `compilerOptions.types` entries nothing resolves, each with
   /// its diagnostic (see `GraphWalker::add_unresolved_types_entries`).
-  pub(crate) types_entry_diagnostics: Vec<(String, tsc::Diagnostic)>,
+  pub types_entry_diagnostics: Vec<(String, tsc::Diagnostic)>,
   used_ts_expect_error_directives: HashSet<TsDirective>,
-  pub(crate) maybe_check_hash: Option<CacheDBHash>,
+  pub maybe_check_hash: Option<CacheDBHash>,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]

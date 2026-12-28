@@ -51,7 +51,8 @@ pub struct NativeTsPin {
 }
 
 /// The raw pins file, embedded so a build always knows its pins.
-pub const TYPESCRIPT_PINS_JSON: &str = include_str!("typescript_pins.json");
+pub const TYPESCRIPT_PINS_JSON: &str =
+  include_str!("../../../tsc/typescript_pins.json");
 
 static PINS: LazyLock<BTreeMap<String, NativeTsPin>> = LazyLock::new(|| {
   parse_pins(TYPESCRIPT_PINS_JSON).expect("valid cli/tsc/typescript_pins.json")

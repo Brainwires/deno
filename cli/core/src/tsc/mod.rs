@@ -150,10 +150,10 @@ fn concat_lib_texts(lib_names: &[&str]) -> String {
 }
 
 pub use deno_tsc_assets::LAZILY_LOADED_STATIC_ASSETS;
-pub(crate) use deno_tsc_assets::LSP_SOURCE;
-pub(crate) use deno_tsc_assets::MAIN_COMPILER_SOURCE;
-pub(crate) use deno_tsc_assets::TS_HOST_SOURCE;
-pub(crate) use deno_tsc_assets::TYPESCRIPT_SOURCE;
+pub use deno_tsc_assets::LSP_SOURCE;
+pub use deno_tsc_assets::MAIN_COMPILER_SOURCE;
+pub use deno_tsc_assets::TS_HOST_SOURCE;
+pub use deno_tsc_assets::TYPESCRIPT_SOURCE;
 
 pub fn lib_names() -> Vec<String> {
   let mut out =

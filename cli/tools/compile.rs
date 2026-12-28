@@ -655,6 +655,26 @@ function __internalResolveBundlePath(rel) {
   }
 }
 
+pub async fn create_compile_binary_writer(
+  factory: &CliFactory,
+  is_desktop: bool,
+) -> Result<crate::standalone::binary::DenoCompileBinaryWriter<'_>, AnyError> {
+  let cli_options = factory.cli_options()?;
+  Ok(crate::standalone::binary::DenoCompileBinaryWriter::new(
+    factory.resolver_factory()?.cjs_module_export_analyzer()?,
+    factory.cjs_tracker()?,
+    factory.cli_options()?,
+    factory.deno_dir()?,
+    factory.emitter()?,
+    factory.file_fetcher()?,
+    factory.http_client_provider(),
+    factory.npm_resolver().await?,
+    factory.workspace_resolver().await?.as_ref(),
+    cli_options.npm_system_info(),
+    is_desktop,
+  ))
+}
+
 pub async fn compile_binary(
   flags: Arc<Flags>,
   mut compile_flags: CompileFlags,
@@ -679,7 +699,7 @@ pub async fn compile_binary(
     },
   )?;
   let module_graph_creator = factory.module_graph_creator().await?;
-  let binary_writer = factory.create_compile_binary_writer(is_desktop).await?;
+  let binary_writer = create_compile_binary_writer(&factory, is_desktop).await?;
   let entrypoint = cli_options.resolve_main_module()?;
   let bin_name_resolver = factory.bin_name_resolver()?;
   let output_path = resolve_compile_executable_output_path(

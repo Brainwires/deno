@@ -1,38 +1,41 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
-mod args;
-mod cache;
-mod cdp;
-mod factory;
-mod file_fetcher;
-mod graph_container;
-mod graph_util;
-mod http_util;
-mod jsr;
 mod lsp;
-mod module_loader;
-mod node;
-mod node_compat_shim;
-mod npm;
-mod npm_shim;
 mod ops;
-mod registry;
-mod resolver;
-mod revocation_check;
-mod sandbox;
 mod standalone;
-mod supply_chain;
-mod task_runner;
 mod tools;
-mod tsc;
-mod type_checker;
-mod util;
-mod worker;
 
-pub(crate) mod sys {
-  #[allow(clippy::disallowed_types, reason = "definition")]
-  pub type CliSys = sys_traits::impls::RealSys;
-}
+pub(crate) use deno_cli_core::args;
+pub(crate) use deno_cli_core::bin_name_resolver;
+pub(crate) use deno_cli_core::boot_phase;
+pub(crate) use deno_cli_core::cache;
+pub(crate) use deno_cli_core::cdp;
+pub(crate) use deno_cli_core::colors;
+pub(crate) use deno_cli_core::factory;
+pub(crate) use deno_cli_core::file_fetcher;
+pub(crate) use deno_cli_core::graph_container;
+pub(crate) use deno_cli_core::graph_util;
+pub(crate) use deno_cli_core::hooks;
+pub(crate) use deno_cli_core::http_util;
+pub(crate) use deno_cli_core::install_reporter;
+pub(crate) use deno_cli_core::jsr;
+pub(crate) use deno_cli_core::module_loader;
+pub(crate) use deno_cli_core::node;
+pub(crate) use deno_cli_core::node_compat_shim;
+pub(crate) use deno_cli_core::npm;
+pub(crate) use deno_cli_core::npm_bin;
+pub(crate) use deno_cli_core::registry;
+pub(crate) use deno_cli_core::resolver;
+pub(crate) use deno_cli_core::revocation_check;
+pub(crate) use deno_cli_core::sandbox;
+pub(crate) use deno_cli_core::supply_chain;
+pub(crate) use deno_cli_core::sys;
+pub(crate) use deno_cli_core::task_runner;
+pub(crate) use deno_cli_core::tsc;
+pub(crate) use deno_cli_core::type_checker;
+pub(crate) use deno_cli_core::util;
+pub(crate) use deno_cli_core::vitest;
+pub(crate) use deno_cli_core::worker;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -61,7 +64,6 @@ use deno_runtime::WorkerExecutionMode;
 use deno_runtime::fmt_errors::format_js_error;
 use deno_runtime::tokio_util::create_and_run_current_thread_with_maybe_metrics;
 use deno_telemetry::OtelConfig;
-use deno_terminal::colors;
 use factory::CliFactory;
 use util::fs::canonicalize_path;
 
@@ -126,11 +128,27 @@ fn spawn_subcommand<F: Future<Output = T> + 'static, T: SubcommandOutput>(
   )
 }
 
+fn register_cli_hooks() {
+  deno_cli_core::hooks::register_bundle_provider_factory(|flags| {
+    Arc::new(tools::bundle::CliBundleProvider::new(flags))
+  });
+  deno_cli_core::hooks::register_native_check_runner(|check| {
+    Box::pin(tools::check::run_native_check(check))
+  });
+  deno_cli_core::hooks::register_lint_test_extension(|| {
+    ops::lint::deno_lint_ext_for_test::init()
+  });
+  deno_cli_core::hooks::register_compile_runner(|flags, compile_flags| {
+    Box::pin(tools::compile::compile(flags, compile_flags))
+  });
+}
+
 async fn run_subcommand(
   flags: Flags,
   unconfigured_runtime: Option<UnconfiguredRuntime>,
   roots: LibWorkerFactoryRoots,
 ) -> Result<i32, AnyError> {
+  register_cli_hooks();
   // `JSR_URL` is read lazily (on the first `jsr:` specifier); read it now,
   // before any user code runs, so a value set with `Deno.env.set()` can't
   // change where `jsr:` imports load from (as the proxy variables, see
@@ -993,14 +1011,6 @@ fn maybe_minimum_dependency_age_hint(error_string: &str) -> Option<String> {
   ))
 }
 
-pub(crate) fn unstable_exit_cb(feature: &str, api_name: &str) {
-  log::error!(
-    "Unstable API '{api_name}'. The `--unstable-{}` flag must be provided.",
-    feature
-  );
-  deno_runtime::exit(70);
-}
-
 fn maybe_setup_permission_broker() {
   let Ok(socket_path) = std::env::var("DENO_PERMISSION_BROKER_PATH") else {
     return;
@@ -1014,28 +1024,8 @@ fn maybe_setup_permission_broker() {
   deno_runtime::deno_permissions::broker::set_broker(broker);
 }
 
-#[inline(always)]
-pub(crate) fn boot_phase(label: &str) {
-  use std::sync::OnceLock;
-  use std::time::Instant;
-  static START: OnceLock<Instant> = OnceLock::new();
-  static ENABLED: OnceLock<bool> = OnceLock::new();
-  let start = START.get_or_init(Instant::now);
-  #[allow(
-    clippy::disallowed_methods,
-    reason = "diagnostic env var; startup profiling only"
-  )]
-  let enabled =
-    *ENABLED.get_or_init(|| std::env::var_os("DENO_STARTUP_PHASES").is_some());
-  if enabled {
-    #[allow(clippy::print_stderr, reason = "diagnostic")]
-    {
-      eprintln!("[boot] {label:>28}  {:?}", start.elapsed());
-    }
-  }
-}
-
 pub fn main() {
+  register_cli_hooks();
   // denext: the kernel sandbox handed over by the image before this one
   // (`--kernel-sandbox=enforce` re-executes itself on Linux) is applied
   // first, while the process has one thread (DENEXT.md item 425)

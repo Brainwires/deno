@@ -24,7 +24,7 @@ use crate::factory::CliFactory;
 use crate::util;
 use crate::util::file_watcher::WatcherRestartMode;
 
-pub mod hmr;
+pub use crate::npm::set_npm_user_agent;
 
 pub fn check_permission_before_script(flags: &Flags) {
   if !flags.has_permission() && flags.has_permission_in_argv() {
@@ -37,19 +37,6 @@ To grant permissions, set them before the script argument. For example:
       )
     );
   }
-}
-
-pub fn set_npm_user_agent() {
-  static ONCE: std::sync::Once = std::sync::Once::new();
-  ONCE.call_once(|| {
-    // SAFETY: guarded by Once so only called once from a single thread
-    unsafe {
-      std::env::set_var(
-        crate::npm::NPM_CONFIG_USER_AGENT_ENV_VAR,
-        crate::npm::get_npm_config_user_agent(),
-      )
-    };
-  });
 }
 
 /// If the main module is an `npm:` specifier whose resolved bin entry is a

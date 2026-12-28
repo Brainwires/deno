@@ -22,11 +22,11 @@ use sys_traits::FsSetFileTimes;
 
 /// Another version's cache database is removed once none of its files has
 /// been used for this long.
-pub(crate) const STALE_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub const STALE_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// A version's own cache database is marked used (its modification time set)
 /// at most this often, so a read-only run doesn't write the file every time.
-pub(crate) const LAST_USED_REFRESH: Duration =
+pub const LAST_USED_REFRESH: Duration =
   Duration::from_secs(24 * 60 * 60);
 
 /// A version's database that has gone unused this long is opened under the
@@ -43,7 +43,7 @@ const SIDE_FILE_SUFFIXES: &[&str] = &["-wal", "-shm", "-journal"];
 /// a digit (a version that doesn't is prefixed with `0`), which is how a
 /// version's file is told from a different cache whose name merely starts
 /// with this one's.
-pub(crate) fn version_file_tag(version: &str) -> String {
+pub fn version_file_tag(version: &str) -> String {
   let mut tag: String = version
     .chars()
     .map(|c| {
@@ -61,7 +61,7 @@ pub(crate) fn version_file_tag(version: &str) -> String {
 }
 
 /// The file of the cache database `base` for `version`: `<base>_<tag>`.
-pub(crate) fn versioned_path(base: &Path, version: &str) -> PathBuf {
+pub fn versioned_path(base: &Path, version: &str) -> PathBuf {
   let mut name = base
     .file_name()
     .map(|n| n.to_os_string())
@@ -94,7 +94,7 @@ fn cache_db_group<'a>(base_name: &str, file_name: &'a str) -> Option<&'a str> {
 /// opened: when the open created it, or when it was last marked used more
 /// than [`LAST_USED_REFRESH`] ago (it is marked now), the other versions'
 /// stale files are removed. So this runs at most once a day per cache.
-pub(crate) fn maintain_versioned_files(
+pub fn maintain_versioned_files(
   base: &Path,
   current: &Path,
   created: bool,
@@ -135,7 +135,7 @@ pub(crate) fn maintain_versioned_files(
 /// own locks on it, where the check for those locks can't see it: a
 /// connection opened on a file removed in that moment would go on with a
 /// database no later connection shares.
-pub(crate) struct UpkeepLock {
+pub struct UpkeepLock {
   file: std::fs::File,
 }
 
@@ -170,7 +170,7 @@ fn upkeep_lock_file(base: &Path) -> Option<std::fs::File> {
 /// used. The caller opens its connection and then drops the lock. `None`
 /// when the file is new, missing or recently used, or the lock can't be had
 /// (a DENO_DIR that can't be written): the open goes on without it.
-pub(crate) fn lock_for_long_unused_open(
+pub fn lock_for_long_unused_open(
   base: &Path,
   current: &Path,
   now: SystemTime,
@@ -197,7 +197,7 @@ pub(crate) fn lock_for_long_unused_open(
 /// cache's [`UpkeepLock`]; when it can't be taken at once (a version is
 /// opening a long-unused database, or another pass runs) nothing is removed
 /// this time.
-pub(crate) fn prune_stale_versions(
+pub fn prune_stale_versions(
   base: &Path,
   current: &Path,
   now: SystemTime,

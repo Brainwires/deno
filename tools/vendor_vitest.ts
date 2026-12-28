@@ -25,7 +25,7 @@ const MAGIC_STRING = "1.4.3";
 const SOURCEMAP_CODEC = "1.6.0";
 const EXPECT_TYPE = "1.4.0";
 
-const OUT_DIR = join(ROOT_PATH, "cli/tools/test/vitest/js/vendor");
+const OUT_DIR = join(ROOT_PATH, "cli/core/src/vitest/js/vendor");
 
 /** Vitest chunk (relative to the package's `dist/`) => vendored file name. */
 const CHUNKS: Record<string, string> = {

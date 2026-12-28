@@ -1052,3 +1052,16 @@ impl DenoTaskLifeCycleScriptsExecutor {
       .await
   }
 }
+
+pub fn set_npm_user_agent() {
+  static ONCE: std::sync::Once = std::sync::Once::new();
+  ONCE.call_once(|| {
+    // SAFETY: guarded by Once so only called once from a single thread
+    unsafe {
+      std::env::set_var(
+        NPM_CONFIG_USER_AGENT_ENV_VAR,
+        get_npm_config_user_agent(),
+      )
+    };
+  });
+}

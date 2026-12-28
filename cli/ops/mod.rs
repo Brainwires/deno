@@ -2,6 +2,6 @@
 
 pub mod bench;
 pub mod deploy;
-pub mod jupyter;
+pub use deno_cli_core::ops::jupyter;
 pub mod lint;
 pub mod testing;

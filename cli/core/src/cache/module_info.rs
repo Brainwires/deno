@@ -75,7 +75,7 @@ impl ModuleInfoCache {
 
   /// Useful for testing: re-create this cache DB with a different current version.
   #[cfg(test)]
-  pub(crate) fn recreate_with_version(self, version: &'static str) -> Self {
+  pub fn recreate_with_version(self, version: &'static str) -> Self {
     Self {
       conn: self.conn.recreate_with_version(version),
       parsed_source_cache: self.parsed_source_cache,

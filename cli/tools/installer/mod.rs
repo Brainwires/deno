@@ -2,30 +2,26 @@
 
 use std::sync::Arc;
 
-use dashmap::DashSet;
 use deno_core::error::AnyError;
-use deno_core::parking_lot::Mutex;
-use deno_core::url::Url;
 use deno_lib::version::NODE_VERSION;
 use deno_lib::version::upstream_deno_version;
-use deno_npm_installer::lifecycle_scripts::LifecycleScriptsWarning;
 use deno_package_json::EngineMismatchKind;
 use deno_resolver::workspace::WorkspaceResolver;
 
-pub use self::bin_name_resolver::BinNameResolver;
-use crate::args::Flags;
+pub use crate::args::Flags;
 use crate::args::InstallEntrypointsFlags;
 use crate::args::InstallFlags;
 use crate::args::InstallFlagsLocal;
+pub use crate::bin_name_resolver::BinNameResolver;
 use crate::factory::CliFactory;
 use crate::graph_container::CollectSpecifiersOptions;
 use crate::graph_container::ModuleGraphContainer;
+pub use crate::install_reporter::InstallReporter;
 use crate::npm::CliNpmResolver;
 use crate::sys::CliSys;
 use crate::util::display;
 
 mod augmentations;
-mod bin_name_resolver;
 mod global;
 mod local;
 mod npm_compat;
@@ -42,174 +38,6 @@ pub use local::sync_types_command;
 pub use local::sync_types_extra_specifiers_from_env;
 pub use local::sync_types_root_tsconfig_mode;
 pub use npm_compat::npm_compat_dir;
-
-#[derive(Default)]
-pub struct InstallStats {
-  pub resolved_jsr: DashSet<String>,
-  pub downloaded_jsr: DashSet<String>,
-  pub reused_jsr: DashSet<String>,
-  pub resolved_npm: DashSet<String>,
-  pub downloaded_npm: DashSet<String>,
-  pub intialized_npm: DashSet<String>,
-  pub reused_npm: crate::util::sync::RelaxedAtomicCounter,
-}
-
-impl std::fmt::Debug for InstallStats {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.debug_struct("InstallStats")
-      .field(
-        "resolved_jsr",
-        &self
-          .resolved_jsr
-          .iter()
-          .map(|s| s.as_str().to_string())
-          .collect::<Vec<_>>(),
-      )
-      .field(
-        "downloaded_jsr",
-        &self
-          .downloaded_jsr
-          .iter()
-          .map(|s| s.as_str().to_string())
-          .collect::<Vec<_>>(),
-      )
-      .field("resolved_npm", &self.resolved_npm.len())
-      .field("resolved_jsr_count", &self.resolved_jsr.len())
-      .field("downloaded_npm", &self.downloaded_npm.len())
-      .field("downloaded_jsr_count", &self.downloaded_jsr.len())
-      .field(
-        "intialized_npm",
-        &self
-          .intialized_npm
-          .iter()
-          .map(|s| s.as_str().to_string())
-          .collect::<Vec<_>>(),
-      )
-      .field("intialized_npm_count", &self.intialized_npm.len())
-      .field("reused_npm", &self.reused_npm.get())
-      .finish()
-  }
-}
-
-#[derive(Debug)]
-pub struct InstallReporter {
-  stats: Arc<InstallStats>,
-
-  scripts_warnings: Arc<Mutex<Vec<LifecycleScriptsWarning>>>,
-
-  deprecation_messages: Arc<Mutex<Vec<String>>>,
-}
-
-impl InstallReporter {
-  pub fn new() -> Self {
-    Self {
-      stats: Arc::new(InstallStats::default()),
-      scripts_warnings: Arc::new(Mutex::new(Vec::new())),
-      deprecation_messages: Arc::new(Mutex::new(Vec::new())),
-    }
-  }
-
-  pub fn take_scripts_warnings(&self) -> Vec<LifecycleScriptsWarning> {
-    std::mem::take(&mut *self.scripts_warnings.lock())
-  }
-
-  pub fn take_deprecation_message(&self) -> Vec<String> {
-    std::mem::take(&mut *self.deprecation_messages.lock())
-  }
-}
-
-impl deno_npm_installer::InstallProgressReporter for InstallReporter {
-  fn initializing(&self, _nv: &deno_semver::package::PackageNv) {}
-
-  fn initialized(&self, nv: &deno_semver::package::PackageNv) {
-    self.stats.intialized_npm.insert(nv.to_string());
-  }
-
-  fn blocking(&self, _message: &str) {}
-
-  fn scripts_not_run_warning(
-    &self,
-    warning: deno_npm_installer::lifecycle_scripts::LifecycleScriptsWarning,
-  ) {
-    self.scripts_warnings.lock().push(warning);
-  }
-
-  fn deprecated_message(&self, message: String) {
-    self.deprecation_messages.lock().push(message);
-  }
-}
-
-fn package_nv_from_url(url: &Url) -> Option<String> {
-  if !matches!(url.scheme(), "http" | "https") {
-    return None;
-  }
-  if !url.host_str().is_some_and(|h| h.contains("jsr.io")) {
-    return None;
-  }
-  let mut parts = url.path_segments()?;
-  let scope = parts.next()?;
-  let name = parts.next()?;
-  let version = parts.next()?;
-  if version.ends_with(".json") {
-    // don't include meta.json urls
-    return None;
-  }
-  Some(format!("{scope}/{name}@{version}"))
-}
-
-impl deno_graph::source::Reporter for InstallReporter {
-  fn on_resolve(
-    &self,
-    _req: &deno_semver::package::PackageReq,
-    package_nv: &deno_semver::package::PackageNv,
-  ) {
-    self.stats.resolved_jsr.insert(package_nv.to_string());
-  }
-}
-
-impl deno_npm::resolution::Reporter for InstallReporter {
-  fn on_resolved(
-    &self,
-    package_req: &deno_semver::package::PackageReq,
-    _nv: &deno_semver::package::PackageNv,
-  ) {
-    self.stats.resolved_npm.insert(package_req.to_string());
-  }
-}
-
-impl deno_npm_cache::TarballCacheReporter for InstallReporter {
-  fn download_started(&self, _nv: &deno_semver::package::PackageNv) {}
-
-  fn downloaded(&self, nv: &deno_semver::package::PackageNv) {
-    self.stats.downloaded_npm.insert(nv.to_string());
-  }
-
-  fn reused_cache(&self, _nv: &deno_semver::package::PackageNv) {
-    self.stats.reused_npm.inc();
-  }
-}
-
-impl deno_resolver::file_fetcher::GraphLoaderReporter for InstallReporter {
-  fn on_load(
-    &self,
-    specifier: &Url,
-    loaded_from: deno_cache_dir::file_fetcher::LoadedFrom,
-  ) {
-    if let Some(nv) = package_nv_from_url(specifier) {
-      match loaded_from {
-        deno_cache_dir::file_fetcher::LoadedFrom::Cache => {
-          self.stats.reused_jsr.insert(nv);
-        }
-        deno_cache_dir::file_fetcher::LoadedFrom::Remote => {
-          self.stats.downloaded_jsr.insert(nv);
-        }
-        _ => {}
-      }
-    } else {
-      // it's a local file or http/https specifier
-    }
-  }
-}
 
 pub async fn install_from_entrypoints(
   flags: Arc<Flags>,

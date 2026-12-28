@@ -377,7 +377,7 @@ pub fn check_at_startup(version: &str) {
   else {
     return;
   };
-  let triple = env!("TARGET");
+  let triple = crate::BUILD_TARGET;
   let subject = Subject {
     version,
     triple,

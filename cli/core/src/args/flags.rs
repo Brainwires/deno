@@ -2,7 +2,6 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::env;
 use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
@@ -97,7 +96,7 @@ pub fn resolve_compile_target(flags: &CompileFlags) -> String {
   flags
     .target
     .clone()
-    .unwrap_or_else(|| env!("TARGET").to_string())
+    .unwrap_or_else(|| crate::BUILD_TARGET.to_string())
 }
 
 fn npm_system_info_from_env() -> NpmSystemInfo {
@@ -956,8 +955,8 @@ pub fn render_version(long: bool) -> String {
       "deno {} ({}, {}, {})\nv8 {}\ntypescript {}\n{}\n",
       DENO_VERSION_INFO.deno,
       DENO_VERSION_INFO.release_channel.name(),
-      env!("PROFILE"),
-      env!("TARGET"),
+      crate::BUILD_PROFILE,
+      crate::BUILD_TARGET,
       deno_core::v8::VERSION_STRING,
       DENO_VERSION_INFO.typescript,
       // denext: the identity line (DENEXT.md item 99), after upstream's
@@ -1056,7 +1055,7 @@ fn dynamic_task_completer(
   let Some(flags) = task_flags_for_completion() else {
     return Vec::new();
   };
-  match crate::tools::task::get_available_tasks_for_completion(
+  match crate::task_runner::get_available_tasks_for_completion(
     std::sync::Arc::new(flags),
   ) {
     Ok(tasks) => tasks

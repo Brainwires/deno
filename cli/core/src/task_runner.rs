@@ -299,7 +299,7 @@ pub fn real_env_vars() -> HashMap<OsString, OsString> {
 }
 
 // WARNING: Do not depend on this env var in user code. It's not stable API.
-pub(crate) use deno_supply_chain::node_headers::USE_PKG_JSON_HIDDEN_ENV_VAR_NAME;
+pub use deno_supply_chain::node_headers::USE_PKG_JSON_HIDDEN_ENV_VAR_NAME;
 
 pub struct NpmCommand;
 
@@ -904,4 +904,104 @@ mod test {
       assert_eq!(get_script_with_args("echo", &argv), *expected);
     }
   }
+}
+
+pub struct AvailableTaskDescription {
+  pub is_root: bool,
+  pub is_deno: bool,
+  pub name: String,
+  pub task: deno_config::deno_json::TaskDefinition,
+}
+
+pub fn get_available_tasks_for_completion(
+  flags: std::sync::Arc<crate::args::Flags>,
+) -> Result<Vec<AvailableTaskDescription>, deno_core::error::AnyError> {
+  let recursive = match &flags.subcommand {
+    crate::args::DenoSubcommand::Task(task_flags) => {
+      task_flags.recursive || task_flags.filter.is_some()
+    }
+    _ => false,
+  };
+
+  let factory = crate::factory::CliFactory::from_flags(flags);
+  let options = factory.cli_options()?;
+
+  if recursive {
+    let workspace = options.workspace();
+    let mut all_tasks = Vec::new();
+    let mut seen_task_names = std::collections::HashSet::new();
+    for folder_url in workspace.config_folders().keys() {
+      let member_dir = workspace.resolve_member_dir(folder_url);
+      let tasks_config = member_dir.to_tasks_config()?;
+      let tasks = get_available_tasks(&member_dir, &tasks_config)?;
+      for task in tasks {
+        if seen_task_names.insert(task.name.clone()) {
+          all_tasks.push(task);
+        }
+      }
+    }
+    Ok(all_tasks)
+  } else {
+    let member_dir = &options.start_dir;
+    let tasks_config = member_dir.to_tasks_config()?;
+    get_available_tasks(member_dir, &tasks_config)
+      .map_err(deno_core::error::AnyError::from)
+  }
+}
+
+pub fn get_available_tasks(
+  workspace_dir: &std::sync::Arc<deno_config::workspace::WorkspaceDirectory>,
+  tasks_config: &deno_config::workspace::WorkspaceTasksConfig,
+) -> Result<Vec<AvailableTaskDescription>, std::io::Error> {
+  let is_cwd_root_dir = tasks_config.root.is_empty();
+
+  let mut seen_task_names =
+    std::collections::HashSet::with_capacity(tasks_config.tasks_count());
+  let mut task_descriptions = Vec::with_capacity(tasks_config.tasks_count());
+
+  for config in [&tasks_config.member, &tasks_config.root] {
+    if let Some(config) = config.deno_json.as_ref() {
+      let is_root = !is_cwd_root_dir
+        && config.folder_url
+          == *workspace_dir.workspace.root_dir_url().as_ref();
+
+      for (name, definition) in &config.tasks {
+        if !seen_task_names.insert(name) {
+          continue; // already seen
+        }
+        task_descriptions.push(AvailableTaskDescription {
+          is_root,
+          is_deno: true,
+          name: name.to_string(),
+          task: definition.clone(),
+        });
+      }
+    }
+
+    if let Some(config) = config.package_json.as_ref() {
+      let is_root = !is_cwd_root_dir
+        && config.folder_url
+          == *workspace_dir.workspace.root_dir_url().as_ref();
+      for (name, script) in &config.tasks {
+        if !seen_task_names.insert(name) {
+          continue; // already seen
+        }
+
+        task_descriptions.push(AvailableTaskDescription {
+          is_root,
+          is_deno: false,
+          name: name.to_string(),
+          task: deno_config::deno_json::TaskDefinition {
+            command: Some(script.to_string()),
+            dependencies: vec![],
+            description: None,
+            files: Vec::new(),
+            output: Vec::new(),
+            env: Vec::new(),
+          },
+        });
+      }
+    }
+  }
+  Ok(task_descriptions)
 }
