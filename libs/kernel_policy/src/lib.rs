@@ -44,7 +44,7 @@ pub fn set_runtime_hooks(hooks: RuntimeHooks) {
 
 #[cfg_attr(
   not(any(target_os = "linux", target_os = "macos")),
-  allow(dead_code)
+  allow(dead_code, reason = "only used on Linux and macOS kernel sandboxes")
 )]
 pub(crate) fn pin_child_env_var(key: OsString, value: OsString) {
   if let Some(hooks) = RUNTIME_HOOKS.get() {
@@ -54,7 +54,7 @@ pub(crate) fn pin_child_env_var(key: OsString, value: OsString) {
 
 #[cfg_attr(
   not(any(target_os = "linux", target_os = "macos")),
-  allow(dead_code)
+  allow(dead_code, reason = "only used on Linux and macOS kernel sandboxes")
 )]
 pub(crate) fn repin_child_env_var(key: OsString, value: OsString) {
   if let Some(hooks) = RUNTIME_HOOKS.get() {
@@ -65,7 +65,7 @@ pub(crate) fn repin_child_env_var(key: OsString, value: OsString) {
 #[cfg(unix)]
 #[cfg_attr(
   not(any(target_os = "linux", target_os = "macos")),
-  allow(dead_code)
+  allow(dead_code, reason = "only used on Linux and macOS kernel sandboxes")
 )]
 pub(crate) fn pin_child_fd(fd: i32) {
   if let Some(hooks) = RUNTIME_HOOKS.get() {
@@ -76,7 +76,7 @@ pub(crate) fn pin_child_fd(fd: i32) {
 #[cfg(unix)]
 #[cfg_attr(
   not(any(target_os = "linux", target_os = "macos")),
-  allow(dead_code)
+  allow(dead_code, reason = "only used on Linux and macOS kernel sandboxes")
 )]
 pub(crate) fn exclude_inherited_fd(fd: i32) {
   if let Some(hooks) = RUNTIME_HOOKS.get() {
@@ -86,7 +86,7 @@ pub(crate) fn exclude_inherited_fd(fd: i32) {
 
 #[cfg_attr(
   not(any(target_os = "linux", target_os = "macos")),
-  allow(dead_code)
+  allow(dead_code, reason = "only used on Linux and macOS kernel sandboxes")
 )]
 pub(crate) fn set_permission_denied_note(note: PermissionDeniedNote) {
   if let Some(hooks) = RUNTIME_HOOKS.get() {
@@ -96,7 +96,7 @@ pub(crate) fn set_permission_denied_note(note: PermissionDeniedNote) {
 
 #[cfg_attr(
   not(any(target_os = "linux", target_os = "macos")),
-  allow(dead_code)
+  allow(dead_code, reason = "only used on Linux and macOS kernel sandboxes")
 )]
 pub(crate) fn set_kernel_confined() {
   if let Some(hooks) = RUNTIME_HOOKS.get() {
