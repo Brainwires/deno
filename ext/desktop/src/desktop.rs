@@ -7,7 +7,7 @@
 //! builds), the ops silently no-op.
 
 use std::borrow::Cow;
-#[cfg(all(feature = "ext-webgpu", feature = "ext-canvas"))]
+#[cfg(feature = "webgpu-surface")]
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
@@ -19,7 +19,7 @@ use std::sync::atomic::Ordering;
 use deno_core::FromV8;
 use deno_core::OpState;
 use deno_core::ToV8;
-#[cfg(all(feature = "ext-webgpu", feature = "ext-canvas"))]
+#[cfg(feature = "webgpu-surface")]
 use deno_core::cppgc::SameObject;
 use deno_core::op2;
 use deno_core::v8;
@@ -5683,7 +5683,7 @@ impl DesktopBakedCapabilities {
 struct BrowserWindow {
   api: Arc<dyn DesktopApi>,
   window_id: u32,
-  #[cfg(all(feature = "ext-webgpu", feature = "ext-canvas"))]
+  #[cfg(feature = "webgpu-surface")]
   surface: SameObject<deno_canvas::byow::UnsafeWindowSurface>,
   /// Set when JS has taken a `getNativeWindow()` surface. Once a webgpu
   /// surface holds the underlying raw window handles, destroying the OS
@@ -5692,7 +5692,7 @@ struct BrowserWindow {
   /// case and only hide it; the surface keeps the window alive until JS
   /// releases the BrowserWindow (cppgc) and with it the surface.
   #[cfg_attr(
-    not(all(feature = "ext-webgpu", feature = "ext-canvas")),
+    not(feature = "webgpu-surface"),
     allow(dead_code, reason = "only mutated when webgpu + canvas are enabled")
   )]
   surface_taken: std::cell::Cell<bool>,
@@ -5716,7 +5716,7 @@ struct BrowserWindow {
 /// # Safety
 ///
 /// The handles must stay valid for the lifetime of the surface.
-#[cfg(all(feature = "ext-webgpu", feature = "ext-canvas"))]
+#[cfg(feature = "webgpu-surface")]
 unsafe fn create_surface_on_ui_thread(
   api: &dyn DesktopApi,
   instance: &deno_webgpu::Instance,
@@ -6001,7 +6001,7 @@ impl BrowserWindow {
     let window = BrowserWindow {
       api,
       window_id,
-      #[cfg(all(feature = "ext-webgpu", feature = "ext-canvas"))]
+      #[cfg(feature = "webgpu-surface")]
       surface: SameObject::new(),
       surface_taken: std::cell::Cell::new(false),
       normal_chrome,
@@ -6593,14 +6593,14 @@ impl BrowserWindow {
     state: &OpState,
     scope: &mut v8::PinScope<'_, '_>,
   ) -> Result<v8::Global<v8::Object>, deno_error::JsErrorBox> {
-    #[cfg(not(all(feature = "ext-webgpu", feature = "ext-canvas")))]
+    #[cfg(not(feature = "webgpu-surface"))]
     {
       let _ = (state, scope);
       return Err(deno_error::JsErrorBox::generic(
         "BrowserWindow.getNativeWindow is not available in the slim standalone runtime. Recompile with --full-runtime to include optional extensions.",
       ));
     }
-    #[cfg(all(feature = "ext-webgpu", feature = "ext-canvas"))]
+    #[cfg(feature = "webgpu-surface")]
     {
       let instance = state
         .try_borrow::<deno_webgpu::Instance>()
@@ -7044,9 +7044,9 @@ fn check_patch_manifest(
   now_unix: i64,
   floor: Option<u64>,
 ) -> Result<(), String> {
-  use super::desktop_update::manifest::MAX_SEQUENCE;
-  use super::desktop_update::manifest::parse_rfc3339;
-  use super::desktop_update::manifest::parse_version;
+  use deno_desktop_update::manifest::MAX_SEQUENCE;
+  use deno_desktop_update::manifest::parse_rfc3339;
+  use deno_desktop_update::manifest::parse_version;
   let Some(app_id) = app_id else {
     return Err("the app has no identity to bind its updates to".into());
   };
@@ -9655,8 +9655,8 @@ pub fn error_report_config() -> Option<(&'static str, Option<&'static str>)> {
 // The sender moved to `crate::crash_report` (DENEXT.md item 180), shared
 // with the CLI's and denort's crash reports; re-exported for the desktop
 // runtime.
-pub use crate::crash_report::send_error_report;
-pub use crate::crash_report::set_error_report_client;
+pub use deno_crash_report::send_error_report;
+pub use deno_crash_report::set_error_report_client;
 
 /// Sends the report off the JavaScript thread (an HTTPS report may take up
 /// to 5 s, and the JavaScript thread used to wait for
@@ -9695,7 +9695,7 @@ fn prepare_error_report(state: &mut OpState) -> Option<&'static str> {
   // Make sure the panic-hook path has a client too. The OpState client is
   // the one configured with the user's TLS roots/permissions, so we share
   // it across both code paths instead of creating an ad-hoc client.
-  if !crate::crash_report::has_error_report_client()
+  if !deno_crash_report::has_error_report_client()
     && let Ok(client) = deno_fetch::get_or_create_client_from_state(state)
   {
     set_error_report_client(client);
@@ -14923,7 +14923,7 @@ mod tests {
 
   #[tokio::test]
   async fn auth_session_cancel_ends_the_running_session_once() {
-    #[cfg(all(feature = "ext-webgpu", feature = "ext-canvas"))]
+    #[cfg(feature = "webgpu-surface")]
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::Arc;
@@ -14931,7 +14931,7 @@ mod tests {
     use deno_core::OpState;
 
     // No auth session in the runtime (not a desktop app): nothing to cancel.
-    let state = Rc::new(RefCell::new(OpState::new(None)));
+    let state = Rc::new(std::cell::RefCell::new(OpState::new(None)));
     assert!(!super::auth_session_cancel(&state));
 
     let auth = Arc::new(OneSlotAuthSession::default());
@@ -14973,9 +14973,9 @@ mod tests {
   /// plain `deno run`. A new op must get a case there.
   #[test]
   fn desktop_ops_inert_spec_covers_not_imported_ops() {
-    const MAIN_JS: &str = include_str!("../js/99_main.js");
+    const MAIN_JS: &str = include_str!("../../../runtime/js/99_main.js");
     const SPEC: &str =
-      include_str!("../../tests/specs/run/desktop_ops_inert/main.js");
+      include_str!("../../../tests/specs/run/desktop_ops_inert/main.js");
     let start = MAIN_JS.find("const NOT_IMPORTED_OPS = [").unwrap();
     let end = start + MAIN_JS[start..].find("];").unwrap();
     let names: Vec<&str> = MAIN_JS[start..end]

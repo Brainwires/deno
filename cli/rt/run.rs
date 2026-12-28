@@ -1409,6 +1409,7 @@ pub struct RunOptions {
   /// Enable HMR file watching from this directory.
   pub hmr_watch_dir: Option<PathBuf>,
   /// Callback invoked after each successful HMR replacement.
+  #[cfg(feature = "desktop")]
   pub hmr_on_reload: Option<crate::hmr::HmrReloadCallback>,
   /// Callback to initialize additional OpState (e.g. desktop APIs).
   /// Called during worker creation to inject state without adding extensions.
@@ -1455,6 +1456,7 @@ pub async fn run_with_options(
   options: RunOptions,
 ) -> Result<i32, AnyError> {
   let hmr_watch_dir = options.hmr_watch_dir;
+  #[cfg(feature = "desktop")]
   let hmr_on_reload = options.hmr_on_reload;
   let op_state_init = options.op_state_init;
   let override_main_module = options.override_main_module;
@@ -2076,6 +2078,7 @@ pub async fn run_with_options(
   }
 
   // Initialize desktop APIs (Deno.desktop.*).
+  #[cfg(feature = "desktop")]
   if has_desktop {
     worker
       .js_runtime()
@@ -2120,6 +2123,7 @@ pub async fn run_with_options(
       .execute_script("ext:deno_desktop/error_reporting", js)?;
   }
 
+  #[cfg(feature = "desktop")]
   if let Some(watch_dir) = hmr_watch_dir {
     let mut hmr_runner =
       crate::hmr::setup_desktop_hmr(&mut worker, watch_dir, root_path.clone())?;
@@ -2160,8 +2164,13 @@ pub async fn run_with_options(
 
     worker.dispatch_unload_event()?;
     worker.dispatch_process_exit_event()?;
-    Ok(worker.exit_code())
-  } else if has_desktop {
+    return Ok(worker.exit_code());
+  }
+
+  #[cfg(not(feature = "desktop"))]
+  let _ = &hmr_watch_dir;
+
+  if has_desktop {
     // Same as `LibMainWorker::run()`, but tag any failure from the load phase
     // (main module still loading or first evaluating) as a
     // `DesktopStartupError` (see its docs for why these otherwise vanish). The

@@ -717,7 +717,9 @@ impl WebWorker {
       ops::tty::deno_tty::init(),
       ops::http::deno_http_runtime::init(),
       deno_bundle_runtime::deno_bundle_runtime::init(services.bundle_provider),
+      #[cfg(feature = "ext-desktop")]
       ops::desktop::deno_desktop::init(),
+      #[cfg(feature = "ext-desktop")]
       ops::desktop_update::deno_desktop_update::init(),
       ops::bootstrap::deno_bootstrap::init(
         options.startup_snapshot.and_then(|_| Default::default()),

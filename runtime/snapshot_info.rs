@@ -82,7 +82,9 @@ pub fn get_extensions_in_snapshot() -> Vec<Extension> {
     ops::tty::deno_tty::init(),
     ops::http::deno_http_runtime::init(),
     deno_bundle_runtime::deno_bundle_runtime::init(None),
+    #[cfg(feature = "ext-desktop")]
     ops::desktop::deno_desktop::init(),
+    #[cfg(feature = "ext-desktop")]
     ops::desktop_update::deno_desktop_update::init(),
     ops::bootstrap::deno_bootstrap::init(None, false),
     runtime::init(),

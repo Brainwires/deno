@@ -2803,6 +2803,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "deno_crash_report"
+version = "0.1.0"
+dependencies = [
+ "deno_core",
+ "deno_fetch",
+ "deno_panic",
+ "deno_path_util",
+ "deno_tls",
+ "http",
+ "log",
+ "serde_json",
+ "tempfile",
+ "test_util",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "deno_cron"
 version = "0.140.0"
 dependencies = [
@@ -2877,6 +2896,66 @@ dependencies = [
  "aws-lc-rs",
  "aws-lc-sys",
  "ed448-goldilocks",
+]
+
+[[package]]
+name = "deno_desktop"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "deno_canvas",
+ "deno_core",
+ "deno_crash_report",
+ "deno_desktop_update",
+ "deno_error",
+ "deno_fetch",
+ "deno_permissions",
+ "deno_webgpu",
+ "ed25519-dalek",
+ "faster-hex",
+ "fastwebsockets",
+ "http",
+ "http-body-util",
+ "hyper",
+ "libc",
+ "log",
+ "qbsdiff",
+ "raw-window-handle",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "sha2 0.10.8",
+ "sys_traits",
+ "tempfile",
+ "tokio",
+ "url",
+ "uuid",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "deno_desktop_update"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "deno_core",
+ "deno_error",
+ "deno_process",
+ "deno_semver",
+ "editpe",
+ "faster-hex",
+ "flate2",
+ "libc",
+ "p256",
+ "serde",
+ "serde_json",
+ "sha2 0.10.8",
+ "tar",
+ "tempfile",
+ "url",
+ "uuid",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3929,8 +4008,6 @@ name = "deno_runtime"
 version = "0.268.0"
 dependencies = [
  "async-trait",
- "aws-lc-rs",
- "base64 0.22.1",
  "boxed_error",
  "color-print",
  "deno_ast",
@@ -3938,8 +4015,11 @@ dependencies = [
  "deno_cache",
  "deno_canvas",
  "deno_core",
+ "deno_crash_report",
  "deno_cron",
  "deno_crypto",
+ "deno_desktop",
+ "deno_desktop_update",
  "deno_error",
  "deno_features",
  "deno_fetch",
@@ -3959,7 +4039,6 @@ dependencies = [
  "deno_node_sqlite",
  "deno_opfs",
  "deno_os",
- "deno_panic",
  "deno_path_util",
  "deno_permissions",
  "deno_process",
@@ -3977,12 +4056,7 @@ dependencies = [
  "deno_webrtc",
  "deno_websocket",
  "deno_webstorage",
- "ed25519-dalek",
- "editpe",
  "encoding_rs",
- "faster-hex",
- "fastwebsockets",
- "flate2",
  "http",
  "http-body-util",
  "hyper",
@@ -3992,25 +4066,19 @@ dependencies = [
  "node_resolver",
  "notify",
  "once_cell",
- "p256",
- "qbsdiff",
- "raw-window-handle",
  "regex",
  "rustyline",
  "same-file",
  "serde",
  "serde_bytes",
  "serde_json",
- "sha2 0.10.8",
  "sys_traits",
- "tar",
  "tempfile",
  "test_util",
  "thiserror 2.0.21",
  "tokio",
  "tokio-metrics",
  "twox-hash 2.1.2",
- "unicode-normalization",
  "url",
  "uuid",
  "windows-sys 0.59.0",

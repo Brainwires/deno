@@ -14,6 +14,8 @@ members = [
   "ext/canvas",
   "ext/cron",
   "ext/crypto",
+  "ext/desktop",
+  "ext/desktop_update",
   "ext/fetch",
   "ext/ffi",
   "ext/fs",
@@ -50,6 +52,7 @@ members = [
   "libs/core",
   "libs/core/examples/snapshot",
   "libs/core_testing",
+  "libs/crash_report",
   "libs/crypto",
   "libs/dcore",
   "libs/deno_v8",
@@ -138,6 +141,8 @@ deno_cache = { version = "0.193.0", path = "./ext/cache" }
 deno_canvas = { version = "0.122.0", path = "./ext/canvas" }
 deno_cron = { version = "0.140.0", path = "./ext/cron" }
 deno_crypto = { version = "0.274.0", path = "./ext/crypto" }
+deno_desktop = { version = "0.1.0", path = "./ext/desktop" }
+deno_desktop_update = { version = "0.1.0", path = "./ext/desktop_update" }
 deno_fetch = { version = "0.284.0", path = "./ext/fetch" }
 deno_ffi = { version = "0.247.0", path = "./ext/ffi" }
 deno_fs = { version = "0.170.0", path = "./ext/fs" }
@@ -180,6 +185,7 @@ deno_config = { version = "0.110.0", features = ["workspace"], path = "./libs/co
 # public V8 default into a QuickJS feature graph.
 deno_core = { version = "0.413.0", path = "./libs/core", default-features = false, features = ["reactor-tokio", "v8_use_custom_libcxx"] }
 deno_core_testing = { path = "./libs/core_testing" }
+deno_crash_report = { version = "0.1.0", path = "./libs/crash_report" }
 deno_crypto_provider = { version = "0.54.0", path = "./libs/crypto" }
 deno_dotenv = { version = "0.29.0", path = "./libs/dotenv" }
 deno_features = { version = "0.57.0", path = "./runtime/features" }

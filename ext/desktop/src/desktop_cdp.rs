@@ -1542,8 +1542,8 @@ const DEVTOOLS_FRONTEND_HTML: &str = r#"<!doctype html>
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::ops::desktop::DesktopFuture;
-  use crate::ops::desktop::WebViewCapabilitiesInfo;
+  use crate::desktop::DesktopFuture;
+  use crate::desktop::WebViewCapabilitiesInfo;
 
   struct FakeCdpDesktop {
     native: bool,

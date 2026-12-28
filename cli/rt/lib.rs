@@ -18,10 +18,13 @@ use self::file_system::DenoRtSys;
 
 pub mod binary;
 mod code_cache;
+#[cfg(feature = "desktop")]
 pub mod desktop;
 pub mod file_system;
+#[cfg(feature = "desktop")]
 pub mod hmr;
 pub mod kernel;
+#[cfg(feature = "desktop")]
 pub mod kernel_desktop;
 mod node;
 pub mod run;

@@ -42,7 +42,7 @@ deno_net.workspace = true
 deno_runtime.workspace = true
 deno_snapshots.workspace = true
 deno_terminal.workspace = true
-denort = { path = "../rt", default-features = false }
+denort = { path = "../rt", default-features = false, features = ["desktop"] }
 # laufey's `development-denext` branch (formerly `denext/integration`; API 44:
 # open-url / file delivery, single-instance forwarding, the
 # `laufey-launch.json` launch file, native passkeys, the window API, drag and

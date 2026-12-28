@@ -17,6 +17,7 @@ default = ["full-extensions"]
 full-extensions = [
   "ext-canvas",
   "ext-cron",
+  "ext-desktop",
   "ext-ffi",
   "ext-html-rewriter",
   "ext-image",
@@ -29,8 +30,9 @@ full-extensions = [
   "ext-webgpu",
   "ext-webrtc",
 ]
-ext-canvas = ["dep:deno_canvas", "ext-webgpu", "ext-image"]
+ext-canvas = ["dep:deno_canvas", "ext-webgpu", "ext-image", "deno_desktop?/webgpu-surface"]
 ext-cron = ["dep:deno_cron"]
+ext-desktop = ["dep:deno_desktop", "dep:deno_desktop_update"]
 ext-ffi = ["dep:deno_ffi"]
 ext-html-rewriter = ["dep:deno_html_rewriter"]
 ext-image = ["dep:deno_image"]
@@ -51,10 +53,10 @@ exclude_runtime_main_js = []
 # from disk via their `LoadedFromFsDuringSnapshot` paths.
 hmr = ["transpile"]
 # denext: crash reports and the CLI's panic banner carry `deno_panic`'s stack
-# trace (crash_report.rs). Release builds enable it.
-panic-trace = ["dep:deno_panic"]
+# trace (deno_crash_report). Release builds enable it.
+panic-trace = ["deno_crash_report/panic-trace"]
 # Linux builds without DWARF unwind tables trace with frame pointers.
-panic-trace-frame-pointer = ["panic-trace", "deno_panic/frame-pointer"]
+panic-trace-frame-pointer = ["panic-trace", "deno_crash_report/panic-trace-frame-pointer"]
 snapshot = ["transpile"]
 transpile = ["deno_ast"]
 
@@ -67,8 +69,6 @@ path = "lib.rs"
 
 [dependencies]
 async-trait.workspace = true
-aws-lc-rs.workspace = true
-base64.workspace = true
 boxed_error.workspace = true
 color-print.workspace = true
 deno_ast = { workspace = true, optional = true }
@@ -76,8 +76,11 @@ deno_bundle_runtime.workspace = true
 deno_cache.workspace = true
 deno_canvas = { workspace = true, optional = true }
 deno_core.workspace = true
+deno_crash_report.workspace = true
 deno_cron = { workspace = true, optional = true }
 deno_crypto.workspace = true
+deno_desktop = { workspace = true, optional = true }
+deno_desktop_update = { workspace = true, optional = true }
 deno_error.workspace = true
 deno_features.workspace = true
 deno_fetch.workspace = true
@@ -97,7 +100,6 @@ deno_node_crypto.workspace = true
 deno_node_sqlite.workspace = true
 deno_opfs = { workspace = true, optional = true }
 deno_os.workspace = true
-deno_panic = { version = "0.2.1", optional = true }
 deno_path_util.workspace = true
 deno_permissions.workspace = true
 deno_process.workspace = true
@@ -115,12 +117,7 @@ deno_webidl.workspace = true
 deno_webrtc = { workspace = true, optional = true }
 deno_websocket.workspace = true
 deno_webstorage.workspace = true
-ed25519-dalek.workspace = true
-editpe.workspace = true
 encoding_rs.workspace = true
-faster-hex.workspace = true
-fastwebsockets.workspace = true
-flate2 = { workspace = true, features = ["default"] }
 http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
@@ -129,18 +126,13 @@ log.workspace = true
 node_resolver = { workspace = true, features = ["sync"] }
 notify.workspace = true
 once_cell.workspace = true
-p256 = { workspace = true, features = ["ecdsa", "pkcs8"] }
-qbsdiff.workspace = true
-raw-window-handle.workspace = true
 regex.workspace = true
 rustyline = { workspace = true, features = ["custom-bindings"] }
 same-file.workspace = true
 serde.workspace = true
 serde_bytes.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 sys_traits.workspace = true
-tar.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-metrics.workspace = true
@@ -148,11 +140,8 @@ twox-hash.workspace = true
 url.workspace = true
 uuid.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
-unicode-normalization.workspace = true
-
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Input_KeyboardAndMouse", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Wdk_System_SystemInformation"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
