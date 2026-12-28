@@ -2057,6 +2057,17 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
               ))
             }
             Ok((None, _, _effective_url)) if specifier.scheme() == "node" => {
+              // A resolve hook can return any `node:` URL; like Node.js,
+              // loading it as a builtin fails unless it is one.
+              if !deno_runtime::deno_node::is_builtin_node_module(
+                specifier.path(),
+              ) {
+                return Err(JsErrorBox::from_err(
+                  node_resolver::errors::UnknownBuiltInNodeModuleError {
+                    module_name: specifier.path().to_string(),
+                  },
+                ));
+              }
               Ok(deno_core::ModuleSource::new(
                 deno_core::ModuleType::JavaScript,
                 deno_core::ModuleSourceCode::String("".to_string().into()),
@@ -2199,7 +2210,10 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
   }
 
   fn should_load_synthetic_esm(&self, specifier: &str) -> bool {
-    self.0.hook_registry.load_active.get() && specifier.starts_with("node:")
+    self.0.hook_registry.load_active.get()
+      && specifier
+        .strip_prefix("node:")
+        .is_some_and(deno_runtime::deno_node::is_builtin_node_module)
   }
 
   fn prepare_load(

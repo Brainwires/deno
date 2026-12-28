@@ -185,7 +185,7 @@ class Script {
       filename,
       lineOffset,
       columnOffset,
-      cachedData,
+      cachedData !== undefined,
       produceCachedData,
       parsingContext,
       importModuleDynamicallyId,
@@ -574,7 +574,7 @@ function compileFunction(code, params, options = kEmptyObject) {
     filename,
     lineOffset,
     columnOffset,
-    cachedData,
+    cachedData !== undefined,
     produceCachedData,
     parsingContext,
     contextExtensions,
@@ -993,7 +993,7 @@ class SourceTextModule extends Module {
       context,
       importModuleDynamicallyId,
       wrappedInitializeImportMeta,
-      cachedData,
+      cachedData !== undefined,
     );
     referrer.value = this;
     this[kModuleRequests] = buildModuleRequests(this[kWrap]);

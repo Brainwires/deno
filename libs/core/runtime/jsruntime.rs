@@ -1850,13 +1850,16 @@ impl JsRuntime {
       // timer_info, passed to JS via __setTickInfo / __setImmediateInfo /
       // __setTimerInfo so JS and Rust read and write them without crossing
       // the JS-to-Rust boundary. The backing stores own the memory (see
-      // `SharedInfoBuffer`): the typed arrays outlive the ContextState.
+      // `SharedInfoBuffer`): the typed arrays outlive the ContextState, and a
+      // detach key makes each buffer untransferable.
       {
         let state_rc = realm.0.state();
         let ab = v8::ArrayBuffer::with_backing_store(
           scope,
           state_rc.tick_info.backing_store(),
         );
+        let detach_key = TICK_INFO_DETACH_KEY.v8_string(scope).unwrap();
+        ab.set_detach_key(detach_key.into());
         let tick_info_array = v8::Uint8Array::new(scope, ab, 0, 2).unwrap();
         let set_tick_info_fn: v8::Local<v8::Function> = bindings::get(
           scope,
@@ -1874,6 +1877,8 @@ impl JsRuntime {
           scope,
           state_rc.immediate_info.backing_store(),
         );
+        let detach_key = IMMEDIATE_INFO_DETACH_KEY.v8_string(scope).unwrap();
+        ab.set_detach_key(detach_key.into());
         let imm_info_array = v8::Uint32Array::new(scope, ab, 0, 3).unwrap();
         let set_imm_info_fn: v8::Local<v8::Function> = bindings::get(
           scope,
@@ -1889,6 +1894,8 @@ impl JsRuntime {
           scope,
           state_rc.timer_info.backing_store(),
         );
+        let detach_key = TIMER_INFO_DETACH_KEY.v8_string(scope).unwrap();
+        ab.set_detach_key(detach_key.into());
         let timer_info_array = v8::Int32Array::new(scope, ab, 0, 1).unwrap();
         let set_timer_info_fn: v8::Local<v8::Function> = bindings::get(
           scope,

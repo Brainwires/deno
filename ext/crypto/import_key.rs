@@ -61,12 +61,6 @@ pub enum ImportKeyError {
   InvalidP384ECPoint,
   #[error("invalid P-521 elliptic curve point")]
   InvalidP521ECPoint,
-  #[error("invalid P-256 elliptic curve SPKI data")]
-  InvalidP256ECSPKIData,
-  #[error("invalid P-384 elliptic curve SPKI data")]
-  InvalidP384ECSPKIData,
-  #[error("invalid P-521 elliptic curve SPKI data")]
-  InvalidP521ECSPKIData,
   #[error("curve mismatch")]
   CurveMismatch,
   #[error("Unsupported named curve")]
@@ -666,24 +660,6 @@ fn decode_b64url_to_field_bytes<C: elliptic_curve::Curve>(
   Ok(bytes)
 }
 
-/// Returns true if `data` is a SEC1 encoded point that lies on `named_curve`
-/// and is not the point at infinity.
-fn is_valid_ec_public_point(data: &[u8], named_curve: EcNamedCurve) -> bool {
-  match named_curve {
-    EcNamedCurve::P256 => p256::PublicKey::from_sec1_bytes(data).is_ok(),
-    EcNamedCurve::P384 => p384::PublicKey::from_sec1_bytes(data).is_ok(),
-    EcNamedCurve::P521 => p521::PublicKey::from_sec1_bytes(data).is_ok(),
-  }
-}
-
-fn invalid_ec_point_error(named_curve: EcNamedCurve) -> ImportKeyError {
-  match named_curve {
-    EcNamedCurve::P256 => ImportKeyError::InvalidP256ECPoint,
-    EcNamedCurve::P384 => ImportKeyError::InvalidP384ECPoint,
-    EcNamedCurve::P521 => ImportKeyError::InvalidP521ECPoint,
-  }
-}
-
 fn import_key_ec_jwk_to_point(
   x: String,
   y: String,
@@ -710,10 +686,6 @@ fn import_key_ec_jwk_to_point(
     }
   };
 
-  if !is_valid_ec_public_point(&point_bytes, named_curve) {
-    return Err(invalid_ec_point_error(named_curve));
-  }
-
   Ok(point_bytes.to_vec())
 }
 
@@ -724,10 +696,7 @@ fn import_key_ec_jwk(
   match key_data {
     KeyData::JwkPublicEc { x, y } => {
       let point_bytes = import_key_ec_jwk_to_point(x, y, named_curve)?;
-
-      Ok(ImportKeyResult::Ec {
-        raw_data: RustRawKeyData::Public(point_bytes.into()),
-      })
+      import_ec_public_key(point_bytes, named_curve)
     }
     KeyData::JwkPrivateEc { d, .. } => {
       let pkcs8_der = match named_curve {
@@ -778,50 +747,35 @@ impl<'a> TryFrom<spki::der::asn1::AnyRef<'a>> for ECParametersSpki {
   }
 }
 
+fn import_ec_public_key(
+  data: Vec<u8>,
+  named_curve: EcNamedCurve,
+) -> Result<ImportKeyResult, ImportKeyError> {
+  match named_curve {
+    EcNamedCurve::P256 => {
+      p256::PublicKey::from_sec1_bytes(&data)
+        .map_err(|_| ImportKeyError::InvalidP256ECPoint)?;
+    }
+    EcNamedCurve::P384 => {
+      p384::PublicKey::from_sec1_bytes(&data)
+        .map_err(|_| ImportKeyError::InvalidP384ECPoint)?;
+    }
+    EcNamedCurve::P521 => {
+      p521::PublicKey::from_sec1_bytes(&data)
+        .map_err(|_| ImportKeyError::InvalidP521ECPoint)?;
+    }
+  }
+  Ok(ImportKeyResult::Ec {
+    raw_data: RustRawKeyData::Public(data.into()),
+  })
+}
+
 fn import_key_ec(
   key_data: KeyData,
   named_curve: EcNamedCurve,
 ) -> Result<ImportKeyResult, ImportKeyError> {
   match key_data {
-    KeyData::Raw(data) => {
-      // The point is parsed and validated, ultimately the original data is
-      // returned though.
-      match named_curve {
-        EcNamedCurve::P256 => {
-          // 1-2.
-          let point = p256::Sec1Point::from_bytes(&data)
-            .map_err(|_| ImportKeyError::InvalidP256ECPoint)?;
-          // 3.
-          if point.is_identity() {
-            return Err(ImportKeyError::InvalidP256ECPoint);
-          }
-        }
-        EcNamedCurve::P384 => {
-          // 1-2.
-          let point = p384::Sec1Point::from_bytes(&data)
-            .map_err(|_| ImportKeyError::InvalidP384ECPoint)?;
-          // 3.
-          if point.is_identity() {
-            return Err(ImportKeyError::InvalidP384ECPoint);
-          }
-        }
-        EcNamedCurve::P521 => {
-          // 1-2.
-          let point = p521::Sec1Point::from_bytes(&data)
-            .map_err(|_| ImportKeyError::InvalidP521ECPoint)?;
-          // 3.
-          if point.is_identity() {
-            return Err(ImportKeyError::InvalidP521ECPoint);
-          }
-        }
-      };
-      if !is_valid_ec_public_point(&data, named_curve) {
-        return Err(invalid_ec_point_error(named_curve));
-      }
-      Ok(ImportKeyResult::Ec {
-        raw_data: RustRawKeyData::Public(data.to_vec().into()),
-      })
-    }
+    KeyData::Raw(data) => import_ec_public_key(data, named_curve),
     KeyData::Pkcs8(data) => {
       let pk = PrivateKeyInfo::from_der(data.as_ref())
         .map_err(|_| ImportKeyError::ExpectedValidPkcs8Data)?;
@@ -892,73 +846,23 @@ fn import_key_ec(
       let named_curve_alg = params.named_curve_alg;
       let pk_named_curve = match named_curve_alg {
         // id-secp256r1
-        ID_SECP256R1_OID => Some(EcNamedCurve::P256),
+        ID_SECP256R1_OID => EcNamedCurve::P256,
         // id-secp384r1
-        ID_SECP384R1_OID => Some(EcNamedCurve::P384),
+        ID_SECP384R1_OID => EcNamedCurve::P384,
         // id-secp521r1
-        ID_SECP521R1_OID => Some(EcNamedCurve::P521),
-        _ => None,
+        ID_SECP521R1_OID => EcNamedCurve::P521,
+        _ => return Err(ImportKeyError::UnsupportedNamedCurve),
       };
 
-      // 10.
-      let encoded_key;
-
-      if let Some(pk_named_curve) = pk_named_curve {
-        let pk = pk_info.subject_public_key;
-
-        encoded_key = pk.raw_bytes().to_vec();
-
-        let bytes_consumed = match named_curve {
-          EcNamedCurve::P256 => {
-            let point = p256::Sec1Point::from_bytes(&*encoded_key)
-              .map_err(|_| ImportKeyError::InvalidP256ECSPKIData)?;
-            if point.is_identity() {
-              return Err(ImportKeyError::InvalidP256ECPoint);
-            }
-
-            point.as_bytes().len()
-          }
-          EcNamedCurve::P384 => {
-            let point = p384::Sec1Point::from_bytes(&*encoded_key)
-              .map_err(|_| ImportKeyError::InvalidP384ECSPKIData)?;
-
-            if point.is_identity() {
-              return Err(ImportKeyError::InvalidP384ECPoint);
-            }
-
-            point.as_bytes().len()
-          }
-          EcNamedCurve::P521 => {
-            let point = p521::Sec1Point::from_bytes(&*encoded_key)
-              .map_err(|_| ImportKeyError::InvalidP521ECSPKIData)?;
-
-            if point.is_identity() {
-              return Err(ImportKeyError::InvalidP521ECPoint);
-            }
-
-            point.as_bytes().len()
-          }
-        };
-
-        if bytes_consumed != pk_info.subject_public_key.raw_bytes().len() {
-          return Err(ImportKeyError::PublicKeyTooLong);
-        }
-
-        // 11.
-        if named_curve != pk_named_curve {
-          return Err(ImportKeyError::CurveMismatch);
-        }
-
-        if !is_valid_ec_public_point(&encoded_key, named_curve) {
-          return Err(invalid_ec_point_error(named_curve));
-        }
-      } else {
-        return Err(ImportKeyError::UnsupportedNamedCurve);
+      if named_curve != pk_named_curve {
+        return Err(ImportKeyError::CurveMismatch);
       }
 
-      Ok(ImportKeyResult::Ec {
-        raw_data: RustRawKeyData::Public(encoded_key.into()),
-      })
+      let point = pk_info
+        .subject_public_key
+        .as_bytes()
+        .ok_or(ImportKeyError::InvalidKeyData)?;
+      import_ec_public_key(point.to_vec(), named_curve)
     }
     KeyData::JwkPublicEc { .. } | KeyData::JwkPrivateEc { .. } => {
       import_key_ec_jwk(key_data, named_curve)

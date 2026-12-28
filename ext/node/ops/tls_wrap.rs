@@ -431,7 +431,12 @@ unsafe fn do_emit_read_through_user_buffer(
     None,
     Empty,
     Detached,
-    Active(v8::Global<v8::Uint8Array>, *mut u8, usize),
+    Active(
+      v8::Global<v8::Uint8Array>,
+      v8::SharedRef<v8::BackingStore>,
+      *mut u8,
+      usize,
+    ),
   }
 
   let mut offset = 0;
@@ -441,9 +446,15 @@ unsafe fn do_emit_read_through_user_buffer(
     let (alive, onread_cur, user_buf_action) = unsafe {
       let inner = &*inner_ptr;
       let action = match inner.user_buffer.as_ref() {
-        Some(TlsUserBuffer::Active(ub)) => {
-          UserBufAction::Active(ub.handle.clone(), ub.ptr, ub.len)
-        }
+        Some(TlsUserBuffer::Active(ub)) => match ub.current() {
+          Some((ptr, len)) => UserBufAction::Active(
+            ub.handle.clone(),
+            ub.backing_store.clone(),
+            ptr,
+            len,
+          ),
+          None => UserBufAction::None,
+        },
         Some(TlsUserBuffer::Empty) => UserBufAction::Empty,
         Some(TlsUserBuffer::Detached) => UserBufAction::Detached,
         None => UserBufAction::None,
@@ -508,7 +519,7 @@ unsafe fn do_emit_read_through_user_buffer(
         }
         return offset;
       }
-      UserBufAction::Active(ub_handle, ptr, len) => {
+      UserBufAction::Active(ub_handle, _backing_store, ptr, len) => {
         if len == 0 {
           unsafe {
             (*inner_ptr).onread = None;
@@ -536,9 +547,9 @@ unsafe fn do_emit_read_through_user_buffer(
         }
         let chunk_len = std::cmp::min(data.len() - offset, len);
         // SAFETY: `ptr` references at least `len >= chunk_len` live writable
-        // bytes (verified non-detached above and held alive by the retained
-        // `SharedRef<BackingStore>`). `data[offset..offset+chunk_len]` is
-        // in-bounds and distinct from `ptr`.
+        // bytes (verified non-detached above, pinned by `_backing_store`, and
+        // revalidated against the live store by `current()`).
+        // `data[offset..offset+chunk_len]` is in-bounds and distinct from `ptr`.
         unsafe {
           std::ptr::copy_nonoverlapping(
             data[offset..offset + chunk_len].as_ptr(),
