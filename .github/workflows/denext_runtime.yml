@@ -1035,6 +1035,10 @@ jobs:
           path: out/laufey-${{ matrix.target }}.tar
           retention-days: 14
 
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true
+
   # libdenort (the `denort_desktop` cdylib) from this branch, release profile
   # (fat LTO, codegen-units=1, opt-level=z), as deno's own release builds it.
   denort:
@@ -1102,6 +1106,26 @@ jobs:
           # Retries, timeouts and a fallback mirror; nothing fetched where
           # the image has the packages (apt_install.sh).
           bash .github/denext-runtime/apt_install.sh libclang-dev cmake
+          if ! command -v ld.lld >/dev/null 2>&1; then
+            if [ "$(id -u)" = 0 ] || sudo -n true 2>/dev/null; then
+              bash .github/denext-runtime/apt_install.sh lld
+            fi
+          fi
+
+      - name: Link with lld (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          if command -v ld.lld >/dev/null 2>&1; then
+            ld.lld --version
+            if [ "${{ matrix.target }}" = aarch64-unknown-linux-gnu ]; then
+              echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld -C link-arg=-Wl,--no-relax" >>"$GITHUB_ENV"
+            else
+              echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >>"$GITHUB_ENV"
+            fi
+          else
+            echo "::notice::no ld.lld on this image: the default linker"
+          fi
 
       - name: libclang (Windows)
         if: runner.os == 'Windows'
@@ -1177,6 +1201,7 @@ jobs:
       - name: Configure sccache
         env:
           CACHE_OFF: ${{ github.ref_type == 'tag' || inputs.release_version }}
+          SKIP_RELEASE_DEBUG: ${{ runner.os == 'Windows' && github.ref_type != 'tag' && github.event_name != 'workflow_dispatch' }}
           VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
         run: bash .github/denext-runtime/setup_sccache.sh
 
@@ -1185,10 +1210,13 @@ jobs:
       # A tag builds from a clean target/ and saves no cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: github.ref_type != 'tag' && !inputs.release_version
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
           prefix-key: denext-denort-v1
           key: ${{ matrix.target }}-${{ matrix.os }}
           cache-on-failure: false
+          save-if: ${{ runner.environment == 'github-hosted' }}
 
       # The `v8` crate is Brainwires/rusty_v8 (Cargo.toml's [patch.crates-io]):
       # its prebuilt library and binding come from that repository's release,
@@ -1393,6 +1421,10 @@ jobs:
           path: out/
           retention-days: 14
 
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true
+
   # This fork's own `deno` CLI (the CLI-side features: Vitest compatibility in
   # `deno test`, `Deno.SQL`, ...), release profile, with DENEXT_VERSION baked
   # in so `deno --version` names the build. It needs no laufey patch: the CLI
@@ -1556,6 +1588,7 @@ jobs:
       - name: Configure sccache
         env:
           CACHE_OFF: ${{ github.ref_type == 'tag' || inputs.release_version }}
+          SKIP_RELEASE_DEBUG: ${{ runner.os == 'Windows' && github.ref_type != 'tag' && github.event_name != 'workflow_dispatch' }}
           VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
         run: bash .github/denext-runtime/setup_sccache.sh
 
@@ -1564,10 +1597,13 @@ jobs:
       # A tag builds from a clean target/ and saves no cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: github.ref_type != 'tag' && !inputs.release_version
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
           prefix-key: denext-denort-bin-v1
           key: ${{ matrix.target }}-${{ matrix.os }}
           cache-on-failure: false
+          save-if: ${{ runner.environment == 'github-hosted' }}
 
       # The `v8` crate is Brainwires/rusty_v8 (Cargo.toml's [patch.crates-io]):
       # its prebuilt library and binding come from that repository's release,
@@ -1895,6 +1931,10 @@ jobs:
           path: dist/
           retention-days: 30
 
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true
+
   cli:
     name: cli / ${{ matrix.target }}
     needs: [setup, denort_bin]
@@ -2056,6 +2096,7 @@ jobs:
       - name: Configure sccache
         env:
           CACHE_OFF: ${{ github.ref_type == 'tag' || inputs.release_version }}
+          SKIP_RELEASE_DEBUG: ${{ runner.os == 'Windows' && github.ref_type != 'tag' && github.event_name != 'workflow_dispatch' }}
           VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
         run: bash .github/denext-runtime/setup_sccache.sh
 
@@ -2064,10 +2105,13 @@ jobs:
       # A tag builds from a clean target/ and saves no cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: github.ref_type != 'tag' && !inputs.release_version
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
           prefix-key: denext-cli-v2
           key: ${{ matrix.target }}-${{ matrix.os }}
           cache-on-failure: false
+          save-if: ${{ runner.environment == 'github-hosted' }}
 
       # The `v8` crate is Brainwires/rusty_v8 (Cargo.toml's [patch.crates-io]):
       # its prebuilt library and binding come from that repository's release,
@@ -2449,6 +2493,10 @@ jobs:
           name: cli-${{ matrix.target }}
           path: dist/
           retention-days: 30
+
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true
 
   # Assemble the archives, check them, package the smoke app with the stock
   # CLI, try to launch it, run the e2e suite (.github/denext-runtime/e2e)

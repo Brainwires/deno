@@ -19,6 +19,8 @@ if [ "${CACHE_OFF:-}" = true ] || [ "${GITHUB_REF_TYPE:-}" = tag ]; then
   {
     echo "RUSTC_WRAPPER="
     echo "CARGO_BUILD_RUSTC_WRAPPER="
+    echo "CMAKE_C_COMPILER_LAUNCHER="
+    echo "CMAKE_CXX_COMPILER_LAUNCHER="
   } >>"$GITHUB_ENV"
   echo "sccache: off (hermetic release build)"
   exit 0
@@ -43,6 +45,8 @@ if [ -z "$code" ] || [ "$code" = 000 ]; then
   {
     echo "RUSTC_WRAPPER="
     echo "CARGO_BUILD_RUSTC_WRAPPER="
+    echo "CMAKE_C_COMPILER_LAUNCHER="
+    echo "CMAKE_CXX_COMPILER_LAUNCHER="
   } >>"$GITHUB_ENV"
   exit 0
 fi
@@ -50,7 +54,12 @@ fi
 {
   echo "RUSTC_WRAPPER=sccache"
   echo "CARGO_BUILD_RUSTC_WRAPPER=sccache"
+  echo "CMAKE_C_COMPILER_LAUNCHER=sccache"
+  echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache"
   echo "SCCACHE_WEBDAV_ENDPOINT=$endpoint"
   echo "CARGO_INCREMENTAL=0"
+  if [ "${SKIP_RELEASE_DEBUG:-}" = true ]; then
+    echo "CARGO_PROFILE_RELEASE_DEBUG=0"
+  fi
 } >>"$GITHUB_ENV"
 echo "sccache: enabled ($(sccache --version), endpoint $endpoint, HTTP $code)"

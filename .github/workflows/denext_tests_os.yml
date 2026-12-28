@@ -43,6 +43,9 @@ env:
   CARGO_PROFILE_DEV_DEBUG: '0'
   RUST_BACKTRACE: full
   RUST_LIB_BACKTRACE: '0'
+  # Pin a fixed commit hash in test builds so deno_lib (and everything above
+  # it) keeps its sccache key across commits. NEVER set in denext_runtime.yml.
+  GIT_COMMIT_HASH: '0000000000000000000000000000000000000000'
   TOOLS_DENO_VERSION: 2.9.7
 
 # Every job's runner comes from the shared picker
@@ -93,7 +96,7 @@ jobs:
   # runners`, " / pick ... runners" with "build" for a stuck build job).
   build-runner:
     name: pick build runners
-    if: ${{ inputs.pick_pool != '' || inputs.os == 'ubuntu-22.04' }}
+    if: ${{ inputs.pick_pool != '' }}
     # Our Linux x64 pool, as denext_tests.yml's `pick runners` (see there); a
     # fork's pull request, or RUNNER_LINUX_X64 unset: GitHub's ubuntu-24.04.
     runs-on: ${{ (startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-24.04' || fromJSON(vars.RUNNER_LINUX_X64 || '"ubuntu-24.04"') }}
@@ -112,7 +115,7 @@ jobs:
           # with lld (the setup action), where GNU ld was OOM-killed. The
           # Windows x64 build asks for the fast host (windows-x64-fast, the
           # MacBook's VM): on brain (an i3) it is the leg's long pole.
-          jobs: ${{ format('{0} {1}', inputs.pick_pool != '' && format('build={0}@{1}', inputs.pick_pool == 'windows-x64' && 'windows-x64-fast' || inputs.pick_pool, inputs.os) || '', inputs.os == 'ubuntu-22.04' && inputs.only == '' && 'mdns=linux-x64!' || '') }}
+          jobs: ${{ format('build={0}@{1}', inputs.pick_pool == 'windows-x64' && 'windows-x64-fast' || inputs.pick_pool, inputs.os) }}
           vars: ${{ toJSON(vars) }}
 
   build:
@@ -174,6 +177,9 @@ jobs:
           path: bins.tar
           retention-days: 3
           overwrite: true
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true
 
   # As upstream's `test libs` job: the lib tests start target/debug/test_server
   # (the file fetcher, http_util, installer and LSP registry tests), so they
@@ -192,6 +198,8 @@ jobs:
     # there).
     runs-on: ${{ fromJSON(needs.test-runner.outputs.plan || '{}').libs || inputs.os }}
     timeout-minutes: 240
+    outputs:
+      mdns_ran: ${{ steps.mdns.outputs.ran || 'false' }}
     defaults:
       run:
         shell: bash
@@ -235,7 +243,7 @@ jobs:
       - name: Test libs
         id: libs
         if: inputs.only == ''
-        run: cargo test --locked --lib --no-fail-fast -p deno -p denort -p node_shim -p bsdiff_helper -p deno_lib -p denort_desktop -p deno_snapshots -p deno_bundle_runtime -p deno_cache -p deno_canvas -p deno_cron -p deno_crypto -p deno_fetch -p deno_ffi -p deno_fs -p deno_http -p deno_image -p deno_io -p deno_kv -p deno_napi -p napi_sym -p deno_net -p deno_node -p deno_node_crypto -p deno_node_sqlite -p deno_sql -p deno_pty -p denort_helper -p deno_signals -p deno_telemetry -p deno_url -p deno_web -p deno_webgpu -p deno_webidl -p deno_webrtc -p deno_opfs -p deno_websocket -p deno_webstorage -p deno_cache_dir -p deno_cli_parser -p deno_config -p deno_crypto_provider -p deno_v8 -p deno_dotenv -p eszip -p deno_http_h1 -p deno_inspector_server -p deno_lockfile -p deno_maybe_sync -p napi_sys -p node_resolver -p deno_npm -p deno_npm_cache -p deno_npm_installer -p deno_npmrc -p deno_package_json -p deno_print -p deno_resolver -p deno_sandbox -p deno_runtime -p deno_features -p deno_permissions -p deno_subprocess_windows -p deno_os -p deno_process -p deno_html_rewriter -p deno_tls -p test_util
+        run: cargo test --locked --lib --no-fail-fast --features=deno/panic-trace -p deno -p denort -p node_shim -p bsdiff_helper -p deno_lib -p denort_desktop -p deno_snapshots -p deno_bundle_runtime -p deno_cache -p deno_canvas -p deno_cron -p deno_crypto -p deno_fetch -p deno_ffi -p deno_fs -p deno_http -p deno_image -p deno_io -p deno_kv -p deno_napi -p napi_sym -p deno_net -p deno_node -p deno_node_crypto -p deno_node_sqlite -p deno_sql -p deno_pty -p denort_helper -p deno_signals -p deno_telemetry -p deno_url -p deno_web -p deno_webgpu -p deno_webidl -p deno_webrtc -p deno_opfs -p deno_websocket -p deno_webstorage -p deno_cache_dir -p deno_cli_parser -p deno_config -p deno_crypto_provider -p deno_v8 -p deno_dotenv -p eszip -p deno_http_h1 -p deno_inspector_server -p deno_lockfile -p deno_maybe_sync -p napi_sys -p node_resolver -p deno_npm -p deno_npm_cache -p deno_npm_installer -p deno_npmrc -p deno_package_json -p deno_print -p deno_resolver -p deno_sandbox -p deno_runtime -p deno_features -p deno_permissions -p deno_subprocess_windows -p deno_os -p deno_process -p deno_html_rewriter -p deno_tls -p test_util
       # A test that aborts (SIGABRT, a V8 fatal error) takes the whole test
       # binary down with no name and no backtrace, as the arm64 and macOS lib
       # runs of rc.3 and rc.6 did. Run the same tests again on one thread,
@@ -243,7 +251,19 @@ jobs:
       # name printed is the culprit. The job has failed either way.
       - name: Name the aborting test (Test libs again, one thread)
         if: failure() && steps.libs.outcome == 'failure'
-        run: cargo test --locked --lib -p deno -p denort -p node_shim -p bsdiff_helper -p deno_lib -p denort_desktop -p deno_snapshots -p deno_bundle_runtime -p deno_cache -p deno_canvas -p deno_cron -p deno_crypto -p deno_fetch -p deno_ffi -p deno_fs -p deno_http -p deno_image -p deno_io -p deno_kv -p deno_napi -p napi_sym -p deno_net -p deno_node -p deno_node_crypto -p deno_node_sqlite -p deno_sql -p deno_pty -p denort_helper -p deno_signals -p deno_telemetry -p deno_url -p deno_web -p deno_webgpu -p deno_webidl -p deno_webrtc -p deno_opfs -p deno_websocket -p deno_webstorage -p deno_cache_dir -p deno_cli_parser -p deno_config -p deno_crypto_provider -p deno_v8 -p deno_dotenv -p eszip -p deno_http_h1 -p deno_inspector_server -p deno_lockfile -p deno_maybe_sync -p napi_sys -p node_resolver -p deno_npm -p deno_npm_cache -p deno_npm_installer -p deno_npmrc -p deno_package_json -p deno_print -p deno_resolver -p deno_sandbox -p deno_runtime -p deno_features -p deno_permissions -p deno_subprocess_windows -p deno_os -p deno_process -p deno_html_rewriter -p deno_tls -p test_util -- --test-threads=1
+        run: cargo test --locked --lib --features=deno/panic-trace -p deno -p denort -p node_shim -p bsdiff_helper -p deno_lib -p denort_desktop -p deno_snapshots -p deno_bundle_runtime -p deno_cache -p deno_canvas -p deno_cron -p deno_crypto -p deno_fetch -p deno_ffi -p deno_fs -p deno_http -p deno_image -p deno_io -p deno_kv -p deno_napi -p napi_sym -p deno_net -p deno_node -p deno_node_crypto -p deno_node_sqlite -p deno_sql -p deno_pty -p denort_helper -p deno_signals -p deno_telemetry -p deno_url -p deno_web -p deno_webgpu -p deno_webidl -p deno_webrtc -p deno_opfs -p deno_websocket -p deno_webstorage -p deno_cache_dir -p deno_cli_parser -p deno_config -p deno_crypto_provider -p deno_v8 -p deno_dotenv -p eszip -p deno_http_h1 -p deno_inspector_server -p deno_lockfile -p deno_maybe_sync -p napi_sys -p node_resolver -p deno_npm -p deno_npm_cache -p deno_npm_installer -p deno_npmrc -p deno_package_json -p deno_print -p deno_resolver -p deno_sandbox -p deno_runtime -p deno_features -p deno_permissions -p deno_subprocess_windows -p deno_os -p deno_process -p deno_html_rewriter -p deno_tls -p test_util -- --test-threads=1
+      # WebRTC mDNS end to end (DENEXT.md item 370): runs right here when Linux
+      # x64 `libs` landed on our self-hosted pool (whose containers have an
+      # interface with multicast), reusing the already-compiled `deno_webrtc`
+      # test binary instead of spinning up a separate runner + build. If `libs`
+      # overflowed to GitHub's ubuntu-22.04 image, the fallback `webrtc-mdns`
+      # job below runs it on our self-hosted Linux pool.
+      - name: webrtc mdns (ignored test, Linux pool)
+        id: mdns
+        if: inputs.only == '' && inputs.os == 'ubuntu-22.04' && runner.environment == 'self-hosted'
+        run: |
+          cargo test --locked --lib --features=deno/panic-trace -p deno -p denort -p node_shim -p bsdiff_helper -p deno_lib -p denort_desktop -p deno_snapshots -p deno_bundle_runtime -p deno_cache -p deno_canvas -p deno_cron -p deno_crypto -p deno_fetch -p deno_ffi -p deno_fs -p deno_http -p deno_image -p deno_io -p deno_kv -p deno_napi -p napi_sym -p deno_net -p deno_node -p deno_node_crypto -p deno_node_sqlite -p deno_sql -p deno_pty -p denort_helper -p deno_signals -p deno_telemetry -p deno_url -p deno_web -p deno_webgpu -p deno_webidl -p deno_webrtc -p deno_opfs -p deno_websocket -p deno_webstorage -p deno_cache_dir -p deno_cli_parser -p deno_config -p deno_crypto_provider -p deno_v8 -p deno_dotenv -p eszip -p deno_http_h1 -p deno_inspector_server -p deno_lockfile -p deno_maybe_sync -p napi_sys -p node_resolver -p deno_npm -p deno_npm_cache -p deno_npm_installer -p deno_npmrc -p deno_package_json -p deno_print -p deno_resolver -p deno_sandbox -p deno_runtime -p deno_features -p deno_permissions -p deno_subprocess_windows -p deno_os -p deno_process -p deno_html_rewriter -p deno_tls -p test_util -- --ignored --exact tests::mdns_host_candidates_resolve_between_peers
+          echo "ran=true" >>"$GITHUB_OUTPUT"
       # The op layer's own unit tests (deno_core, the op2 macro's codegen and
       # serde_v8), which upstream's list leaves out: they hold the regression
       # tests for op buffers that are shared or resizable (DENEXT.md item 70).
@@ -277,7 +297,7 @@ jobs:
         if: inputs.only == '' && runner.os == 'macOS'
         # The same crate set as above (deno_v8 needs the feature set it brings
         # in, and the build is reused); the filter selects the one test.
-        run: cargo test --locked --lib -p deno -p denort -p node_shim -p bsdiff_helper -p deno_lib -p denort_desktop -p deno_snapshots -p deno_bundle_runtime -p deno_cache -p deno_canvas -p deno_cron -p deno_crypto -p deno_fetch -p deno_ffi -p deno_fs -p deno_http -p deno_image -p deno_io -p deno_kv -p deno_napi -p napi_sym -p deno_net -p deno_node -p deno_node_crypto -p deno_node_sqlite -p deno_sql -p deno_pty -p denort_helper -p deno_signals -p deno_telemetry -p deno_url -p deno_web -p deno_webgpu -p deno_webidl -p deno_webrtc -p deno_opfs -p deno_websocket -p deno_webstorage -p deno_cache_dir -p deno_cli_parser -p deno_config -p deno_crypto_provider -p deno_v8 -p deno_dotenv -p eszip -p deno_http_h1 -p deno_inspector_server -p deno_lockfile -p deno_maybe_sync -p napi_sys -p node_resolver -p deno_npm -p deno_npm_cache -p deno_npm_installer -p deno_npmrc -p deno_package_json -p deno_print -p deno_resolver -p deno_sandbox -p deno_runtime -p deno_features -p deno_permissions -p deno_subprocess_windows -p deno_os -p deno_process -p deno_html_rewriter -p deno_tls -p test_util -- --ignored --exact scheme_registration::tests::macos_register_bundle_with_launch_services
+        run: cargo test --locked --lib --features=deno/panic-trace -p deno -p denort -p node_shim -p bsdiff_helper -p deno_lib -p denort_desktop -p deno_snapshots -p deno_bundle_runtime -p deno_cache -p deno_canvas -p deno_cron -p deno_crypto -p deno_fetch -p deno_ffi -p deno_fs -p deno_http -p deno_image -p deno_io -p deno_kv -p deno_napi -p napi_sym -p deno_net -p deno_node -p deno_node_crypto -p deno_node_sqlite -p deno_sql -p deno_pty -p denort_helper -p deno_signals -p deno_telemetry -p deno_url -p deno_web -p deno_webgpu -p deno_webidl -p deno_webrtc -p deno_opfs -p deno_websocket -p deno_webstorage -p deno_cache_dir -p deno_cli_parser -p deno_config -p deno_crypto_provider -p deno_v8 -p deno_dotenv -p eszip -p deno_http_h1 -p deno_inspector_server -p deno_lockfile -p deno_maybe_sync -p napi_sys -p node_resolver -p deno_npm -p deno_npm_cache -p deno_npm_installer -p deno_npmrc -p deno_package_json -p deno_print -p deno_resolver -p deno_sandbox -p deno_runtime -p deno_features -p deno_permissions -p deno_subprocess_windows -p deno_os -p deno_process -p deno_html_rewriter -p deno_tls -p test_util -- --ignored --exact scheme_registration::tests::macos_register_bundle_with_launch_services
       # A targeted run (`only`): each `libs:<crate>[:<filter>]` item, one
       # after another (targeted_tests.py lib_command): the crate with deno_v8
       # for its `v8` feature (see `Test libs`), the op layer's crates alone
@@ -319,6 +339,9 @@ jobs:
             echo "::error::targeted lib tests failed: ${failed[*]}"
             exit 1
           fi
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true
 
   # The WPT WebRTC suites against their expectation files
   # (tests/wpt/runner/expectations/webrtc*.json): an unexpected result, a
@@ -412,24 +435,16 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # WebRTC mDNS end to end (DENEXT.md item 370): two connections on this
-  # host's LAN address, one publishing its host candidates under `.local`
-  # names and the other resolving them over IPv4 multicast on port 5353. The
-  # test is `#[ignore]`d because it binds 0.0.0.0:5353 and sends to the mDNS
-  # group, which a developer's machine (macOS asks about local network access)
-  # shouldn't do in a plain `cargo test`; this job runs it with `--ignored`.
-  # The Linux x64 leg only, on our pool alone (its throwaway containers have
-  # an interface with multicast): never the GitHub image, where multicast is
-  # untested, and never a fork's pull request (a self-hosted runner never takes
-  # untrusted code). It builds just the crate's lib tests, beside the leg.
-  # Not in a targeted run (`only`).
-  # Pinned to our linux-x64 pool through build-runner (`mdns=linux-x64!`), so
-  # its slot counts against the build's pick on the same hosts.
+  # Fallback WebRTC mDNS job: runs ONLY when Linux x64 `libs` overflowed to
+  # GitHub's ubuntu-22.04 image (where multicast is untested) instead of our
+  # self-hosted Linux pool. When `libs` runs on `self-hosted`, `libs` runs the
+  # mDNS test directly on its already-compiled `deno_webrtc` test binary and
+  # sets `mdns_ran=true`, skipping this job completely.
   webrtc-mdns:
     name: webrtc mdns (ignored test, Linux pool)
-    needs: build-runner
-    if: ${{ !cancelled() && inputs.os == 'ubuntu-22.04' && inputs.only == '' && !(startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) }}
-    runs-on: ${{ fromJSON(needs.build-runner.outputs.plan || '{}').mdns || fromJSON('["self-hosted","denext-linux-x64"]') }}
+    needs: [libs]
+    if: ${{ !cancelled() && needs.libs.result == 'success' && needs.libs.outputs.mdns_ran != 'true' && inputs.os == 'ubuntu-22.04' && inputs.only == '' && !(startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) }}
+    runs-on: ${{ fromJSON(vars.RUNNER_LINUX_X64 || '["self-hosted","denext-linux-x64"]') }}
     timeout-minutes: 90
     defaults:
       run:
@@ -451,6 +466,9 @@ jobs:
         run: >-
           cargo test --locked --lib -p deno_webrtc -p deno_v8 --
           --ignored --exact tests::mdns_host_candidates_resolve_between_peers
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true
 
   # Formal Lean 4 specification proofs & differential oracle against the freshly
   # built Denext-Deno binary (tests/lean_node_specs/). Proves 62 machine-checked
@@ -683,6 +701,9 @@ jobs:
           # The node suites' test crates need no bindgen: a pool image without
           # VS's Clang component runs them.
           libclang: ${{ matrix.pick && 'false' || 'true' }}
+          # None of the test harness crates (unit_tests, unit_node_tests,
+          # specs_tests, node_compat_tests, integration_tests, test_ffi) link V8.
+          need-v8: 'false'
           sccache-endpoint: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -737,3 +758,6 @@ jobs:
           path: target/test_results_${{ matrix.suite }}.json
           if-no-files-found: ignore
           retention-days: 7
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true

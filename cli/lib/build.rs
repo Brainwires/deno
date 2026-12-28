@@ -18,12 +18,18 @@ fn main() {
   let upstream = std::fs::read_to_string(upstream_path).unwrap();
   println!("cargo:rustc-env=UPSTREAM_DENO_VERSION={}", upstream.trim());
 
-  let commit_hash = git_commit_hash();
-  println!("cargo:rustc-env=GIT_COMMIT_HASH={}", commit_hash);
   println!("cargo:rerun-if-env-changed=GIT_COMMIT_HASH");
+  #[allow(clippy::disallowed_methods, reason = "build code")]
+  let commit_hash = std::env::var("GIT_COMMIT_HASH")
+    .ok()
+    .map(|v| v.trim().to_string())
+    .filter(|v| !v.is_empty())
+    .unwrap_or_else(git_commit_hash);
+  println!("cargo:rustc-env=GIT_COMMIT_HASH={}", commit_hash);
+  let short_len = commit_hash.len().min(7);
   println!(
     "cargo:rustc-env=GIT_COMMIT_HASH_SHORT={}",
-    &commit_hash[..7]
+    &commit_hash[..short_len]
   );
 }
 

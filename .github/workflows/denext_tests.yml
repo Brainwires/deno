@@ -170,6 +170,9 @@ env:
   CARGO_PROFILE_DEV_DEBUG: '0'
   RUST_BACKTRACE: full
   RUST_LIB_BACKTRACE: '0'
+  # Pin a fixed commit hash in test builds so deno_lib (and everything above
+  # it) keeps its sccache key across commits. NEVER set in denext_runtime.yml.
+  GIT_COMMIT_HASH: '0000000000000000000000000000000000000000'
   # The Deno that runs the repo's tooling scripts (format.js, lint.js, ...).
   TOOLS_DENO_VERSION: 2.9.7
 
@@ -446,7 +449,7 @@ jobs:
       - name: lint.js
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: deno run --allow-write --allow-read --allow-run --allow-net --allow-env ./tools/lint.js
+        run: deno run --allow-write --allow-read --allow-run --allow-net --allow-env ./tools/lint.js ${{ runner.os != 'Linux' && '--rs' || '' }}
       # deno_core also builds on the QuickJS engine (deno_v8's `quickjs`
       # feature, the v8x crate). Nothing else builds that variant, so a V8
       # API change that v8x lacks would go unnoticed (upstream's V8 15.8 move
@@ -454,6 +457,9 @@ jobs:
       - name: deno_core on QuickJS
         if: runner.os == 'Linux'
         run: cargo check --locked -p deno_core --no-default-features --features quickjs,reactor-tokio
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true
 
   # RustSec advisories against Cargo.lock. Fails on any vulnerability that is
   # not listed, with its reasoning, in .cargo/audit.toml (warnings for
@@ -476,10 +482,19 @@ jobs:
       # cargo audit itself would stay green.
       - name: Conditional audit ignores still hold
         run: python3 -I .github/denext-runtime/audit_ignores.py
+      - name: Cache cargo-audit
+        id: cache-cargo-audit
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-0.22.1-${{ runner.os }}-${{ runner.arch }}
       - name: Install cargo-audit
+        if: steps.cache-cargo-audit.outputs.cache-hit != 'true'
         run: cargo install cargo-audit --locked --version 0.22.1
       - name: cargo audit
-        run: cargo audit --file Cargo.lock
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo audit --file Cargo.lock
 
   # Each leg passes its pool (`pick_pool`, a pick-runners pool name) and the
   # leg picks every job's runner itself: that pool while it has a free slot,

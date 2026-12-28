@@ -72,6 +72,7 @@ env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
   RUST_BACKTRACE: full
+  GIT_COMMIT_HASH: '0000000000000000000000000000000000000000'
   TOOLS_DENO_VERSION: 2.9.7
   # the bed's key in expected_failures.jsonc, read by compare.ts's --force:
   # the forced mode, or `stage-r3` / `stage-r4` for a stage bed
@@ -97,13 +98,58 @@ jobs:
       - id: pick
         uses: Brainwires/.github/actions/pick-runners@8a0cb356b969132668442f9539b75d3173d59b3e # pick-runners (ETA overflow)
         with:
-          jobs: specs=linux-x64@ubuntu-24.04 node_compat=linux-x64@ubuntu-24.04 npm_matrix=linux-x64-docker@ubuntu-22.04 denext=linux-x64@ubuntu-24.04 specs_macos=macos-arm64@macos-15 node_compat_macos=macos-arm64@macos-15
+          jobs: build_linux=linux-x64@ubuntu-24.04 build_macos=macos-arm64@macos-15 specs=linux-x64@ubuntu-24.04 node_compat=linux-x64@ubuntu-24.04 npm_matrix=linux-x64-docker@ubuntu-22.04 denext=linux-x64@ubuntu-24.04 specs_macos=macos-arm64@macos-15 node_compat_macos=macos-arm64@macos-15
           vars: ${{ toJSON(vars) }}
+
+  build:
+    name: build debug (${{ matrix.os }})
+    needs: runners
+    if: ${{ !cancelled() && (inputs.force == 'none') != (inputs.stage == 'none') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.macos && '["linux","macos"]' || '["linux"]') }}
+    runs-on: ${{ matrix.os == 'macos' && (fromJSON(needs.runners.outputs.plan || '{}').build_macos || 'macos-15') || (fromJSON(needs.runners.outputs.plan || '{}').build_linux || 'ubuntu-24.04') }}
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          submodules: false
+      - name: Clone submodule ./tests/util/std
+        run: git submodule update --init --recursive --depth=1 -- ./tests/util/std
+      - uses: ./.github/denext-tests/setup
+        with:
+          cache-key: kernel-beds-build
+          sccache-endpoint: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
+      - name: Build debug binaries
+        run: cargo build --locked --bin deno --bin denort --bin test_server && cargo build --locked -p test_ffi
+      - name: Pack binaries
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          for b in deno denort test_server; do cp "target/debug/$b" out/; done
+          for f in target/debug/libtest_ffi.*; do
+            if [ -e "$f" ]; then cp "$f" out/; fi
+          done
+          tar -cf bins.tar -C out .
+          ls -la out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kernel-beds-bins-${{ matrix.os }}
+          path: bins.tar
+          retention-days: 3
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true
 
   specs:
     name: specs ${{ matrix.os }} (${{ inputs.stage != 'none' && format('stage {0}', inputs.stage) || format('forced {0}', inputs.force) }})
-    needs: runners
-    if: ${{ !cancelled() && (inputs.force == 'none') != (inputs.stage == 'none') && contains(format(',{0},', inputs.suites), ',specs,') }}
+    needs: [runners, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (inputs.force == 'none') != (inputs.stage == 'none') && contains(format(',{0},', inputs.suites), ',specs,') }}
     strategy:
       fail-fast: false
       matrix:
@@ -131,8 +177,20 @@ jobs:
       - uses: ./.github/denext-tests/setup
         with:
           cache-key: kernel-beds-specs
-      - name: Build debug
-        run: cargo build --locked --bin deno --bin denort --bin test_server && cargo build -p test_ffi
+          need-v8: 'false'
+          sccache-endpoint: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kernel-beds-bins-${{ matrix.os }}
+      - name: Unpack binaries
+        run: |
+          set -euo pipefail
+          mkdir -p target/debug
+          tar -xf bins.tar -C target/debug
+          rm bins.tar
+          chmod +x target/debug/* || true
+          ls -la target/debug
+          target/debug/deno --version
       - name: Specs under the forced kernel sandbox
         env:
           DENO_INTERNAL_KERNEL_SANDBOX_FORCE: ${{ inputs.force != 'none' && inputs.force || '' }}
@@ -150,11 +208,14 @@ jobs:
             specs.json
           if-no-files-found: ignore
           retention-days: 14
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true
 
   node_compat:
     name: node_compat ${{ matrix.os }} (${{ inputs.stage != 'none' && format('stage {0}', inputs.stage) || format('forced {0}', inputs.force) }})
-    needs: runners
-    if: ${{ !cancelled() && (inputs.force == 'none') != (inputs.stage == 'none') && contains(format(',{0},', inputs.suites), ',node_compat,') }}
+    needs: [runners, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (inputs.force == 'none') != (inputs.stage == 'none') && contains(format(',{0},', inputs.suites), ',node_compat,') }}
     strategy:
       fail-fast: false
       matrix:
@@ -185,11 +246,23 @@ jobs:
         with:
           cache-key: kernel-beds-node-compat
           libclang: 'false'
+          need-v8: 'false'
+          sccache-endpoint: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      - name: Build debug
-        run: cargo build --locked --bin deno --bin test_server
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kernel-beds-bins-${{ matrix.os }}
+      - name: Unpack binaries
+        run: |
+          set -euo pipefail
+          mkdir -p target/debug
+          tar -xf bins.tar -C target/debug
+          rm bins.tar
+          chmod +x target/debug/* || true
+          ls -la target/debug
+          target/debug/deno --version
       - name: node_compat under the forced kernel sandbox
         env:
           DENO_INTERNAL_KERNEL_SANDBOX_FORCE: ${{ inputs.force != 'none' && inputs.force || '' }}
@@ -207,11 +280,14 @@ jobs:
             node_compat.json
           if-no-files-found: ignore
           retention-days: 14
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true
 
   npm_matrix:
     name: npm matrix (${{ inputs.stage != 'none' && format('stage {0}', inputs.stage) || format('forced {0}', inputs.force) }})
-    needs: runners
-    if: ${{ !cancelled() && (inputs.force == 'none') != (inputs.stage == 'none') && contains(format(',{0},', inputs.suites), ',npm_matrix,') }}
+    needs: [runners, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (inputs.force == 'none') != (inputs.stage == 'none') && contains(format(',{0},', inputs.suites), ',npm_matrix,') }}
     # The docker-enabled Linux pool (services.sh starts its registries with
     # Docker), else GitHub's ubuntu-22.04.
     runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').npm_matrix || 'ubuntu-22.04' }}
@@ -237,8 +313,20 @@ jobs:
       - uses: ./.github/denext-tests/setup
         with:
           cache-key: npm-matrix
-      - name: Build debug
-        run: cargo build --locked --bin deno
+          need-v8: 'false'
+          sccache-endpoint: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kernel-beds-bins-linux
+      - name: Unpack binaries
+        run: |
+          set -euo pipefail
+          mkdir -p target/debug
+          tar -xf bins.tar -C target/debug
+          rm bins.tar
+          chmod +x target/debug/* || true
+          ls -la target/debug
+          target/debug/deno --version
       - name: Start the services
         run: tests/npm_matrix/services.sh up
       - name: The matrix under the forced kernel sandbox
@@ -266,8 +354,8 @@ jobs:
 
   denext:
     name: denext integration + e2e (${{ inputs.stage != 'none' && format('stage {0}', inputs.stage) || format('forced {0}', inputs.force) }})
-    needs: runners
-    if: ${{ !cancelled() && (inputs.force == 'none') != (inputs.stage == 'none') && contains(format(',{0},', inputs.suites), ',denext,') }}
+    needs: [runners, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (inputs.force == 'none') != (inputs.stage == 'none') && contains(format(',{0},', inputs.suites), ',denext,') }}
     runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').denext || 'ubuntu-24.04' }}
     timeout-minutes: 300
     defaults:
@@ -289,11 +377,23 @@ jobs:
       - uses: ./.github/denext-tests/setup
         with:
           cache-key: kernel-beds-denext
+          need-v8: 'false'
+          sccache-endpoint: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      - name: Build debug
-        run: cargo build --locked --bin deno --bin denort
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kernel-beds-bins-linux
+      - name: Unpack binaries
+        run: |
+          set -euo pipefail
+          mkdir -p target/debug
+          tar -xf bins.tar -C target/debug
+          rm bins.tar
+          chmod +x target/debug/* || true
+          ls -la target/debug
+          target/debug/deno --version
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Brainwires/denext
