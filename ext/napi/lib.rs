@@ -1289,33 +1289,7 @@ pub const WINDOWS_SYMBOL_EXPORTS_DEF: &str =
 
 #[allow(clippy::print_stdout, reason = "cargo build script output")]
 pub fn print_linker_flags(name: &str) {
-  let symbols_path =
-    include_str!(concat!(env!("OUT_DIR"), "/napi_symbol_path.txt"));
-
-  #[cfg(target_os = "windows")]
-  println!("cargo:rustc-link-arg-bin={name}=/DEF:{}", symbols_path);
-
-  #[cfg(target_os = "macos")]
-  println!(
-    "cargo:rustc-link-arg-bin={name}=-Wl,-exported_symbols_list,{}",
-    symbols_path,
-  );
-
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "freebsd",
-    target_os = "openbsd"
-  ))]
-  println!(
-    "cargo:rustc-link-arg-bin={name}=-Wl,--export-dynamic-symbol-list={}",
-    symbols_path,
-  );
-
-  #[cfg(target_os = "android")]
-  println!(
-    "cargo:rustc-link-arg-bin={name}=-Wl,--export-dynamic-symbol-list={}",
-    symbols_path,
-  );
+  deno_link_flags::print_napi_linker_flags(name);
 }
 
 #[cfg(test)]

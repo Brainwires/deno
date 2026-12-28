@@ -28,15 +28,13 @@ harness = false
 default = ["v8", "full-extensions"]
 full-extensions = ["deno_runtime/full-extensions", "deno_snapshots/full-extensions"]
 slim = []
-quickjs = ["deno_core/quickjs", "v8/quickjs"]
-v8 = ["deno_core/v8", "v8/v8"]
+quickjs = ["deno_core/quickjs", "deno_snapshots/quickjs", "v8/quickjs"]
+v8 = ["deno_core/v8", "deno_snapshots/v8", "v8/v8"]
 # denext: crash reports carry `deno_panic`'s stack trace (release builds).
 panic-trace = ["deno_runtime/panic-trace"]
 
 [build-dependencies]
-deno_runtime = { workspace = true, default-features = false }
-deno_core.workspace = true
-v8.workspace = true
+deno_link_flags.workspace = true
 
 [dependencies]
 async-trait.workspace = true

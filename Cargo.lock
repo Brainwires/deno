@@ -2404,6 +2404,7 @@ dependencies = [
  "deno_error",
  "deno_graph",
  "deno_lib",
+ "deno_link_flags",
  "deno_lint",
  "deno_lockfile",
  "deno_media_type",
@@ -2427,6 +2428,7 @@ dependencies = [
  "deno_telemetry",
  "deno_terminal",
  "deno_tower_lsp",
+ "deno_tsc_assets",
  "deno_v8",
  "dhat",
  "dprint-core",
@@ -2491,7 +2493,6 @@ dependencies = [
  "rustyline-derive",
  "same-file",
  "serde",
- "serde_json",
  "serde_repr",
  "sha2 0.10.8",
  "shlex 1.3.0",
@@ -3259,6 +3260,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "deno_link_flags"
+version = "0.1.0"
+
+[[package]]
 name = "deno_lint"
 version = "0.84.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3337,6 +3342,7 @@ version = "0.191.0"
 dependencies = [
  "deno_core",
  "deno_error",
+ "deno_link_flags",
  "deno_node",
  "deno_permissions",
  "denort_helper",
@@ -4049,6 +4055,7 @@ dependencies = [
 name = "deno_snapshots"
 version = "0.75.0"
 dependencies = [
+ "deno_core",
  "deno_runtime",
 ]
 
@@ -4189,6 +4196,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "deno_tsc_assets"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "once_cell",
+ "zstd",
+]
+
+[[package]]
 name = "deno_tunnel"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4258,6 +4274,7 @@ dependencies = [
  "deno_core",
  "deno_error",
  "deno_image",
+ "deno_link_flags",
  "indexmap",
  "raw-window-handle",
  "serde",
@@ -4417,6 +4434,7 @@ dependencies = [
  "deno_core",
  "deno_error",
  "deno_lib",
+ "deno_link_flags",
  "deno_media_type",
  "deno_node",
  "deno_npm",

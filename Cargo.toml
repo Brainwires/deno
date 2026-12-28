@@ -8,6 +8,7 @@ members = [
   "cli/rt",
   "cli/rt_desktop",
   "cli/snapshot",
+  "cli/tsc_assets",
   "ext/bundle",
   "ext/cache",
   "ext/canvas",
@@ -54,6 +55,7 @@ members = [
   "libs/eszip",
   "libs/http_h1",
   "libs/inspector_server",
+  "libs/link_flags",
   "libs/lockfile",
   "libs/maybe_sync",
   "libs/napi_sys",
@@ -180,6 +182,7 @@ deno_features = { version = "0.57.0", path = "./runtime/features" }
 deno_http_h1 = { version = "0.11.0", path = "./libs/http_h1" }
 deno_inspector_server = { version = "0.34.0", path = "./libs/inspector_server" }
 deno_lib = { version = "0.78.0", path = "./cli/lib" }
+deno_link_flags = { version = "0.1.0", path = "./libs/link_flags" }
 deno_lockfile = { version = "0.62.0", path = "./libs/lockfile" }
 deno_maybe_sync = { version = "0.47.0", path = "./libs/maybe_sync" }
 deno_net_route = { version = "0.1.0", path = "./libs/net_route" }
@@ -196,6 +199,7 @@ deno_runtime = { version = "0.268.0", path = "./runtime" }
 deno_sandbox = { version = "0.1.0", path = "./libs/sandbox" }
 deno_snapshots = { version = "0.75.0", path = "./cli/snapshot" }
 deno_subprocess_windows = { path = "./runtime/subprocess_windows", version = "0.55.0" }
+deno_tsc_assets = { version = "0.1.0", path = "./cli/tsc_assets" }
 eszip = { version = "0.138.0", path = "./libs/eszip" }
 napi_sym = { version = "0.190.0", path = "./ext/napi/sym" }
 node_resolver = { version = "0.98.0", path = "./libs/node_resolver" }

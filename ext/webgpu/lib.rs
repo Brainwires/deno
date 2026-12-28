@@ -48,38 +48,7 @@ pub const DX12_COMPILER_ENV_VAR: &str = "DENO_WEBGPU_DX12_COMPILER";
 
 #[allow(clippy::print_stdout, reason = "prints linker flags for build scripts")]
 pub fn print_linker_flags(name: &str) {
-  if cfg!(windows) {
-    // these dls load slowly, so delay loading them
-    let dlls = [
-      // webgpu
-      "d3dcompiler_47",
-      "OPENGL32",
-      "gdi32",
-      "setupapi",
-      "oleaut32",
-      "combase",
-      // network related functions
-      "iphlpapi",
-      // restart manager (only needed on the `deno clean` locked-file path)
-      "rstrtmgr",
-      // timer functions
-      "winmm",
-      // debugging/diagnostics (only needed on panic/crash)
-      "dbghelp",
-      "psapi",
-      // Authenticode verification (only needed when a desktop app stages a
-      // full-app update; runtime/ops/desktop_update/oscheck.rs)
-      "wintrust",
-      // performance counters (only needed by Deno.desktop.systemStats's GPU
-      // figures; runtime/ops/system_stats.rs)
-      "pdh",
-    ];
-    for dll in dlls {
-      println!("cargo:rustc-link-arg-bin={name}=/delayload:{dll}.dll");
-    }
-    // enable delay loading
-    println!("cargo:rustc-link-arg-bin={name}=delayimp.lib");
-  }
+  deno_link_flags::print_webgpu_linker_flags(name);
 }
 
 pub type Instance = Arc<wgpu_core::global::Global>;

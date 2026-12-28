@@ -1,313 +1,51 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
 use std::env;
-use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
-use deno_runtime::*;
-
-fn compress_decls(out_dir: &Path) {
-  let decls = [
-    "lib.deno.ns.d.ts",
-    "lib.deno.unstable.d.ts",
-    "lib.deno.window.d.ts",
-    "lib.deno.worker.d.ts",
-    "lib.deno.shared_globals.d.ts",
-    "lib.deno.desktop.d.ts",
-    "lib.deno.unstable.d.ts",
-    "lib.deno_console.d.ts",
-    "lib.deno_url.d.ts",
-    "lib.deno_web.d.ts",
-    "lib.deno_fetch.d.ts",
-    "lib.deno_websocket.d.ts",
-    "lib.deno_webrtc.d.ts",
-    "lib.deno_opfs.d.ts",
-    "lib.deno_webstorage.d.ts",
-    "lib.deno_webgpu.d.ts",
-    "lib.deno_canvas.d.ts",
-    "lib.deno_crypto.d.ts",
-    "lib.deno_cache.d.ts",
-    "lib.deno_net.d.ts",
-    "lib.deno_sql.d.ts",
-    "lib.deno_pty.d.ts",
-    "lib.deno_broadcast_channel.d.ts",
-    "lib.decorators.d.ts",
-    "lib.decorators.legacy.d.ts",
-    "lib.dom.asynciterable.d.ts",
-    "lib.dom.d.ts",
-    "lib.dom.extras.d.ts",
-    "lib.dom.iterable.d.ts",
-    "lib.es2015.collection.d.ts",
-    "lib.es2015.core.d.ts",
-    "lib.es2015.d.ts",
-    "lib.es2015.generator.d.ts",
-    "lib.es2015.iterable.d.ts",
-    "lib.es2015.promise.d.ts",
-    "lib.es2015.proxy.d.ts",
-    "lib.es2015.reflect.d.ts",
-    "lib.es2015.symbol.d.ts",
-    "lib.es2015.symbol.wellknown.d.ts",
-    "lib.es2016.array.include.d.ts",
-    "lib.es2016.d.ts",
-    "lib.es2016.full.d.ts",
-    "lib.es2016.intl.d.ts",
-    "lib.es2017.arraybuffer.d.ts",
-    "lib.es2017.d.ts",
-    "lib.es2017.date.d.ts",
-    "lib.es2017.full.d.ts",
-    "lib.es2017.intl.d.ts",
-    "lib.es2017.object.d.ts",
-    "lib.es2017.sharedmemory.d.ts",
-    "lib.es2017.string.d.ts",
-    "lib.es2017.typedarrays.d.ts",
-    "lib.es2018.asyncgenerator.d.ts",
-    "lib.es2018.asynciterable.d.ts",
-    "lib.es2018.d.ts",
-    "lib.es2018.full.d.ts",
-    "lib.es2018.intl.d.ts",
-    "lib.es2018.promise.d.ts",
-    "lib.es2018.regexp.d.ts",
-    "lib.es2019.array.d.ts",
-    "lib.es2019.d.ts",
-    "lib.es2019.full.d.ts",
-    "lib.es2019.intl.d.ts",
-    "lib.es2019.object.d.ts",
-    "lib.es2019.string.d.ts",
-    "lib.es2019.symbol.d.ts",
-    "lib.es2020.bigint.d.ts",
-    "lib.es2020.d.ts",
-    "lib.es2020.date.d.ts",
-    "lib.es2020.full.d.ts",
-    "lib.es2020.intl.d.ts",
-    "lib.es2020.number.d.ts",
-    "lib.es2020.promise.d.ts",
-    "lib.es2020.sharedmemory.d.ts",
-    "lib.es2020.string.d.ts",
-    "lib.es2020.symbol.wellknown.d.ts",
-    "lib.es2021.d.ts",
-    "lib.es2021.full.d.ts",
-    "lib.es2021.intl.d.ts",
-    "lib.es2021.promise.d.ts",
-    "lib.es2021.string.d.ts",
-    "lib.es2021.weakref.d.ts",
-    "lib.es2022.array.d.ts",
-    "lib.es2022.d.ts",
-    "lib.es2022.error.d.ts",
-    "lib.es2022.full.d.ts",
-    "lib.es2022.intl.d.ts",
-    "lib.es2022.object.d.ts",
-    "lib.es2022.regexp.d.ts",
-    "lib.es2022.sharedmemory.d.ts",
-    "lib.es2022.string.d.ts",
-    "lib.es2023.array.d.ts",
-    "lib.es2023.collection.d.ts",
-    "lib.es2023.d.ts",
-    "lib.es2023.full.d.ts",
-    "lib.es2023.intl.d.ts",
-    "lib.es2024.arraybuffer.d.ts",
-    "lib.es2024.collection.d.ts",
-    "lib.es2024.d.ts",
-    "lib.es2024.full.d.ts",
-    "lib.es2024.object.d.ts",
-    "lib.es2024.promise.d.ts",
-    "lib.es2024.regexp.d.ts",
-    "lib.es2024.sharedmemory.d.ts",
-    "lib.es2024.string.d.ts",
-    "lib.es2025.collection.d.ts",
-    "lib.es2025.d.ts",
-    "lib.es2025.float16.d.ts",
-    "lib.es2025.full.d.ts",
-    "lib.es2025.intl.d.ts",
-    "lib.es2025.iterator.d.ts",
-    "lib.es2025.promise.d.ts",
-    "lib.es2025.regexp.d.ts",
-    "lib.es5.d.ts",
-    "lib.es6.d.ts",
-    "lib.esnext.array.d.ts",
-    "lib.esnext.collection.d.ts",
-    "lib.esnext.d.ts",
-    "lib.esnext.date.d.ts",
-    "lib.esnext.decorators.d.ts",
-    "lib.esnext.disposable.d.ts",
-    "lib.esnext.error.d.ts",
-    "lib.esnext.full.d.ts",
-    "lib.esnext.intl.d.ts",
-    "lib.esnext.object.d.ts",
-    "lib.esnext.promise.d.ts",
-    "lib.esnext.regexp.d.ts",
-    "lib.esnext.sharedmemory.d.ts",
-    "lib.esnext.string.d.ts",
-    "lib.esnext.temporal.d.ts",
-    "lib.esnext.typedarrays.d.ts",
-    "lib.node.d.ts",
-    "lib.scripthost.d.ts",
-    "lib.webworker.asynciterable.d.ts",
-    "lib.webworker.d.ts",
-    "lib.webworker.importscripts.d.ts",
-    "lib.webworker.iterable.d.ts",
-  ];
-  for decl in decls {
-    let file = format!("./tsc/dts/{decl}");
-    compress_source(out_dir, &file);
-  }
-}
-
-fn process_node_types(out_dir: &Path) {
-  #[allow(clippy::disallowed_methods, reason = "build code")]
-  let root_dir = Path::new(".").canonicalize().unwrap();
-  let dts_dir = root_dir.join("tsc").join("dts");
-  let node_dir = dts_dir.join("node");
-
-  // Recursively find all .d.ts files in the node directory
-  fn visit_dirs(dir: &Path, cb: &mut dyn FnMut(&Path)) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-      let entry = entry?;
-      let path = entry.path();
-      if path.is_dir() {
-        visit_dirs(&path, cb)?;
-      } else if path.extension().and_then(|s| s.to_str()) == Some("ts")
-        || path.extension().and_then(|s| s.to_str()) == Some("cts")
-      {
-        cb(&path);
-      }
-    }
-    Ok(())
-  }
-
-  let mut paths = Vec::new();
-  visit_dirs(&node_dir, &mut |path| {
-    paths.push(path.to_path_buf());
-  })
-  .unwrap();
-
-  // Sort for deterministic builds
-  paths.sort();
-
-  for path in &paths {
-    // print for each path instead of directory because
-    // the mtime cache works off files and not directories
-    println!("cargo:rerun-if-changed={}", path.display());
-  }
-
-  // Compress all the files if release
-  if !cfg!(debug_assertions) && std::env::var("CARGO_FEATURE_HMR").is_err() {
-    for path in &paths {
-      let relative = path.strip_prefix(&root_dir).unwrap();
-      compress_source(out_dir, &relative.to_string_lossy());
-    }
-  }
-
-  // Generate a Rust file with the node type entries (always, for both debug and release)
-  let mut generated = String::from("// Auto-generated by build.rs\n");
-  generated.push_str("macro_rules! node_type_libs {\n");
-  generated.push_str("  () => {\n");
-  generated.push_str("    [\n");
-
-  for path in paths {
-    let relative = path.strip_prefix(&dts_dir).unwrap();
-    let relative_str = relative.to_string_lossy().replace('\\', "/");
-    generated.push_str(&format!(
-      "      maybe_compressed_static_asset!(\"{}\", false),\n",
-      relative_str
-    ));
-  }
-
-  generated.push_str("    ]\n");
-  generated.push_str("  };\n");
-  generated.push_str("}\n");
-
-  std::fs::write(out_dir.join("node_types.rs"), generated).unwrap();
-}
-
-fn compress_source(out_dir: &Path, file: &str) {
-  #[allow(clippy::disallowed_methods, reason = "build code")]
-  let path = Path::new(file)
-    .canonicalize()
-    .unwrap_or_else(|_| panic!("expected file \"{file}\" to exist"));
-  let contents = std::fs::read(&path).unwrap();
-
-  println!("cargo:rerun-if-changed={}", path.display());
-
-  let compressed = zstd::bulk::compress(&contents, 19).unwrap();
-  let mut out = out_dir.join(file.trim_start_matches("../"));
-  let mut ext = out
-    .extension()
-    .map(|s| s.to_string_lossy())
-    .unwrap_or_default()
-    .into_owned();
-  ext.push_str(".zstd");
-  out.set_extension(ext);
-  std::fs::create_dir_all(out.parent().unwrap()).unwrap();
-  let mut file = std::fs::OpenOptions::new()
-    .create(true)
-    .truncate(true)
-    .write(true)
-    .open(out)
-    .unwrap();
-  file
-    .write_all(&(contents.len() as u32).to_le_bytes())
-    .unwrap();
-
-  file.write_all(&compressed).unwrap();
-}
-
-fn compress_sources(out_dir: &Path) {
-  compress_decls(out_dir);
-
-  let ext_sources = [
-    "./tsc/99_main_compiler.js",
-    "./tsc/97_ts_host.js",
-    "./tsc/98_lsp.js",
-    "./tsc/00_typescript.js",
-  ];
-  for ext_source in ext_sources {
-    compress_source(out_dir, ext_source);
-  }
-}
-
-/// Read the pinned `laufey` capi crate version from the workspace Cargo.lock and
-/// expose it as the `LAUFEY_VERSION` rustc env var. Desktop backend downloads are
-/// resolved against `github.com/Brainwires/laufey/releases/tag/v{LAUFEY_VERSION}`,
-/// so tying this to Cargo.lock keeps a single source of truth.
+/// Read the pinned `laufey` dependency from `cli/rt_desktop/Cargo.toml` and
+/// `cli/laufey_sums.lock` and expose it as `LAUFEY_VERSION` and `LAUFEY_REV`.
+/// Desktop backend downloads are resolved against
+/// `github.com/Brainwires/laufey/releases/tag/v{LAUFEY_VERSION}`.
 ///
-/// Also asserts that `cli/laufey_sums.lock` (the trust anchor for those downloads)
-/// pins the same version, failing the build if someone bumps the crate without
-/// refreshing the digests. For a Brainwires/laufey git pin it also asserts that
-/// the pinned rev is the commit the lock's `# commit:` directive records for the
-/// `v{version}` tag (written by `tools/denext/update_laufey_sums.ts`), so the
-/// crate is a release's and the digests are that release's. This is a pure
-/// consistency check between checked-in files, so it runs here rather than at
-/// runtime — a stale lock file becomes a compile error instead of a
-/// first-launch failure.
+/// Watching `cli/rt_desktop/Cargo.toml` and `cli/laufey_sums.lock` instead of
+/// the workspace `Cargo.lock` avoids re-running `cli/build.rs` whenever any
+/// unrelated workspace crate updates `Cargo.lock`, while still failing the
+/// build if the laufey pin and `cli/laufey_sums.lock` disagree.
 fn emit_laufey_version() {
   let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
-  let workspace_lock = Path::new(&manifest_dir).join("../Cargo.lock");
-  println!("cargo:rerun-if-changed={}", workspace_lock.display());
+  let rt_desktop_manifest =
+    Path::new(&manifest_dir).join("rt_desktop/Cargo.toml");
+  println!("cargo:rerun-if-changed={}", rt_desktop_manifest.display());
 
-  // Prefer the workspace Cargo.lock as the source of truth: it pins the `laufey`
-  // crate version and we cross-check `cli/laufey_sums.lock` against it.
-  //
   // During `cargo publish` the crate is verified in an isolated package dir
-  // where the workspace lock is absent. The crate-local `Cargo.lock` cargo
-  // bundles into the tarball is no help here either: `laufey` is a dependency
-  // of `denort_desktop`, not of the `deno` crate, so it never appears in the
-  // `deno` crate's own resolved lockfile. Fall back to the `# version:`
+  // where `cli/rt_desktop/Cargo.toml` is absent. Fall back to the `# version:`
   // directive committed in `cli/laufey_sums.lock`, which is always bundled into
   // the published tarball.
-  if let Some(pin) = laufey_version_from_lock(&workspace_lock) {
-    println!("cargo:rustc-env=LAUFEY_VERSION={}", pin.version);
-    // denext (DENEXT.md item 620): the pinned commit, for the test that
-    // holds the pin, the sums lock and RELEASED_LAUFEY_INCOMPATIBLE together
-    println!(
-      "cargo:rustc-env=LAUFEY_REV={}",
-      pin.brainwires_rev.as_deref().unwrap_or("")
-    );
-    check_laufey_pinned_sums_version(&manifest_dir, &pin.version);
-    if let Some(rev) = &pin.brainwires_rev {
-      check_laufey_pinned_sums_commit(&manifest_dir, &pin.version, rev);
+  match laufey_pin_from_manifest(&rt_desktop_manifest) {
+    Some(LaufeyManifestPin::BrainwiresRev(rev)) => {
+      let Some(version) = laufey_version_from_sums(&manifest_dir) else {
+        panic!(
+          "cli/laufey_sums.lock has no pinned `# version:` for Brainwires/laufey \
+           at {rev} — regenerate it with `deno run -A \
+           tools/denext/update_laufey_sums.ts v<version>`"
+        );
+      };
+      check_laufey_pinned_sums_commit(&manifest_dir, &version, &rev);
+      println!("cargo:rustc-env=LAUFEY_VERSION={version}");
+      // denext (DENEXT.md item 620): the pinned commit, for the test that
+      // holds the pin, the sums lock and RELEASED_LAUFEY_INCOMPATIBLE together
+      println!("cargo:rustc-env=LAUFEY_REV={rev}");
+      return;
     }
-    return;
+    Some(LaufeyManifestPin::Version(version)) => {
+      check_laufey_pinned_sums_version(&manifest_dir, &version);
+      println!("cargo:rustc-env=LAUFEY_VERSION={version}");
+      println!("cargo:rustc-env=LAUFEY_REV=");
+      return;
+    }
+    Some(LaufeyManifestPin::Other) | None => {}
   }
 
   if let Some(version) = laufey_version_from_sums(&manifest_dir) {
@@ -316,71 +54,123 @@ fn emit_laufey_version() {
   println!("cargo:rustc-env=LAUFEY_REV=");
 }
 
-/// Where the fork takes the `laufey` crate from: a commit of this repository.
-const LAUFEY_BRAINWIRES_GIT: &str =
-  "source = \"git+https://github.com/Brainwires/laufey?rev=";
-
-/// The `laufey` pin in the workspace Cargo.lock.
-struct LaufeyLockPin {
-  /// The crate version (`0.9.1`), which names the laufey release.
-  version: String,
-  /// The full commit, when the crate comes from Brainwires/laufey by `rev`.
-  brainwires_rev: Option<String>,
+/// The `laufey` dependency pin in `cli/rt_desktop/Cargo.toml`.
+enum LaufeyManifestPin {
+  /// A crates.io version (`0.9.1`).
+  Version(String),
+  /// Full 40-char commit SHA pinned from `https://github.com/Brainwires/laufey`.
+  BrainwiresRev(String),
+  /// Another git or path source (no release tag pin).
+  Other,
 }
 
-/// Parse the pinned `laufey` crate out of a Cargo.lock file. Returns `None`
-/// when the file is missing, has no `laufey` package entry, or pins `laufey`
-/// from a git source other than a Brainwires/laufey `rev` (then the crate
-/// version names no release, and `cli/laufey_sums.lock`'s own `# version:`
-/// stands). A Brainwires/laufey pin carries its rev, which
-/// `check_laufey_pinned_sums_commit` requires to be the `v{version}` tag's
-/// commit.
-fn laufey_version_from_lock(lock_path: &Path) -> Option<LaufeyLockPin> {
-  let lock = std::fs::read_to_string(lock_path).ok()?;
-
-  let mut in_laufey = false;
-  let mut version = None;
-  let mut brainwires_rev = None;
-  for line in lock.lines() {
-    if line == "name = \"laufey\"" {
-      in_laufey = true;
-      continue;
-    }
-    if !in_laufey {
-      continue;
-    }
-    if let Some(rest) = line.strip_prefix("version = \"")
-      && let Some(v) = rest.strip_suffix('"')
+fn extract_inline_table_string(table: &str, key: &str) -> Option<String> {
+  let bytes = table.as_bytes();
+  let mut i = 0;
+  while i < bytes.len() {
+    // Skip whitespace and commas/braces
+    while i < bytes.len()
+      && matches!(bytes[i], b' ' | b'\t' | b',' | b'{' | b'}')
     {
-      version = Some(v.to_string());
-    } else if let Some(rest) = line.strip_prefix(LAUFEY_BRAINWIRES_GIT) {
-      // `<rev>#<resolved commit>"`: both the same full commit for a rev pin.
-      let (rev, resolved) = rest.strip_suffix('"')?.split_once('#')?;
-      let full = |s: &str| {
-        s.len() == 40
-          && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-      };
-      if !full(rev) || rev != resolved {
-        panic!(
-          "Cargo.lock pins laufey from Brainwires/laufey at '{rev}' \
-           (resolved '{resolved}'): pin the full commit of a laufey release tag \
-           with `rev = \"<40-hex sha>\"` in cli/rt_desktop/Cargo.toml"
-        );
-      }
-      brainwires_rev = Some(rev.to_string());
-    } else if line.starts_with("source = \"git+") {
-      return None;
-    } else if line.starts_with("dependencies = [")
-      || line.starts_with("[[package]]")
-      || line.is_empty()
+      i += 1;
+    }
+    let key_start = i;
+    while i < bytes.len()
+      && (bytes[i].is_ascii_alphanumeric()
+        || bytes[i] == b'_'
+        || bytes[i] == b'-')
     {
+      i += 1;
+    }
+    let found_key = &table[key_start..i];
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+      i += 1;
+    }
+    if i >= bytes.len() || bytes[i] != b'=' {
       break;
     }
+    i += 1;
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+      i += 1;
+    }
+    if i < bytes.len() && bytes[i] == b'"' {
+      i += 1;
+      let val_start = i;
+      while i < bytes.len() && bytes[i] != b'"' {
+        i += 1;
+      }
+      let val = &table[val_start..i];
+      if i < bytes.len() {
+        i += 1;
+      }
+      if found_key == key {
+        return Some(val.to_string());
+      }
+    } else {
+      while i < bytes.len() && !matches!(bytes[i], b',' | b'}') {
+        i += 1;
+      }
+    }
   }
-  Some(LaufeyLockPin {
-    version: version?,
-    brainwires_rev,
-  })
+  None
+}
+
+fn laufey_pin_from_manifest(manifest_path: &Path) -> Option<LaufeyManifestPin> {
+  let manifest = std::fs::read_to_string(manifest_path).ok()?;
+  let mut in_deps = false;
+  for raw_line in manifest.lines() {
+    let line = raw_line.trim();
+    if line.is_empty() || line.starts_with('#') {
+      continue;
+    }
+    if line.starts_with('[') {
+      in_deps = line == "[dependencies]";
+      continue;
+    }
+    if !in_deps {
+      continue;
+    }
+    let Some(rest) = line.strip_prefix("laufey") else {
+      continue;
+    };
+    let rest = rest.trim_start();
+    let Some(rhs) = rest.strip_prefix('=') else {
+      continue;
+    };
+    let rhs = rhs.trim();
+    if let Some(quoted) =
+      rhs.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+    {
+      return Some(LaufeyManifestPin::Version(quoted.to_string()));
+    }
+    if rhs.starts_with('{') {
+      if let Some(git) = extract_inline_table_string(rhs, "git") {
+        let git_norm = git.trim_end_matches(".git");
+        if git_norm == "https://github.com/Brainwires/laufey" {
+          let rev = extract_inline_table_string(rhs, "rev").unwrap_or_default();
+          let full = rev.len() == 40
+            && rev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+          if !full {
+            panic!(
+              "cli/rt_desktop/Cargo.toml pins laufey from Brainwires/laufey at '{rev}': \
+               pin the full commit of a laufey release tag with \
+               `rev = \"<40-hex sha>\"` in cli/rt_desktop/Cargo.toml"
+            );
+          }
+          return Some(LaufeyManifestPin::BrainwiresRev(rev));
+        }
+        return Some(LaufeyManifestPin::Other);
+      }
+      if extract_inline_table_string(rhs, "path").is_some() {
+        return Some(LaufeyManifestPin::Other);
+      }
+      if let Some(version) = extract_inline_table_string(rhs, "version") {
+        return Some(LaufeyManifestPin::Version(version));
+      }
+    }
+    return None;
+  }
+  None
 }
 
 /// Read a `# <key>: <value>` directive from `cli/laufey_sums.lock`.
@@ -520,17 +310,6 @@ fn compress_appimage_runtimes(out_dir: &Path) {
     let file_name = path.file_name().unwrap().to_string_lossy();
     std::fs::write(output_dir.join(format!("{file_name}.zstd")), output)
       .unwrap();
-  }
-}
-
-fn emit_dts_rerun_if_changed() {
-  let dts_dir = Path::new("tsc/dts");
-  for entry in std::fs::read_dir(dts_dir).unwrap() {
-    let entry = entry.unwrap();
-    let path = entry.path();
-    if path.extension().and_then(|s| s.to_str()) == Some("ts") {
-      println!("cargo:rerun-if-changed={}", path.display());
-    }
   }
 }
 
@@ -682,8 +461,8 @@ fn main() {
     return;
   }
 
-  deno_napi::print_linker_flags("deno");
-  deno_webgpu::print_linker_flags("deno");
+  deno_link_flags::print_napi_linker_flags("deno");
+  deno_link_flags::print_webgpu_linker_flags("deno");
 
   // Host snapshots won't work when cross compiling.
   let target = env::var("TARGET").unwrap();
@@ -698,16 +477,6 @@ fn main() {
   // op_fetch_asset::trace_serializer();
 
   emit_startup_order_link_args(&out_dir);
-  process_node_types(&out_dir);
-
-  // Always emit rerun-if-changed for dts files (they are included via
-  // include_str! in debug mode). Without this, cargo may use stale
-  // cached artifacts when dts files change.
-  emit_dts_rerun_if_changed();
-
-  if !cfg!(debug_assertions) && std::env::var("CARGO_FEATURE_HMR").is_err() {
-    compress_sources(&out_dir);
-  }
 
   if let Ok(c) = env::var("DENO_CANARY") {
     println!("cargo:rustc-env=DENO_CANARY={c}");
