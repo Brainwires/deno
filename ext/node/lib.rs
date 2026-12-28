@@ -16,7 +16,6 @@ use deno_core::OpState;
 use deno_core::op2;
 use deno_core::url::Url;
 use deno_core::v8;
-use deno_core::v8::ExternalReference;
 use deno_error::JsErrorBox;
 use deno_permissions::OpenAccessKind;
 use deno_permissions::PermissionsContainer;
@@ -27,8 +26,6 @@ use node_resolver::NpmPackageFolderResolver;
 use node_resolver::PackageJsonResolverRc;
 use node_resolver::errors::PackageJsonLoadError;
 
-extern crate libz_sys as zlib;
-
 pub mod ops;
 
 use deno_dotenv::parse_env_content_hook;
@@ -37,11 +34,6 @@ use deno_permissions::PermissionCheckError;
 pub use node_resolver::DENO_SUPPORTED_BUILTIN_NODE_MODULES as SUPPORTED_BUILTIN_NODE_MODULES;
 pub use node_resolver::PathClean;
 pub use ops::ipc::ChildPipeFd;
-use ops::vm;
-pub use ops::vm::ContextInitMode;
-pub use ops::vm::VM_CONTEXT_INDEX;
-pub use ops::vm::create_v8_context;
-pub use ops::vm::init_global_template;
 
 /// The Node.js version that Deno emulates. This is the single source of truth
 /// for the value reported through `process.version` / `process.versions.node`:
@@ -245,15 +237,6 @@ deno_core::extension!(deno_node,
     ops::module_hooks::op_module_hooks_respond_load,
     ops::module_hooks::op_module_default_resolve,
 
-    ops::blocklist::op_socket_address_parse,
-    ops::blocklist::op_socket_address_get_serialization,
-
-    ops::blocklist::op_blocklist_new,
-    ops::blocklist::op_blocklist_add_address,
-    ops::blocklist::op_blocklist_add_range,
-    ops::blocklist::op_blocklist_add_subnet,
-    ops::blocklist::op_blocklist_check,
-
     ops::buffer::op_mark_as_untransferable,
     ops::buffer::op_is_ascii,
     ops::buffer::op_is_utf8,
@@ -263,122 +246,13 @@ deno_core::extension!(deno_node,
     ops::buffer::op_node_buffer_write_utf16le,
     ops::constant::op_node_fs_constants,
     ops::buffer::op_node_encoding_slice,
-    ops::dns::op_node_getaddrinfo,
-    ops::dns::op_node_getaddrinfo_flags,
-    ops::dns::op_node_getnameinfo,
-    ops::fs::op_node_fs_exists_sync,
-    ops::fs::op_node_compile_cache_untrusted_dir,
+    ops::compile_cache::op_node_compile_cache_untrusted_dir,
     ops::compile_cache::op_node_compile_cache_default_dir,
     ops::compile_cache::op_node_compile_cache_mac,
     ops::compile_cache::op_node_compile_cache_verify,
     ops::compile_cache::op_node_compile_cache_key_available,
     ops::compile_cache::op_node_compile_cache_uid,
-    ops::fs::op_node_fs_exists,
-    ops::fs::op_node_lchmod_sync,
-    ops::fs::op_node_lchmod,
-    ops::fs::op_node_lchown_sync,
-    ops::fs::op_node_lchown,
-    ops::fs::op_node_lutimes_sync,
-    ops::fs::op_node_lutimes,
-    ops::fs::op_node_mkdtemp_sync,
-    ops::fs::op_node_mkdtemp,
-    ops::fs::op_node_open_sync,
-    ops::fs::op_node_open,
-    ops::fs::op_node_rmdir_sync,
-    ops::fs::op_node_rmdir,
-    ops::fs::op_node_statfs_sync,
-    ops::fs::op_node_statfs,
-    ops::fs::op_node_create_pipe,
-    ops::fs::op_node_fd_set_blocking,
-    ops::fs::op_node_fs_close,
-    ops::fs::op_node_fs_read_sync,
-    ops::fs::op_node_fs_read_deferred,
-    ops::fs::op_node_fs_write_sync,
-    ops::fs::op_node_fs_write_deferred,
-    ops::fs::op_node_fs_seek_sync,
-    ops::fs::op_node_fs_seek,
-    ops::fs::op_node_fs_fstat_sync,
-    ops::fs::op_node_fs_fstat,
-    ops::fs::op_node_fs_ftruncate_sync,
-    ops::fs::op_node_fs_ftruncate,
-    ops::fs::op_node_fs_fsync_sync,
-    ops::fs::op_node_fs_fsync,
-    ops::fs::op_node_fs_fdatasync_sync,
-    ops::fs::op_node_fs_fdatasync,
-    ops::fs::op_node_fs_futimes_sync,
-    ops::fs::op_node_fs_futimes,
-    ops::fs::op_node_fs_fchmod_sync,
-    ops::fs::op_node_fs_fchmod,
-    ops::fs::op_node_fs_fchown_sync,
-    ops::fs::op_node_fs_fchown,
-    ops::fs::op_node_fs_read_file_sync,
-    ops::fs::op_node_fs_read_file,
-    ops::fs::op_node_cp_check_paths_recursive,
-    ops::fs::op_node_cp_on_file,
-    ops::fs::op_node_cp_on_link,
-    ops::fs::op_node_cp_fast,
-    ops::fs::op_node_cp_sync,
-    ops::fs::op_node_cp_validate_and_prepare,
     ops::winerror::op_node_sys_to_uv_error,
-    ops::v8::op_v8_cached_data_version_tag,
-    ops::v8::op_v8_is_string_one_byte_representation,
-    ops::v8::op_v8_set_flags_from_string,
-    ops::v8::op_v8_get_heap_statistics,
-    ops::v8::op_v8_number_of_heap_spaces,
-    ops::v8::op_v8_force_gc,
-    ops::v8::op_v8_update_heap_space_statistics,
-    ops::v8::op_v8_get_heap_code_statistics,
-    ops::v8::op_v8_take_heap_snapshot,
-    ops::v8::op_v8_set_heap_snapshot_near_heap_limit,
-    ops::v8::op_v8_query_objects_count,
-    ops::v8::op_v8_get_wire_format_version,
-    ops::v8::op_v8_new_deserializer,
-    ops::v8::op_v8_new_serializer,
-    ops::v8::op_v8_read_double,
-    ops::v8::op_v8_read_header,
-    ops::v8::op_v8_read_raw_bytes,
-    ops::v8::op_v8_read_uint32,
-    ops::v8::op_v8_read_uint64,
-    ops::v8::op_v8_read_value,
-    ops::v8::op_v8_release_buffer,
-    ops::v8::op_v8_set_treat_array_buffer_views_as_host_objects,
-    ops::v8::op_v8_transfer_array_buffer,
-    ops::v8::op_v8_transfer_array_buffer_de,
-    ops::v8::op_v8_write_double,
-    ops::v8::op_v8_write_header,
-    ops::v8::op_v8_write_raw_bytes,
-    ops::v8::op_v8_write_uint32,
-    ops::v8::op_v8_write_uint64,
-    ops::v8::op_v8_write_value,
-    ops::v8::op_v8_gc_profiler_new,
-    ops::v8::op_v8_gc_profiler_start,
-    ops::v8::op_v8_gc_profiler_stop,
-    ops::vm::op_vm_create_script,
-    ops::vm::op_vm_create_context,
-    ops::vm::op_vm_create_context_without_contextify,
-    ops::vm::op_vm_script_run_in_context,
-    ops::vm::op_vm_is_context,
-    ops::vm::op_vm_compile_function,
-    ops::vm::op_vm_script_get_source_map_url,
-    ops::vm::op_vm_script_create_cached_data,
-    ops::vm::op_node_compile_cjs_function,
-    ops::vm::op_node_create_function_code_cache,
-    ops::vm::op_vm_dynamic_import_dispatcher_register,
-    ops::vm::op_vm_module_create_source_text_module,
-    ops::vm::op_vm_module_create_synthetic_module,
-    ops::vm::op_vm_module_set_synthetic_export,
-    ops::vm::op_vm_module_link,
-    ops::vm::op_vm_module_instantiate,
-    ops::vm::op_vm_module_evaluate,
-    ops::vm::op_vm_module_get_status,
-    ops::vm::op_vm_module_get_namespace,
-    ops::vm::op_vm_module_get_exception,
-    ops::vm::op_vm_module_get_module_requests,
-    ops::vm::op_vm_module_get_identifier,
-    ops::vm::op_vm_module_create_cached_data,
-    ops::vm::op_vm_module_has_async_graph,
-    ops::vm::op_vm_module_has_top_level_await,
-    ops::vm::op_vm_measure_memory,
     ops::idna::op_node_idna_to_ascii,
     ops::idna::op_node_idna_domain_to_ascii,
     ops::idna::op_node_idna_domain_to_unicode,
@@ -386,20 +260,6 @@ deno_core::extension!(deno_node,
     ops::idna::op_node_idna_punycode_to_unicode,
     ops::idna::op_node_idna_punycode_decode,
     ops::idna::op_node_idna_punycode_encode,
-    ops::zlib::op_zlib_crc32,
-    ops::zlib::op_zlib_crc32_string,
-    ops::zlib::op_zlib_crc32c,
-    ops::zlib::op_zlib_crc32c_string,
-    ops::handle_wrap::op_node_new_async_id,
-    ops::http::op_node_http_check_proxy_net,
-    ops::http2::op_http2_callbacks,
-    // Keep the HTTP/2 error-string op wired so `internal/test/binding`
-    // can mirror Node's `internalBinding('http2').nghttp2ErrorString()`
-    // in node_compat tests; the JS side also exposes `respond` /
-    // `pushPromise` shims on `Http2Stream` so tests can monkey-patch the
-    // prototype to inject NGHTTP2 error codes.
-    ops::http2::op_http2_error_string,
-    ops::http2::op_http2_http_state,
     ops::os::op_node_os_get_priority,
     ops::os::op_node_os_set_priority,
     ops::os::op_node_os_user_info,
@@ -469,69 +329,11 @@ deno_core::extension!(deno_node,
     ops::process::op_node_process_execve,
     ops::process::op_node_process_initgroups,
     ops::process::op_node_process_setgroups,
-    ops::perf_hooks::op_node_perf_milestones_ago,
     ops::sea::op_node_sea_get_asset,
     ops::process::op_node_process_constrained_memory<TSys>,
     ops::process::op_node_process_resource_usage,
     ops::node_cli_parser::op_node_translate_cli_args,
     ops::shell::op_node_parse_shell_args,
-    ops::tls::op_get_root_certificates,
-    ops::tls::op_node_get_ca_certificates<TSys>,
-    ops::tls::op_set_default_ca_certificates,
-    ops::tls::op_tls_peer_certificate,
-    ops::tls::op_tls_canonicalize_ipv4_address,
-    ops::tls::op_node_tls_start,
-    ops::tls::op_node_tls_handshake,
-    ops::inspector::op_inspector_open,
-    ops::inspector::op_inspector_close,
-    ops::inspector::op_inspector_url,
-    ops::inspector::op_inspector_wait,
-    ops::inspector::op_inspector_connect,
-    ops::inspector::op_node_repl_inspector_connect,
-    ops::inspector::op_inspector_dispatch,
-    ops::inspector::op_inspector_disconnect,
-    ops::inspector::op_inspector_emit_protocol_event,
-    ops::inspector::op_inspector_enabled,
-    ops::inspector::op_inspector_port,
-    ops::udp::op_node_udp_bind,
-    ops::udp::op_node_udp_join_multi_v4,
-    ops::udp::op_node_udp_leave_multi_v4,
-    ops::udp::op_node_udp_join_multi_v6,
-    ops::udp::op_node_udp_leave_multi_v6,
-    ops::udp::op_node_udp_set_broadcast,
-    ops::udp::op_node_udp_set_multicast_loopback,
-    ops::udp::op_node_udp_set_multicast_ttl,
-    ops::udp::op_node_udp_set_ttl,
-    ops::udp::op_node_udp_set_multicast_interface,
-    ops::udp::op_node_udp_join_source_specific,
-    ops::udp::op_node_udp_leave_source_specific,
-    ops::udp::op_node_udp_send,
-    ops::udp::op_node_udp_recv,
-    ops::udp::op_node_udp_recv_queued,
-    ops::udp::op_node_udp_fd_for_ipc,
-    ops::udp::op_node_udp_open,
-    ops::stream_wrap::op_stream_base_register_state,
-    ops::tty_wrap::op_tty_check_fd_permission,
-  ],
-  objects = [
-    ops::perf_hooks::EldHistogram,
-    ops::perf_hooks::BaseHistogram,
-    ops::handle_wrap::AsyncWrap,
-    ops::handle_wrap::HandleWrap,
-    ops::wasi::WasiContext,
-    ops::stream_wrap::LibUvStreamWrap,
-    ops::tty_wrap::TTY,
-    ops::zlib::BrotliDecoder,
-    ops::zlib::BrotliEncoder,
-    ops::zlib::Zlib,
-    ops::zlib::ZstdCompress,
-    ops::zlib::ZstdDecompress,
-    ops::tcp_wrap::TCPWrap,
-    ops::pipe_wrap::PipeWrap,
-    ops::tls_wrap::TLSWrap,
-    ops::llhttp::binding::HTTPParser,
-    ops::http2::Http2Session,
-    ops::http2::Http2Stream,
   ],
   // All node polyfills are registered via `dir "polyfills"` as *available*
   // (resolvable) modules without forcing eager evaluation. There is no
@@ -962,7 +764,6 @@ deno_core::extension!(deno_node,
     fs: deno_fs::FileSystemRc,
   },
   state = |state, options| {
-    state.put(ops::perf_hooks::NodeEnvironmentStart(std::time::Instant::now()));
     state.put(options.fs.clone());
     state.put(ops::module_hooks::LoaderHookRegistry::default());
 
@@ -972,106 +773,6 @@ deno_core::extension!(deno_node,
       state.put(init.node_resolver.clone());
       state.put(init.pkg_json_resolver.clone());
     }
-
-    // Always seed `NodeTlsState` so the shared client session cache is
-    // available for TLS resumption from the very first `tls.connect()`.
-    // Without this, every connection built its ClientConfig with an empty
-    // per-config session cache and `isSessionReused()` always returned false.
-    state.put(crate::ops::tls::NodeTlsState {
-      custom_ca_certs: None,
-      client_session_store: std::sync::Arc::new(
-        deno_tls::rustls::client::ClientSessionMemoryCache::new(256),
-      ),
-      client_session_store_insecure: std::sync::Arc::new(
-        deno_tls::rustls::client::ClientSessionMemoryCache::new(256),
-      ),
-      server_ticketer: None,
-      cached_default_verifier: None,
-      cached_insecure_verifier: None,
-      cached_no_client_auth: None,
-      cached_insecure_no_client_auth: None,
-      session_registry: Default::default(),
-      ticketers: Default::default(),
-      cached_ca_verifiers: Default::default(),
-    });
-  },
-  customizer = |ext: &mut deno_core::Extension| {
-    let external_references = [
-      vm::QUERY_MAP_FN.with(|query| {
-        ExternalReference {
-          named_query: *query,
-        }
-      }),
-      vm::GETTER_MAP_FN.with(|getter| {
-        ExternalReference {
-          named_getter: *getter,
-        }
-      }),
-      vm::SETTER_MAP_FN.with(|setter| {
-        ExternalReference {
-          named_setter: *setter,
-        }
-      }),
-      vm::DESCRIPTOR_MAP_FN.with(|descriptor| {
-        ExternalReference {
-          named_getter: *descriptor,
-        }
-      }),
-      vm::DELETER_MAP_FN.with(|deleter| {
-        ExternalReference {
-          named_deleter: *deleter,
-        }
-      }),
-      vm::ENUMERATOR_MAP_FN.with(|enumerator| {
-        ExternalReference {
-          enumerator: *enumerator,
-        }
-      }),
-      vm::DEFINER_MAP_FN.with(|definer| {
-        ExternalReference {
-          named_definer: *definer,
-        }
-      }),
-
-      vm::INDEXED_QUERY_MAP_FN.with(|query| {
-        ExternalReference {
-          indexed_query: *query,
-        }
-      }),
-      vm::INDEXED_GETTER_MAP_FN.with(|getter| {
-        ExternalReference {
-          indexed_getter: *getter,
-        }
-      }),
-      vm::INDEXED_SETTER_MAP_FN.with(|setter| {
-        ExternalReference {
-          indexed_setter: *setter,
-        }
-      }),
-      vm::INDEXED_DESCRIPTOR_MAP_FN.with(|descriptor| {
-        ExternalReference {
-          indexed_getter: *descriptor,
-        }
-      }),
-      vm::INDEXED_DELETER_MAP_FN.with(|deleter| {
-        ExternalReference {
-          indexed_deleter: *deleter,
-        }
-      }),
-      vm::INDEXED_DEFINER_MAP_FN.with(|definer| {
-        ExternalReference {
-          indexed_definer: *definer,
-        }
-      }),
-      vm::INDEXED_ENUMERATOR_MAP_FN.with(|enumerator| {
-        ExternalReference {
-          enumerator: *enumerator,
-        }
-      }),
-
-    ];
-
-    ext.external_references.to_mut().extend(external_references);
   },
 );
 
@@ -1104,31 +805,4 @@ pub fn create_host_defined_options<'s>(
   let value = v8::Boolean::new(scope, true);
   host_defined_options.set(scope, 0, value.into());
   host_defined_options.into()
-}
-
-/// Build host-defined options that mark a script as having been compiled
-/// by `node:vm` (e.g. via `vm.Script`, `vm.runInThisContext`,
-/// `vm.compileFunction`, `vm.SourceTextModule`) without an
-/// `importModuleDynamically` callback. When V8 invokes the dynamic-import
-/// host callback for such a script, the runtime rejects the import with
-/// `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING`, matching Node.js. Without
-/// this marker, sandboxed `vm` code could escape via `import()`.
-pub fn create_vm_dynamic_import_missing_host_defined_options<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-) -> v8::Local<'s, v8::Data> {
-  deno_core::create_host_defined_options_with_kind(
-    scope,
-    deno_core::host_defined_options_kind::VM_DYNAMIC_IMPORT_MISSING,
-  )
-}
-
-pub fn create_vm_dynamic_import_callback_host_defined_options<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  callback_key: v8::Local<'s, v8::Symbol>,
-) -> v8::Local<'s, v8::Data> {
-  deno_core::create_host_defined_options_with_kind_and_symbol(
-    scope,
-    deno_core::host_defined_options_kind::VM_DYNAMIC_IMPORT_CALLBACK,
-    callback_key,
-  )
 }

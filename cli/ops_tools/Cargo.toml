@@ -1,0 +1,75 @@
+# Copyright 2026 the Denext authors. MIT license.
+
+[package]
+name = "deno_cli_ops"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Deno CLI run, serve, upgrade, task, clean, info, deploy, and init subcommands"
+
+[features]
+default = ["v8", "upgrade"]
+v8 = ["deno_cli_core/v8"]
+quickjs = ["deno_cli_core/quickjs"]
+upgrade = []
+
+[dependencies]
+deno_ast = { workspace = true, features = ["cjs", "codegen", "proposal", "react", "sourcemap", "transforms", "typescript", "view", "visit", "utils"] }
+deno_cache_dir = { workspace = true, features = ["sync"] }
+deno_cli_core.workspace = true
+deno_config = { workspace = true, features = ["sync", "workspace"] }
+deno_core.workspace = true
+deno_error.workspace = true
+deno_graph = { workspace = true, features = ["fast_check"] }
+deno_lib.workspace = true
+deno_npm.workspace = true
+deno_npm_installer.workspace = true
+deno_npmrc.workspace = true
+deno_package_json = { workspace = true, features = ["sync"] }
+deno_path_util.workspace = true
+deno_print.workspace = true
+deno_resolver = { workspace = true, features = ["deno_ast", "graph", "sync"] }
+deno_runtime.workspace = true
+deno_semver.workspace = true
+deno_task_shell.workspace = true
+deno_telemetry.workspace = true
+deno_terminal.workspace = true
+node_resolver = { workspace = true, features = ["graph", "sync"] }
+
+async-trait.workspace = true
+bsdiff.workspace = true
+chrono = { workspace = true, features = ["now"] }
+color-print.workspace = true
+console_static_text.workspace = true
+faster-hex.workspace = true
+glob.workspace = true
+indexmap.workspace = true
+keyring = { version = "3.6.3", features = ["apple-native", "sync-secret-service", "crypto-rust", "windows-native", "vendored"] }
+lazy-regex.workspace = true
+log = { workspace = true, features = ["serde"] }
+once_cell.workspace = true
+open.workspace = true
+regex.workspace = true
+serde.workspace = true
+sha2.workspace = true
+sys_traits = { workspace = true, features = ["getrandom", "filetime", "libc", "serde_json", "real", "strip_unc", "winapi"] }
+tempfile.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+walkdir.workspace = true
+zstd.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+
+# The stand-in Secret Service of deploy's keyring session test (the
+# same dbus crate keyring's Secret Service backend uses).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+dbus = "0.9.7"
+
+[dev-dependencies]
+deno_core = { workspace = true, features = ["unsafe_use_unprotected_platform"] }
+sys_traits = { workspace = true, features = ["memory"] }
+test_util.workspace = true

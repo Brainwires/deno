@@ -275,6 +275,7 @@ pub fn init(options: InitLoggingOptions) {
   .filter_module("globset", log::LevelFilter::Error)
   // used to make available the lsp_debug which is then filtered out at runtime
   // in the cli logger
+  .filter_module("deno_cli_lsp::performance", log::LevelFilter::Debug)
   .filter_module("deno::lsp::performance", log::LevelFilter::Debug)
   .filter_module("rustls", log::LevelFilter::Off)
   // WebRTC's engine (the `rtci` and `rtci_*` crates) logs every state change
@@ -310,7 +311,8 @@ pub fn init(options: InitLoggingOptions) {
       target.push_str(&line_no.to_string());
     }
     if record.level() <= log::Level::Info
-      || (record.target() == "deno::lsp::performance"
+      || ((record.target() == "deno_cli_lsp::performance"
+        || record.target() == "deno::lsp::performance")
         && record.level() == log::Level::Debug)
     {
       // Print ERROR, WARN, INFO and lsp_debug logs as they are

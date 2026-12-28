@@ -1,0 +1,58 @@
+# Copyright 2026 the Denext authors. MIT license.
+
+[package]
+name = "deno_cli_test"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Deno CLI test, coverage, and bench subcommands"
+
+[features]
+default = ["v8"]
+v8 = ["deno_cli_core/v8"]
+quickjs = ["deno_cli_core/quickjs"]
+
+[dependencies]
+deno_ast = { workspace = true, features = ["cjs", "codegen", "proposal", "react", "sourcemap", "transforms", "typescript", "view", "visit", "utils"] }
+deno_cache_dir = { workspace = true, features = ["sync"] }
+deno_cli_core.workspace = true
+deno_config = { workspace = true, features = ["sync", "workspace"] }
+deno_core.workspace = true
+deno_error.workspace = true
+deno_lib.workspace = true
+deno_npm_installer.workspace = true
+deno_path_util.workspace = true
+deno_print.workspace = true
+deno_resolver = { workspace = true, features = ["deno_ast", "graph", "sync"] }
+deno_runtime.workspace = true
+deno_signals.workspace = true
+node_resolver = { workspace = true, features = ["graph", "sync"] }
+v8.workspace = true
+
+base64.workspace = true
+chrono = { workspace = true, features = ["now"] }
+console_static_text.workspace = true
+glob.workspace = true
+indexmap.workspace = true
+log = { workspace = true, features = ["serde"] }
+memchr.workspace = true
+percent-encoding.workspace = true
+phf.workspace = true
+rand = { workspace = true, features = ["small_rng"] }
+regex.workspace = true
+serde.workspace = true
+sourcemap.workspace = true
+text-size.workspace = true
+text_lines.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+typed-arena.workspace = true
+uuid = { workspace = true, features = ["serde", "v5"] }
+
+[dev-dependencies]
+deno_core = { workspace = true, features = ["unsafe_use_unprotected_platform"] }
+sys_traits = { workspace = true, features = ["memory"] }
+test_util.workspace = true

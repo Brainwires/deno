@@ -1,0 +1,30 @@
+# Copyright 2026 the Denext authors. MIT license.
+
+[package]
+name = "deno_node_net"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Node UDP, DNS, and BlockList ops for Deno"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+deno_core.workspace = true
+deno_error.workspace = true
+deno_io.workspace = true
+deno_net.workspace = true
+deno_net_route.workspace = true
+deno_permissions.workspace = true
+ipnet.workspace = true
+libc.workspace = true
+serde.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper"] }

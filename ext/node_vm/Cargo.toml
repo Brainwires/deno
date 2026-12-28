@@ -1,0 +1,21 @@
+# Copyright 2026 the Denext authors. MIT license.
+
+[package]
+name = "deno_node_vm"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Node vm and v8 bindings for Deno"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+deno_core.workspace = true
+deno_error.workspace = true
+deno_permissions.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

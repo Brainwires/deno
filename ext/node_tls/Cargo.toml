@@ -1,0 +1,36 @@
+# Copyright 2026 the Denext authors. MIT license.
+
+[package]
+name = "deno_node_tls"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Node TLS wrap and certificate ops for Deno"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+aws-lc-rs.workspace = true
+base64.workspace = true
+bytes.workspace = true
+deno_core.workspace = true
+deno_error.workspace = true
+deno_native_certs.workspace = true
+deno_net.workspace = true
+deno_node_crypto.workspace = true
+deno_node_streams.workspace = true
+deno_permissions.workspace = true
+deno_tls.workspace = true
+log.workspace = true
+rand.workspace = true
+rustls-tokio-stream.workspace = true
+rustls-webpki.workspace = true
+serde.workspace = true
+sha2.workspace = true
+sys_traits.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+webpki-root-certs.workspace = true

@@ -1,0 +1,1007 @@
+// Copyright 2018-2026 the Deno authors. MIT license.
+
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::ffi::OsString;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use deno_core::anyhow::Context;
+use deno_core::error::AnyError;
+use deno_core::futures::future::LocalBoxFuture;
+use deno_task_shell::ExecutableCommand;
+use deno_task_shell::ExecuteResult;
+use deno_task_shell::KillSignal;
+use deno_task_shell::ShellCommand;
+use deno_task_shell::ShellCommandContext;
+use deno_task_shell::ShellPipeReader;
+use deno_task_shell::ShellPipeWriter;
+use tokio::task::JoinHandle;
+use tokio::task::LocalSet;
+use tokio_util::sync::CancellationToken;
+
+use crate::node::CliNodeResolver;
+use crate::npm::CliManagedNpmResolver;
+use crate::npm::CliNpmResolver;
+
+pub fn get_script_with_args(script: &str, argv: &[String]) -> String {
+  let additional_args = argv
+    .iter()
+    // Wrap each argument in single quotes so the shell preserves the
+    // content literally (including backslashes, $, `, etc.). For an
+    // argument containing a single quote, splice in a double-quoted `'`
+    // using the POSIX idiom `'foo'"'"'bar'`.
+    .map(|a| format!("'{}'", a.replace('\'', "'\"'\"'")))
+    .collect::<Vec<_>>()
+    .join(" ");
+
+  let script = format!("{script} {additional_args}");
+  script.trim().to_owned()
+}
+
+pub struct TaskStdio(Option<ShellPipeReader>, ShellPipeWriter);
+
+pub struct PrefixedWriter<W: std::io::Write> {
+  prefix: Vec<u8>,
+  inner: W,
+  line_buf: Vec<u8>,
+  at_line_start: bool,
+}
+
+impl<W: std::io::Write> PrefixedWriter<W> {
+  pub fn new(prefix: String, inner: W) -> Self {
+    Self {
+      prefix: prefix.into_bytes(),
+      inner,
+      line_buf: Vec::new(),
+      at_line_start: true,
+    }
+  }
+}
+
+impl<W: std::io::Write> std::io::Write for PrefixedWriter<W> {
+  fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+    let mut rest = buf;
+    while !rest.is_empty() {
+      if self.at_line_start {
+        self.line_buf.extend_from_slice(&self.prefix);
+        self.at_line_start = false;
+      }
+      match rest.iter().position(|&b| b == b'\n') {
+        Some(pos) => {
+          self.line_buf.extend_from_slice(&rest[..pos + 1]);
+          self.inner.write_all(&self.line_buf)?;
+          self.line_buf.clear();
+          self.at_line_start = true;
+          rest = &rest[pos + 1..];
+        }
+        None => {
+          self.line_buf.extend_from_slice(rest);
+          break;
+        }
+      }
+    }
+    Ok(buf.len())
+  }
+
+  fn flush(&mut self) -> std::io::Result<()> {
+    if !self.line_buf.is_empty() {
+      self.inner.write_all(&self.line_buf)?;
+      self.line_buf.clear();
+      self.at_line_start = true;
+    }
+    self.inner.flush()
+  }
+}
+
+pub fn make_prefixed_task_io(prefix: String) -> (TaskIo, Vec<JoinHandle<()>>) {
+  let (out_r, out_w) = deno_task_shell::pipe();
+  let (err_r, err_w) = deno_task_shell::pipe();
+
+  let out_prefix = prefix.clone();
+  let out_handle = tokio::task::spawn_blocking(move || {
+    let mut writer = PrefixedWriter::new(out_prefix, std::io::stdout());
+    let _ = out_r.pipe_to(&mut writer);
+    let _ = writer.flush();
+  });
+
+  let err_handle = tokio::task::spawn_blocking(move || {
+    let mut writer = PrefixedWriter::new(prefix, std::io::stderr());
+    let _ = err_r.pipe_to(&mut writer);
+    let _ = writer.flush();
+  });
+
+  (
+    TaskIo {
+      stdout: TaskStdio(None, out_w),
+      stderr: TaskStdio(None, err_w),
+    },
+    vec![out_handle, err_handle],
+  )
+}
+
+impl TaskStdio {
+  pub fn stdout() -> Self {
+    Self(None, ShellPipeWriter::stdout())
+  }
+
+  pub fn stderr() -> Self {
+    Self(None, ShellPipeWriter::stderr())
+  }
+
+  pub fn piped() -> Self {
+    let (r, w) = deno_task_shell::pipe();
+    Self(Some(r), w)
+  }
+}
+
+pub struct TaskIo {
+  pub stdout: TaskStdio,
+  pub stderr: TaskStdio,
+}
+
+impl Default for TaskIo {
+  fn default() -> Self {
+    Self {
+      stdout: TaskStdio::stdout(),
+      stderr: TaskStdio::stderr(),
+    }
+  }
+}
+
+pub struct RunTaskOptions<'a> {
+  pub task_name: &'a str,
+  pub script: &'a str,
+  pub cwd: PathBuf,
+  pub init_cwd: &'a Path,
+  pub env_vars: HashMap<OsString, OsString>,
+  pub argv: &'a [String],
+  pub custom_commands: HashMap<String, Rc<dyn ShellCommand>>,
+  /// Directories to prepend to `PATH` for the duration of the task,
+  /// ordered closest-first (closest entry ends up first in `PATH`).
+  pub node_modules_bin_dirs: &'a [PathBuf],
+  pub stdio: Option<TaskIo>,
+  pub kill_signal: KillSignal,
+}
+
+pub type TaskCustomCommands = HashMap<String, Rc<dyn ShellCommand>>;
+
+pub struct TaskResult {
+  pub exit_code: i32,
+  pub stdout: Option<Vec<u8>>,
+  pub stderr: Option<Vec<u8>>,
+}
+
+pub async fn run_task(
+  mut opts: RunTaskOptions<'_>,
+) -> Result<TaskResult, AnyError> {
+  let script = get_script_with_args(opts.script, opts.argv);
+  let seq_list = deno_task_shell::parser::parse(&script)
+    .with_context(|| format!("Error parsing script '{}'.", opts.task_name))?;
+  let env_vars =
+    prepare_env_vars(opts.env_vars, opts.init_cwd, opts.node_modules_bin_dirs);
+  if !opts.custom_commands.contains_key("deno") {
+    opts
+      .custom_commands
+      .insert("deno".to_string(), Rc::new(DenoCommand::default()));
+  }
+  let state = deno_task_shell::ShellState::new(
+    env_vars,
+    opts.cwd,
+    opts.custom_commands,
+    opts.kill_signal,
+  );
+  let stdio = opts.stdio.unwrap_or_default();
+  let (
+    TaskStdio(stdout_read, stdout_write),
+    TaskStdio(stderr_read, stderr_write),
+  ) = (stdio.stdout, stdio.stderr);
+
+  fn read(reader: ShellPipeReader) -> JoinHandle<Result<Vec<u8>, AnyError>> {
+    tokio::task::spawn_blocking(move || {
+      let mut buf = Vec::new();
+      reader.pipe_to(&mut buf)?;
+      Ok(buf)
+    })
+  }
+
+  let stdout = stdout_read.map(read);
+  let stderr = stderr_read.map(read);
+
+  let local = LocalSet::new();
+  let future = async move {
+    let exit_code = deno_task_shell::execute_with_pipes(
+      seq_list,
+      state,
+      ShellPipeReader::stdin(),
+      stdout_write,
+      stderr_write,
+    )
+    .await;
+    Ok::<_, AnyError>(TaskResult {
+      exit_code,
+      stdout: if let Some(stdout) = stdout {
+        Some(stdout.await??)
+      } else {
+        None
+      },
+      stderr: if let Some(stderr) = stderr {
+        Some(stderr.await??)
+      } else {
+        None
+      },
+    })
+  };
+  local.run_until(future).await
+}
+
+fn prepare_env_vars(
+  mut env_vars: HashMap<OsString, OsString>,
+  initial_cwd: &Path,
+  node_modules_bin_dirs: &[PathBuf],
+) -> HashMap<OsString, OsString> {
+  const INIT_CWD_NAME: &str = "INIT_CWD";
+  if !env_vars.contains_key(OsStr::new(INIT_CWD_NAME)) {
+    // if not set, set an INIT_CWD env var that has the cwd
+    env_vars.insert(
+      INIT_CWD_NAME.into(),
+      initial_cwd.to_path_buf().into_os_string(),
+    );
+  }
+  if !env_vars
+    .contains_key(OsStr::new(crate::npm::NPM_CONFIG_USER_AGENT_ENV_VAR))
+  {
+    env_vars.insert(
+      crate::npm::NPM_CONFIG_USER_AGENT_ENV_VAR.into(),
+      crate::npm::get_npm_config_user_agent().into(),
+    );
+  }
+  // Prepend in reverse so the closest dir ends up first in `PATH`.
+  for bin_dir in node_modules_bin_dirs.iter().rev() {
+    prepend_to_path(&mut env_vars, bin_dir.as_os_str().to_os_string());
+  }
+  env_vars
+}
+
+fn prepend_to_path(
+  env_vars: &mut HashMap<OsString, OsString>,
+  value: OsString,
+) {
+  match env_vars.get_mut(OsStr::new("PATH")) {
+    Some(path) => {
+      if path.is_empty() {
+        *path = value;
+      } else {
+        let mut new_path = value;
+        new_path.push(if cfg!(windows) { ";" } else { ":" });
+        new_path.push(&path);
+        *path = new_path;
+      }
+    }
+    None => {
+      env_vars.insert("PATH".into(), value);
+    }
+  }
+}
+
+pub fn real_env_vars() -> HashMap<OsString, OsString> {
+  std::env::vars_os()
+    .map(|(k, v)| {
+      if cfg!(windows) {
+        (k.to_ascii_uppercase(), v)
+      } else {
+        (k, v)
+      }
+    })
+    .collect()
+}
+
+// WARNING: Do not depend on this env var in user code. It's not stable API.
+pub use deno_supply_chain::node_headers::USE_PKG_JSON_HIDDEN_ENV_VAR_NAME;
+
+pub struct NpmCommand;
+
+impl ShellCommand for NpmCommand {
+  fn execute(
+    &self,
+    mut context: ShellCommandContext,
+  ) -> LocalBoxFuture<'static, ExecuteResult> {
+    if context.args.first().and_then(|s| s.to_str()) == Some("run")
+      && context.args.len() >= 2
+      // for now, don't run any npm scripts that have a flag because
+      // we don't handle stuff like `--workspaces` properly
+      && !context.args.iter().any(|s| s.to_string_lossy().starts_with('-'))
+    {
+      // run with deno task instead
+      let mut args: Vec<OsString> = Vec::with_capacity(context.args.len());
+      args.push("task".into());
+      args.extend(context.args.into_iter().skip(1));
+
+      let mut state = context.state;
+      state.apply_env_var(
+        OsStr::new(USE_PKG_JSON_HIDDEN_ENV_VAR_NAME),
+        OsStr::new("1"),
+      );
+      return ExecutableCommand::new(
+        "deno".to_string(),
+        crate::node_compat_shim::current_deno_exe().unwrap(),
+      )
+      .execute(ShellCommandContext {
+        args,
+        state,
+        ..context
+      });
+    }
+
+    // fallback to running the real npm command
+    if refuse_in_jail(&mut context, "npm") {
+      return Box::pin(std::future::ready(ExecuteResult::from_exit_code(1)));
+    }
+    let npm_path = match context.state.resolve_command_path(OsStr::new("npm")) {
+      Ok(path) => path,
+      Err(err) => {
+        let _ = context.stderr.write_line(&format!("{}", err));
+        return Box::pin(std::future::ready(ExecuteResult::from_exit_code(
+          err.exit_code(),
+        )));
+      }
+    };
+    ExecutableCommand::new("npm".to_string(), npm_path).execute(context)
+  }
+}
+
+/// In a jailed lifecycle script (`jail-scripts`), a real npm / npx would
+/// install or fetch packages the approval never covered: refuse it.
+fn refuse_in_jail(context: &mut ShellCommandContext, name: &str) -> bool {
+  if context
+    .state
+    .get_var(OsStr::new(crate::supply_chain::jail::JAIL_ENV_VAR))
+    .is_none()
+  {
+    return false;
+  }
+  let _ = context.stderr.write_line(&format!(
+    "{name}: running a real {name} is not allowed in a jailed npm lifecycle script (jail-scripts)"
+  ));
+  true
+}
+
+pub struct DenoCommand(ExecutableCommand);
+
+impl Default for DenoCommand {
+  fn default() -> Self {
+    Self(ExecutableCommand::new(
+      "deno".to_string(),
+      crate::node_compat_shim::current_deno_exe().unwrap(),
+    ))
+  }
+}
+
+impl ShellCommand for DenoCommand {
+  fn execute(
+    &self,
+    context: ShellCommandContext,
+  ) -> LocalBoxFuture<'static, ExecuteResult> {
+    self.0.execute(context)
+  }
+}
+
+pub struct NodeCommand;
+
+impl ShellCommand for NodeCommand {
+  fn execute(
+    &self,
+    context: ShellCommandContext,
+  ) -> LocalBoxFuture<'static, ExecuteResult> {
+    if context.args.is_empty() {
+      // `node` alone is the REPL: leave it to a real node
+      return ExecutableCommand::new("node".to_string(), PathBuf::from("node"))
+        .execute(context);
+    }
+    if context.args[0].to_string_lossy().starts_with('-') {
+      // Node.js flags (`node -e "..."`, `node -p`, `node --version`,
+      // `node --require x y.js`): translate them as the `node` shim and
+      // `child_process` do, so a lifecycle script needs no Node.js install
+      // (npm runs these with its own node).
+      return node_shim_command(context);
+    }
+
+    let mut args: Vec<OsString> = Vec::with_capacity(7 + context.args.len());
+    args.extend([
+      "run".into(),
+      "-A".into(),
+      "--unstable-node-errors".into(),
+      "--unstable-bare-node-builtins".into(),
+      "--unstable-detect-cjs".into(),
+      "--unstable-sloppy-imports".into(),
+      "--unstable-unsafe-proto".into(),
+    ]);
+    args.extend(context.args);
+
+    let mut state = context.state;
+    state.apply_env_var(
+      OsStr::new(USE_PKG_JSON_HIDDEN_ENV_VAR_NAME),
+      OsStr::new("1"),
+    );
+    ExecutableCommand::new(
+      "deno".to_string(),
+      crate::node_compat_shim::current_deno_exe().unwrap(),
+    )
+    .execute(ShellCommandContext {
+      args,
+      state,
+      ..context
+    })
+  }
+}
+
+/// Runs `node <node flags> ...` through Deno, translating the flags with
+/// `node_shim` (the `child_process` translation: `-e` code gets `require` and
+/// the builtins). Falls back to a real `node` for flags it can't translate.
+fn node_shim_command(
+  context: ShellCommandContext,
+) -> LocalBoxFuture<'static, ExecuteResult> {
+  let node_args = context
+    .args
+    .iter()
+    .map(|a| a.to_string_lossy().into_owned())
+    .collect::<Vec<_>>();
+  let Ok(parsed) = node_shim::parse_args(node_args) else {
+    return ExecutableCommand::new("node".to_string(), PathBuf::from("node"))
+      .execute(context);
+  };
+  let translated = node_shim::translate_to_deno_args(
+    parsed,
+    &node_shim::TranslateOptions::for_child_process(),
+  );
+  if translated.deno_args.is_empty() {
+    return ExecutableCommand::new("node".to_string(), PathBuf::from("node"))
+      .execute(context);
+  }
+  let mut state = context.state;
+  if !translated.node_options.is_empty() {
+    state.apply_env_var(
+      OsStr::new("NODE_OPTIONS"),
+      OsStr::new(&translated.node_options.join(" ")),
+    );
+  }
+  if translated.use_system_ca {
+    state.apply_env_var(OsStr::new("DENO_TLS_CA_STORE"), OsStr::new("system"));
+  }
+  state.apply_env_var(
+    OsStr::new(USE_PKG_JSON_HIDDEN_ENV_VAR_NAME),
+    OsStr::new("1"),
+  );
+  ExecutableCommand::new(
+    "deno".to_string(),
+    crate::node_compat_shim::current_deno_exe().unwrap(),
+  )
+  .execute(ShellCommandContext {
+    args: translated
+      .deno_args
+      .into_iter()
+      .map(OsString::from)
+      .collect(),
+    state,
+    ..context
+  })
+}
+
+/// The node-gyp a lifecycle script gets when the project doesn't provide
+/// one (npm ships its own). An exact version, so a node-gyp release can't
+/// change installs; fetched from the npm registry on first use and checked
+/// against the registry's sha512 integrity like any npm package.
+/// `DENO_NODE_GYP` names another one (an `npm:` specifier or a path).
+pub use deno_supply_chain::node_headers::NODE_GYP_NPM_SPECIFIER;
+
+pub struct NodeGypCommand;
+
+impl ShellCommand for NodeGypCommand {
+  fn execute(
+    &self,
+    context: ShellCommandContext,
+  ) -> LocalBoxFuture<'static, ExecuteResult> {
+    // a node-gyp from the dependencies' bins or on PATH wins
+    if let Ok(path) = context.state.resolve_command_path(OsStr::new("node-gyp"))
+    {
+      return ExecutableCommand::new("node-gyp".to_string(), path)
+        .execute(context);
+    }
+    // Otherwise run the pinned node-gyp from npm, outside the project: the
+    // global npm cache, no config, and not the npm state of the install
+    // that is running this script.
+    let mut args: Vec<OsString> = vec![
+      "run".into(),
+      "-A".into(),
+      "--no-config".into(),
+      "--node-modules-dir=none".into(),
+      std::env::var_os("DENO_NODE_GYP")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| NODE_GYP_NPM_SPECIFIER.into()),
+    ];
+    args.extend(context.args);
+    let mut state = context.state;
+    state.apply_change(&deno_task_shell::EnvChange::UnsetVar(
+      deno_runtime::deno_process::NPM_RESOLUTION_STATE_FD_ENV_VAR_NAME.into(),
+    ));
+    state.apply_change(&deno_task_shell::EnvChange::UnsetVar(
+      USE_PKG_JSON_HIDDEN_ENV_VAR_NAME.into(),
+    ));
+    ExecutableCommand::new(
+      "deno".to_string(),
+      crate::node_compat_shim::current_deno_exe().unwrap(),
+    )
+    .execute(ShellCommandContext {
+      args,
+      state,
+      ..context
+    })
+  }
+}
+
+pub struct NpxCommand;
+
+impl ShellCommand for NpxCommand {
+  fn execute(
+    &self,
+    mut context: ShellCommandContext,
+  ) -> LocalBoxFuture<'static, ExecuteResult> {
+    if let Some(first_arg) = context.args.first().cloned() {
+      match context.state.resolve_custom_command(&first_arg) {
+        Some(command) => {
+          let context = ShellCommandContext {
+            args: context.args.into_iter().skip(1).collect::<Vec<_>>(),
+            ..context
+          };
+          command.execute(context)
+        }
+        _ => {
+          // can't find the command, so fallback to running the real npx command
+          if refuse_in_jail(&mut context, "npx") {
+            return Box::pin(std::future::ready(
+              ExecuteResult::from_exit_code(1),
+            ));
+          }
+          let npx_path =
+            match context.state.resolve_command_path(OsStr::new("npx")) {
+              Ok(npx) => npx,
+              Err(err) => {
+                let _ = context.stderr.write_line(&format!("{}", err));
+                return Box::pin(std::future::ready(
+                  ExecuteResult::from_exit_code(err.exit_code()),
+                ));
+              }
+            };
+          ExecutableCommand::new("npx".to_string(), npx_path).execute(context)
+        }
+      }
+    } else {
+      let _ = context.stderr.write_line("npx: missing command");
+      Box::pin(std::future::ready(ExecuteResult::from_exit_code(1)))
+    }
+  }
+}
+
+/// Runs a module in the node_modules folder.
+#[derive(Clone)]
+pub struct NodeModulesFileRunCommand {
+  pub command_name: String,
+  pub path: PathBuf,
+}
+
+impl ShellCommand for NodeModulesFileRunCommand {
+  fn execute(
+    &self,
+    mut context: ShellCommandContext,
+  ) -> LocalBoxFuture<'static, ExecuteResult> {
+    // denext: an npm bin is Node code; it keeps `Object.prototype.__proto__`
+    // as the task shell's `node` command does
+    let mut args: Vec<OsString> = vec![
+      "run".into(),
+      "--ext=js".into(),
+      "-A".into(),
+      "--unstable-unsafe-proto".into(),
+      self.path.clone().into_os_string(),
+    ];
+    args.extend(context.args);
+    let executable_command = deno_task_shell::ExecutableCommand::new(
+      "deno".to_string(),
+      crate::node_compat_shim::current_deno_exe().unwrap(),
+    );
+    // set this environment variable so that the launched process knows the npm command name
+    context.state.apply_env_var(
+      OsStr::new("DENO_INTERNAL_NPM_CMD_NAME"),
+      OsStr::new(&self.command_name),
+    );
+    executable_command.execute(ShellCommandContext { args, ..context })
+  }
+}
+
+pub fn resolve_custom_commands(
+  node_resolver: &CliNodeResolver,
+  npm_resolver: &CliNpmResolver,
+  bin_dirs: &[PathBuf],
+) -> Result<HashMap<String, Rc<dyn ShellCommand>>, AnyError> {
+  let mut commands = match npm_resolver {
+    CliNpmResolver::Byonm(_) => {
+      // Walk the bin dirs in order (closest first) and merge; closest wins.
+      let mut commands: HashMap<String, Rc<dyn ShellCommand>> = HashMap::new();
+      for bin_dir in bin_dirs {
+        for (name, cmd) in
+          resolve_npm_commands_from_bin_dir(bin_dir, node_resolver)
+        {
+          commands.entry(name).or_insert(cmd);
+        }
+      }
+      commands
+    }
+    CliNpmResolver::Managed(npm_resolver) => {
+      resolve_managed_npm_commands(node_resolver, npm_resolver)?
+    }
+  };
+  commands.insert("npm".to_string(), Rc::new(NpmCommand));
+  Ok(commands)
+}
+
+/// Builds the list of `node_modules/.bin` directories to consult for a task.
+///
+/// For BYONM this walks up the filesystem from `cwd` collecting every
+/// `<ancestor>/node_modules/.bin` directory (matching how Node, npm, and pnpm
+/// resolve bin commands). For the managed npm resolver there is only ever a
+/// single `node_modules/.bin`.
+pub fn resolve_task_node_modules_bin_dirs(
+  npm_resolver: &CliNpmResolver,
+  cwd: &Path,
+) -> Vec<PathBuf> {
+  match npm_resolver {
+    CliNpmResolver::Byonm(_) => cwd
+      .ancestors()
+      .map(|dir| dir.join("node_modules").join(".bin"))
+      .collect(),
+    CliNpmResolver::Managed(npm_resolver) => npm_resolver
+      .root_node_modules_path()
+      .map(|p| vec![p.join(".bin")])
+      .unwrap_or_default(),
+  }
+}
+
+pub fn resolve_npm_commands_from_bin_dir(
+  bin_dir: &Path,
+  node_resolver: &CliNodeResolver,
+) -> HashMap<String, Rc<dyn ShellCommand>> {
+  let bin_commands = node_resolver.resolve_npm_commands_from_bin_dir(bin_dir);
+  bin_commands
+    .into_iter()
+    .map(|(command_name, path)| {
+      (
+        command_name.clone(),
+        Rc::new(NodeModulesFileRunCommand {
+          command_name,
+          path: path.path().to_path_buf(),
+        }) as Rc<dyn ShellCommand>,
+      )
+    })
+    .collect()
+}
+
+fn resolve_managed_npm_commands(
+  node_resolver: &CliNodeResolver,
+  npm_resolver: &CliManagedNpmResolver,
+) -> Result<HashMap<String, Rc<dyn ShellCommand>>, AnyError> {
+  let mut result = HashMap::new();
+  for id in npm_resolver.resolution().top_level_packages() {
+    let package_folder = npm_resolver.resolve_pkg_folder_from_pkg_id(&id)?;
+    let bins =
+      node_resolver.resolve_npm_binary_commands_for_package(&package_folder)?;
+    result.extend(bins.into_iter().map(|(command_name, path)| {
+      (
+        command_name.clone(),
+        Rc::new(NodeModulesFileRunCommand {
+          command_name,
+          path: path.path().to_path_buf(),
+        }) as Rc<dyn ShellCommand>,
+      )
+    }));
+  }
+  if !result.contains_key("npx") {
+    result.insert("npx".to_string(), Rc::new(NpxCommand));
+  }
+  Ok(result)
+}
+
+/// Runs a deno task future forwarding any signals received
+/// to the process.
+///
+/// Signal listeners and ctrl+c listening will be setup.
+pub async fn run_future_forwarding_signals<TOutput>(
+  kill_signal: KillSignal,
+  future: impl std::future::Future<Output = TOutput>,
+) -> TOutput {
+  fn spawn_future_with_cancellation(
+    future: impl std::future::Future<Output = ()> + 'static,
+    token: CancellationToken,
+  ) {
+    deno_core::unsync::spawn(async move {
+      tokio::select! {
+        _ = future => {}
+        _ = token.cancelled() => {}
+      }
+    });
+  }
+
+  // Save the terminal mode up front so it can be restored once the task (and
+  // all of its child processes) have finished. A child process such as a dev
+  // server may switch the terminal into raw mode and, when terminated via
+  // Ctrl+C, leave it in a broken state (no echo, no line editing). Declared
+  // first so it is dropped last, i.e. after the children have been torn down by
+  // the kill-signal drop guards below.
+  let terminal_mode_guard = crate::util::console::TerminalModeGuard::acquire();
+  let saved_terminal_mode = terminal_mode_guard.saved();
+
+  let token = CancellationToken::new();
+  let _token_drop_guard = token.clone().drop_guard();
+  let _drop_guard = kill_signal.clone().drop_guard();
+
+  // denext: every signal listener is registered here, before the task's
+  // future runs (and spawns its first child), not when the listener future is
+  // first polled: a signal arriving in between would otherwise hit its
+  // default action in `deno task` itself (SIGTERM ends it and orphans the
+  // child; a default-ignored signal such as SIGWINCH is never forwarded).
+  let ctrl_c = deno_signals::signal_stream(libc::SIGINT).ok();
+  spawn_future_with_cancellation(
+    listen_ctrl_c(ctrl_c, kill_signal.clone(), saved_terminal_mode),
+    token.clone(),
+  );
+  #[cfg(unix)]
+  spawn_future_with_cancellation(
+    forward_signals(listen_all_signals(), kill_signal),
+    token,
+  );
+
+  future.await
+}
+
+async fn listen_ctrl_c(
+  stream: Option<deno_signals::SignalStream>,
+  kill_signal: KillSignal,
+  saved_terminal_mode: crate::util::console::SavedTerminalMode,
+) {
+  let Some(mut stream) = stream else {
+    return;
+  };
+  // One stream for the task's life, so a Ctrl+C between two deliveries is
+  // not lost either.
+  while let Some(()) = stream.recv().await {
+    // On windows, ctrl+c is sent to the process group, so the signal would
+    // have already been sent to the child process. We still want to listen
+    // for ctrl+c here to keep the process alive when receiving it, but no
+    // need to forward the signal because it's already been sent.
+    if cfg!(windows) {
+      // A child (e.g. a dev server) may have put the terminal into raw mode.
+      // Restore it now so that input echoes again — for instance at cmd.exe's
+      // "Terminate batch job (Y/N)?" prompt that appears for `.cmd` scripts.
+      // The TerminalModeGuard still restores once more when the task ends, in
+      // case the child re-enters raw mode before exiting.
+      saved_terminal_mode.restore();
+    } else {
+      kill_signal.send(deno_task_shell::SignalKind::SIGINT)
+    }
+  }
+}
+
+/// A registered stream for every signal `deno task` forwards (all it can
+/// listen to), each paired with its signal number.
+#[cfg(unix)]
+fn listen_all_signals() -> Vec<(i32, deno_signals::SignalStream)> {
+  use deno_signals::SIGNAL_NUMS;
+
+  SIGNAL_NUMS
+    .iter()
+    .copied()
+    // skip, can't listen to these
+    .filter(|signo| *signo != libc::SIGKILL && *signo != libc::SIGSTOP)
+    .filter_map(|signo| {
+      deno_signals::signal_stream(signo)
+        .ok()
+        .map(|stream| (signo, stream))
+    })
+    .collect()
+}
+
+#[cfg(unix)]
+async fn forward_signals(
+  streams: Vec<(i32, deno_signals::SignalStream)>,
+  kill_signal: KillSignal,
+) {
+  use deno_core::futures::FutureExt;
+
+  // forward every signal we listen to
+  let futures = streams
+    .into_iter()
+    .map(|(signo, mut stream)| {
+      let kill_signal = kill_signal.clone();
+      async move {
+        let signal_kind: deno_task_shell::SignalKind = signo.into();
+        while let Some(()) = stream.recv().await {
+          kill_signal.send(signal_kind);
+        }
+      }
+      .boxed_local()
+    })
+    .collect::<Vec<_>>();
+  deno_core::futures::future::join_all(futures).await;
+}
+
+pub struct AvailableTaskDescription {
+  pub is_root: bool,
+  pub is_deno: bool,
+  pub name: String,
+  pub task: deno_config::deno_json::TaskDefinition,
+}
+
+pub fn get_available_tasks_for_completion(
+  flags: std::sync::Arc<crate::args::Flags>,
+) -> Result<Vec<AvailableTaskDescription>, deno_core::error::AnyError> {
+  let recursive = match &flags.subcommand {
+    crate::args::DenoSubcommand::Task(task_flags) => {
+      task_flags.recursive || task_flags.filter.is_some()
+    }
+    _ => false,
+  };
+
+  let factory = crate::factory::CliFactory::from_flags(flags);
+  let options = factory.cli_options()?;
+
+  if recursive {
+    let workspace = options.workspace();
+    let mut all_tasks = Vec::new();
+    let mut seen_task_names = std::collections::HashSet::new();
+    for folder_url in workspace.config_folders().keys() {
+      let member_dir = workspace.resolve_member_dir(folder_url);
+      let tasks_config = member_dir.to_tasks_config()?;
+      let tasks = get_available_tasks(&member_dir, &tasks_config)?;
+      for task in tasks {
+        if seen_task_names.insert(task.name.clone()) {
+          all_tasks.push(task);
+        }
+      }
+    }
+    Ok(all_tasks)
+  } else {
+    let member_dir = &options.start_dir;
+    let tasks_config = member_dir.to_tasks_config()?;
+    get_available_tasks(member_dir, &tasks_config)
+      .map_err(deno_core::error::AnyError::from)
+  }
+}
+
+pub fn get_available_tasks(
+  workspace_dir: &std::sync::Arc<deno_config::workspace::WorkspaceDirectory>,
+  tasks_config: &deno_config::workspace::WorkspaceTasksConfig,
+) -> Result<Vec<AvailableTaskDescription>, std::io::Error> {
+  let is_cwd_root_dir = tasks_config.root.is_empty();
+
+  let mut seen_task_names =
+    std::collections::HashSet::with_capacity(tasks_config.tasks_count());
+  let mut task_descriptions = Vec::with_capacity(tasks_config.tasks_count());
+
+  for config in [&tasks_config.member, &tasks_config.root] {
+    if let Some(config) = config.deno_json.as_ref() {
+      let is_root = !is_cwd_root_dir
+        && config.folder_url
+          == *workspace_dir.workspace.root_dir_url().as_ref();
+
+      for (name, definition) in &config.tasks {
+        if !seen_task_names.insert(name) {
+          continue; // already seen
+        }
+        task_descriptions.push(AvailableTaskDescription {
+          is_root,
+          is_deno: true,
+          name: name.to_string(),
+          task: definition.clone(),
+        });
+      }
+    }
+
+    if let Some(config) = config.package_json.as_ref() {
+      let is_root = !is_cwd_root_dir
+        && config.folder_url
+          == *workspace_dir.workspace.root_dir_url().as_ref();
+      for (name, script) in &config.tasks {
+        if !seen_task_names.insert(name) {
+          continue; // already seen
+        }
+
+        task_descriptions.push(AvailableTaskDescription {
+          is_root,
+          is_deno: false,
+          name: name.to_string(),
+          task: deno_config::deno_json::TaskDefinition {
+            command: Some(script.to_string()),
+            dependencies: vec![],
+            description: None,
+            files: Vec::new(),
+            output: Vec::new(),
+            env: Vec::new(),
+          },
+        });
+      }
+    }
+  }
+  Ok(task_descriptions)
+}
+
+#[cfg(test)]
+mod test {
+
+  use super::*;
+
+  #[test]
+  fn test_prepend_to_path() {
+    let mut env_vars = HashMap::new();
+
+    prepend_to_path(&mut env_vars, "/example".into());
+    assert_eq!(
+      env_vars,
+      HashMap::from([("PATH".into(), "/example".into())])
+    );
+
+    prepend_to_path(&mut env_vars, "/example2".into());
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    assert_eq!(
+      env_vars,
+      HashMap::from([(
+        "PATH".into(),
+        format!("/example2{}/example", separator).into()
+      )])
+    );
+
+    env_vars.get_mut(OsStr::new("PATH")).unwrap().clear();
+    prepend_to_path(&mut env_vars, "/example".into());
+    assert_eq!(
+      env_vars,
+      HashMap::from([("PATH".into(), "/example".into())])
+    );
+  }
+
+  // denext: the forwarding listeners are registered before the task's future
+  // first runs, so a signal that arrives as the task starts is forwarded, not
+  // given its default action in `deno task` itself.
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn signals_are_listened_to_before_the_task_runs() {
+    let handled = run_future_forwarding_signals(KillSignal::default(), async {
+      (
+        deno_signals::raise(libc::SIGURG),
+        deno_signals::raise(libc::SIGINT),
+      )
+    })
+    .await;
+    assert_eq!(handled, (true, true));
+  }
+
+  #[test]
+  fn test_get_script_with_args() {
+    let cases: &[(&[&str], &str)] = &[
+      (&[], "echo"),
+      (&["hello"], "echo 'hello'"),
+      (&["hello", "world"], "echo 'hello' 'world'"),
+      // Windows path with trailing backslash (issue #31453).
+      (&[".\\dist\\"], "echo '.\\dist\\'"),
+      // Dollar sign and backtick must not be expanded.
+      (&["$HOME"], "echo '$HOME'"),
+      (&["`cmd`"], "echo '`cmd`'"),
+      // Double quotes pass through literally.
+      (&["foo\"bar"], "echo 'foo\"bar'"),
+      // Single quote uses the POSIX `'"'"'` idiom.
+      (&["it's"], "echo 'it'\"'\"'s'"),
+    ];
+    for (argv, expected) in cases {
+      let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+      assert_eq!(get_script_with_args("echo", &argv), *expected);
+    }
+  }
+}

@@ -5,20 +5,19 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use deno_cli_core::args::CliOptions;
+use deno_cli_core::args::CompileFlags;
+use deno_cli_core::args::DesktopFlags;
+use deno_cli_core::args::Flags;
+use deno_cli_core::factory::CliFactory;
+use deno_cli_core::util::progress_bar::ProgressBar;
+use deno_cli_core::util::progress_bar::ProgressBarStyle;
 use deno_cli_desktop::DesktopAppIdentity;
 use deno_cli_desktop::DesktopHost;
 use deno_config::deno_json::DesktopConfig;
 use deno_core::anyhow::Context;
 use deno_core::error::AnyError;
 use deno_core::url::Url;
-
-use crate::args::CliOptions;
-use crate::args::CompileFlags;
-use crate::args::DesktopFlags;
-use crate::args::Flags;
-use crate::factory::CliFactory;
-use crate::util::progress_bar::ProgressBar;
-use crate::util::progress_bar::ProgressBarStyle;
 
 struct CliDesktopHost {
   factory: CliFactory,
@@ -65,9 +64,10 @@ impl DesktopHost for CliDesktopHost {
   fn resolve_desktop_app_identity(
     &self,
   ) -> Result<DesktopAppIdentity, AnyError> {
-    let identity = crate::standalone::binary::resolve_desktop_app_identity(
-      &self.cli_options,
-    )?;
+    let identity =
+      deno_cli_bundle::standalone::binary::resolve_desktop_app_identity(
+        &self.cli_options,
+      )?;
     Ok(DesktopAppIdentity {
       origin: identity.origin,
       identifier: identity.identifier,
@@ -75,7 +75,9 @@ impl DesktopHost for CliDesktopHost {
   }
 
   fn resolve_desktop_app_origin(&self) -> Result<Option<String>, AnyError> {
-    crate::standalone::binary::resolve_desktop_app_origin(&self.cli_options)
+    deno_cli_bundle::standalone::binary::resolve_desktop_app_origin(
+      &self.cli_options,
+    )
   }
 
   fn format_display_path(&self, path: &Path) -> String {
@@ -83,7 +85,7 @@ impl DesktopHost for CliDesktopHost {
       deno_path_util::url_from_directory_path(self.cli_options.initial_cwd())
       && let Ok(bundle_url) = deno_path_util::url_from_file_path(path)
     {
-      crate::util::path::relative_specifier_path_for_display(
+      deno_cli_core::util::path::relative_specifier_path_for_display(
         &initial_cwd,
         &bundle_url,
       )
@@ -115,7 +117,7 @@ impl DesktopHost for CliDesktopHost {
     flags: Arc<Flags>,
     compile_flags: CompileFlags,
   ) -> Result<PathBuf, AnyError> {
-    Box::pin(super::compile::compile_binary(
+    Box::pin(deno_cli_bundle::compile::compile_binary(
       flags,
       compile_flags,
       true,

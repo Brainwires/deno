@@ -33,10 +33,10 @@ export async function checkCopyright() {
     "*.ts",
     "*.tsx",
     ":!:.github/mtime_cache/action.js",
-    ":!:cli/tools/bench/mitata.rs",
-    ":!:cli/tools/doc/prism.css",
-    ":!:cli/tools/doc/prism.js",
-    ":!:cli/tools/test/vitest/js/vendor/**",
+    ":!:cli/test/src/bench/mitata.rs",
+    ":!:cli/quality/src/doc/prism.css",
+    ":!:cli/quality/src/doc/prism.js",
+    ":!:cli/core/src/vitest/js/vendor/**",
     ":!:cli/tools/init/templates/**",
     ":!:cli/tsc/*typescript.js",
     ":!:cli/tsc/compiler.d.ts",
@@ -60,7 +60,7 @@ export async function checkCopyright() {
 
     // c
     "*.c",
-    ":!:ext/node/ops/llhttp/c/**",
+    ":!:ext/node_http/llhttp/c/**",
 
     // toml
     "*Cargo.toml",

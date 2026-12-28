@@ -69,10 +69,12 @@ GLOBAL_PREFIXES = (
 # Crates whose reverse-dep impact is too broad for generic leaf-crate narrowing.
 BROAD_CRATES = {
     "deno",
+    "deno_cli_core",
     "deno_core",
     "deno_lib",
     "deno_runtime",
     "deno_snapshots",
+    "deno_uv_compat",
     "deno_v8",
     "denort",
     "serde_v8",
@@ -84,7 +86,10 @@ DESKTOP_PREFIXES = (
     "cli/rt_desktop/",
     "cli/desktop/",
     "ext/desktop/",
+    "ext/desktop_api/",
+    "ext/desktop_system_stats/",
     "ext/desktop_update/",
+    "ext/desktop_webview/",
     "libs/framework_detect/",
     "cli/tools/appimage_runtime/",
 )
@@ -96,7 +101,10 @@ DESKTOP_CRATES = {
     "deno_cli_desktop",
     "deno_framework_detect",
     "deno_desktop",
+    "deno_desktop_api",
+    "deno_desktop_system_stats",
     "deno_desktop_update",
+    "deno_desktop_webview",
     "denort_desktop",
 }
 
@@ -104,7 +112,16 @@ DESKTOP_CRATES = {
 NODE_PREFIXES = (
     "ext/node/",
     "ext/node_crypto/",
+    "ext/node_fs/",
+    "ext/node_http/",
+    "ext/node_net/",
+    "ext/node_perf/",
     "ext/node_sqlite/",
+    "ext/node_streams/",
+    "ext/node_tls/",
+    "ext/node_vm/",
+    "ext/node_wasi/",
+    "ext/node_zlib/",
     "libs/node_resolver/",
     "libs/node_shim/",
     "tests/node_compat/",
@@ -114,7 +131,16 @@ NODE_PREFIXES = (
 NODE_CRATES = {
     "deno_node",
     "deno_node_crypto",
+    "deno_node_fs",
+    "deno_node_http",
+    "deno_node_net",
+    "deno_node_perf",
     "deno_node_sqlite",
+    "deno_node_streams",
+    "deno_node_tls",
+    "deno_node_vm",
+    "deno_node_wasi",
+    "deno_node_zlib",
     "node_resolver",
     "node_shim",
 }
@@ -130,7 +156,92 @@ KERNEL_POLICY_PREFIXES = ("libs/kernel_policy/",)
 
 # Supply-chain domain paths (extracted from cli into cli/supply_chain).
 SUPPLY_CHAIN_PREFIXES = ("cli/supply_chain/",)
-SUPPLY_CHAIN_EXACT_PATHS = {"cli/supply_chain.rs"}
+SUPPLY_CHAIN_EXACT_PATHS = {"cli/core/src/supply_chain.rs"}
+
+# Split CLI subcommand crate domains -> minimal targeted test items.
+CLI_SUBCOMMAND_DOMAINS = (
+    (
+        "cli/lsp/",
+        "cli_lsp",
+        ("libs:deno_cli_lsp", "integration_lsp"),
+    ),
+    (
+        "cli/pkg/",
+        "cli_pkg",
+        (
+            "libs:deno_cli_pkg",
+            "integration_pkg",
+            "specs:add",
+            "specs:install",
+            "specs:npm",
+            "specs:publish",
+            "specs:x",
+        ),
+    ),
+    (
+        "cli/bundle/",
+        "cli_bundle",
+        (
+            "libs:deno_cli_bundle",
+            "integration_tools",
+            "specs:bundle",
+            "specs:compile",
+            "specs:transpile",
+        ),
+    ),
+    (
+        "cli/quality/",
+        "cli_quality",
+        (
+            "libs:deno_cli_quality",
+            "libs:deno_cli_lsp",
+            "integration_tools",
+            "specs:check",
+            "specs:doc",
+            "specs:fmt",
+            "specs:lint",
+        ),
+    ),
+    (
+        "cli/test/",
+        "cli_test",
+        (
+            "libs:deno_cli_test",
+            "libs:deno_cli_lsp",
+            "libs:deno_cli_repl",
+            "integration_tools",
+            "specs:bench",
+            "specs:coverage",
+            "specs:test",
+        ),
+    ),
+    (
+        "cli/repl/",
+        "cli_repl",
+        (
+            "libs:deno_cli_repl",
+            "integration_tools",
+            "specs:jupyter",
+            "specs:repl",
+        ),
+    ),
+    (
+        "cli/ops_tools/",
+        "cli_ops",
+        (
+            "libs:deno_cli_ops",
+            "libs:deno_cli_lsp",
+            "integration_runtime",
+            "integration_tools",
+            "specs:clean",
+            "specs:info",
+            "specs:init",
+            "specs:run",
+            "specs:serve",
+            "specs:task",
+        ),
+    ),
+)
 
 # Split integration test file -> binary target name.
 INTEGRATION_FILE_TO_TARGET = {
@@ -413,6 +524,18 @@ def classify_changes(
             add_item("specs:npm")
             add_item("specs:add")
             add_item("specs:install")
+            continue
+
+        # 3d. Split CLI subcommand crate domains
+        matched_cli_domain = False
+        for prefix, domain_name, domain_items in CLI_SUBCOMMAND_DOMAINS:
+            if path.startswith(prefix):
+                add_domain(domain_name)
+                for item in domain_items:
+                    add_item(item)
+                matched_cli_domain = True
+                break
+        if matched_cli_domain:
             continue
 
         # 4. Specs category

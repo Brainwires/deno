@@ -68,18 +68,24 @@ ALL_SUITES = {**SUITES, **INTEGRATION_SPLIT_SUITES}
 # denext_tests_os.yml's `Test libs` crates (targeted_tests_test.py checks the
 # two agree) and its `Test core libs` ones.
 LIB_CRATES = (
-    "deno deno_cli_desktop deno_framework_detect denort node_shim bsdiff_helper"
+    "deno deno_cli_core deno_cli_bundle deno_cli_ops deno_cli_quality"
+    " deno_cli_test deno_cli_pkg deno_cli_lsp deno_cli_repl deno_cli_desktop"
+    " deno_framework_detect denort node_shim bsdiff_helper"
     " deno_lib denort_desktop deno_snapshots deno_bundle_runtime deno_cache"
-    " deno_canvas deno_cron deno_crypto deno_desktop deno_desktop_update"
+    " deno_canvas deno_cron deno_crypto deno_desktop deno_desktop_api"
+    " deno_desktop_system_stats deno_desktop_update deno_desktop_webview"
     " deno_fetch deno_ffi deno_fs deno_http deno_image deno_io deno_kv"
-    " deno_napi napi_sym deno_net deno_node deno_node_crypto deno_node_sqlite"
+    " deno_napi napi_sym deno_net deno_node deno_node_crypto deno_node_fs"
+    " deno_node_http deno_node_net deno_node_perf deno_node_sqlite"
+    " deno_node_streams deno_node_tls deno_node_vm deno_node_wasi deno_node_zlib"
     " deno_sql deno_pty denort_helper deno_signals deno_telemetry deno_url"
     " deno_web deno_webgpu deno_webidl deno_webrtc deno_opfs deno_websocket"
     " deno_webstorage deno_cache_dir deno_cli_parser deno_config"
     " deno_crash_report deno_crypto_provider deno_v8 deno_dotenv eszip"
     " deno_http_h1 deno_inspector_server deno_kernel_policy deno_lockfile deno_maybe_sync"
     " napi_sys node_resolver deno_npm deno_npm_cache deno_npm_installer"
-    " deno_npmrc deno_package_json deno_print deno_resolver deno_sandbox deno_supply_chain"
+    " deno_npmrc deno_package_json deno_print deno_resolver deno_sandbox"
+    " deno_supply_chain deno_uv_compat"
     " deno_runtime deno_features deno_permissions deno_subprocess_windows"
     " deno_os deno_process deno_html_rewriter deno_tls test_util"
 ).split()

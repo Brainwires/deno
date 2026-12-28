@@ -1,0 +1,22 @@
+# Copyright 2026 the Denext authors. MIT license.
+
+[package]
+name = "deno_node_perf"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Node perf_hooks and inspector ops for Deno"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+deno_core.workspace = true
+deno_error.workspace = true
+deno_inspector_server.workspace = true
+deno_path_util.workspace = true
+deno_permissions.workspace = true
+thiserror.workspace = true
+tokio.workspace = true

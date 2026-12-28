@@ -1,0 +1,48 @@
+# Copyright 2026 the Denext authors. MIT license.
+
+[package]
+name = "deno_cli_repl"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Deno CLI REPL and Jupyter kernel subcommands"
+
+[features]
+default = ["v8"]
+v8 = ["deno_cli_core/v8"]
+quickjs = ["deno_cli_core/quickjs"]
+
+[dependencies]
+deno_ast = { workspace = true, features = ["cjs", "codegen", "proposal", "react", "sourcemap", "transforms", "typescript", "view", "visit", "utils"] }
+deno_cli_core.workspace = true
+deno_cli_test.workspace = true
+deno_core.workspace = true
+deno_error.workspace = true
+deno_graph = { workspace = true, features = ["fast_check"] }
+deno_lib.workspace = true
+deno_path_util.workspace = true
+deno_resolver = { workspace = true, features = ["deno_ast", "graph", "sync"] }
+deno_runtime.workspace = true
+deno_semver.workspace = true
+deno_terminal.workspace = true
+node_resolver = { workspace = true, features = ["graph", "sync"] }
+v8.workspace = true
+
+bytes.workspace = true
+log = { workspace = true, features = ["serde"] }
+once_cell.workspace = true
+regex.workspace = true
+rustyline.workspace = true
+rustyline-derive.workspace = true
+serde.workspace = true
+tempfile.workspace = true
+text_lines.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+deno_core = { workspace = true, features = ["unsafe_use_unprotected_platform"] }
+sys_traits = { workspace = true, features = ["memory"] }
+test_util.workspace = true

@@ -4,12 +4,20 @@
 resolver = "2"
 members = [
   "cli",
+  "cli/bundle",
+  "cli/core",
   "cli/desktop",
   "cli/lib",
+  "cli/lsp",
+  "cli/ops_tools",
+  "cli/pkg",
+  "cli/quality",
+  "cli/repl",
   "cli/rt",
   "cli/rt_desktop",
   "cli/snapshot",
   "cli/supply_chain",
+  "cli/test",
   "cli/tsc_assets",
   "ext/bundle",
   "ext/cache",
@@ -17,7 +25,10 @@ members = [
   "ext/cron",
   "ext/crypto",
   "ext/desktop",
+  "ext/desktop_api",
+  "ext/desktop_system_stats",
   "ext/desktop_update",
+  "ext/desktop_webview",
   "ext/fetch",
   "ext/ffi",
   "ext/fs",
@@ -32,7 +43,16 @@ members = [
   "ext/net",
   "ext/node",
   "ext/node_crypto",
+  "ext/node_fs",
+  "ext/node_http",
+  "ext/node_net",
+  "ext/node_perf",
   "ext/node_sqlite",
+  "ext/node_streams",
+  "ext/node_tls",
+  "ext/node_vm",
+  "ext/node_wasi",
+  "ext/node_zlib",
   "ext/opfs",
   "ext/pty",
   "ext/rt_helper",
@@ -82,6 +102,7 @@ members = [
   "libs/resolver",
   "libs/sandbox",
   "libs/serde_v8",
+  "libs/uv_compat",
   "runtime",
   "runtime/features",
   "runtime/permissions",
@@ -147,7 +168,10 @@ deno_canvas = { version = "0.122.0", path = "./ext/canvas" }
 deno_cron = { version = "0.140.0", path = "./ext/cron" }
 deno_crypto = { version = "0.274.0", path = "./ext/crypto" }
 deno_desktop = { version = "0.1.0", path = "./ext/desktop" }
+deno_desktop_api = { version = "0.1.0", path = "./ext/desktop_api" }
+deno_desktop_system_stats = { version = "0.1.0", path = "./ext/desktop_system_stats" }
 deno_desktop_update = { version = "0.1.0", path = "./ext/desktop_update" }
+deno_desktop_webview = { version = "0.1.0", path = "./ext/desktop_webview" }
 deno_fetch = { version = "0.284.0", path = "./ext/fetch" }
 deno_ffi = { version = "0.247.0", path = "./ext/ffi" }
 deno_fs = { version = "0.170.0", path = "./ext/fs" }
@@ -161,7 +185,16 @@ deno_napi = { version = "0.191.0", path = "./ext/napi" }
 deno_net = { version = "0.252.0", path = "./ext/net" }
 deno_node = { version = "0.198.0", path = "./ext/node" }
 deno_node_crypto = { version = "0.30.0", path = "./ext/node_crypto" }
+deno_node_fs = { version = "0.1.0", path = "./ext/node_fs" }
+deno_node_http = { version = "0.1.0", path = "./ext/node_http" }
+deno_node_net = { version = "0.1.0", path = "./ext/node_net" }
+deno_node_perf = { version = "0.1.0", path = "./ext/node_perf" }
 deno_node_sqlite = { version = "0.30.0", path = "./ext/node_sqlite" }
+deno_node_streams = { version = "0.1.0", path = "./ext/node_streams" }
+deno_node_tls = { version = "0.1.0", path = "./ext/node_tls" }
+deno_node_vm = { version = "0.1.0", path = "./ext/node_vm" }
+deno_node_wasi = { version = "0.1.0", path = "./ext/node_wasi" }
+deno_node_zlib = { version = "0.1.0", path = "./ext/node_zlib" }
 deno_opfs = { version = "0.1.0", path = "./ext/opfs" }
 deno_os = { version = "0.77.0", path = "./ext/os" }
 deno_process = { version = "0.75.0", path = "./ext/process" }
@@ -182,8 +215,16 @@ denort_helper = { version = "0.58.0", path = "./ext/rt_helper" }
 deno_bench_util = { version = "0.254.0", path = "./tests/bench_util" }
 deno_build_info = { version = "0.1.0", path = "./libs/build_info" }
 deno_cache_dir = { version = "0.52.0", path = "./libs/cache_dir" }
+deno_cli_bundle = { version = "0.1.0", path = "./cli/bundle", default-features = false }
+deno_cli_core = { version = "0.1.0", path = "./cli/core", default-features = false }
 deno_cli_desktop = { version = "0.1.0", path = "./cli/desktop" }
+deno_cli_lsp = { version = "0.1.0", path = "./cli/lsp", default-features = false }
+deno_cli_ops = { version = "0.1.0", path = "./cli/ops_tools", default-features = false }
 deno_cli_parser = { version = "0.10.0", path = "./libs/cli_parser" }
+deno_cli_pkg = { version = "0.1.0", path = "./cli/pkg", default-features = false }
+deno_cli_quality = { version = "0.1.0", path = "./cli/quality", default-features = false }
+deno_cli_repl = { version = "0.1.0", path = "./cli/repl", default-features = false }
+deno_cli_test = { version = "0.1.0", path = "./cli/test", default-features = false }
 deno_cli_types = { version = "0.1.0", path = "./libs/cli_types" }
 deno_config = { version = "0.110.0", features = ["workspace"], path = "./libs/config" }
 # Workspace binaries select the JavaScript engine at their top level. Keep the
@@ -219,6 +260,7 @@ deno_snapshots = { version = "0.75.0", path = "./cli/snapshot" }
 deno_subprocess_windows = { path = "./runtime/subprocess_windows", version = "0.55.0" }
 deno_supply_chain = { version = "0.1.0", path = "./cli/supply_chain" }
 deno_tsc_assets = { version = "0.1.0", path = "./cli/tsc_assets" }
+deno_uv_compat = { version = "0.1.0", path = "./libs/uv_compat" }
 eszip = { version = "0.138.0", path = "./libs/eszip" }
 napi_sym = { version = "0.190.0", path = "./ext/napi/sym" }
 node_resolver = { version = "0.98.0", path = "./libs/node_resolver" }
@@ -284,7 +326,6 @@ fqdn = "0.5"
 futures = "0.3.31"
 glob = "0.3.1"
 h2 = "0.4.6"
-hdrhistogram = "7.5"
 hickory-proto = "0.26.1"
 hickory-resolver = { version = "0.26.1", features = ["tokio", "serde"] }
 hickory-server = "0.26.1"
@@ -406,7 +447,6 @@ thiserror = "2.0.12"
 # (Deno.listenTls / Deno.serve with an SNI resolver) from failing the handshake
 # on the spurious readable() that follows (DENEXT.md item 644).
 tokio = { version = "=1.54.1", features = ["full"] }
-tokio-eld = "0.3"
 tokio-metrics = { version = "0.3.0", features = ["rt"] }
 tokio-postgres = { version = "=0.7.18", default-features = false }
 tokio-rustls = { version = "0.26.0", default-features = false, features = ["aws_lc_rs", "tls12"] }
@@ -675,6 +715,8 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.deno_core]
 opt-level = 3
+[profile.release.package.deno_uv_compat]
+opt-level = 3
 [profile.release.package.deno_crypto]
 opt-level = 3
 [profile.release.package.deno_fetch]
@@ -690,6 +732,24 @@ opt-level = 3
 [profile.release.package.deno_net]
 opt-level = 3
 [profile.release.package.deno_node]
+opt-level = 3
+[profile.release.package.deno_node_fs]
+opt-level = 3
+[profile.release.package.deno_node_http]
+opt-level = 3
+[profile.release.package.deno_node_net]
+opt-level = 3
+[profile.release.package.deno_node_perf]
+opt-level = 3
+[profile.release.package.deno_node_streams]
+opt-level = 3
+[profile.release.package.deno_node_tls]
+opt-level = 3
+[profile.release.package.deno_node_vm]
+opt-level = 3
+[profile.release.package.deno_node_wasi]
+opt-level = 3
+[profile.release.package.deno_node_zlib]
 opt-level = 3
 [profile.release.package.deno_runtime]
 opt-level = 3

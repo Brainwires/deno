@@ -1333,6 +1333,15 @@ fn common_extensions<
     deno_process::deno_process::lazy_init(),
     deno_node_crypto::deno_node_crypto::init(),
     deno_node_sqlite::deno_node_sqlite::init(),
+    deno_node_streams::deno_node_streams::init(),
+    deno_node_vm::deno_node_vm::init(),
+    deno_node_perf::deno_node_perf::init(),
+    deno_node_wasi::deno_node_wasi::init(),
+    deno_node_zlib::deno_node_zlib::init(),
+    deno_node_net::deno_node_net::init(),
+    deno_node_tls::deno_node_tls::init::<TExtNodeSys>(),
+    deno_node_http::deno_node_http::init(),
+    deno_node_fs::deno_node_fs::init(),
     #[cfg(feature = "ext-sql")]
     deno_sql::deno_sql::init(),
     #[cfg(feature = "ext-pty")]
@@ -1358,6 +1367,10 @@ fn common_extensions<
     deno_bundle_runtime::deno_bundle_runtime::lazy_init(),
     #[cfg(feature = "ext-desktop")]
     ops::desktop::deno_desktop::init(),
+    #[cfg(feature = "ext-desktop")]
+    deno_desktop_system_stats::deno_desktop_system_stats::init(),
+    #[cfg(feature = "ext-desktop")]
+    deno_desktop_webview::deno_desktop_webview::init(),
     #[cfg(feature = "ext-desktop")]
     ops::desktop_update::deno_desktop_update::init(),
     ops::bootstrap::deno_bootstrap::init(

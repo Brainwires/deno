@@ -23,14 +23,21 @@ SAMPLE_METADATA = {
         "deno_cli_desktop",
         "deno_framework_detect",
         "deno_desktop",
+        "deno_desktop_api",
+        "deno_desktop_webview",
         "deno_desktop_update",
         "denort_desktop",
         "deno_node",
         "deno_node_crypto",
+        "deno_node_zlib",
         "deno_webrtc",
         "deno_cli_parser",
         "deno_kernel_policy",
         "deno_supply_chain",
+        "deno_uv_compat",
+        "deno_cli_core",
+        "deno_cli_lsp",
+        "deno_cli_pkg",
         "deno_core",
         "deno_runtime",
         "deno_lib",
@@ -58,6 +65,22 @@ SAMPLE_METADATA = {
             ],
         },
         {
+            "id": "deno_desktop_api",
+            "name": "deno_desktop_api",
+            "manifest_path": os.path.join(
+                at.REPO_ROOT, "ext/desktop_api/Cargo.toml"
+            ),
+            "dependencies": [{"name": "deno_core"}],
+        },
+        {
+            "id": "deno_desktop_webview",
+            "name": "deno_desktop_webview",
+            "manifest_path": os.path.join(
+                at.REPO_ROOT, "ext/desktop_webview/Cargo.toml"
+            ),
+            "dependencies": [{"name": "deno_desktop_api"}],
+        },
+        {
             "id": "deno_desktop_update",
             "name": "deno_desktop_update",
             "manifest_path": os.path.join(
@@ -71,7 +94,10 @@ SAMPLE_METADATA = {
             "manifest_path": os.path.join(
                 at.REPO_ROOT, "ext/desktop/Cargo.toml"
             ),
-            "dependencies": [{"name": "deno_desktop_update"}],
+            "dependencies": [
+                {"name": "deno_desktop_update"},
+                {"name": "deno_desktop_webview"},
+            ],
         },
         {
             "id": "denort_desktop",
@@ -90,10 +116,21 @@ SAMPLE_METADATA = {
             "dependencies": [],
         },
         {
+            "id": "deno_node_zlib",
+            "name": "deno_node_zlib",
+            "manifest_path": os.path.join(
+                at.REPO_ROOT, "ext/node_zlib/Cargo.toml"
+            ),
+            "dependencies": [],
+        },
+        {
             "id": "deno_node",
             "name": "deno_node",
             "manifest_path": os.path.join(at.REPO_ROOT, "ext/node/Cargo.toml"),
-            "dependencies": [{"name": "deno_node_crypto"}],
+            "dependencies": [
+                {"name": "deno_node_crypto"},
+                {"name": "deno_node_zlib"},
+            ],
         },
         {
             "id": "deno_webrtc",
@@ -112,10 +149,18 @@ SAMPLE_METADATA = {
             "dependencies": [],
         },
         {
+            "id": "deno_uv_compat",
+            "name": "deno_uv_compat",
+            "manifest_path": os.path.join(
+                at.REPO_ROOT, "libs/uv_compat/Cargo.toml"
+            ),
+            "dependencies": [],
+        },
+        {
             "id": "deno_core",
             "name": "deno_core",
             "manifest_path": os.path.join(at.REPO_ROOT, "libs/core/Cargo.toml"),
-            "dependencies": [],
+            "dependencies": [{"name": "deno_uv_compat"}],
         },
         {
             "id": "deno_runtime",
@@ -154,14 +199,40 @@ SAMPLE_METADATA = {
             "dependencies": [],
         },
         {
+            "id": "deno_cli_core",
+            "name": "deno_cli_core",
+            "manifest_path": os.path.join(
+                at.REPO_ROOT, "cli/core/Cargo.toml"
+            ),
+            "dependencies": [
+                {"name": "deno_lib"},
+                {"name": "deno_cli_parser"},
+                {"name": "deno_supply_chain"},
+            ],
+        },
+        {
+            "id": "deno_cli_lsp",
+            "name": "deno_cli_lsp",
+            "manifest_path": os.path.join(at.REPO_ROOT, "cli/lsp/Cargo.toml"),
+            "dependencies": [{"name": "deno_cli_core"}],
+        },
+        {
+            "id": "deno_cli_pkg",
+            "name": "deno_cli_pkg",
+            "manifest_path": os.path.join(at.REPO_ROOT, "cli/pkg/Cargo.toml"),
+            "dependencies": [{"name": "deno_cli_core"}],
+        },
+        {
             "id": "deno",
             "name": "deno",
             "manifest_path": os.path.join(at.REPO_ROOT, "cli/Cargo.toml"),
             "dependencies": [
-                {"name": "deno_lib"},
+                {"name": "deno_cli_core"},
                 {"name": "deno_cli_desktop"},
+                {"name": "deno_cli_lsp"},
+                {"name": "deno_cli_pkg"},
+                {"name": "deno_lib"},
                 {"name": "deno_cli_parser"},
-                {"name": "deno_supply_chain"},
             ],
         },
         {
@@ -245,12 +316,17 @@ class ProtectedAndGlobalTriggers(unittest.TestCase):
         self.assertEqual(res["mode"], "all")
 
     def test_broad_cli_change_fails_safe_to_all(self):
-        res = classify(
-            ["cli/tools/run/mod.rs"],
-            ref="refs/heads/feat/run-fix",
-            event="pull_request",
-        )
-        self.assertEqual(res["mode"], "all")
+        for path in (
+            "cli/core/src/factory.rs",
+            "cli/lib.rs",
+            "libs/uv_compat/src/lib.rs",
+        ):
+            res = classify(
+                [path],
+                ref="refs/heads/feat/core-fix",
+                event="pull_request",
+            )
+            self.assertEqual(res["mode"], "all", path)
 
 
 class NarrowDomains(unittest.TestCase):
@@ -396,6 +472,57 @@ class NarrowDomains(unittest.TestCase):
         )
         self.assertEqual(res["mode"], "narrow")
         self.assertEqual(res["only"], "integration_pkg")
+
+    def test_split_cli_lsp_narrows_to_lsp_only(self):
+        res = classify(
+            ["cli/lsp/src/completions.rs"],
+            ref="refs/heads/fix/lsp-comp",
+            event="pull_request",
+        )
+        self.assertEqual(res["mode"], "narrow")
+        self.assertEqual(res["only"], "libs:deno_cli_lsp integration_lsp")
+        self.assertFalse(res["run_lean_node"])
+        self.assertFalse(res["run_wpt_webrtc"])
+
+    def test_split_cli_pkg_narrows_to_pkg_only(self):
+        res = classify(
+            ["cli/pkg/src/pm/audit.rs"],
+            ref="refs/heads/fix/audit",
+            event="pull_request",
+        )
+        self.assertEqual(res["mode"], "narrow")
+        self.assertEqual(
+            res["only"],
+            "libs:deno_cli_pkg integration_pkg specs:add specs:install specs:npm specs:publish specs:x",
+        )
+
+    def test_split_node_zlib_narrows_to_node_only(self):
+        res = classify(
+            ["ext/node_zlib/src/lib.rs"],
+            ref="refs/heads/fix/zlib",
+            event="pull_request",
+        )
+        self.assertEqual(res["mode"], "narrow")
+        self.assertEqual(
+            res["only"],
+            "libs:deno_node_zlib libs:deno_node unit_node node_compat specs:node specs:npm",
+        )
+        self.assertTrue(res["run_lean_node"])
+        self.assertFalse(res["run_wpt_webrtc"])
+
+    def test_split_desktop_webview_narrows_to_desktop_only(self):
+        res = classify(
+            ["ext/desktop_webview/src/lib.rs"],
+            ref="refs/heads/fix/webview",
+            event="pull_request",
+        )
+        self.assertEqual(res["mode"], "narrow")
+        self.assertEqual(
+            res["only"],
+            "libs:deno_cli_desktop libs:deno_desktop libs:deno_desktop_webview libs:denort_desktop",
+        )
+        self.assertFalse(res["run_lean_node"])
+        self.assertFalse(res["run_wpt_webrtc"])
 
 
 class CliAndWorkflowWiring(unittest.TestCase):

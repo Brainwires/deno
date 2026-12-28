@@ -91,6 +91,15 @@ pub fn create_runtime_snapshot(
     deno_process::deno_process::lazy_init(),
     deno_node_crypto::deno_node_crypto::lazy_init(),
     deno_node_sqlite::deno_node_sqlite::lazy_init(),
+    deno_node_streams::deno_node_streams::lazy_init(),
+    deno_node_vm::deno_node_vm::lazy_init(),
+    deno_node_perf::deno_node_perf::lazy_init(),
+    deno_node_wasi::deno_node_wasi::lazy_init(),
+    deno_node_zlib::deno_node_zlib::lazy_init(),
+    deno_node_net::deno_node_net::lazy_init(),
+    deno_node_tls::deno_node_tls::lazy_init::<sys_traits::impls::RealSys>(),
+    deno_node_http::deno_node_http::lazy_init(),
+    deno_node_fs::deno_node_fs::lazy_init(),
     #[cfg(feature = "ext-sql")]
     deno_sql::deno_sql::lazy_init(),
     #[cfg(feature = "ext-pty")]
@@ -115,6 +124,10 @@ pub fn create_runtime_snapshot(
     deno_bundle_runtime::deno_bundle_runtime::lazy_init(),
     #[cfg(feature = "ext-desktop")]
     ops::desktop::deno_desktop::lazy_init(),
+    #[cfg(feature = "ext-desktop")]
+    deno_desktop_system_stats::deno_desktop_system_stats::lazy_init(),
+    #[cfg(feature = "ext-desktop")]
+    deno_desktop_webview::deno_desktop_webview::lazy_init(),
     #[cfg(feature = "ext-desktop")]
     ops::desktop_update::deno_desktop_update::lazy_init(),
     ops::bootstrap::deno_bootstrap::init(Some(snapshot_options), false),
@@ -143,17 +156,17 @@ pub fn create_runtime_snapshot(
         let isolate = rt.v8_isolate();
         v8::scope!(scope, isolate);
 
-        let tmpl = deno_node::init_global_template(
+        let tmpl = deno_node_vm::init_global_template(
           scope,
-          deno_node::ContextInitMode::ForSnapshot,
+          deno_node_vm::ContextInitMode::ForSnapshot,
         );
-        let ctx = deno_node::create_v8_context(
+        let ctx = deno_node_vm::create_v8_context(
           scope,
           tmpl,
-          deno_node::ContextInitMode::ForSnapshot,
+          deno_node_vm::ContextInitMode::ForSnapshot,
           std::ptr::null_mut(),
         );
-        assert_eq!(scope.add_context(ctx), deno_node::VM_CONTEXT_INDEX);
+        assert_eq!(scope.add_context(ctx), deno_node_vm::VM_CONTEXT_INDEX);
       })),
       skip_op_registration: false,
     },

@@ -109,7 +109,7 @@ env:
   # The esbuild every `deno-cli-*` archive ships next to `deno`: the
   # official @esbuild/<platform> binary, pinned by npm integrity in
   # .github/denext-runtime/fetch_esbuild.py. Must equal ESBUILD_VERSION in
-  # cli/tools/bundle/esbuild.rs (the cli job checks).
+  # cli/bundle/src/bundle/esbuild.rs (the cli job checks).
   ESBUILD_VERSION: 0.25.5
   # The Apple Developer Team the macOS release binaries are signed by
   # (sign_macos.sh refuses any other identity and checks the signature
@@ -2492,7 +2492,7 @@ jobs:
           sparse-checkout: |
             .github/denext-runtime
             cli/entitlements.plist
-            cli/tools/bundle/esbuild.rs
+            cli/bundle/src/bundle/esbuild.rs
             cli/tsc/typescript_pins.json
             cli/tools/lint/tsgolint_pin.json
             LICENSE.md
@@ -2503,7 +2503,7 @@ jobs:
           sparse-checkout: |
             .github/denext-runtime
             cli/entitlements.plist
-            cli/tools/bundle/esbuild.rs
+            cli/bundle/src/bundle/esbuild.rs
             cli/tsc/typescript_pins.json
             cli/tools/lint/tsgolint_pin.json
             LICENSE.md
@@ -2626,9 +2626,9 @@ jobs:
       - name: Fetch esbuild
         run: |
           set -euo pipefail
-          rs=$(sed -n 's/^pub const ESBUILD_VERSION: &str = "\(.*\)";$/\1/p' cli/tools/bundle/esbuild.rs)
+          rs=$(sed -n 's/^pub const ESBUILD_VERSION: &str = "\(.*\)";$/\1/p' cli/bundle/src/bundle/esbuild.rs)
           test "$rs" = "$ESBUILD_VERSION" ||
-            { echo "::error::cli/tools/bundle/esbuild.rs pins esbuild '$rs', the workflow ships '$ESBUILD_VERSION'"; exit 1; }
+            { echo "::error::cli/bundle/src/bundle/esbuild.rs pins esbuild '$rs', the workflow ships '$ESBUILD_VERSION'"; exit 1; }
           py=python3; command -v python3 >/dev/null 2>&1 || py=python
           "$py" -I .github/denext-runtime/fetch_esbuild.py "$TARGET" "$RUNNER_TEMP/esbuild"
 
