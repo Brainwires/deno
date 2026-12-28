@@ -1,41 +1,22 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
-mod lsp;
-mod ops;
-mod standalone;
-mod tools;
+#[path = "tools/desktop.rs"]
+mod desktop;
 
-pub(crate) use deno_cli_core::args;
-pub(crate) use deno_cli_core::bin_name_resolver;
-pub(crate) use deno_cli_core::boot_phase;
-pub(crate) use deno_cli_core::cache;
-pub(crate) use deno_cli_core::cdp;
-pub(crate) use deno_cli_core::colors;
-pub(crate) use deno_cli_core::factory;
-pub(crate) use deno_cli_core::file_fetcher;
-pub(crate) use deno_cli_core::graph_container;
-pub(crate) use deno_cli_core::graph_util;
-pub(crate) use deno_cli_core::hooks;
-pub(crate) use deno_cli_core::http_util;
-pub(crate) use deno_cli_core::install_reporter;
-pub(crate) use deno_cli_core::jsr;
-pub(crate) use deno_cli_core::module_loader;
-pub(crate) use deno_cli_core::node;
-pub(crate) use deno_cli_core::node_compat_shim;
-pub(crate) use deno_cli_core::npm;
-pub(crate) use deno_cli_core::npm_bin;
-pub(crate) use deno_cli_core::registry;
-pub(crate) use deno_cli_core::resolver;
-pub(crate) use deno_cli_core::revocation_check;
-pub(crate) use deno_cli_core::sandbox;
-pub(crate) use deno_cli_core::supply_chain;
-pub(crate) use deno_cli_core::sys;
-pub(crate) use deno_cli_core::task_runner;
-pub(crate) use deno_cli_core::tsc;
-pub(crate) use deno_cli_core::type_checker;
-pub(crate) use deno_cli_core::util;
-pub(crate) use deno_cli_core::vitest;
-pub(crate) use deno_cli_core::worker;
+use deno_cli_core::args;
+use deno_cli_core::boot_phase;
+use deno_cli_core::cache;
+use deno_cli_core::colors;
+use deno_cli_core::factory;
+use deno_cli_core::node_compat_shim;
+use deno_cli_core::npm;
+use deno_cli_core::revocation_check;
+use deno_cli_core::sandbox;
+use deno_cli_core::supply_chain;
+use deno_cli_core::sys;
+use deno_cli_core::tsc;
+use deno_cli_core::util;
+use deno_cli_core::worker;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -130,16 +111,16 @@ fn spawn_subcommand<F: Future<Output = T> + 'static, T: SubcommandOutput>(
 
 fn register_cli_hooks() {
   deno_cli_core::hooks::register_bundle_provider_factory(|flags| {
-    Arc::new(tools::bundle::CliBundleProvider::new(flags))
+    Arc::new(deno_cli_bundle::bundle::CliBundleProvider::new(flags))
   });
   deno_cli_core::hooks::register_native_check_runner(|check| {
-    Box::pin(tools::check::run_native_check(check))
+    Box::pin(deno_cli_quality::check::run_native_check(check))
   });
   deno_cli_core::hooks::register_lint_test_extension(|| {
-    ops::lint::deno_lint_ext_for_test::init()
+    deno_cli_quality::ops::lint::deno_lint_ext_for_test::init()
   });
   deno_cli_core::hooks::register_compile_runner(|flags, compile_flags| {
-    Box::pin(tools::compile::compile(flags, compile_flags))
+    Box::pin(deno_cli_bundle::compile::compile(flags, compile_flags))
   });
 }
 
@@ -158,34 +139,42 @@ async fn run_subcommand(
   let _package_cache_lock = init_package_cache_lock(&flags);
   let handle = match flags.subcommand.clone() {
     DenoSubcommand::Add(add_flags) => spawn_subcommand(async {
-      tools::pm::add(Arc::new(flags), add_flags, tools::pm::AddCommandName::Add)
-        .await
+      deno_cli_pkg::pm::add(
+        Arc::new(flags),
+        add_flags,
+        deno_cli_pkg::pm::AddCommandName::Add,
+      )
+      .await
     }),
     DenoSubcommand::Audit(audit_flags) => spawn_subcommand(async {
-      tools::pm::audit(Arc::new(flags), audit_flags).await
+      deno_cli_pkg::pm::audit(Arc::new(flags), audit_flags).await
     }),
     DenoSubcommand::ApproveScripts(approve_scripts_flags) => {
       spawn_subcommand(async move {
-        tools::pm::approve_scripts(Arc::new(flags), approve_scripts_flags).await
+        deno_cli_pkg::pm::approve_scripts(
+          Arc::new(flags),
+          approve_scripts_flags,
+        )
+        .await
       })
     }
     DenoSubcommand::Remove(remove_flags) => spawn_subcommand(async {
-      tools::pm::remove(Arc::new(flags), remove_flags).await
+      deno_cli_pkg::pm::remove(Arc::new(flags), remove_flags).await
     }),
     DenoSubcommand::Link(link_flags) => spawn_subcommand(async {
-      tools::pm::link(Arc::new(flags), link_flags).await
+      deno_cli_pkg::pm::link(Arc::new(flags), link_flags).await
     }),
     DenoSubcommand::Unlink(unlink_flags) => spawn_subcommand(async {
-      tools::pm::unlink(Arc::new(flags), unlink_flags).await
+      deno_cli_pkg::pm::unlink(Arc::new(flags), unlink_flags).await
     }),
     DenoSubcommand::Bench(bench_flags) => spawn_subcommand(async {
       let flags = Arc::new(flags);
       if flags.watch.is_some() {
-        tools::bench::run_benchmarks_with_watch(flags, bench_flags)
+        deno_cli_test::bench::run_benchmarks_with_watch(flags, bench_flags)
           .boxed_local()
           .await
       } else {
-        tools::bench::run_benchmarks(flags, bench_flags).await
+        deno_cli_test::bench::run_benchmarks(flags, bench_flags).await
       }
     }),
     DenoSubcommand::Bundle(bundle_flags) => spawn_subcommand(async {
@@ -193,19 +182,19 @@ async fn run_subcommand(
         "⚠️  {} is experimental and subject to changes",
         colors::cyan("deno bundle")
       );
-      tools::bundle::bundle(Arc::new(flags), bundle_flags).await
+      deno_cli_bundle::bundle::bundle(Arc::new(flags), bundle_flags).await
     }),
     DenoSubcommand::Deploy(deploy_flags) => spawn_subcommand(async move {
-      tools::deploy::deploy(flags, deploy_flags).await
+      deno_cli_ops::deploy::deploy(flags, deploy_flags).await
     }),
     DenoSubcommand::Doc(doc_flags) => spawn_subcommand(async {
-      tools::doc::doc(Arc::new(flags), doc_flags).await
+      deno_cli_quality::doc::doc(Arc::new(flags), doc_flags).await
     }),
     DenoSubcommand::Eval(eval_flags) => spawn_subcommand(async {
-      tools::run::eval_command(Arc::new(flags), eval_flags).await
+      deno_cli_ops::run::eval_command(Arc::new(flags), eval_flags).await
     }),
     DenoSubcommand::Cache(cache_flags) => spawn_subcommand(async move {
-      tools::installer::install_from_entrypoints(
+      deno_cli_pkg::installer::install_from_entrypoints(
         Arc::new(flags),
         self::args::InstallEntrypointsFlags {
           entrypoints: cache_flags.files,
@@ -217,16 +206,16 @@ async fn run_subcommand(
       .await
     }),
     DenoSubcommand::Check(check_flags) => spawn_subcommand(async move {
-      tools::check::check(Arc::new(flags), check_flags).await
+      deno_cli_quality::check::check(Arc::new(flags), check_flags).await
     }),
     DenoSubcommand::Clean(clean_flags) => spawn_subcommand(async move {
-      tools::clean::clean(Arc::new(flags), clean_flags).await
+      deno_cli_ops::clean::clean(Arc::new(flags), clean_flags).await
     }),
     DenoSubcommand::Compile(compile_flags) => spawn_subcommand(async {
-      tools::compile::compile(flags, compile_flags).await
+      deno_cli_bundle::compile::compile(flags, compile_flags).await
     }),
     DenoSubcommand::Desktop(desktop_flags) => spawn_subcommand(async {
-      Box::pin(tools::desktop::desktop(flags, desktop_flags)).await
+      Box::pin(desktop::desktop(flags, desktop_flags)).await
     }),
     DenoSubcommand::Coverage(coverage_flags) => spawn_subcommand(async move {
       // wait for any `deno test --coverage` still writing these directories
@@ -245,9 +234,10 @@ async fn run_subcommand(
           )
         })
         .collect::<Vec<_>>();
-      let reporter =
-        crate::tools::coverage::reporter::create(coverage_flags.r#type.clone());
-      tools::coverage::cover_files(
+      let reporter = deno_cli_test::coverage::reporter::create(
+        coverage_flags.r#type.clone(),
+      );
+      deno_cli_test::coverage::cover_files(
         Arc::new(flags),
         coverage_flags.files.include,
         coverage_flags.files.ignore,
@@ -259,7 +249,7 @@ async fn run_subcommand(
       )
     }),
     DenoSubcommand::Fmt(fmt_flags) => spawn_subcommand(async move {
-      tools::fmt::format(Arc::new(flags), fmt_flags).await
+      deno_cli_quality::fmt::format(Arc::new(flags), fmt_flags).await
     }),
     DenoSubcommand::Transpile(transpile_flags) => {
       spawn_subcommand(async move {
@@ -267,30 +257,32 @@ async fn run_subcommand(
           "⚠️  {} is experimental and subject to changes",
           colors::cyan("deno transpile")
         );
-        tools::transpile::transpile(Arc::new(flags), transpile_flags).await
+        deno_cli_bundle::transpile::transpile(Arc::new(flags), transpile_flags)
+          .await
       })
     }
     DenoSubcommand::Init(init_flags) => spawn_subcommand(async {
-      tools::init::init_project(flags, init_flags).await
+      deno_cli_ops::init::init_project(flags, init_flags).await
     }),
     DenoSubcommand::Info(info_flags) => spawn_subcommand(async {
-      tools::info::info(Arc::new(flags), info_flags).await
+      deno_cli_ops::info::info(Arc::new(flags), info_flags).await
     }),
     DenoSubcommand::List(list_flags) => spawn_subcommand(async {
-      tools::pm::list(Arc::new(flags), list_flags).await
+      deno_cli_pkg::pm::list(Arc::new(flags), list_flags).await
     }),
     DenoSubcommand::Install(install_flags) => spawn_subcommand(async {
-      tools::installer::install_command(Arc::new(flags), install_flags).await
+      deno_cli_pkg::installer::install_command(Arc::new(flags), install_flags)
+        .await
     }),
     DenoSubcommand::Ci(ci_flags) => spawn_subcommand(async {
-      tools::installer::ci_command(Arc::new(flags), ci_flags).await
+      deno_cli_pkg::installer::ci_command(Arc::new(flags), ci_flags).await
     }),
     DenoSubcommand::SyncTypes(sync_types_flags) => spawn_subcommand(async {
-      Box::pin(tools::installer::sync_types_command(
+      Box::pin(deno_cli_quality::sync_types::sync_types_command(
         Arc::new(flags),
         sync_types_flags,
-        tools::installer::sync_types_root_tsconfig_mode(),
-        tools::installer::sync_types_extra_specifiers_from_env(),
+        deno_cli_quality::sync_types::sync_types_root_tsconfig_mode(),
+        deno_cli_quality::sync_types::sync_types_extra_specifiers_from_env(),
       ))
       .await
     }),
@@ -300,10 +292,10 @@ async fn run_subcommand(
       })
     }
     DenoSubcommand::Jupyter(jupyter_flags) => spawn_subcommand(async {
-      tools::jupyter::kernel(Arc::new(flags), jupyter_flags).await
+      deno_cli_repl::jupyter::kernel(Arc::new(flags), jupyter_flags).await
     }),
     DenoSubcommand::Uninstall(uninstall_flags) => spawn_subcommand(async {
-      tools::installer::uninstall(Arc::new(flags), uninstall_flags).await
+      deno_cli_pkg::installer::uninstall(Arc::new(flags), uninstall_flags).await
     }),
     DenoSubcommand::Lsp => spawn_subcommand(async move {
       if std::io::stderr().is_terminal() {
@@ -316,27 +308,27 @@ async fn run_subcommand(
   Press Ctrl+C to exit.
         ", colors::cyan("deno lsp"));
       }
-      lsp::start().await
+      deno_cli_lsp::start().await
     }),
     DenoSubcommand::Lint(lint_flags) => spawn_subcommand(async {
       if lint_flags.rules {
-        tools::lint::print_rules_list(
+        deno_cli_quality::lint::print_rules_list(
           lint_flags.json,
           lint_flags.maybe_rules_tags,
         );
         Ok(())
       } else {
-        tools::lint::lint(Arc::new(flags), lint_flags).await
+        deno_cli_quality::lint::lint(Arc::new(flags), lint_flags).await
       }
     }),
     DenoSubcommand::Outdated(update_flags) => spawn_subcommand(async move {
-      tools::pm::outdated(Arc::new(flags), update_flags).await
+      deno_cli_pkg::pm::outdated(Arc::new(flags), update_flags).await
     }),
     DenoSubcommand::Repl(repl_flags) => spawn_subcommand(async move {
-      tools::repl::run(Arc::new(flags), repl_flags).await
+      deno_cli_repl::repl::run(Arc::new(flags), repl_flags).await
     }),
     DenoSubcommand::X(x_flags) => spawn_subcommand(async move {
-      Box::pin(tools::x::run(Arc::new(flags), x_flags)).await
+      Box::pin(deno_cli_pkg::x::run(Arc::new(flags), x_flags)).await
     }),
     DenoSubcommand::Run(run_flags) => spawn_subcommand(async move {
       if run_flags.print_task_list {
@@ -361,16 +353,20 @@ async fn run_subcommand(
           colors::bold("task name")
         )?;
         std::io::stdout().flush()?;
-        tools::task::execute_script(Arc::new(flags), task_flags)
+        deno_cli_ops::task::execute_script(Arc::new(flags), task_flags)
           .await
           .map(|_| 1)
       } else if run_flags.is_stdin() {
         // these futures are boxed to prevent stack overflows on Windows
-        tools::run::run_from_stdin(Arc::new(flags), unconfigured_runtime, roots)
-          .boxed_local()
-          .await
+        deno_cli_ops::run::run_from_stdin(
+          Arc::new(flags),
+          unconfigured_runtime,
+          roots,
+        )
+        .boxed_local()
+        .await
       } else if flags.eszip {
-        tools::run::run_eszip(
+        deno_cli_ops::run::run_eszip(
           Arc::new(flags),
           run_flags,
           unconfigured_runtime,
@@ -380,7 +376,7 @@ async fn run_subcommand(
         .await
       } else {
         let flags = Arc::new(flags);
-        let result = tools::run::run_script(
+        let result = deno_cli_ops::run::run_script(
           WorkerExecutionMode::Run,
           flags.clone(),
           flags.watch.clone(),
@@ -410,7 +406,7 @@ async fn run_subcommand(
               if flags.frozen_lockfile.is_none() {
                 flags.internal.lockfile_skip_write = true;
               }
-              return tools::run::run_script(
+              return deno_cli_ops::run::run_script(
                 WorkerExecutionMode::Run,
                 Arc::new(flags),
                 watch,
@@ -469,7 +465,7 @@ async fn run_subcommand(
                   if_present: false,
                 };
                 new_flags.subcommand = DenoSubcommand::Task(task_flags.clone());
-                let result = tools::task::execute_script(
+                let result = deno_cli_ops::task::execute_script(
                   Arc::new(new_flags),
                   task_flags.clone(),
                 )
@@ -490,7 +486,7 @@ async fn run_subcommand(
       }
     }),
     DenoSubcommand::Serve(serve_flags) => spawn_subcommand(async move {
-      tools::serve::serve(
+      deno_cli_ops::serve::serve(
         Arc::new(flags),
         serve_flags,
         unconfigured_runtime,
@@ -499,7 +495,7 @@ async fn run_subcommand(
       .await
     }),
     DenoSubcommand::Task(task_flags) => spawn_subcommand(async {
-      tools::task::execute_script(Arc::new(flags), task_flags).await
+      deno_cli_ops::task::execute_script(Arc::new(flags), task_flags).await
     }),
     DenoSubcommand::Test(test_flags) => {
       spawn_subcommand(async {
@@ -536,9 +532,10 @@ async fn run_subcommand(
         }
 
         if flags.watch.is_some() {
-          tools::test::run_tests_with_watch(Arc::new(flags), test_flags).await
+          deno_cli_test::test::run_tests_with_watch(Arc::new(flags), test_flags)
+            .await
         } else {
-          tools::test::run_tests(Arc::new(flags), test_flags).await
+          deno_cli_test::test::run_tests(Arc::new(flags), test_flags).await
         }
       })
     }
@@ -563,7 +560,8 @@ async fn run_subcommand(
     }),
     #[cfg(feature = "upgrade")]
     DenoSubcommand::Upgrade(upgrade_flags) => spawn_subcommand(async {
-      Box::pin(tools::upgrade::upgrade(Arc::new(flags), upgrade_flags)).await
+      Box::pin(deno_cli_ops::upgrade::upgrade(Arc::new(flags), upgrade_flags))
+        .await
     }),
     #[cfg(not(feature = "upgrade"))]
     DenoSubcommand::Upgrade(_) => exit_with_message(
@@ -571,7 +569,7 @@ async fn run_subcommand(
       1,
     ),
     DenoSubcommand::Why(why_flags) => spawn_subcommand(async {
-      tools::pm::why(Arc::new(flags), why_flags).await
+      deno_cli_pkg::pm::why(Arc::new(flags), why_flags).await
     }),
     DenoSubcommand::BumpVersion(version_flags) => spawn_subcommand(async {
       log::warn!(
@@ -580,17 +578,21 @@ async fn run_subcommand(
           "deno bump-version is experimental and subject to change"
         )
       );
-      tools::bump_version::bump_version_command(Arc::new(flags), version_flags)
+      deno_cli_pkg::bump_version::bump_version_command(
+        Arc::new(flags),
+        version_flags,
+      )
     }),
     DenoSubcommand::Vendor => exit_with_message(
       "⚠️  `deno vendor` was removed in Deno 2.\n\nSee the Deno 1.x to 2.x Migration Guide for migration instructions: https://docs.deno.com/runtime/manual/advanced/migrate_deprecations",
       1,
     ),
     DenoSubcommand::Publish(publish_flags) => spawn_subcommand(async {
-      Box::pin(tools::publish::publish(Arc::new(flags), publish_flags)).await
+      Box::pin(deno_cli_pkg::publish::publish(Arc::new(flags), publish_flags))
+        .await
     }),
     DenoSubcommand::Pack(pack_flags) => spawn_subcommand(async {
-      tools::pack::pack(flags.into(), pack_flags).await
+      deno_cli_pkg::pack::pack(flags.into(), pack_flags).await
     }),
     DenoSubcommand::Help(help_flags) => spawn_subcommand(async move {
       use std::io::Write;
@@ -1645,9 +1647,7 @@ async fn initialize_tunnel(
   let env_org = env::var("DENO_DEPLOY_ORG").ok();
   let env_app = env::var("DENO_DEPLOY_APP").ok();
 
-  let storage_token = tools::deploy::get_token_entry()
-    .and_then(|e| e.get_password())
-    .ok();
+  let storage_token = deno_cli_ops::deploy::read_stored_token();
 
   let (token, org, app) = if let (Some(token), Some(org), Some(app)) =
     (&env_token, env_org, env_app)
@@ -1778,9 +1778,7 @@ async fn initialize_tunnel(
   {
     Ok(res) => res,
     Err(deno_runtime::deno_net::tunnel::Error::Unauthorized) => {
-      if let Ok(e) = tools::deploy::get_token_entry() {
-        let _ = e.delete_credential();
-      }
+      deno_cli_ops::deploy::delete_stored_token();
 
       let output = auth_tunnel(no_config, env_token).await?;
       deno_runtime::deno_net::tunnel::TunnelConnection::connect(

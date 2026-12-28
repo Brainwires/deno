@@ -1,0 +1,76 @@
+# Copyright 2026 the Denext authors. MIT license.
+
+[package]
+name = "deno_cli_pkg"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Deno CLI publish, pm, pack, installer, bump-version, and x subcommands"
+
+[features]
+default = ["v8"]
+v8 = ["deno_cli_core/v8"]
+quickjs = ["deno_cli_core/quickjs"]
+
+[dependencies]
+deno_ast = { workspace = true, features = ["cjs", "codegen", "proposal", "react", "sourcemap", "transforms", "typescript", "view", "visit", "utils"] }
+deno_cache_dir = { workspace = true, features = ["sync"] }
+deno_cli_core.workspace = true
+deno_config = { workspace = true, features = ["sync", "workspace"] }
+deno_core.workspace = true
+deno_graph = { workspace = true, features = ["fast_check"] }
+deno_lib.workspace = true
+deno_lockfile.workspace = true
+deno_npm.workspace = true
+deno_npm_installer.workspace = true
+deno_npmrc.workspace = true
+deno_package_json = { workspace = true, features = ["sync"] }
+deno_path_util.workspace = true
+deno_resolver = { workspace = true, features = ["deno_ast", "graph", "sync"] }
+deno_runtime.workspace = true
+deno_semver.workspace = true
+deno_terminal.workspace = true
+eszip.workspace = true
+node_resolver = { workspace = true, features = ["graph", "sync"] }
+
+aws-lc-rs.workspace = true
+base64.workspace = true
+bytes.workspace = true
+color-print.workspace = true
+console_static_text.workspace = true
+crossterm.workspace = true
+faster-hex.workspace = true
+flate2.workspace = true
+glob.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+import_map.workspace = true
+jsonc-parser = { workspace = true, features = ["cst", "serde"] }
+lazy-regex.workspace = true
+log = { workspace = true, features = ["serde"] }
+once_cell.workspace = true
+open.workspace = true
+pathdiff.workspace = true
+percent-encoding.workspace = true
+rand = { workspace = true, features = ["small_rng"] }
+regex.workspace = true
+same-file.workspace = true
+serde.workspace = true
+sha2.workspace = true
+spki = { workspace = true, features = ["pem"] }
+sys_traits = { workspace = true, features = ["getrandom", "filetime", "libc", "serde_json", "real", "strip_unc", "winapi"] }
+tar.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+unicode-width.workspace = true
+uuid = { workspace = true, features = ["serde", "v5"] }
+wasmparser = "0.244.0"
+
+[dev-dependencies]
+deno_core = { workspace = true, features = ["unsafe_use_unprotected_platform"] }
+pretty_assertions.workspace = true
+sys_traits = { workspace = true, features = ["memory"] }
+tempfile.workspace = true
+test_util.workspace = true

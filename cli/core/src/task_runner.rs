@@ -834,78 +834,6 @@ async fn forward_signals(
   deno_core::futures::future::join_all(futures).await;
 }
 
-#[cfg(test)]
-mod test {
-
-  use super::*;
-
-  #[test]
-  fn test_prepend_to_path() {
-    let mut env_vars = HashMap::new();
-
-    prepend_to_path(&mut env_vars, "/example".into());
-    assert_eq!(
-      env_vars,
-      HashMap::from([("PATH".into(), "/example".into())])
-    );
-
-    prepend_to_path(&mut env_vars, "/example2".into());
-    let separator = if cfg!(windows) { ";" } else { ":" };
-    assert_eq!(
-      env_vars,
-      HashMap::from([(
-        "PATH".into(),
-        format!("/example2{}/example", separator).into()
-      )])
-    );
-
-    env_vars.get_mut(OsStr::new("PATH")).unwrap().clear();
-    prepend_to_path(&mut env_vars, "/example".into());
-    assert_eq!(
-      env_vars,
-      HashMap::from([("PATH".into(), "/example".into())])
-    );
-  }
-
-  // denext: the forwarding listeners are registered before the task's future
-  // first runs, so a signal that arrives as the task starts is forwarded, not
-  // given its default action in `deno task` itself.
-  #[cfg(unix)]
-  #[tokio::test]
-  async fn signals_are_listened_to_before_the_task_runs() {
-    let handled = run_future_forwarding_signals(KillSignal::default(), async {
-      (
-        deno_signals::raise(libc::SIGURG),
-        deno_signals::raise(libc::SIGINT),
-      )
-    })
-    .await;
-    assert_eq!(handled, (true, true));
-  }
-
-  #[test]
-  fn test_get_script_with_args() {
-    let cases: &[(&[&str], &str)] = &[
-      (&[], "echo"),
-      (&["hello"], "echo 'hello'"),
-      (&["hello", "world"], "echo 'hello' 'world'"),
-      // Windows path with trailing backslash (issue #31453).
-      (&[".\\dist\\"], "echo '.\\dist\\'"),
-      // Dollar sign and backtick must not be expanded.
-      (&["$HOME"], "echo '$HOME'"),
-      (&["`cmd`"], "echo '`cmd`'"),
-      // Double quotes pass through literally.
-      (&["foo\"bar"], "echo 'foo\"bar'"),
-      // Single quote uses the POSIX `'"'"'` idiom.
-      (&["it's"], "echo 'it'\"'\"'s'"),
-    ];
-    for (argv, expected) in cases {
-      let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-      assert_eq!(get_script_with_args("echo", &argv), *expected);
-    }
-  }
-}
-
 pub struct AvailableTaskDescription {
   pub is_root: bool,
   pub is_deno: bool,
@@ -1004,4 +932,76 @@ pub fn get_available_tasks(
     }
   }
   Ok(task_descriptions)
+}
+
+#[cfg(test)]
+mod test {
+
+  use super::*;
+
+  #[test]
+  fn test_prepend_to_path() {
+    let mut env_vars = HashMap::new();
+
+    prepend_to_path(&mut env_vars, "/example".into());
+    assert_eq!(
+      env_vars,
+      HashMap::from([("PATH".into(), "/example".into())])
+    );
+
+    prepend_to_path(&mut env_vars, "/example2".into());
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    assert_eq!(
+      env_vars,
+      HashMap::from([(
+        "PATH".into(),
+        format!("/example2{}/example", separator).into()
+      )])
+    );
+
+    env_vars.get_mut(OsStr::new("PATH")).unwrap().clear();
+    prepend_to_path(&mut env_vars, "/example".into());
+    assert_eq!(
+      env_vars,
+      HashMap::from([("PATH".into(), "/example".into())])
+    );
+  }
+
+  // denext: the forwarding listeners are registered before the task's future
+  // first runs, so a signal that arrives as the task starts is forwarded, not
+  // given its default action in `deno task` itself.
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn signals_are_listened_to_before_the_task_runs() {
+    let handled = run_future_forwarding_signals(KillSignal::default(), async {
+      (
+        deno_signals::raise(libc::SIGURG),
+        deno_signals::raise(libc::SIGINT),
+      )
+    })
+    .await;
+    assert_eq!(handled, (true, true));
+  }
+
+  #[test]
+  fn test_get_script_with_args() {
+    let cases: &[(&[&str], &str)] = &[
+      (&[], "echo"),
+      (&["hello"], "echo 'hello'"),
+      (&["hello", "world"], "echo 'hello' 'world'"),
+      // Windows path with trailing backslash (issue #31453).
+      (&[".\\dist\\"], "echo '.\\dist\\'"),
+      // Dollar sign and backtick must not be expanded.
+      (&["$HOME"], "echo '$HOME'"),
+      (&["`cmd`"], "echo '`cmd`'"),
+      // Double quotes pass through literally.
+      (&["foo\"bar"], "echo 'foo\"bar'"),
+      // Single quote uses the POSIX `'"'"'` idiom.
+      (&["it's"], "echo 'it'\"'\"'s'"),
+    ];
+    for (argv, expected) in cases {
+      let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+      assert_eq!(get_script_with_args("echo", &argv), *expected);
+    }
+  }
 }

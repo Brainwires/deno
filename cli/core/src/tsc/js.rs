@@ -71,6 +71,12 @@ pub struct TscConstants {
   ignored_diagnostic_codes: Vec<u64>,
 }
 
+impl Default for TscConstants {
+  fn default() -> Self {
+    Self::new()
+  }
+}
+
 impl TscConstants {
   pub fn new() -> Self {
     Self {

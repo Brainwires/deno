@@ -4,13 +4,20 @@
 resolver = "2"
 members = [
   "cli",
+  "cli/bundle",
   "cli/core",
   "cli/desktop",
   "cli/lib",
+  "cli/lsp",
+  "cli/ops_tools",
+  "cli/pkg",
+  "cli/quality",
+  "cli/repl",
   "cli/rt",
   "cli/rt_desktop",
   "cli/snapshot",
   "cli/supply_chain",
+  "cli/test",
   "cli/tsc_assets",
   "ext/bundle",
   "ext/cache",
@@ -208,9 +215,16 @@ denort_helper = { version = "0.58.0", path = "./ext/rt_helper" }
 deno_bench_util = { version = "0.254.0", path = "./tests/bench_util" }
 deno_build_info = { version = "0.1.0", path = "./libs/build_info" }
 deno_cache_dir = { version = "0.52.0", path = "./libs/cache_dir" }
-deno_cli_core = { version = "0.1.0", path = "./cli/core" }
+deno_cli_bundle = { version = "0.1.0", path = "./cli/bundle", default-features = false }
+deno_cli_core = { version = "0.1.0", path = "./cli/core", default-features = false }
 deno_cli_desktop = { version = "0.1.0", path = "./cli/desktop" }
+deno_cli_lsp = { version = "0.1.0", path = "./cli/lsp", default-features = false }
+deno_cli_ops = { version = "0.1.0", path = "./cli/ops_tools", default-features = false }
 deno_cli_parser = { version = "0.10.0", path = "./libs/cli_parser" }
+deno_cli_pkg = { version = "0.1.0", path = "./cli/pkg", default-features = false }
+deno_cli_quality = { version = "0.1.0", path = "./cli/quality", default-features = false }
+deno_cli_repl = { version = "0.1.0", path = "./cli/repl", default-features = false }
+deno_cli_test = { version = "0.1.0", path = "./cli/test", default-features = false }
 deno_cli_types = { version = "0.1.0", path = "./libs/cli_types" }
 deno_config = { version = "0.110.0", features = ["workspace"], path = "./libs/config" }
 # Workspace binaries select the JavaScript engine at their top level. Keep the
