@@ -30,7 +30,6 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use regex::RegexBuilder;
 
-use deno_cli_core::bin_name_resolver::BinNameResolver;
 use deno_cli_core::args::CompileFlags;
 use deno_cli_core::args::ConfigFlag;
 use deno_cli_core::args::DenoSubcommand;
@@ -44,6 +43,7 @@ use deno_cli_core::args::TypeCheckMode;
 use deno_cli_core::args::UninstallFlags;
 use deno_cli_core::args::UninstallKind;
 use deno_cli_core::args::resolve_no_prompt;
+use deno_cli_core::bin_name_resolver::BinNameResolver;
 use deno_cli_core::factory::CliFactory;
 use deno_cli_core::file_fetcher::CliFileFetcher;
 use deno_cli_core::file_fetcher::CreateCliFileFetcherOptions;

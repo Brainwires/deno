@@ -107,7 +107,8 @@ async fn native_check(
     log::warn!("{} No matching files found.", colors::yellow("Warning"));
     return Ok(());
   }
-  let graph_kind = deno_cli_core::args::graph_kind(cli_options.type_check_mode());
+  let graph_kind =
+    deno_cli_core::args::graph_kind(cli_options.type_check_mode());
   let imports = factory
     .module_graph_builder()
     .await?
@@ -326,7 +327,8 @@ async fn run_native_check_once(
   //
   // Resolve the compiler first: when it is missing, say so before writing
   // anything into the project.
-  let tsc_path = deno_cli_core::tsc::native::find_native_tsc(deno_dir_root.as_deref())?;
+  let tsc_path =
+    deno_cli_core::tsc::native::find_native_tsc(deno_dir_root.as_deref())?;
   // denext: the code blocks a doc test or `check --doc` extracted live in
   // memory only; the external specifiers they import are mapped with the
   // project's, and the blocks themselves are written out below.
@@ -586,10 +588,8 @@ async fn run_native_check_once(
   // nothing resolves, in place of the compiler's TS2688 (or its silence: the
   // generated project leaves a subpath entry out), as the in-process checker
   // reports them (denoland/deno#32764).
-  let npm_compat_dir = crate::sync_types::npm_compat_dir(
-    deno_dir_root.as_deref(),
-    &project_root,
-  );
+  let npm_compat_dir =
+    crate::sync_types::npm_compat_dir(deno_dir_root.as_deref(), &project_root);
   let types_entry_diagnostics = unresolved_types_entries(
     &project_root,
     &npm_compat_dir,
@@ -670,7 +670,9 @@ fn unresolved_types_entries(
 
 /// The entry a compiler's TS2688 ("Cannot find type definition file for
 /// 'x'") is about.
-fn types_entry_of_ts2688(diagnostic: &deno_cli_core::tsc::Diagnostic) -> Option<&str> {
+fn types_entry_of_ts2688(
+  diagnostic: &deno_cli_core::tsc::Diagnostic,
+) -> Option<&str> {
   diagnostic
     .message_text
     .as_deref()?
@@ -718,7 +720,9 @@ fn explain_unresolved_imports(
             return None;
           };
           let error_ref =
-            deno_cli_core::graph_util::resolution_error_for_tsc_diagnostic(error)?;
+            deno_cli_core::graph_util::resolution_error_for_tsc_diagnostic(
+              error,
+            )?;
           if error_ref.is_module_not_found
             || !(at_start(error_ref.range)
               || dep.imports.iter().any(|i| at_start(&i.specifier_range)))
@@ -939,7 +943,9 @@ fn generated_targets_exist(generated_dir: &Path, config: &[u8]) -> bool {
 
 /// Whether a compiler diagnostic says an import, a type package or a JSX
 /// runtime did not resolve: what a stale generated project reports.
-fn needs_generated_project(diagnostic: &deno_cli_core::tsc::Diagnostic) -> bool {
+fn needs_generated_project(
+  diagnostic: &deno_cli_core::tsc::Diagnostic,
+) -> bool {
   // TS2307 / TS2792 cannot find module, TS2688 type definition file, TS2875
   // JSX runtime, TS7016 no declaration file.
   matches!(diagnostic.code, 2307 | 2792 | 2688 | 2875 | 7016)
@@ -973,7 +979,10 @@ fn log_check_roots(
     log::info!(
       "{} {}",
       colors::green("Check"),
-      deno_cli_core::util::path::relative_specifier_path_for_display(current_dir, root),
+      deno_cli_core::util::path::relative_specifier_path_for_display(
+        current_dir,
+        root
+      ),
     );
   }
 }
@@ -1095,7 +1104,10 @@ struct CodeBlocks {
 impl CodeBlocks {
   /// Report a diagnostic in a written block against the block's specifier
   /// (`file:///a/mod.ts#3-7.ts`), as the in-process checker does.
-  fn remap_diagnostics(&self, diagnostics: &mut [deno_cli_core::tsc::Diagnostic]) {
+  fn remap_diagnostics(
+    &self,
+    diagnostics: &mut [deno_cli_core::tsc::Diagnostic],
+  ) {
     let dir_name = self
       .dir
       .path()

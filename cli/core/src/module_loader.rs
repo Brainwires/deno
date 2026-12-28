@@ -764,8 +764,7 @@ impl CliModuleLoaderFactory {
   ) -> CreateModuleLoaderResult {
     let hook_registry =
       deno_runtime::deno_node::ops::module_hooks::LoaderHookRegistry::default();
-    let vitest_mocks =
-      Rc::new(crate::vitest::mocks::VitestMocks::default());
+    let vitest_mocks = Rc::new(crate::vitest::mocks::VitestMocks::default());
     let module_loader =
       Rc::new(CliModuleLoader(Rc::new(CliModuleLoaderInner {
         lib,
@@ -1924,16 +1923,14 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
         }
         None => {}
       }
-      return deno_core::ModuleLoadResponse::Sync(
-        crate::vitest::load_module(specifier),
-      );
+      return deno_core::ModuleLoadResponse::Sync(crate::vitest::load_module(
+        specifier,
+      ));
     }
 
     // A fresh instance of a module (after Vitest's `vi.resetModules()`) has
     // the code of the module without the generation query.
-    if let Some(base) =
-      crate::vitest::mocks::generation_base(specifier)
-    {
+    if let Some(base) = crate::vitest::mocks::generation_base(specifier) {
       let specifier = specifier.clone();
       let maybe_referrer = maybe_referrer.map(|r| r.specifier.clone());
       return deno_core::ModuleLoadResponse::Async(
@@ -2294,9 +2291,8 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
 
     // A fresh module instance after Vitest's `vi.resetModules()` is loaded
     // from the module without the generation query.
-    let specifier =
-      crate::vitest::mocks::generation_base(specifier)
-        .unwrap_or_else(|| specifier.clone());
+    let specifier = crate::vitest::mocks::generation_base(specifier)
+      .unwrap_or_else(|| specifier.clone());
     let inner = self.0.clone();
     let is_synchronous = options.is_synchronous;
     // A module `deno test`'s Vitest runner imports itself (its config, a
@@ -2567,8 +2563,7 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
   fn get_source_map(&self, file_name: &str) -> Option<Cow<'_, [u8]>> {
     let specifier = resolve_url(file_name).ok()?;
     let specifier =
-      crate::vitest::mocks::generation_base(&specifier)
-        .unwrap_or(specifier);
+      crate::vitest::mocks::generation_base(&specifier).unwrap_or(specifier);
     match specifier.scheme() {
       // we should only be looking for emits for schemes that denote external
       // modules, which the disk_cache supports
@@ -2631,8 +2626,7 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
   ) -> Option<String> {
     let specifier = resolve_url(file_name).ok()?;
     let specifier =
-      crate::vitest::mocks::generation_base(&specifier)
-        .unwrap_or(specifier);
+      crate::vitest::mocks::generation_base(&specifier).unwrap_or(specifier);
     let graph = self.0.graph_container.graph();
 
     let code = match graph.get(&specifier) {

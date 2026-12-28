@@ -24,8 +24,8 @@ use super::unfurl::PositionOrSourceRangeRef;
 use super::unfurl::SpecifierUnfurler;
 use super::unfurl::SpecifierUnfurlerDiagnostic;
 use super::unfurl::SpecifierUnfurlerSys;
-use deno_cli_core::sys::CliSys;
 use crate::unfurl_utils::is_safe_unquoted_comment_value;
+use deno_cli_core::sys::CliSys;
 
 fn jsx_pragma(name: &str, value: &str) -> Result<String, AnyError> {
   if !is_safe_unquoted_comment_value(value) {

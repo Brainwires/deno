@@ -723,7 +723,8 @@ fn write_embedded_types_node(dest: &Path) -> Result<(), AnyError> {
     return Ok(());
   }
   publish_dir_atomic(dest, is_embedded_types_node, |dir| {
-    for (name, asset) in deno_cli_core::tsc::LAZILY_LOADED_STATIC_ASSETS.iter() {
+    for (name, asset) in deno_cli_core::tsc::LAZILY_LOADED_STATIC_ASSETS.iter()
+    {
       let Some(relative) = name.strip_prefix("node/") else {
         continue;
       };

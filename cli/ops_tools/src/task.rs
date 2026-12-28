@@ -67,20 +67,21 @@ pub async fn execute_script(
       "deno task couldn't find deno.json(c) or package.json. See https://docs.deno.com/go/config"
     )
   }
-  let force_use_pkg_json =
-    std::env::var_os(deno_cli_core::task_runner::USE_PKG_JSON_HIDDEN_ENV_VAR_NAME)
-      .map(|v| {
-        // always remove so sub processes don't inherit this env var
+  let force_use_pkg_json = std::env::var_os(
+    deno_cli_core::task_runner::USE_PKG_JSON_HIDDEN_ENV_VAR_NAME,
+  )
+  .map(|v| {
+    // always remove so sub processes don't inherit this env var
 
-        // SAFETY: single-threaded at this point in startup
-        unsafe {
-          std::env::remove_var(
-            deno_cli_core::task_runner::USE_PKG_JSON_HIDDEN_ENV_VAR_NAME,
-          )
-        };
-        v == "1"
-      })
-      .unwrap_or(false);
+    // SAFETY: single-threaded at this point in startup
+    unsafe {
+      std::env::remove_var(
+        deno_cli_core::task_runner::USE_PKG_JSON_HIDDEN_ENV_VAR_NAME,
+      )
+    };
+    v == "1"
+  })
+  .unwrap_or(false);
 
   // TODO(bartlomieju): this whole huge if statement should be a separate function, preferably with unit tests
   let (packages_task_configs, name) = if let Some(filter) = &task_flags.filter {
@@ -196,8 +197,7 @@ pub async fn execute_script(
   let npm_resolver = factory.npm_resolver().await?;
   let node_resolver = factory.node_resolver().await?;
   let progress_bar = factory.text_only_progress_bar();
-  let task_cache =
-    crate::task_cache::TaskCache::new(&factory.deno_dir()?.root);
+  let task_cache = crate::task_cache::TaskCache::new(&factory.deno_dir()?.root);
   let mut env_vars = task_runner::real_env_vars();
 
   if flags.tunnel {

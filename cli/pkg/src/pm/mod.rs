@@ -664,7 +664,9 @@ pub async fn add(
         {
           bail!(
             "{entry_text} is missing a prefix. Did you mean `{}`?",
-            deno_cli_core::colors::yellow(format!("deno {cmd_name} jsr:{package_req}"))
+            deno_cli_core::colors::yellow(format!(
+              "deno {cmd_name} jsr:{package_req}"
+            ))
           )
         } else if npm_resolver
           .req_to_nv(&package_req)
@@ -675,7 +677,9 @@ pub async fn add(
         {
           bail!(
             "{entry_text} is missing a prefix. Did you mean `{}`?",
-            deno_cli_core::colors::yellow(format!("deno {cmd_name} npm:{package_req}"))
+            deno_cli_core::colors::yellow(format!(
+              "deno {cmd_name} npm:{package_req}"
+            ))
           )
         } else {
           bail!(
@@ -719,14 +723,18 @@ pub async fn add(
           bail!(
             "{} was not found, but a matching npm package exists. Did you mean `{}`?",
             deno_cli_core::colors::red(package_name),
-            deno_cli_core::colors::yellow(format!("deno {cmd_name} npm:{package_req}"))
+            deno_cli_core::colors::yellow(format!(
+              "deno {cmd_name} npm:{package_req}"
+            ))
           );
         }
         Some(NotFoundHelp::JsrPackage) => {
           bail!(
             "{} was not found, but a matching jsr package exists. Did you mean `{}`?",
             deno_cli_core::colors::red(package_name),
-            deno_cli_core::colors::yellow(format!("deno {cmd_name} jsr:{package_req}"))
+            deno_cli_core::colors::yellow(format!(
+              "deno {cmd_name} jsr:{package_req}"
+            ))
           )
         }
         Some(NotFoundHelp::PreReleaseVersion(version)) => {
@@ -738,7 +746,10 @@ pub async fn add(
             ))
           )
         }
-        None => bail!("{} was not found.", deno_cli_core::colors::red(package_name)),
+        None => bail!(
+          "{} was not found.",
+          deno_cli_core::colors::red(package_name)
+        ),
       },
       PackageAndVersion::Selected(selected) => {
         selected_packages.push(selected);
@@ -832,7 +843,9 @@ pub async fn add(
     }
   }
 
-  deno_cli_core::supply_chain::downloads::set_dependency_check(dependency_check);
+  deno_cli_core::supply_chain::downloads::set_dependency_check(
+    dependency_check,
+  );
   let result = npm_install_after_modification(
     flags,
     Some(jsr_resolver),
@@ -891,9 +904,11 @@ async fn check_added_npm_packages(
     },
     &npm_packages
       .iter()
-      .map(|nv| deno_cli_core::supply_chain::downloads::AddedNpmPackage {
-        name: nv.name.to_string(),
-      })
+      .map(
+        |nv| deno_cli_core::supply_chain::downloads::AddedNpmPackage {
+          name: nv.name.to_string(),
+        },
+      )
       .collect::<Vec<_>>(),
     |name| {
       let prefix = format!("{name}@");
@@ -918,7 +933,10 @@ async fn check_added_npm_packages(
 async fn dependency_low_download_check(
   cli_factory: &CliFactory,
   selected_packages: &[SelectedPackage],
-) -> Result<Option<deno_cli_core::supply_chain::downloads::DependencyCheck>, AnyError> {
+) -> Result<
+  Option<deno_cli_core::supply_chain::downloads::DependencyCheck>,
+  AnyError,
+> {
   let mut known = selected_packages
     .iter()
     .filter_map(|p| p.package_name.strip_prefix("npm:"))
@@ -937,13 +955,15 @@ async fn dependency_low_download_check(
       }
     }
   }
-  Ok(Some(deno_cli_core::supply_chain::downloads::DependencyCheck {
-    known,
-    allow_flag: cli_factory
-      .cli_options()?
-      .allow_low_downloads()
-      .map(|names| names.to_vec()),
-  }))
+  Ok(Some(
+    deno_cli_core::supply_chain::downloads::DependencyCheck {
+      known,
+      allow_flag: cli_factory
+        .cli_options()?
+        .allow_low_downloads()
+        .map(|names| names.to_vec()),
+    },
+  ))
 }
 
 struct SelectedPackage {
@@ -1403,7 +1423,10 @@ pub async fn remove(
 
 pub(crate) async fn create_dep_manager_and_resolvers(
   factory: &CliFactory,
-) -> Result<(deps::DepManager, Arc<deno_cli_core::jsr::JsrFetchResolver>), AnyError> {
+) -> Result<
+  (deps::DepManager, Arc<deno_cli_core::jsr::JsrFetchResolver>),
+  AnyError,
+> {
   let cli_options = factory.cli_options()?;
   let workspace = cli_options.workspace();
   let http_client = factory.http_client_provider();
@@ -1677,7 +1700,10 @@ pub async fn link(
   let mut changed = false;
   for (display, rel_str) in &resolved {
     if existing.contains(rel_str) {
-      log::info!("{} is already linked", deno_cli_core::colors::yellow(display));
+      log::info!(
+        "{} is already linked",
+        deno_cli_core::colors::yellow(display)
+      );
       continue;
     }
     links_arr.append(jsonc_parser::cst::CstInputValue::String(rel_str.clone()));

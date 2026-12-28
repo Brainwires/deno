@@ -23,8 +23,8 @@ use deno_cli_core::args::PackFlags;
 use deno_cli_core::args::resolve_file_patterns;
 use deno_cli_core::factory::CliFactory;
 use deno_cli_core::graph_util::CreatePublishGraphOptions;
-use deno_cli_core::sys::CliSys;
 use deno_cli_core::graph_util::collect_no_slow_type_diagnostics;
+use deno_cli_core::sys::CliSys;
 use deno_cli_core::util::display::human_size;
 
 mod extensions;
@@ -48,8 +48,10 @@ pub async fn pack(
 
   // Check if git repository is clean (unless --allow-dirty)
   if !pack_flags.allow_dirty
-    && let Some(dirty) =
-      deno_cli_core::util::git::check_if_git_repo_dirty(cli_options.initial_cwd()).await
+    && let Some(dirty) = deno_cli_core::util::git::check_if_git_repo_dirty(
+      cli_options.initial_cwd(),
+    )
+    .await
   {
     bail!(
       "Git repository has uncommitted changes. Use --allow-dirty to pack anyway.\n{}",

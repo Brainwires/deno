@@ -93,13 +93,13 @@ use super::semantic_tokens::SemanticTokensBuilder;
 use super::text::LineIndex;
 use super::urls::uri_to_url;
 use super::urls::url_to_uri;
-use deno_cli_core::args::FmtOptionsConfig;
-use deno_cli_core::args::jsr_url;
 use crate::completions::CompletionItemData;
 use crate::documents::Document;
 use crate::logging::lsp_warn;
 use crate::resolver::SingleReferrerGraphResolver;
 use crate::urls::normalize_path;
+use deno_cli_core::args::FmtOptionsConfig;
+use deno_cli_core::args::jsr_url;
 use deno_cli_core::tsc::MISSING_DEPENDENCY_SPECIFIER;
 use deno_cli_core::tsc::ResolveArgs;
 use deno_cli_core::util::path::relative_specifier;
@@ -5104,38 +5104,39 @@ fn op_load<'s>(
     .performance
     .mark_with_args("tsc.op.op_load", specifier);
   let specifier = state.specifier_map.normalize(specifier)?;
-  let maybe_load_response =
-    if let Some(source) = deno_cli_core::tsc::load_raw_import_source(&specifier) {
-      Some(LoadResponse {
-        data: DocumentText::Static(source),
-        script_kind: deno_cli_core::tsc::as_ts_script_kind(MediaType::TypeScript),
-        version: Some("1".to_string()),
-        is_cjs: false,
-        is_classic_script: false,
-      })
+  let maybe_load_response = if let Some(source) =
+    deno_cli_core::tsc::load_raw_import_source(&specifier)
+  {
+    Some(LoadResponse {
+      data: DocumentText::Static(source),
+      script_kind: deno_cli_core::tsc::as_ts_script_kind(MediaType::TypeScript),
+      version: Some("1".to_string()),
+      is_cjs: false,
+      is_classic_script: false,
+    })
+  } else {
+    let module = if specifier.as_str() == MISSING_DEPENDENCY_SPECIFIER {
+      None
     } else {
-      let module = if specifier.as_str() == MISSING_DEPENDENCY_SPECIFIER {
-        None
-      } else {
-        state.get_module(&specifier)
-      };
-      module.as_ref().map(|m| {
-        let data =
-          if m.media_type == MediaType::Json && m.text.len() > 10_000_000 {
-            // VSCode's TS server types large JSON files this way.
-            DocumentText::Static("{}\n")
-          } else {
-            m.text.clone()
-          };
-        LoadResponse {
-          data,
-          script_kind: deno_cli_core::tsc::as_ts_script_kind(m.media_type),
-          version: state.script_version(&specifier),
-          is_cjs: m.resolution_mode == ResolutionMode::Require,
-          is_classic_script: m.notebook_uri.is_some(),
-        }
-      })
+      state.get_module(&specifier)
     };
+    module.as_ref().map(|m| {
+      let data = if m.media_type == MediaType::Json && m.text.len() > 10_000_000
+      {
+        // VSCode's TS server types large JSON files this way.
+        DocumentText::Static("{}\n")
+      } else {
+        m.text.clone()
+      };
+      LoadResponse {
+        data,
+        script_kind: deno_cli_core::tsc::as_ts_script_kind(m.media_type),
+        version: state.script_version(&specifier),
+        is_cjs: m.resolution_mode == ResolutionMode::Require,
+        is_classic_script: m.notebook_uri.is_some(),
+      }
+    })
+  };
   let serialized = maybe_load_response.to_v8(scope)?;
   state.performance.measure(mark);
   Ok(serialized)
@@ -5895,7 +5896,9 @@ fn run_tsc_thread(
   ));
   let mut tsc_runtime = JsRuntime::new(RuntimeOptions {
     extensions,
-    create_params: create_isolate_create_params(&deno_cli_core::sys::CliSys::default()),
+    create_params: create_isolate_create_params(
+      &deno_cli_core::sys::CliSys::default(),
+    ),
     startup_snapshot: deno_snapshots::CLI_SNAPSHOT,
     extension_transpiler: deno_cli_core::tsc::tsc_extension_transpiler(),
     inspector: has_inspector_server,
@@ -6721,7 +6724,6 @@ mod tests {
   use test_util::TempDir;
 
   use super::*;
-  use deno_cli_core::cache::HttpCache;
   use crate::cache::LspCache;
   use crate::compiler_options::LspCompilerOptionsResolver;
   use crate::config::Config;
@@ -6731,6 +6733,7 @@ mod tests {
   use crate::lint::LspLinterResolver;
   use crate::resolver::LspResolver;
   use crate::text::LineIndex;
+  use deno_cli_core::cache::HttpCache;
 
   #[test]
   fn test_find_mergeable_named_import() {

@@ -45,15 +45,15 @@ use deno_semver::jsr::JsrPackageReqReference;
 use deno_semver::npm::NpmPackageReqReference;
 use node_resolver::NodeResolverSys;
 
-use deno_cli_core::node::CliNodeResolver;
-use deno_cli_core::node::CliPackageJsonResolver;
-use deno_cli_core::resolver::CliNpmReqResolver;
-use deno_cli_core::sys::CliSys;
 use crate::unfurl_utils::ImportMetaResolveCollector;
 use crate::unfurl_utils::SpecifierTextContext;
 use crate::unfurl_utils::dynamic_argument_prefix_range;
 use crate::unfurl_utils::specifier_text_change;
 use crate::unfurl_utils::to_range;
+use deno_cli_core::node::CliNodeResolver;
+use deno_cli_core::node::CliPackageJsonResolver;
+use deno_cli_core::resolver::CliNpmReqResolver;
+use deno_cli_core::sys::CliSys;
 
 #[derive(Debug, Clone)]
 pub enum SpecifierUnfurlerDiagnostic {

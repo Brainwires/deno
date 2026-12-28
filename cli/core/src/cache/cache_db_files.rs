@@ -26,8 +26,7 @@ pub const STALE_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// A version's own cache database is marked used (its modification time set)
 /// at most this often, so a read-only run doesn't write the file every time.
-pub const LAST_USED_REFRESH: Duration =
-  Duration::from_secs(24 * 60 * 60);
+pub const LAST_USED_REFRESH: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// A version's database that has gone unused this long is opened under the
 /// upkeep lock ([`lock_for_long_unused_open`]): a day short of
@@ -197,11 +196,7 @@ pub fn lock_for_long_unused_open(
 /// cache's [`UpkeepLock`]; when it can't be taken at once (a version is
 /// opening a long-unused database, or another pass runs) nothing is removed
 /// this time.
-pub fn prune_stale_versions(
-  base: &Path,
-  current: &Path,
-  now: SystemTime,
-) {
+pub fn prune_stale_versions(base: &Path, current: &Path, now: SystemTime) {
   let pass = prune_pass(base, current, now);
   log::debug!(
     "Pruning the versions of cache database '{}': {pass}",

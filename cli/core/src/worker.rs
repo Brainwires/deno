@@ -35,11 +35,11 @@ use deno_semver::npm::NpmPackageReqReference;
 use tokio::select;
 
 use crate::args::CliLockfile;
+use crate::hmr::HmrRunner;
+use crate::hmr::HmrRunnerState;
 use crate::npm::CliNpmInstaller;
 use crate::npm::CliNpmResolver;
 use crate::sys::CliSys;
-use crate::hmr::HmrRunner;
-use crate::hmr::HmrRunnerState;
 use crate::util::file_watcher::WatcherCommunicator;
 use crate::util::file_watcher::WatcherRestartMode;
 use crate::util::progress_bar::ProgressBar;

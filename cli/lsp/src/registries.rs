@@ -35,6 +35,7 @@ use super::path_to_regex::StringOrVec;
 use super::path_to_regex::Token;
 use super::path_to_regex::parse;
 use super::path_to_regex::string_to_regex;
+use crate::completions::CompletionItemData;
 use deno_cli_core::cache::GlobalHttpCache;
 use deno_cli_core::cache::HttpCache;
 use deno_cli_core::file_fetcher::CliFileFetcher;
@@ -42,7 +43,6 @@ use deno_cli_core::file_fetcher::CreateCliFileFetcherOptions;
 use deno_cli_core::file_fetcher::TextDecodedFile;
 use deno_cli_core::file_fetcher::create_cli_file_fetcher;
 use deno_cli_core::http_util::HttpClientProvider;
-use crate::completions::CompletionItemData;
 use deno_cli_core::sys::CliSys;
 
 const CONFIG_PATH: &str = "/.well-known/deno-import-intellisense.json";

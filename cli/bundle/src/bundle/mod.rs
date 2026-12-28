@@ -69,6 +69,7 @@ use node_resolver::errors::PackageSubpathResolveError;
 pub use provider::CliBundleProvider;
 use sys_traits::PathsInErrorsExt;
 
+use crate::bundle::externals::ExternalsMatcher;
 use deno_cli_core::args::BundleFlags;
 use deno_cli_core::args::Flags;
 use deno_cli_core::args::TypeCheckMode;
@@ -87,7 +88,6 @@ use deno_cli_core::node::CliNodeResolver;
 use deno_cli_core::npm::CliNpmResolver;
 use deno_cli_core::resolver::CliCjsTracker;
 use deno_cli_core::resolver::CliResolver;
-use crate::bundle::externals::ExternalsMatcher;
 use deno_cli_core::util::file_watcher::WatcherRestartMode;
 use deno_cli_core::util::fs::canonicalize_path;
 
@@ -348,8 +348,9 @@ pub async fn bundle(
   }
   // one `deno bundle` writes an output at a time (held while watching too)
   let _output_lock = {
-    let cwd =
-      deno_cli_core::util::env::resolve_cwd_or_fallback(flags.initial_cwd.as_deref());
+    let cwd = deno_cli_core::util::env::resolve_cwd_or_fallback(
+      flags.initial_cwd.as_deref(),
+    );
     if let Some(output_dir) = &bundle_flags.output_dir {
       deno_cli_core::cache::lock::lock_artifact(
         &cwd,
@@ -1440,7 +1441,9 @@ enum BundleErrorKind {
   #[error(transparent)]
   ResolveUrlOrPathError(#[from] deno_path_util::ResolveUrlOrPathError),
   #[error(transparent)]
-  PrepareModuleLoad(#[from] deno_cli_core::module_loader::PrepareModuleLoadError),
+  PrepareModuleLoad(
+    #[from] deno_cli_core::module_loader::PrepareModuleLoadError,
+  ),
   #[error(transparent)]
   ResolveReqWithSubPath(#[from] deno_resolver::npm::ResolveReqWithSubPathError),
   #[error(transparent)]
@@ -1879,7 +1882,9 @@ pub enum BundleLoadErrorKind {
   Emit(#[from] deno_ast::EmitError),
   #[class(generic)]
   #[error("Prepare module load error")]
-  PrepareModuleLoad(#[from] deno_cli_core::module_loader::PrepareModuleLoadError),
+  PrepareModuleLoad(
+    #[from] deno_cli_core::module_loader::PrepareModuleLoadError,
+  ),
 
   #[class(generic)]
   #[error("Package.json load error")]
@@ -3090,9 +3095,9 @@ fn print_finished_message(
           info.relative_path.display()
         ))
       },
-      deno_terminal::colors::gray(
-        deno_cli_core::util::display::human_size(info.size as f64,)
-      )
+      deno_terminal::colors::gray(deno_cli_core::util::display::human_size(
+        info.size as f64,
+      ))
     ));
   }
   output.push('\n');

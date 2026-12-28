@@ -27,17 +27,17 @@ use deno_path_util::url_to_file_path;
 use deno_terminal::colors;
 use rand::Rng;
 
-use deno_cli_core::bin_name_resolver::BinNameResolver;
+use crate::standalone::binary::WriteBinOptions;
+use crate::standalone::binary::is_standalone_binary;
 use deno_cli_core::args::CliOptions;
 use deno_cli_core::args::CompileFlags;
 use deno_cli_core::args::ConfigFlag;
 use deno_cli_core::args::DenoSubcommand;
 use deno_cli_core::args::Flags;
 use deno_cli_core::args::TypeCheckMode;
+use deno_cli_core::bin_name_resolver::BinNameResolver;
 use deno_cli_core::factory::CliFactory;
 use deno_cli_core::graph_util::ModuleGraphCreator;
-use crate::standalone::binary::WriteBinOptions;
-use crate::standalone::binary::is_standalone_binary;
 use deno_cli_core::util::file_watcher;
 use deno_cli_core::util::file_watcher::WatcherCommunicator;
 use deno_cli_core::util::fs::canonicalize_path_maybe_not_exists;
@@ -98,7 +98,9 @@ async fn compile_inner(
   // framework and generate an entrypoint automatically.
   let source_dir = if compile_flags.source_file == "." {
     Some(flags.initial_cwd.clone().unwrap_or_else(|| {
-      deno_cli_core::util::env::resolve_cwd(None).unwrap().to_path_buf()
+      deno_cli_core::util::env::resolve_cwd(None)
+        .unwrap()
+        .to_path_buf()
     }))
   } else {
     let path = PathBuf::from(&compile_flags.source_file);
@@ -109,7 +111,9 @@ async fn compile_inner(
         .initial_cwd
         .clone()
         .unwrap_or_else(|| {
-          deno_cli_core::util::env::resolve_cwd(None).unwrap().to_path_buf()
+          deno_cli_core::util::env::resolve_cwd(None)
+            .unwrap()
+            .to_path_buf()
         })
         .join(path)
     };
@@ -220,7 +224,9 @@ async fn compile_inner(
     // ship it alongside the bundle so the walk-up succeeds without the
     // user having to thread `--include` themselves.
     let initial_cwd_for_pkg = flags.initial_cwd.clone().unwrap_or_else(|| {
-      deno_cli_core::util::env::resolve_cwd(None).unwrap().to_path_buf()
+      deno_cli_core::util::env::resolve_cwd(None)
+        .unwrap()
+        .to_path_buf()
     });
     if let Some(pkg_json_path) =
       closest_package_json(&initial_cwd_for_pkg, &compile_flags.source_file)
@@ -309,7 +315,9 @@ async fn run_bundle_for_compile(
 ) -> Result<BundleForCompileResult, AnyError> {
   let bundle_flags = Arc::new(flags.clone());
   let initial_cwd = flags.initial_cwd.clone().unwrap_or_else(|| {
-    deno_cli_core::util::env::resolve_cwd(None).unwrap().to_path_buf()
+    deno_cli_core::util::env::resolve_cwd(None)
+      .unwrap()
+      .to_path_buf()
   });
 
   let main_bytes = bundle_one_for_compile(
@@ -699,7 +707,8 @@ pub async fn compile_binary(
     },
   )?;
   let module_graph_creator = factory.module_graph_creator().await?;
-  let binary_writer = create_compile_binary_writer(&factory, is_desktop).await?;
+  let binary_writer =
+    create_compile_binary_writer(&factory, is_desktop).await?;
   let entrypoint = cli_options.resolve_main_module()?;
   let bin_name_resolver = factory.bin_name_resolver()?;
   let output_path = resolve_compile_executable_output_path(

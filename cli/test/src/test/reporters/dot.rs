@@ -22,12 +22,12 @@ impl DotTestReporter {
     cwd: Url,
     failure_format_options: TestFailureFormatOptions,
   ) -> DotTestReporter {
-    let console_width = if let Some(size) = deno_cli_core::util::console::console_size()
-    {
-      size.cols as usize
-    } else {
-      0
-    };
+    let console_width =
+      if let Some(size) = deno_cli_core::util::console::console_size() {
+        size.cols as usize
+      } else {
+        0
+      };
     let console_width = (console_width as f32 * 0.8) as usize;
     DotTestReporter {
       n: 0,

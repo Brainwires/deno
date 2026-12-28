@@ -46,7 +46,9 @@ pub fn register_native_check_runner(f: NativeCheckRunner) {
   let _ = NATIVE_CHECK_RUNNER.set(f);
 }
 
-pub async fn run_native_check(check: NativeCheck<'_>) -> Result<bool, AnyError> {
+pub async fn run_native_check(
+  check: NativeCheck<'_>,
+) -> Result<bool, AnyError> {
   let Some(runner) = NATIVE_CHECK_RUNNER.get() else {
     deno_core::anyhow::bail!("native check runner hook not registered");
   };

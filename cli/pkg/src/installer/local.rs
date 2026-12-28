@@ -26,12 +26,7 @@ pub async fn install_local(
 ) -> Result<(), AnyError> {
   match install_flags {
     InstallFlagsLocal::Add(add_flags) => {
-      crate::pm::add(
-        flags,
-        add_flags,
-        crate::pm::AddCommandName::Install,
-      )
-      .await
+      crate::pm::add(flags, add_flags, crate::pm::AddCommandName::Install).await
     }
     InstallFlagsLocal::Entrypoints(entrypoints) => {
       super::install_from_entrypoints(flags, entrypoints).await

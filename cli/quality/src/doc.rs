@@ -45,7 +45,6 @@ use deno_cli_core::args::DocHtmlFlag;
 use deno_cli_core::args::DocSourceFileFlag;
 use deno_cli_core::args::Flags;
 use deno_cli_core::colors;
-use deno_cli_core::util::display;
 use deno_cli_core::factory::CliFactory;
 use deno_cli_core::file_fetcher::TextDecodedFile;
 use deno_cli_core::graph_util::GraphWalkErrorsOptions;
@@ -53,6 +52,7 @@ use deno_cli_core::graph_util::graph_exit_integrity_errors;
 use deno_cli_core::graph_util::graph_walk_errors;
 use deno_cli_core::sys::CliSys;
 use deno_cli_core::tsc::get_types_declaration_file_text;
+use deno_cli_core::util::display;
 use deno_cli_core::util::fs::CollectSpecifiersOptions;
 use deno_cli_core::util::fs::collect_specifiers;
 

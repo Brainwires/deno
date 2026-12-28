@@ -68,12 +68,12 @@ use super::documents::DocumentModule;
 use super::documents::LanguageId;
 use super::documents::OpenDocument;
 use super::language_server::StateSnapshot;
-use deno_cli_core::http_util::HttpClientProvider;
 use crate::completions::CompletionItemData;
 use crate::logging::lsp_debug;
 use crate::logging::lsp_log;
 use crate::logging::lsp_warn;
 use crate::urls::normalize_uri;
+use deno_cli_core::http_util::HttpClientProvider;
 use deno_cli_core::tsc::IGNORED_DIAGNOSTIC_CODES;
 use deno_cli_core::tsc::native_pin;
 
@@ -386,8 +386,9 @@ async fn run_sync_types(
       .env(deno_cli_quality::sync_types::SYNC_TYPES_FOR_EDITOR_ENV, "1")
       .env_remove(TSGO_LSP_ENV);
     if extra_specifiers.is_empty() {
-      command
-        .env_remove(deno_cli_quality::sync_types::SYNC_TYPES_EXTRA_SPECIFIERS_ENV);
+      command.env_remove(
+        deno_cli_quality::sync_types::SYNC_TYPES_EXTRA_SPECIFIERS_ENV,
+      );
     } else {
       command.env(
         deno_cli_quality::sync_types::SYNC_TYPES_EXTRA_SPECIFIERS_ENV,
@@ -787,7 +788,8 @@ impl TsGoServerInner {
   /// sent again.
   fn set_root_configs(&self, roots: &[PathBuf]) {
     for root in roots {
-      let config = deno_cli_core::tsc::tsconfig_gen::build_editor_root_config(root);
+      let config =
+        deno_cli_core::tsc::tsconfig_gen::build_editor_root_config(root);
       let Ok(text) = serde_json::to_string_pretty(&config) else {
         continue;
       };

@@ -17,6 +17,7 @@ use deno_semver::npm::NpmPackageReqReference;
 use deno_semver::package::PackageReq;
 use node_resolver::BinValue;
 
+use crate::pm::CacheTopLevelDepsOptions;
 use deno_cli_core::args::CliOptions;
 use deno_cli_core::args::ConfigFlag;
 use deno_cli_core::args::DenoXShimName;
@@ -28,7 +29,6 @@ use deno_cli_core::factory::CliFactory;
 use deno_cli_core::node::CliNodeResolver;
 use deno_cli_core::npm::CliManagedNpmResolver;
 use deno_cli_core::npm::CliNpmResolver;
-use crate::pm::CacheTopLevelDepsOptions;
 use deno_cli_core::util::console::ConfirmOptions;
 use deno_cli_core::util::console::confirm;
 use deno_cli_core::util::draw_thread::DrawThread;

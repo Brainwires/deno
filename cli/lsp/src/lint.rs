@@ -17,8 +17,6 @@ use deno_runtime::tokio_util::create_basic_runtime;
 use once_cell::sync::Lazy;
 use tower_lsp::lsp_types as lsp;
 
-use deno_cli_core::args::LintFlags;
-use deno_cli_core::args::LintOptions;
 use crate::analysis::DataQuickFix;
 use crate::analysis::prepend_whitespace;
 use crate::compiler_options::LspCompilerOptionsResolver;
@@ -27,6 +25,8 @@ use crate::documents::DocumentModule;
 use crate::logging::lsp_log;
 use crate::logging::lsp_warn;
 use crate::resolver::LspResolver;
+use deno_cli_core::args::LintFlags;
+use deno_cli_core::args::LintOptions;
 use deno_cli_quality::lint::CliLinter;
 use deno_cli_quality::lint::CliLinterOptions;
 use deno_cli_quality::lint::LintRuleProvider;

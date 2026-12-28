@@ -278,8 +278,9 @@ impl TestReporter for JunitTestReporter {
         .serialize(std::io::stdout())
         .with_context(|| "Failed to write JUnit report to stdout")?;
     } else {
-      let file = deno_cli_core::util::fs::create_file(Path::new(&self.output_path))
-        .context("Failed to open JUnit report file.")?;
+      let file =
+        deno_cli_core::util::fs::create_file(Path::new(&self.output_path))
+          .context("Failed to open JUnit report file.")?;
       report.serialize(file).with_context(|| {
         format!("Failed to write JUnit report to {}", self.output_path)
       })?;

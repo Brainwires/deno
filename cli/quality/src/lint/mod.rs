@@ -37,6 +37,7 @@ use log::debug;
 use reporters::LintReporter;
 use reporters::create_reporter;
 
+use crate::fmt::run_parallelized;
 use deno_cli_core::args::CliOptions;
 use deno_cli_core::args::Flags;
 use deno_cli_core::args::LintFlags;
@@ -50,7 +51,6 @@ use deno_cli_core::factory::CliFactory;
 use deno_cli_core::graph_util::CreatePublishGraphOptions;
 use deno_cli_core::graph_util::ModuleGraphCreator;
 use deno_cli_core::sys::CliSys;
-use crate::fmt::run_parallelized;
 use deno_cli_core::util::display;
 use deno_cli_core::util::file_watcher;
 use deno_cli_core::util::file_watcher::WatcherCommunicator;

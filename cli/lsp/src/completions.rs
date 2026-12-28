@@ -44,8 +44,8 @@ use super::resolver::LspResolver;
 use super::search::PackageSearchApi;
 use super::text::LineIndex;
 use super::tsc;
-use deno_cli_core::jsr::JsrFetchResolver;
 use crate::registries::DocumentationCompletionItemData;
+use deno_cli_core::jsr::JsrFetchResolver;
 use deno_cli_core::util::env::resolve_cwd;
 use deno_cli_core::util::path::is_importable_ext;
 use deno_cli_core::util::path::relative_specifier;
@@ -1135,11 +1135,11 @@ mod tests {
   use test_util::TempDir;
 
   use super::*;
-  use deno_cli_core::cache::HttpCache;
   use crate::cache::LspCache;
   use crate::documents::LanguageId;
   use crate::search::tests::TestPackageSearchApi;
   use crate::urls::url_to_uri;
+  use deno_cli_core::cache::HttpCache;
 
   fn setup(
     open_sources: &[(&str, &str, i32, LanguageId)],

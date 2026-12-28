@@ -1459,7 +1459,9 @@ impl<'a> DenoCompileBinaryWriter<'a> {
     log::info!(
       "{} {}\n",
       deno_cli_core::colors::bold("Remote modules:"),
-      deno_cli_core::util::display::human_size(section_sizes.remote_modules as f64)
+      deno_cli_core::util::display::human_size(
+        section_sizes.remote_modules as f64
+      )
     );
 
     write_binary_bytes(writer, original_bin, data_section_bytes, compile_flags)

@@ -65,20 +65,20 @@ use regex::Regex;
 use serde::Deserialize;
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::ops;
 use deno_cli_core::args::CliOptions;
 use deno_cli_core::args::Flags;
 use deno_cli_core::args::TestFlags;
 use deno_cli_core::args::TestReporterConfig;
 use deno_cli_core::args::graph_kind;
 use deno_cli_core::colors;
-use deno_cli_core::util::display;
 use deno_cli_core::factory::CliFactory;
 use deno_cli_core::file_fetcher::CliFileFetcher;
 use deno_cli_core::graph_container::CheckSpecifiersOptions;
 use deno_cli_core::graph_container::ModuleGraphContainer;
 use deno_cli_core::graph_util::has_graph_root_local_dependent_changed;
-use crate::ops;
 use deno_cli_core::sys::CliSys;
+use deno_cli_core::util::display;
 use deno_cli_core::util::extract::extract_doc_tests;
 use deno_cli_core::util::file_watcher;
 use deno_cli_core::util::fs::CollectSpecifiersOptions;
@@ -2266,11 +2266,13 @@ fn test_plan_entries(
 ) -> Vec<deno_cli_core::sandbox::enforce::PlanEntry> {
   specifiers_with_mode
     .iter()
-    .map(|(specifier, mode)| deno_cli_core::sandbox::enforce::PlanEntry {
-      specifier: specifier.to_string(),
-      run: mode.needs_test_run(),
-      doc: mode.needs_test_extraction(),
-    })
+    .map(
+      |(specifier, mode)| deno_cli_core::sandbox::enforce::PlanEntry {
+        specifier: specifier.to_string(),
+        run: mode.needs_test_run(),
+        doc: mode.needs_test_extraction(),
+      },
+    )
     .collect()
 }
 

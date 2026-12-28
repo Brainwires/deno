@@ -97,9 +97,7 @@ fn process_output_files(
     for output_file in output_files {
       let processed_contents = crate::bundle::maybe_process_contents(
         &output_file,
-        crate::bundle::should_replace_require_shim(
-          bundle_flags.platform,
-        ),
+        crate::bundle::should_replace_require_shim(bundle_flags.platform),
         bundle_flags.minify,
       )?;
       let contents = processed_contents
@@ -177,9 +175,7 @@ impl BundleProvider for CliBundleProvider {
           match super::process_result(
             &result,
             &bundler.cwd,
-            crate::bundle::should_replace_require_shim(
-              bundle_flags.platform,
-            ),
+            crate::bundle::should_replace_require_shim(bundle_flags.platform),
             bundle_flags.minify,
             bundler.input,
             bundle_flags.output_dir.as_ref().map(Path::new),

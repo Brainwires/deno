@@ -20,10 +20,11 @@ use deno_terminal::colors;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
-use deno_cli_core::factory::CliFactory;
+use crate::repl;
 use deno_cli_core::args::Flags;
 use deno_cli_core::args::JupyterFlags;
 use deno_cli_core::cdp;
+use deno_cli_core::factory::CliFactory;
 use deno_cli_core::ops::jupyter::IopubMessage;
 use deno_cli_core::ops::jupyter::JupyterReplRequest;
 use deno_cli_core::ops::jupyter::KernelConnectionInfo;
@@ -32,7 +33,6 @@ use deno_cli_core::ops::jupyter::KernelIopubReceiver;
 use deno_cli_core::ops::jupyter::KernelIsolateHandle;
 use deno_cli_core::ops::jupyter::KernelReplSender;
 use deno_cli_core::ops::jupyter::PendingInputRequest;
-use crate::repl;
 use deno_cli_test::test::TestEventWorkerSender;
 use deno_cli_test::test::create_single_test_event_channel;
 

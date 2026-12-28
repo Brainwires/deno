@@ -83,11 +83,13 @@ async fn resolve_npm_native_bin(
     _ => return Ok(None),
   };
 
-  let bin_value =
-    match deno_cli_core::npm_bin::find_bin_value(&bins, req_ref.req().name.as_str()) {
-      Some(bin_value) => bin_value,
-      None => return Ok(None),
-    };
+  let bin_value = match deno_cli_core::npm_bin::find_bin_value(
+    &bins,
+    req_ref.req().name.as_str(),
+  ) {
+    Some(bin_value) => bin_value,
+    None => return Ok(None),
+  };
 
   // `read_bin_value` (used to build `bins`) classifies anything without a
   // `#!` shebang as `BinValue::Executable`, so a plain `cli.mjs` ends up
@@ -117,7 +119,8 @@ async fn try_run_npm_bin_executable(
   let cli_options = factory.cli_options()?;
   let npm_resolver = factory.npm_resolver().await?;
   let unstable_args = cli_options.unstable_args();
-  let npm_process_state = deno_cli_core::npm_bin::get_npm_process_state(npm_resolver);
+  let npm_process_state =
+    deno_cli_core::npm_bin::get_npm_process_state(npm_resolver);
   let exit_code = deno_cli_core::npm_bin::run_bin_value(
     factory,
     flags,
@@ -187,10 +190,11 @@ pub async fn run_script(
     deno_dir.upgrade_check_file_path(),
   );
 
-  let main_module_resolver = deno_cli_core::args::WorkspaceMainModuleResolver::new(
-    workspace_resolver.clone(),
-    node_resolver.clone(),
-  );
+  let main_module_resolver =
+    deno_cli_core::args::WorkspaceMainModuleResolver::new(
+      workspace_resolver.clone(),
+      node_resolver.clone(),
+    );
   let main_module = cli_options
     .resolve_main_module_with_resolver(Some(&main_module_resolver))?;
   let preload_modules =
@@ -311,7 +315,9 @@ async fn run_with_watch(
   flags: Arc<Flags>,
   watch_flags: WatchFlagsWithPaths,
 ) -> Result<i32, AnyError> {
-  deno_cli_core::args::retain_node_ipc_for_watch(&deno_cli_core::sys::CliSys::default())?;
+  deno_cli_core::args::retain_node_ipc_for_watch(
+    &deno_cli_core::sys::CliSys::default(),
+  )?;
   util::file_watcher::watch_recv(
     flags,
     util::file_watcher::PrintConfig::new_with_banner(

@@ -34,10 +34,10 @@ use deno_terminal::colors;
 
 use deno_cli_core::args::Flags;
 use deno_cli_core::args::InfoFlags;
-use deno_cli_core::util::display;
 use deno_cli_core::factory::CliFactory;
 use deno_cli_core::graph_util::graph_exit_integrity_errors;
 use deno_cli_core::npm::CliManagedNpmResolver;
+use deno_cli_core::util::display;
 use deno_cli_core::util::path::resolve_url_or_path_normalized;
 
 const JSON_SCHEMA_VERSION: u8 = 1;

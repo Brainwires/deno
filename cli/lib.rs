@@ -560,8 +560,11 @@ async fn run_subcommand(
     }),
     #[cfg(feature = "upgrade")]
     DenoSubcommand::Upgrade(upgrade_flags) => spawn_subcommand(async {
-      Box::pin(deno_cli_ops::upgrade::upgrade(Arc::new(flags), upgrade_flags))
-        .await
+      Box::pin(deno_cli_ops::upgrade::upgrade(
+        Arc::new(flags),
+        upgrade_flags,
+      ))
+      .await
     }),
     #[cfg(not(feature = "upgrade"))]
     DenoSubcommand::Upgrade(_) => exit_with_message(
@@ -588,8 +591,11 @@ async fn run_subcommand(
       1,
     ),
     DenoSubcommand::Publish(publish_flags) => spawn_subcommand(async {
-      Box::pin(deno_cli_pkg::publish::publish(Arc::new(flags), publish_flags))
-        .await
+      Box::pin(deno_cli_pkg::publish::publish(
+        Arc::new(flags),
+        publish_flags,
+      ))
+      .await
     }),
     DenoSubcommand::Pack(pack_flags) => spawn_subcommand(async {
       deno_cli_pkg::pack::pack(flags.into(), pack_flags).await

@@ -31,7 +31,11 @@ impl Default for JsonReporterOutput {
   fn default() -> Self {
     Self {
       version: JSON_SCHEMA_VERSION,
-      runtime: format!("{} {}", DENO_VERSION_INFO.user_agent, deno_cli_core::BUILD_TARGET),
+      runtime: format!(
+        "{} {}",
+        DENO_VERSION_INFO.user_agent,
+        deno_cli_core::BUILD_TARGET
+      ),
       cpu: mitata::cpu::name(),
       benches: vec![],
     }

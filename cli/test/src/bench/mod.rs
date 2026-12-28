@@ -35,19 +35,19 @@ use serde::Serialize;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::mpsc::unbounded_channel;
 
+use crate::ops;
+use crate::test::TestFilter;
+use crate::test::format_test_error;
 use deno_cli_core::args::BenchFlags;
 use deno_cli_core::args::CliOptions;
 use deno_cli_core::args::Flags;
 use deno_cli_core::args::graph_kind;
 use deno_cli_core::colors;
-use deno_cli_core::util::display::write_json_to_stdout;
 use deno_cli_core::factory::CliFactory;
 use deno_cli_core::graph_container::CheckSpecifiersOptions;
 use deno_cli_core::graph_util::has_graph_root_local_dependent_changed;
-use crate::ops;
 use deno_cli_core::sys::CliSys;
-use crate::test::TestFilter;
-use crate::test::format_test_error;
+use deno_cli_core::util::display::write_json_to_stdout;
 use deno_cli_core::util::file_watcher;
 use deno_cli_core::util::fs::CollectSpecifiersOptions;
 use deno_cli_core::util::fs::collect_specifiers;
@@ -525,7 +525,8 @@ pub async fn run_benchmarks(
   // denext: the image after the kernel sandbox's re-exec runs exactly the
   // modules the image before it found (it may not walk the folders), each
   // checked against this run's own patterns
-  let specifiers = match deno_cli_core::sandbox::enforce::handed_over_entries() {
+  let specifiers = match deno_cli_core::sandbox::enforce::handed_over_entries()
+  {
     Some(entries) => handed_over_bench_specifiers(
       members_with_bench_options.iter().map(|(_, o)| &o.files),
       entries,

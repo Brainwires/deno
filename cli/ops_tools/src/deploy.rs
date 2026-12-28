@@ -12,11 +12,11 @@ use deno_path_util::ResolveUrlOrPathError;
 use deno_runtime::WorkerExecutionMode;
 use deno_runtime::deno_permissions::PermissionsContainer;
 
+use crate::ops;
 use deno_cli_core::args::ConfigFlag;
 use deno_cli_core::args::DeployFlags;
 use deno_cli_core::args::Flags;
 use deno_cli_core::factory::CliFactory;
-use crate::ops;
 
 pub async fn deploy(
   mut flags: Flags,

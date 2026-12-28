@@ -21,15 +21,15 @@ use deno_terminal::colors;
 use jsonc_parser::json;
 
 use super::CacheTopLevelDepsOptions;
+use crate::pm::ConfigKind;
+use crate::pm::ConfigUpdater;
+use crate::pm::create_deno_json;
+use crate::pm::interactive_picker;
 use deno_cli_core::args::ApproveScriptsFlags;
 use deno_cli_core::args::Flags;
 use deno_cli_core::args::npm_system_info;
 use deno_cli_core::factory::CliFactory;
 use deno_cli_core::npm::CliNpmResolver;
-use crate::pm::ConfigKind;
-use crate::pm::ConfigUpdater;
-use crate::pm::create_deno_json;
-use crate::pm::interactive_picker;
 use deno_cli_core::util::console::escape_terminal_control_chars;
 
 struct ScriptCandidate {

@@ -176,7 +176,9 @@ pub async fn run(
       // `deno repl` doesn't support require modules
       vec![],
       permissions.clone(),
-      vec![deno_cli_test::ops::testing::deno_test::init(test_event_sender)],
+      vec![deno_cli_test::ops::testing::deno_test::init(
+        test_event_sender,
+      )],
       Default::default(),
       None,
     )

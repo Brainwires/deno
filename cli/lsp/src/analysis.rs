@@ -53,10 +53,10 @@ use super::documents::DocumentModules;
 use super::language_server;
 use super::resolver::LspResolver;
 use super::tsc;
-use deno_cli_core::args::jsr_url;
 use crate::urls::uri_to_url;
-use deno_cli_quality::lint::CliLinter;
+use deno_cli_core::args::jsr_url;
 use deno_cli_core::util::path::relative_specifier;
+use deno_cli_quality::lint::CliLinter;
 
 /// Diagnostic error codes which actually are the same, and so when grouping
 /// fixes we treat them the same.

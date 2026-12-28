@@ -56,21 +56,21 @@ use super::language_server;
 use super::language_server::StateSnapshot;
 use super::performance::Performance;
 use super::ts_server::TsServer;
+use crate::documents::OpenDocument;
+use crate::language_server::OnceCellMap;
+use crate::lint::LspLinter;
+use crate::logging::lsp_warn;
+use crate::urls::uri_to_url;
 use deno_cli_core::args::Flags;
 use deno_cli_core::args::InternalFlags;
 use deno_cli_core::args::PermissionFlags;
 use deno_cli_core::args::TypeCheckMode;
 use deno_cli_core::factory::CliFactory;
 use deno_cli_core::graph_util::CreatePublishGraphOptions;
-use crate::documents::OpenDocument;
-use crate::language_server::OnceCellMap;
-use crate::lint::LspLinter;
-use crate::logging::lsp_warn;
-use crate::urls::uri_to_url;
 use deno_cli_core::sys::CliSys;
-use deno_cli_quality::lint::collect_no_slow_type_diagnostics;
 use deno_cli_core::type_checker::ambient_modules_to_regex_string;
 use deno_cli_core::util::path::to_percent_decoded_str;
+use deno_cli_quality::lint::collect_no_slow_type_diagnostics;
 
 #[derive(Debug)]
 pub struct DiagnosticsUpdateMessage {
@@ -347,25 +347,33 @@ fn tsc_category_to_lsp_severity(
   category: &deno_cli_core::tsc::DiagnosticCategory,
 ) -> lsp::DiagnosticSeverity {
   match category {
-    deno_cli_core::tsc::DiagnosticCategory::Error => lsp::DiagnosticSeverity::ERROR,
+    deno_cli_core::tsc::DiagnosticCategory::Error => {
+      lsp::DiagnosticSeverity::ERROR
+    }
     deno_cli_core::tsc::DiagnosticCategory::Warning => {
       lsp::DiagnosticSeverity::WARNING
     }
-    deno_cli_core::tsc::DiagnosticCategory::Suggestion => lsp::DiagnosticSeverity::HINT,
+    deno_cli_core::tsc::DiagnosticCategory::Suggestion => {
+      lsp::DiagnosticSeverity::HINT
+    }
     deno_cli_core::tsc::DiagnosticCategory::Message => {
       lsp::DiagnosticSeverity::INFORMATION
     }
   }
 }
 
-fn tsc_position_to_lsp_position(pos: &deno_cli_core::tsc::Position) -> lsp::Position {
+fn tsc_position_to_lsp_position(
+  pos: &deno_cli_core::tsc::Position,
+) -> lsp::Position {
   lsp::Position {
     line: pos.line as u32,
     character: pos.character as u32,
   }
 }
 
-fn get_diagnostic_message(diagnostic: &deno_cli_core::tsc::Diagnostic) -> String {
+fn get_diagnostic_message(
+  diagnostic: &deno_cli_core::tsc::Diagnostic,
+) -> String {
   if let Some(message) = diagnostic.message_text.clone() {
     message
   } else if let Some(message_chain) = diagnostic.message_chain.clone() {

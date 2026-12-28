@@ -1455,7 +1455,11 @@ async fn fetch_latest_version(
   release_channel: ReleaseChannel,
   check_kind: UpgradeCheckKind,
 ) -> Result<AvailableVersion, AnyError> {
-  let url = get_latest_version_url(release_channel, deno_cli_core::BUILD_TARGET, check_kind);
+  let url = get_latest_version_url(
+    release_channel,
+    deno_cli_core::BUILD_TARGET,
+    check_kind,
+  );
   let text = client.download_text(url.parse()?).await?;
   let version = normalize_version_from_server(release_channel, &text)?;
   Ok(version)

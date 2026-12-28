@@ -35,6 +35,7 @@ use log::debug;
 use log::info;
 use log::warn;
 
+use crate::fmt_editorconfig::EditorConfigCache;
 use deno_cli_core::args::CliOptions;
 use deno_cli_core::args::Flags;
 use deno_cli_core::args::FmtFlags;
@@ -48,7 +49,6 @@ use deno_cli_core::cache::IncrementalCache;
 use deno_cli_core::colors;
 use deno_cli_core::factory::CliFactory;
 use deno_cli_core::sys::CliSys;
-use crate::fmt_editorconfig::EditorConfigCache;
 use deno_cli_core::util;
 use deno_cli_core::util::file_watcher;
 use deno_cli_core::util::fs::canonicalize_path;

@@ -24,13 +24,13 @@ use walkdir::WalkDir;
 use deno_cli_core::args::CleanFlags;
 use deno_cli_core::args::Flags;
 use deno_cli_core::colors;
-use deno_cli_core::util::display;
 use deno_cli_core::factory::CliFactory;
 use deno_cli_core::graph_container::CollectSpecifiersOptions;
 use deno_cli_core::graph_container::ModuleGraphContainer;
 use deno_cli_core::graph_container::ModuleGraphUpdatePermit;
 use deno_cli_core::graph_util::BuildGraphWithNpmOptions;
 use deno_cli_core::sys::CliSys;
+use deno_cli_core::util::display;
 use deno_cli_core::util::fs::FsCleaner;
 use deno_cli_core::util::progress_bar::ProgressBar;
 use deno_cli_core::util::progress_bar::ProgressBarStyle;
@@ -304,8 +304,11 @@ async fn clean_except(
   let mut keep_paths_trie = PathTrie::new();
   // the `node` shim the runtime keeps in DENO_DIR (cli/node_compat_shim.rs)
   // is the tool's own, not a cached module
-  keep_paths_trie
-    .insert(deno_dir.root.join(deno_cli_core::node_compat_shim::SHIM_DIR_NAME));
+  keep_paths_trie.insert(
+    deno_dir
+      .root
+      .join(deno_cli_core::node_compat_shim::SHIM_DIR_NAME),
+  );
   if deno_dir_root_canonical != deno_dir.root {
     keep_paths_trie
       .add_rewrite(deno_dir.root.clone(), deno_dir_root_canonical.clone());

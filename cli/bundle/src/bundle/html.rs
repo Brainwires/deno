@@ -734,7 +734,9 @@ mod tests {
 
   fn allow_all_permissions() -> PermissionsContainer {
     PermissionsContainer::allow_all(Arc::new(
-      RuntimePermissionDescriptorParser::new(deno_cli_core::sys::CliSys::default()),
+      RuntimePermissionDescriptorParser::new(
+        deno_cli_core::sys::CliSys::default(),
+      ),
     ))
   }
 

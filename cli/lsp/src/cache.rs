@@ -11,13 +11,13 @@ use deno_core::ModuleSpecifier;
 use deno_core::url::Url;
 use deno_path_util::url_to_file_path;
 
+use crate::config::Config;
+use crate::logging::lsp_log;
+use crate::logging::lsp_warn;
 use deno_cli_core::cache::DenoDir;
 use deno_cli_core::cache::GlobalHttpCache;
 use deno_cli_core::cache::HttpCache;
 use deno_cli_core::cache::LocalLspHttpCache;
-use crate::config::Config;
-use crate::logging::lsp_log;
-use crate::logging::lsp_warn;
 use deno_cli_core::sys::CliSys;
 
 /// Calculate a version for a given path.

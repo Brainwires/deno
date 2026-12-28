@@ -25,13 +25,13 @@ use deno_runtime::worker::MainWorker;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
+use crate::lint::serialize_ast_to_buffer;
+use crate::ops::lint::LintPluginContainer;
 use deno_cli_core::args::DenoSubcommand;
 use deno_cli_core::args::Flags;
 use deno_cli_core::args::LintFlags;
 use deno_cli_core::args::PermissionFlags;
 use deno_cli_core::factory::CliFactory;
-use crate::ops::lint::LintPluginContainer;
-use crate::lint::serialize_ast_to_buffer;
 use deno_cli_core::util::text_encoding::Utf16Map;
 
 #[derive(Debug)]
