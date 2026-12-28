@@ -271,7 +271,7 @@ mod tests {
     let output = Command::new(std::env::current_exe().unwrap())
       .args([
         "--exact",
-        "tools::deploy::tests::keyring_session_child",
+        "deploy::tests::keyring_session_child",
         "--nocapture",
       ])
       .env(KEYRING_CHILD_BUS, &bus)
