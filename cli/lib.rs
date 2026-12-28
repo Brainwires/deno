@@ -21,6 +21,7 @@ use deno_cli_core::cache;
 use deno_cli_core::colors;
 use deno_cli_core::factory;
 use deno_cli_core::node_compat_shim;
+#[cfg(unix)]
 use deno_cli_core::npm;
 use deno_cli_core::revocation_check;
 use deno_cli_core::sandbox;

@@ -3183,6 +3183,7 @@ dependencies = [
  "url",
  "uuid",
  "wasm_dep_analyzer",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

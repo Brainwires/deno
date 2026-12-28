@@ -75,6 +75,9 @@ tokio = { workspace = true, features = ["test-util"] }
 twox-hash.workspace = true
 unicycle = "0.10.2"
 
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Pipes"] }
+
 [[bench]]
 name = "ops_sync"
 path = "benches/ops/sync.rs"
