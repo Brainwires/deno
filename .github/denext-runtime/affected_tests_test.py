@@ -29,6 +29,7 @@ SAMPLE_METADATA = {
         "deno_node_crypto",
         "deno_webrtc",
         "deno_cli_parser",
+        "deno_kernel_policy",
         "deno_core",
         "deno_runtime",
         "deno_lib",
@@ -127,10 +128,21 @@ SAMPLE_METADATA = {
             ],
         },
         {
+            "id": "deno_kernel_policy",
+            "name": "deno_kernel_policy",
+            "manifest_path": os.path.join(
+                at.REPO_ROOT, "libs/kernel_policy/Cargo.toml"
+            ),
+            "dependencies": [],
+        },
+        {
             "id": "deno_lib",
             "name": "deno_lib",
             "manifest_path": os.path.join(at.REPO_ROOT, "cli/lib/Cargo.toml"),
-            "dependencies": [{"name": "deno_runtime"}],
+            "dependencies": [
+                {"name": "deno_runtime"},
+                {"name": "deno_kernel_policy"},
+            ],
         },
         {
             "id": "deno",
@@ -292,6 +304,20 @@ class NarrowDomains(unittest.TestCase):
         self.assertTrue(res["run_wpt_webrtc"])
         self.assertTrue(res["run_webrtc_mdns"])
         self.assertFalse(res["run_lean_node"])
+
+    def test_kernel_policy_domain_runs_policy_lib_and_sandbox_tests(self):
+        res = classify(
+            ["libs/kernel_policy/src/kernel_policy.rs"],
+            ref="refs/heads/fix/kp",
+            event="pull_request",
+        )
+        self.assertEqual(res["mode"], "narrow")
+        self.assertEqual(
+            res["only"],
+            "libs:deno_kernel_policy libs:deno_lib integration_sandbox specs:kernel_sandbox",
+        )
+        self.assertFalse(res["run_lean_node"])
+        self.assertFalse(res["run_wpt_webrtc"])
 
     def test_specs_category_filters_to_category(self):
         res = classify(

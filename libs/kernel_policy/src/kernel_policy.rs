@@ -37,9 +37,9 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use deno_path_util::normalize_path;
-use deno_runtime::deno_permissions::Host;
-use deno_runtime::deno_permissions::NetDescriptor;
-use deno_runtime::deno_permissions::PermissionsOptions;
+use deno_permissions::Host;
+use deno_permissions::NetDescriptor;
+use deno_permissions::PermissionsOptions;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -1605,7 +1605,7 @@ impl KernelPolicy {
   /// over the canonical JSON (every list sorted).
   pub fn hash(&self) -> String {
     let json = serde_json::to_vec(self).expect("policy serializes");
-    let mut hex = crate::util::checksum::r#gen(&[json]);
+    let mut hex = crate::sha256_hex(&json);
     hex.truncate(16);
     hex
   }

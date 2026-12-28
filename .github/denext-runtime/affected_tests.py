@@ -125,6 +125,9 @@ WEBRTC_PREFIXES = (
     "tests/wpt/runner/expectations/webrtc",
 )
 
+# Kernel-policy domain paths (extracted from cli/lib into libs/kernel_policy).
+KERNEL_POLICY_PREFIXES = ("libs/kernel_policy/",)
+
 # Split integration test file -> binary target name.
 INTEGRATION_FILE_TO_TARGET = {
     "tests/integration/kernel_sandbox_tests.rs": "integration_sandbox",
@@ -386,6 +389,15 @@ def classify_changes(
             run_webrtc_mdns = True
             add_item("libs:deno_webrtc")
             add_item("unit:webrtc")
+            continue
+
+        # 3b. Kernel-policy domain
+        if any(path.startswith(p) for p in KERNEL_POLICY_PREFIXES):
+            add_domain("kernel_policy")
+            add_item("libs:deno_kernel_policy")
+            add_item("libs:deno_lib")
+            add_item("integration_sandbox")
+            add_item("specs:kernel_sandbox")
             continue
 
         # 4. Specs category

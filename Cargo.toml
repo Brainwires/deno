@@ -62,6 +62,7 @@ members = [
   "libs/framework_detect",
   "libs/http_h1",
   "libs/inspector_server",
+  "libs/kernel_policy",
   "libs/link_flags",
   "libs/lockfile",
   "libs/maybe_sync",
@@ -196,6 +197,7 @@ deno_features = { version = "0.57.0", path = "./runtime/features" }
 deno_framework_detect = { version = "0.1.0", path = "./libs/framework_detect" }
 deno_http_h1 = { version = "0.11.0", path = "./libs/http_h1" }
 deno_inspector_server = { version = "0.34.0", path = "./libs/inspector_server" }
+deno_kernel_policy = { version = "0.1.0", path = "./libs/kernel_policy" }
 deno_lib = { version = "0.78.0", path = "./cli/lib" }
 deno_link_flags = { version = "0.1.0", path = "./libs/link_flags" }
 deno_lockfile = { version = "0.62.0", path = "./libs/lockfile" }

@@ -1247,7 +1247,7 @@ mod tests {
   /// and a policy that already has a compile-time fatal gap add none.
   #[test]
   fn report_gaps_includes_linux_translation_gaps() {
-    use deno_runtime::deno_permissions::PermissionsOptions;
+    use deno_permissions::PermissionsOptions;
 
     use crate::kernel_policy::Capabilities;
     use crate::kernel_policy::GapClass;

@@ -3329,6 +3329,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "deno_kernel_policy"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "deno_net_route",
+ "deno_path_util",
+ "deno_permissions",
+ "deno_sandbox",
+ "deno_terminal",
+ "faster-hex",
+ "libc",
+ "log",
+ "parking_lot",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "sha2 0.10.8",
+ "sys_traits",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "deno_kv"
 version = "0.168.0"
 dependencies = [
@@ -3375,15 +3397,14 @@ dependencies = [
  "deno_cli_types",
  "deno_error",
  "deno_fs",
+ "deno_kernel_policy",
  "deno_media_type",
- "deno_net_route",
  "deno_node",
  "deno_npm",
  "deno_npm_installer",
  "deno_path_util",
  "deno_resolver",
  "deno_runtime",
- "deno_sandbox",
  "deno_semver",
  "deno_terminal",
  "env_logger",

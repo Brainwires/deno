@@ -41,7 +41,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::OnceLock;
 
-use deno_runtime::deno_permissions::PermissionsOptions;
+use deno_permissions::PermissionsOptions;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -947,7 +947,7 @@ pub fn check_compiled(
   }
   let mut resolution = compiled_resolution(baked, dev_build, options);
   if resolution.mode.fails_closed()
-    && !deno_runtime::deno_permissions::kernel_sandbox_state::is_enforcing()
+    && !deno_permissions::kernel_sandbox_state::is_enforcing()
   {
     if !resolution.auto_chosen {
       return Err(NoEnforcerError(resolution.mode));

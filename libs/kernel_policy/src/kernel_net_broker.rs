@@ -16,14 +16,14 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
 
-use deno_runtime::deno_core::error::AnyError;
-use deno_runtime::deno_permissions::NetDescriptor;
-use deno_runtime::deno_permissions::OpenAccessKind;
-use deno_runtime::deno_permissions::PermissionDescriptorParser;
-use deno_runtime::deno_permissions::Permissions;
-use deno_runtime::deno_permissions::PermissionsContainer;
-use deno_runtime::deno_permissions::PermissionsOptions;
-use deno_runtime::deno_permissions::QueryDescriptor;
+use anyhow::Error as AnyError;
+use deno_permissions::NetDescriptor;
+use deno_permissions::OpenAccessKind;
+use deno_permissions::PermissionDescriptorParser;
+use deno_permissions::Permissions;
+use deno_permissions::PermissionsContainer;
+use deno_permissions::PermissionsOptions;
+use deno_permissions::QueryDescriptor;
 use deno_sandbox::net_authority::InProcessRoute;
 use deno_sandbox::net_authority::NetAuthority;
 use deno_sandbox::net_authority::NetDecider;
@@ -226,7 +226,7 @@ pub fn authority(
 /// holds.
 pub fn route_for(
   net: &deno_sandbox::plan::BrokerNet,
-  fs: &deno_runtime::deno_permissions::kernel_broker::fs::FsPolicy,
+  fs: &deno_permissions::kernel_broker::fs::FsPolicy,
 ) -> Result<InProcessRoute, AnyError> {
   let paths = |scope: &Option<Vec<std::path::PathBuf>>| {
     Some(match scope {
@@ -255,11 +255,10 @@ pub fn route_for(
     prompt: false,
     ..Default::default()
   };
-  let parser = Arc::new(
-    deno_runtime::deno_permissions::RuntimePermissionDescriptorParser::new(
+  let parser =
+    Arc::new(deno_permissions::RuntimePermissionDescriptorParser::new(
       sys_traits::impls::RealSys,
-    ),
-  );
+    ));
   Ok(InProcessRoute(Arc::new(authority(parser, &options)?)))
 }
 
@@ -267,22 +266,20 @@ pub fn route_for(
 /// network operations (the protocol's reserved kinds) when the broker holds
 /// the network.
 pub struct BrokerHandler {
-  pub fs: deno_runtime::deno_permissions::kernel_broker::fs::FsBroker,
+  pub fs: deno_permissions::kernel_broker::fs::FsBroker,
   pub net: Option<InProcessRoute>,
 }
 
-impl deno_runtime::deno_permissions::kernel_broker::server::Handler
-  for BrokerHandler
-{
+impl deno_permissions::kernel_broker::server::Handler for BrokerHandler {
   fn features(&self) -> u64 {
-    use deno_runtime::deno_permissions::kernel_broker::net::FEATURES;
+    use deno_permissions::kernel_broker::net::FEATURES;
     self.fs.features() | if self.net.is_some() { FEATURES } else { 0 }
   }
 
   fn handle(
     &self,
-    request: &deno_runtime::deno_permissions::kernel_broker::protocol::Request,
-  ) -> deno_runtime::deno_permissions::kernel_broker::server::Reply {
+    request: &deno_permissions::kernel_broker::protocol::Request,
+  ) -> deno_permissions::kernel_broker::server::Reply {
     self.fs.handle(request)
   }
 
@@ -290,8 +287,8 @@ impl deno_runtime::deno_permissions::kernel_broker::server::Handler
     &self,
     kind: u16,
     payload: &[u8],
-  ) -> deno_runtime::deno_permissions::kernel_broker::server::Reply {
-    use deno_runtime::deno_permissions::kernel_broker;
+  ) -> deno_permissions::kernel_broker::server::Reply {
+    use deno_permissions::kernel_broker;
     match &self.net {
       Some(net) if kernel_broker::protocol::NET_KINDS.contains(&kind) => {
         kernel_broker::net::serve(net, kind, payload)
@@ -328,7 +325,7 @@ pub fn install_test_route(
 
 #[cfg(test)]
 mod tests {
-  use deno_runtime::deno_permissions::RuntimePermissionDescriptorParser;
+  use deno_permissions::RuntimePermissionDescriptorParser;
 
   use super::*;
 

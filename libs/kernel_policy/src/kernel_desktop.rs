@@ -26,7 +26,7 @@
 use std::path::Path;
 use std::path::PathBuf;
 
-use deno_runtime::deno_permissions::PermissionsOptions;
+use deno_permissions::PermissionsOptions;
 use deno_sandbox::plan::EnforcePlan;
 use deno_sandbox::plan::FsRule;
 use deno_sandbox::plan::SbFilter;

@@ -91,6 +91,7 @@ FAMILY_PATHS = {
         "cli/rt_desktop",
         "libs/crash_report",
         "libs/framework_detect",
+        "libs/kernel_policy",
         *SHARED_INPUTS,
     ),
     "node": (
@@ -103,6 +104,7 @@ FAMILY_PATHS = {
         "tests/node_compat",
         "runtime",
         "cli/lib",
+        "libs/kernel_policy",
         *SHARED_INPUTS,
     ),
     "lean": (
@@ -121,6 +123,7 @@ FAMILY_PATHS = {
         "tests/wpt",
         "runtime",
         "cli/lib",
+        "libs/kernel_policy",
         *SHARED_INPUTS,
     ),
     "unit": (
