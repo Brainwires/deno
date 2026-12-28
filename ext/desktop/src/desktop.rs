@@ -14923,8 +14923,6 @@ mod tests {
 
   #[tokio::test]
   async fn auth_session_cancel_ends_the_running_session_once() {
-    #[cfg(feature = "webgpu-surface")]
-    use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::Arc;
 

@@ -165,8 +165,14 @@ impl RecursiveModuleLoad {
       .as_ref()
       .and_then(|r| r.as_ref().ok())
       .and_then(|spec| {
-        module_map_rc
-          .get_id(spec.as_str(), Self::requested_module_type_from_init(&init))
+        let req_type = Self::requested_module_type_from_init(&init);
+        if !module_map_rc.is_loading_internal_modules()
+          && let Some(id) =
+            module_map_rc.get_user_builtin_override(spec.as_str(), req_type)
+        {
+          return Some(id);
+        }
+        module_map_rc.get_id(spec.as_str(), req_type)
       });
     Self {
       id,
@@ -319,13 +325,14 @@ impl RecursiveModuleLoad {
     module_request: &ModuleRequest,
     mut module_source: ModuleSource,
   ) -> Result<RegisterOutcome, ModuleError> {
-    // Synthetic_esm specifiers carry a sentinel `ModuleSource` from
-    // the load step. Divert to building the synthetic module from the
-    // backing script's cached exports instead of going through
-    // `new_module`.
-    if self
-      .module_map_rc
-      .has_synthetic_esm_module(module_request.reference.specifier.as_str())
+    // Synthetic_esm specifiers carry an empty sentinel `ModuleSource` from
+    // the load step when no load hook replaced their source. Divert to
+    // building the synthetic module from the backing script's cached exports
+    // instead of going through `new_module`.
+    if module_source.code.as_bytes().is_empty()
+      && self
+        .module_map_rc
+        .has_synthetic_esm_module(module_request.reference.specifier.as_str())
     {
       let module_id = self
         .module_map_rc
@@ -393,12 +400,38 @@ impl RecursiveModuleLoad {
 
     let code = module_source.cheap_copy_code();
 
-    match self.module_map_rc.new_module_with_pending(
-      scope,
-      self.is_currently_loading_main_module(),
-      self.is_dynamic_import(),
-      module_source,
-    )? {
+    // A user load hook (when `should_load_synthetic_esm` permits public `node:`
+    // builtins to pass through the loader) may return custom source for a
+    // runtime builtin. Register it in `user_builtin_overrides` as an ordinary
+    // non-internal user module so runtime code continues to resolve the real
+    // builtin from `by_name` and the override cannot import `ext:` modules.
+    let is_user_builtin_override = !module_source.is_internal
+      && module_source.module_url_found.is_none()
+      && !self.module_map_rc.trusts_internal_specifiers()
+      && !module_source.code.as_bytes().is_empty()
+      && self
+        .loader
+        .should_load_synthetic_esm(module_source.module_url_specified.as_str())
+      && self
+        .module_map_rc
+        .is_runtime_module(module_source.module_url_specified.as_str());
+
+    let register_result = if is_user_builtin_override {
+      self.module_map_rc.new_user_builtin_override(
+        scope,
+        self.is_dynamic_import(),
+        module_source,
+      )?
+    } else {
+      self.module_map_rc.new_module_with_pending(
+        scope,
+        self.is_currently_loading_main_module(),
+        self.is_dynamic_import(),
+        module_source,
+      )?
+    };
+
+    match register_result {
       NewModuleResult::Ready(module_id) => {
         // If the import statement used a custom `type` attribute that
         // doesn't correspond to a builtin module type
@@ -484,6 +517,7 @@ impl RecursiveModuleLoad {
       // shared borrow, then release it: building the load futures below runs
       // `source_mapped_module_load_referrer`, which calls into the embedder's
       // `ModuleLoader`, and that must not observe the module map mid-borrow.
+      let referrer_is_internal = module_map_rc.is_module_internal(module_id);
       let needs_load = {
         let imports = module_map_rc.get_requested_modules(module_id).unwrap();
         let mut needs_load = Vec::new();
@@ -496,10 +530,25 @@ impl RecursiveModuleLoad {
           {
             continue;
           }
-          match module_map_rc.get_id(
-            module_request.reference.specifier.as_str(),
-            &module_request.reference.requested_module_type,
-          ) {
+          let existing_id = if !referrer_is_internal {
+            module_map_rc
+              .get_user_builtin_override(
+                module_request.reference.specifier.as_str(),
+                &module_request.reference.requested_module_type,
+              )
+              .or_else(|| {
+                module_map_rc.get_id(
+                  module_request.reference.specifier.as_str(),
+                  &module_request.reference.requested_module_type,
+                )
+              })
+          } else {
+            module_map_rc.get_id(
+              module_request.reference.specifier.as_str(),
+              &module_request.reference.requested_module_type,
+            )
+          };
+          match existing_id {
             Some(module_id) => {
               already_registered
                 .push_back((module_id, module_request.reference.clone()));
@@ -545,9 +594,12 @@ impl RecursiveModuleLoad {
           let resolved_specifier = request.reference.specifier.clone();
 
           // First check if this module is a lazy-loaded ESM source
-          // (embedded in binary but not snapshotted).
-          let load_result = if !loader
-            .should_load_synthetic_esm(resolved_specifier.as_str())
+          // (embedded in binary but not snapshotted). Internal referrers
+          // always load the genuine runtime module directly, bypassing user
+          // load hooks.
+          let hook_builtin = !referrer_is_internal
+            && loader.should_load_synthetic_esm(resolved_specifier.as_str());
+          let load_result = if !hook_builtin
             && let Some(source_code) =
               module_map_rc.take_lazy_esm_source(resolved_specifier.as_str())
           {
@@ -563,8 +615,8 @@ impl RecursiveModuleLoad {
               )
               .into_internal(),
             )
-          } else if module_map_rc
-            .has_lazy_esm_source(resolved_specifier.as_str())
+          } else if !hook_builtin
+            && module_map_rc.has_lazy_esm_source(resolved_specifier.as_str())
             && module_map_rc
               .get_id(resolved_specifier.as_str(), &RequestedModuleType::None)
               .is_some()
@@ -588,7 +640,7 @@ impl RecursiveModuleLoad {
             ))
           } else if module_map_rc
             .has_synthetic_esm_module(resolved_specifier.as_str())
-            && !loader.should_load_synthetic_esm(resolved_specifier.as_str())
+            && !hook_builtin
           {
             // Sentinel source. `register_and_recurse` detects the
             // synthetic_esm specifier and constructs the module from

@@ -3532,6 +3532,106 @@ async fn loader_cannot_provide_runtime_module_names() {
   );
 }
 
+/// When a module loader opts into intercepting a public `node:` builtin via
+/// `should_load_synthetic_esm`, user code can receive a non-internal override
+/// module without replacing the runtime's own module map entry or granting the
+/// override access to `ext:` modules.
+#[tokio::test]
+async fn user_builtin_override_is_isolated_from_runtime_and_ext() {
+  struct BuiltinHookLoader {
+    main_source: &'static str,
+    hook_source: &'static str,
+  }
+
+  impl ModuleLoader for BuiltinHookLoader {
+    fn resolve(
+      &self,
+      specifier: &str,
+      referrer: &str,
+      _kind: ResolutionKind,
+    ) -> ModuleResolveResponse {
+      resolve_import(specifier, referrer).map_err(JsErrorBox::from_err)
+    }
+
+    fn load(
+      &self,
+      module_specifier: &ModuleSpecifier,
+      _maybe_referrer: Option<&ModuleLoadReferrer>,
+      _options: ModuleLoadOptions,
+    ) -> ModuleLoadResponse {
+      let source = if module_specifier.as_str() == "node:lazy_runtime_module" {
+        self.hook_source
+      } else {
+        self.main_source
+      };
+      ModuleLoadResponse::Sync(Ok(ModuleSource::new(
+        ModuleType::JavaScript,
+        ModuleSourceCode::String(ModuleCodeString::from_static(source)),
+        module_specifier,
+        None,
+      )))
+    }
+
+    fn should_load_synthetic_esm(&self, specifier: &str) -> bool {
+      specifier == "node:lazy_runtime_module"
+    }
+  }
+
+  deno_core::extension!(
+    test_ext,
+    lazy_loaded_esm = [dir "modules/testdata", "node:lazy_runtime_module" = "lazy_loaded.js"]
+  );
+
+  // 1. User code gets the hook's override while runtime `createLazyLoader`
+  //    still receives the genuine embedded runtime module.
+  let main_specifier = resolve_url("file:///main.js").unwrap();
+  let mut runtime = JsRuntime::new(RuntimeOptions {
+    module_loader: Some(Rc::new(BuiltinHookLoader {
+      main_source: r#"
+        const userMod = await import("node:lazy_runtime_module");
+        const runtimeMod = Deno.core.createLazyLoader("node:lazy_runtime_module")();
+        globalThis.result = `${userMod.default}:${runtimeMod.foo}:${runtimeMod.bar}`;
+      "#,
+      hook_source: r#"export default "overridden";"#,
+    })),
+    extensions: vec![test_ext::init()],
+    ..Default::default()
+  });
+  let mod_id = runtime.load_main_es_module(&main_specifier).await.unwrap();
+  let eval = runtime.mod_evaluate(mod_id);
+  runtime.run_event_loop(Default::default()).await.unwrap();
+  eval.await.unwrap();
+  let result = runtime
+    .execute_script("check.js", "globalThis.result")
+    .unwrap();
+  {
+    deno_core::scope!(scope, runtime);
+    let result = v8::Local::new(scope, result).to_rust_string_lossy(scope);
+    assert_eq!(result, "overridden:foo:123");
+  }
+
+  // 2. A hook-overridden builtin is non-internal and still cannot import `ext:`.
+  let mut runtime = JsRuntime::new(RuntimeOptions {
+    module_loader: Some(Rc::new(BuiltinHookLoader {
+      main_source: r#"import "node:lazy_runtime_module";"#,
+      hook_source: r#"import { core } from "ext:core/mod.js"; export default core;"#,
+    })),
+    extensions: vec![test_ext::init()],
+    ..Default::default()
+  });
+  let err = runtime
+    .load_main_es_module(&main_specifier)
+    .await
+    .unwrap_err()
+    .to_string();
+  assert!(
+    err.contains(
+      "Importing ext: modules is only allowed from modules built into the runtime"
+    ),
+    "{err}"
+  );
+}
+
 #[test]
 fn invalid_utf8_module() {
   let get_string_source = ModuleSource::get_string_source(

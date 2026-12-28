@@ -5806,6 +5806,37 @@ function serializeError(e) {
   }
   return { isError: false, value: e };
 }
+function reviveError(serialized) {
+  if (!serialized?.isError) {
+    return serialized?.value;
+  }
+  const Ctor = serialized.name === "TypeError"
+    ? TypeError
+    : serialized.name === "RangeError"
+    ? RangeError
+    : serialized.name === "SyntaxError"
+    ? SyntaxError
+    : serialized.name === "ReferenceError"
+    ? ReferenceError
+    : serialized.name === "URIError"
+    ? URIError
+    : serialized.name === "EvalError"
+    ? EvalError
+    : Error;
+  const err = new Ctor(serialized.message);
+  if (serialized.name !== undefined && serialized.name !== Ctor.name) {
+    Object.defineProperty(err, "name", {
+      __proto__: null,
+      value: serialized.name,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+  if (serialized.stack !== undefined) err.stack = serialized.stack;
+  if (serialized.code !== undefined) err.code = serialized.code;
+  return err;
+}
 function makeError(Ctor, code, message) {
   const err = new Ctor(message);
   err.code = code;
@@ -6012,7 +6043,7 @@ port.on("message", async (msg) => {
     }
     if (waiter === undefined) return;
     if (msg.ok) waiter.resolve(msg.value);
-    else waiter.reject(msg.error);
+    else waiter.reject(reviveError(msg.error));
     return;
   }
   activeRequest = { id: msg.id, kind: msg.type };
@@ -6041,6 +6072,22 @@ const AtomicsLoad = Atomics.load;
 const AtomicsWait = Atomics.wait;
 
 let asyncHooksState = null;
+
+function serializeAsyncHookError(e) {
+  if (
+    e instanceof Error ||
+    (e !== null && typeof e === "object" && typeof e.stack === "string")
+  ) {
+    return {
+      isError: true,
+      name: e.name,
+      message: e.message,
+      stack: e.stack,
+      code: e.code,
+    };
+  }
+  return { isError: false, value: e };
+}
 
 function reviveAsyncHookError(serialized) {
   if (!serialized?.isError) {
@@ -6112,7 +6159,7 @@ function asyncHooksRequest(msg, transferList, onNext) {
           type: "next-result",
           seq: reply.seq,
           ok: false,
-          error: e,
+          error: serializeAsyncHookError(e),
         };
       }
       try {
@@ -6122,7 +6169,7 @@ function asyncHooksRequest(msg, transferList, onNext) {
           type: "next-result",
           seq: reply.seq,
           ok: false,
-          error: e,
+          error: serializeAsyncHookError(e),
         });
       }
       continue;

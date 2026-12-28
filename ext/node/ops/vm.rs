@@ -84,7 +84,7 @@ mod termination_tests {
       filename.into(),
       0,
       0,
-      None,
+      false,
       false,
       None,
       import_module_dynamically_key,

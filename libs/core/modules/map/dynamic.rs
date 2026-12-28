@@ -60,9 +60,16 @@ impl ModuleMap {
       && let ref resolve_result = resolve_response
       && let Ok(module_specifier) = resolve_result
       && let Some(id) = self
-        .data
-        .borrow()
-        .get_id(module_specifier.as_str(), &requested_module_type)
+        .get_user_builtin_override(
+          module_specifier.as_str(),
+          &requested_module_type,
+        )
+        .or_else(|| {
+          self
+            .data
+            .borrow()
+            .get_id(module_specifier.as_str(), &requested_module_type)
+        })
     {
       let module = self
         .data

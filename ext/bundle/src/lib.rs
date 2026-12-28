@@ -6,6 +6,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+pub use deno_cli_types::BundleFormat;
+pub use deno_cli_types::BundlePlatform;
+pub use deno_cli_types::PackageHandling;
+pub use deno_cli_types::SourceMapType;
+pub use deno_cli_types::define;
 use deno_core::FromV8;
 use deno_core::OpState;
 use deno_core::ToV8;
@@ -14,12 +19,6 @@ use deno_core::error::AnyError;
 use deno_core::op2;
 use deno_error::JsErrorBox;
 use deno_permissions::PermissionsContainer;
-
-pub use deno_cli_types::BundleFormat;
-pub use deno_cli_types::BundlePlatform;
-pub use deno_cli_types::PackageHandling;
-pub use deno_cli_types::SourceMapType;
-pub use deno_cli_types::define;
 
 deno_core::extension!(
   deno_bundle_runtime,

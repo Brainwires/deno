@@ -287,8 +287,32 @@ impl ModuleMap {
   /// Whether a module with an internal specifier can be trusted as internal
   /// without knowing where its source came from. True only while no user code
   /// can run: when creating a snapshot or bootstrapping extension modules.
-  fn trusts_internal_specifiers(&self) -> bool {
+  pub(crate) fn trusts_internal_specifiers(&self) -> bool {
     self.will_snapshot || self.bootstrapping_internal_modules.get()
+  }
+
+  pub(crate) fn is_loading_internal_modules(&self) -> bool {
+    self.loading_internal_modules.get()
+  }
+
+  pub(crate) fn is_module_internal(&self, id: ModuleId) -> bool {
+    self
+      .data
+      .borrow()
+      .info
+      .get(id)
+      .is_some_and(|info| info.is_internal)
+  }
+
+  pub(crate) fn get_user_builtin_override(
+    &self,
+    name: &str,
+    requested_module_type: impl AsRef<RequestedModuleType>,
+  ) -> Option<ModuleId> {
+    self
+      .data
+      .borrow()
+      .get_user_builtin_override(name, requested_module_type)
   }
 
   /// Whether `specifier` names a module built into the runtime: an internal
@@ -503,6 +527,135 @@ impl ModuleMap {
         .new_module_with_pending(scope, main, dynamic, module_source)?
         .into_ready(),
     )
+  }
+
+  /// Register a non-internal user module supplied by a load hook for a public
+  /// `node:` builtin specifier. Stored in `user_builtin_overrides` rather than
+  /// `by_name`, so internal runtime imports still resolve the genuine builtin
+  /// and this module never receives internal (`ext:`) privileges.
+  pub(crate) fn new_user_builtin_override(
+    &self,
+    scope: &mut v8::PinScope,
+    dynamic: bool,
+    module_source: ModuleSource,
+  ) -> Result<NewModuleResult, ModuleError> {
+    let ModuleSource {
+      code,
+      module_type,
+      module_url_found,
+      module_url_specified,
+      code_cache: _,
+      is_internal: runtime_owned,
+    } = module_source;
+
+    debug_assert!(!runtime_owned);
+    debug_assert!(module_url_found.is_none());
+    debug_assert!(!self.trusts_internal_specifiers());
+    debug_assert!(module_url_specified.as_str().starts_with("node:"));
+
+    let requested_module_type = RequestedModuleType::from(module_type.clone());
+    if let Some(id) = self
+      .get_user_builtin_override(&module_url_specified, &requested_module_type)
+    {
+      return Ok(NewModuleResult::Ready(id));
+    }
+
+    let module_id = match module_type {
+      ModuleType::JavaScript => self
+        .new_module_from_js_source_inner(
+          scope,
+          false,
+          ModuleType::JavaScript,
+          module_url_specified,
+          ModuleSource::get_string_source(code),
+          dynamic,
+          None,
+          false,
+          true,
+        )?
+        .into_ready(),
+      ModuleType::Json => {
+        let code = ModuleSource::get_string_source(code);
+        let source_str = v8::String::new_from_utf8(
+          scope,
+          strip_bom(code.as_bytes()),
+          v8::NewStringType::Normal,
+        )
+        .unwrap();
+        v8::tc_scope!(let tc_scope, scope);
+        let Some(parsed_json) = v8::json::parse(tc_scope, source_str) else {
+          assert!(tc_scope.has_caught());
+          let exception = tc_scope.exception().unwrap();
+          return Err(ModuleError::Exception(v8::Global::new(
+            tc_scope, exception,
+          )));
+        };
+        let exports = vec![(ascii_str!("default"), parsed_json)];
+        self.new_synthetic_module_inner(
+          tc_scope,
+          module_url_specified,
+          ModuleType::Json,
+          exports,
+          true,
+        )
+      }
+      ModuleType::Text => {
+        let code = ModuleSource::get_string_source(code);
+        let source_str = v8::String::new_from_utf8(
+          scope,
+          strip_bom(code.as_bytes()),
+          v8::NewStringType::Normal,
+        )
+        .unwrap();
+        let source_value: v8::Local<v8::Value> = source_str.into();
+        let exports = vec![(ascii_str!("default"), source_value)];
+        self.new_synthetic_module_inner(
+          scope,
+          module_url_specified,
+          ModuleType::Text,
+          exports,
+          true,
+        )
+      }
+      ModuleType::Bytes => {
+        let ModuleSourceCode::Bytes(code) = code else {
+          return Err(ModuleError::Concrete(
+            ModuleConcreteError::BytesNotBytes,
+          ));
+        };
+        let (buf_len, backing_store) = match code {
+          ModuleCodeBytes::Static(bytes) => (
+            bytes.len(),
+            v8::ArrayBuffer::new_backing_store_from_vec(bytes.to_vec()),
+          ),
+          ModuleCodeBytes::Boxed(bytes) => (
+            bytes.len(),
+            v8::ArrayBuffer::new_backing_store_from_boxed_slice(bytes),
+          ),
+          ModuleCodeBytes::Arc(bytes) => (
+            bytes.len(),
+            v8::ArrayBuffer::new_backing_store_from_vec(bytes.to_vec()),
+          ),
+        };
+        let backing_store = backing_store.make_shared();
+        let ab = v8::ArrayBuffer::with_backing_store(scope, &backing_store);
+        let uint8_array = v8::Uint8Array::new(scope, ab, 0, buf_len).unwrap();
+        let exports = vec![(ascii_str!("default"), uint8_array.into())];
+        self.new_synthetic_module_inner(
+          scope,
+          module_url_specified,
+          ModuleType::Bytes,
+          exports,
+          true,
+        )
+      }
+      other => {
+        return Err(ModuleError::Concrete(
+          ModuleConcreteError::UnsupportedKind(other.to_string()),
+        ));
+      }
+    };
+    Ok(NewModuleResult::Ready(module_id))
   }
 
   pub(crate) fn new_module_with_pending(
@@ -862,6 +1015,17 @@ impl ModuleMap {
     module_type: ModuleType,
     exports: Vec<(FastStaticString, v8::Local<'s, v8::Value>)>,
   ) -> ModuleId {
+    self.new_synthetic_module_inner(scope, name, module_type, exports, false)
+  }
+
+  fn new_synthetic_module_inner<'s, 'i>(
+    &self,
+    scope: &mut v8::PinScope<'s, 'i>,
+    name: impl IntoModuleName,
+    module_type: ModuleType,
+    exports: Vec<(FastStaticString, v8::Local<'s, v8::Value>)>,
+    is_user_builtin_override: bool,
+  ) -> ModuleId {
     let name = name.into_module_name();
     let name_str = name.v8_string(scope).unwrap();
 
@@ -894,15 +1058,24 @@ impl ModuleMap {
       .synthetic_module_exports_store
       .insert(handle.clone(), exports_global);
 
-    let id = self.data.borrow_mut().create_module_info(
-      name,
-      module_type,
-      handle,
-      false,
-      vec![],
-      // Synthetic modules have no imports, so provenance is irrelevant.
-      false,
-    );
+    let id = if is_user_builtin_override {
+      self.data.borrow_mut().create_user_builtin_override_info(
+        name,
+        module_type,
+        handle,
+        vec![],
+      )
+    } else {
+      self.data.borrow_mut().create_module_info(
+        name,
+        module_type,
+        handle,
+        false,
+        vec![],
+        // Synthetic modules have no imports, so provenance is irrelevant.
+        false,
+      )
+    };
 
     // Synthetic modules have no imports so their instantation must never fail.
     self.instantiate_module(scope, id).unwrap();
@@ -1018,8 +1191,34 @@ impl ModuleMap {
     name: ModuleName,
     source: ModuleCodeString,
     is_dynamic_import: bool,
+    code_cache_info: Option<CodeCacheInfo>,
+    runtime_owned: bool,
+  ) -> Result<NewModuleResult, ModuleError> {
+    self.new_module_from_js_source_inner(
+      scope,
+      main,
+      module_type,
+      name,
+      source,
+      is_dynamic_import,
+      code_cache_info,
+      runtime_owned,
+      false,
+    )
+  }
+
+  #[allow(clippy::too_many_arguments, reason = "TODO: cleanup")]
+  fn new_module_from_js_source_inner(
+    &self,
+    scope: &mut v8::PinScope,
+    main: bool,
+    module_type: ModuleType,
+    name: ModuleName,
+    source: ModuleCodeString,
+    is_dynamic_import: bool,
     mut code_cache_info: Option<CodeCacheInfo>,
     runtime_owned: bool,
+    is_user_builtin_override: bool,
   ) -> Result<NewModuleResult, ModuleError> {
     if main {
       let data = self.data.borrow();
@@ -1038,8 +1237,11 @@ impl ModuleMap {
     // name: user code can name a module `node:foo` (e.g. via a Node.js
     // `registerHooks()` resolve/load hook), and treating that as internal
     // would let it import `ext:` modules.
-    self.check_reserved_specifier(name.as_str(), runtime_owned)?;
-    let is_internal = is_internal_module_specifier(name.as_str())
+    if !is_user_builtin_override {
+      self.check_reserved_specifier(name.as_str(), runtime_owned)?;
+    }
+    let is_internal = !is_user_builtin_override
+      && is_internal_module_specifier(name.as_str())
       && (runtime_owned || self.trusts_internal_specifiers());
     // Imports are pre-resolved below with this module as the referrer, so the
     // resolution context has to match its provenance exactly.
@@ -1273,14 +1475,23 @@ impl ModuleMap {
     }
 
     let handle = v8::Global::<v8::Module>::new(tc_scope, module);
-    let id = self.data.borrow_mut().create_module_info(
-      name,
-      module_type,
-      handle,
-      main,
-      requests,
-      is_internal,
-    );
+    let id = if is_user_builtin_override {
+      self.data.borrow_mut().create_user_builtin_override_info(
+        name,
+        module_type,
+        handle,
+        requests,
+      )
+    } else {
+      self.data.borrow_mut().create_module_info(
+        name,
+        module_type,
+        handle,
+        main,
+        requests,
+        is_internal,
+      )
+    };
     Ok(NewModuleResult::Ready(id))
   }
 
@@ -1775,6 +1986,24 @@ impl ModuleMap {
     import_attributes: HashMap<String, String>,
     pre_resolved_specifier: Option<ModuleSpecifier>,
   ) -> Option<v8::Local<'s, v8::Module>> {
+    let module_type =
+      get_requested_module_type_from_attributes(&import_attributes);
+    // For non-internal (user) referrers, a user load hook may have overridden
+    // a public `node:` builtin without replacing the runtime's own entry in
+    // `by_name`. Internal modules never see these overrides.
+    if !self.loading_internal_modules.get() {
+      let override_spec = pre_resolved_specifier
+        .as_ref()
+        .map(|s| s.as_str())
+        .unwrap_or(specifier);
+      if let Some(id) =
+        self.get_user_builtin_override(override_spec, &module_type)
+        && let Some(handle) = self.get_handle(id)
+      {
+        return Some(v8::Local::new(scope, handle));
+      }
+    }
+
     // Synthetic ESM dispatch first, by raw specifier. The active loader
     // may not know about the spec (e.g. `LazyEsmModuleLoader` only
     // resolves `lazy_loaded_esm` entries), so checking before
@@ -1792,8 +2021,6 @@ impl ModuleMap {
       }
     }
 
-    let module_type =
-      get_requested_module_type_from_attributes(&import_attributes);
     let resolved_specifier = match pre_resolved_specifier {
       Some(specifier) => specifier,
       None => match self.resolve_with_scope(
@@ -1822,6 +2049,14 @@ impl ModuleMap {
         }
       },
     };
+
+    if !self.loading_internal_modules.get()
+      && let Some(id) = self
+        .get_user_builtin_override(resolved_specifier.as_str(), &module_type)
+      && let Some(handle) = self.get_handle(id)
+    {
+      return Some(v8::Local::new(scope, handle));
+    }
 
     if let Some(id) = self.get_id(resolved_specifier.as_str(), module_type)
       && let Some(handle) = self.get_handle(id)
