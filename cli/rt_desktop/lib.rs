@@ -4815,6 +4815,12 @@ fn init_build_info() {
   });
 }
 
+/// Host-side prestart hook invoked by Laufey before the desktop runtime starts.
+///
+/// # Safety
+///
+/// If `exit_code` is non-null, it must be valid for writes of a `c_int` for the
+/// duration of this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn laufey_runtime_prestart(
   engine: std::ffi::c_int,
