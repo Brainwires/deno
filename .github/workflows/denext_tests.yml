@@ -105,10 +105,13 @@ run-name: "${{ (github.event_name == 'workflow_dispatch' && inputs.only != '') &
 
 on:
   push:
+    # `rel/**` is intentionally omitted here (it stays under `pull_request` and
+    # `workflow_dispatch`): release branches run the full matrix via dispatch,
+    # and a partial Linux-only push run on `rel/**` would only duplicate work
+    # and risk blocking `tag_gate.py` if it fails.
     branches:
       - 'denext/**'
       - 'ci/**'
-      - 'rel/**'
       - 'development-denext'
       - 'feat/**'
       - 'fix/**'
