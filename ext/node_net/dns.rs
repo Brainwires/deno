@@ -441,7 +441,21 @@ fn assert_success_err(code: i32) -> DnsError {
   #[cfg(windows)]
   use windows_sys::Win32::Networking::WinSock;
 
-  use crate::ops::constant;
+  // https://github.com/nodejs/node/blob/591ba692bfe30408e6a67397e7d18bfa1b9c3561/deps/uv/include/uv/errno.h#L35-L48
+  #[cfg(all(target_os = "linux", target_env = "gnu"))]
+  const UV_EAI_ADDRFAMILY: i32 = -3000;
+  const UV_EAI_AGAIN: i32 = -3001;
+  const UV_EAI_BADFLAGS: i32 = -3002;
+  const UV_EAI_FAIL: i32 = -3004;
+  const UV_EAI_FAMILY: i32 = -3005;
+  const UV_EAI_MEMORY: i32 = -3006;
+  const UV_EAI_NONAME: i32 = -3008;
+  #[cfg(unix)]
+  const UV_EAI_OVERFLOW: i32 = -3009;
+  #[cfg(windows)]
+  const UV_EAI_SERVICE: i32 = -3010;
+  #[cfg(windows)]
+  const UV_EAI_SOCKTYPE: i32 = -3011;
 
   debug_assert!(code != 0, "assert_success_err called with success code");
 
@@ -453,32 +467,28 @@ fn assert_success_err(code: i32) -> DnsError {
   #[cfg(unix)]
   let err = match code {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    EAI_ADDRFAMILY => DnsError::RawUvErr(constant::UV_EAI_ADDRFAMILY),
-    libc::EAI_AGAIN => DnsError::RawUvErr(constant::UV_EAI_AGAIN),
-    libc::EAI_BADFLAGS => DnsError::RawUvErr(constant::UV_EAI_BADFLAGS),
-    libc::EAI_FAIL => DnsError::RawUvErr(constant::UV_EAI_FAIL),
-    libc::EAI_FAMILY => DnsError::RawUvErr(constant::UV_EAI_FAMILY),
-    libc::EAI_MEMORY => DnsError::RawUvErr(constant::UV_EAI_MEMORY),
-    libc::EAI_NONAME => DnsError::RawUvErr(constant::UV_EAI_NONAME),
-    libc::EAI_OVERFLOW => DnsError::RawUvErr(constant::UV_EAI_OVERFLOW),
+    EAI_ADDRFAMILY => DnsError::RawUvErr(UV_EAI_ADDRFAMILY),
+    libc::EAI_AGAIN => DnsError::RawUvErr(UV_EAI_AGAIN),
+    libc::EAI_BADFLAGS => DnsError::RawUvErr(UV_EAI_BADFLAGS),
+    libc::EAI_FAIL => DnsError::RawUvErr(UV_EAI_FAIL),
+    libc::EAI_FAMILY => DnsError::RawUvErr(UV_EAI_FAMILY),
+    libc::EAI_MEMORY => DnsError::RawUvErr(UV_EAI_MEMORY),
+    libc::EAI_NONAME => DnsError::RawUvErr(UV_EAI_NONAME),
+    libc::EAI_OVERFLOW => DnsError::RawUvErr(UV_EAI_OVERFLOW),
     libc::EAI_SYSTEM => DnsError::Io(std::io::Error::last_os_error()),
     _ => DnsError::Io(std::io::Error::from_raw_os_error(code)),
   };
 
   #[cfg(windows)]
   let err = match code {
-    WinSock::WSATRY_AGAIN => DnsError::RawUvErr(constant::UV_EAI_AGAIN),
-    WinSock::WSAEINVAL => DnsError::RawUvErr(constant::UV_EAI_BADFLAGS),
-    WinSock::WSANO_RECOVERY => DnsError::RawUvErr(constant::UV_EAI_FAIL),
-    WinSock::WSAEAFNOSUPPORT => DnsError::RawUvErr(constant::UV_EAI_FAMILY),
-    WinSock::WSA_NOT_ENOUGH_MEMORY => {
-      DnsError::RawUvErr(constant::UV_EAI_MEMORY)
-    }
-    WinSock::WSAHOST_NOT_FOUND => DnsError::RawUvErr(constant::UV_EAI_NONAME),
-    WinSock::WSATYPE_NOT_FOUND => DnsError::RawUvErr(constant::UV_EAI_SERVICE),
-    WinSock::WSAESOCKTNOSUPPORT => {
-      DnsError::RawUvErr(constant::UV_EAI_SOCKTYPE)
-    }
+    WinSock::WSATRY_AGAIN => DnsError::RawUvErr(UV_EAI_AGAIN),
+    WinSock::WSAEINVAL => DnsError::RawUvErr(UV_EAI_BADFLAGS),
+    WinSock::WSANO_RECOVERY => DnsError::RawUvErr(UV_EAI_FAIL),
+    WinSock::WSAEAFNOSUPPORT => DnsError::RawUvErr(UV_EAI_FAMILY),
+    WinSock::WSA_NOT_ENOUGH_MEMORY => DnsError::RawUvErr(UV_EAI_MEMORY),
+    WinSock::WSAHOST_NOT_FOUND => DnsError::RawUvErr(UV_EAI_NONAME),
+    WinSock::WSATYPE_NOT_FOUND => DnsError::RawUvErr(UV_EAI_SERVICE),
+    WinSock::WSAESOCKTNOSUPPORT => DnsError::RawUvErr(UV_EAI_SOCKTYPE),
     _ => DnsError::Io(std::io::Error::from_raw_os_error(code)),
   };
 

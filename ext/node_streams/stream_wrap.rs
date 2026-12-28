@@ -28,19 +28,19 @@ use deno_core::uv_compat::uv_stream_t;
 use deno_core::uv_compat::uv_write_t;
 use deno_core::v8;
 
-use crate::ops::handle_wrap::AsyncWrap;
-use crate::ops::handle_wrap::GlobalHandle;
-use crate::ops::handle_wrap::HandleWrap;
-use crate::ops::handle_wrap::OwnedPtr;
-use crate::ops::handle_wrap::ProviderType;
-use crate::ops::stream_wrap_state::ReadCallbackKey;
-use crate::ops::stream_wrap_state::ReadCallbackRegistry;
-use crate::ops::stream_wrap_state::ReadCallbackState;
-use crate::ops::stream_wrap_state::ReadInterceptor;
-use crate::ops::stream_wrap_state::RequestCallbackRegistry;
-use crate::ops::stream_wrap_state::RequestCallbackState;
-use crate::ops::stream_wrap_state::ShutdownRequestCallbackState;
-use crate::ops::stream_wrap_state::WriteRequestCallbackState;
+use crate::handle_wrap::AsyncWrap;
+use crate::handle_wrap::GlobalHandle;
+use crate::handle_wrap::HandleWrap;
+use crate::handle_wrap::OwnedPtr;
+use crate::handle_wrap::ProviderType;
+use crate::stream_wrap_state::ReadCallbackKey;
+use crate::stream_wrap_state::ReadCallbackRegistry;
+use crate::stream_wrap_state::ReadCallbackState;
+use crate::stream_wrap_state::ReadInterceptor;
+use crate::stream_wrap_state::RequestCallbackRegistry;
+use crate::stream_wrap_state::RequestCallbackState;
+use crate::stream_wrap_state::ShutdownRequestCallbackState;
+use crate::stream_wrap_state::WriteRequestCallbackState;
 
 // ---------------------------------------------------------------------------
 // StreamBase state fields — mirrors Node's StreamBaseStateFields enum.
@@ -53,7 +53,7 @@ pub struct StreamBaseState {
   pub array: v8::Global<v8::Int32Array>,
 }
 
-pub(crate) struct StreamHandleData {
+pub struct StreamHandleData {
   pub js_handle: UnsafeCell<GlobalHandle<v8::Object>>,
   pub isolate: UnsafeCell<v8::UnsafeRawIsolatePtr>,
   pub bytes_read: Rc<Cell<u64>>,
@@ -80,24 +80,24 @@ pub(crate) struct StreamHandleData {
 /// We deliberately do not cache a raw pointer or length: a user-resizable
 /// `ArrayBuffer` can be shrunk by JS after registration, so every native
 /// access recomputes the window against the live store via [`Self::current`].
-pub(crate) struct UserBuffer {
+pub struct UserBuffer {
   /// Strong retention of the JS Uint8Array; keeps the view object alive.
   #[allow(dead_code, reason = "retention only — keeps the view alive")]
-  pub(crate) handle: v8::Global<v8::Uint8Array>,
+  pub handle: v8::Global<v8::Uint8Array>,
   /// Pins the backing store allocation even if the `ArrayBuffer` is
   /// detached/transferred away from JS.
-  pub(crate) backing_store: v8::SharedRef<v8::BackingStore>,
+  pub backing_store: v8::SharedRef<v8::BackingStore>,
   /// Offset of the registered view within the backing store.
-  pub(crate) byte_offset: usize,
+  pub byte_offset: usize,
   /// Length of the view as registered; clamped on every access.
-  pub(crate) len: usize,
+  pub len: usize,
 }
 
 impl UserBuffer {
   /// Capture the window of a `Uint8Array` view and pin its backing store.
   /// Returns `None` (so the caller falls back to a pooled buffer) when the
   /// view's `ArrayBuffer` is detached or shared.
-  pub(crate) fn from_view(
+  pub fn from_view(
     scope: &mut v8::PinScope,
     buffer: v8::Local<v8::Uint8Array>,
   ) -> Option<Self> {
@@ -124,7 +124,7 @@ impl UserBuffer {
   /// below the offset, or zero-length window). The length is clamped to the
   /// store's current extent, so a resizable buffer shrunk by JS never yields
   /// an out-of-bounds window.
-  pub(crate) fn current(&self) -> Option<(*mut u8, usize)> {
+  pub fn current(&self) -> Option<(*mut u8, usize)> {
     let avail = self
       .backing_store
       .byte_length()
@@ -143,7 +143,7 @@ impl UserBuffer {
   /// Base address of the registered window without extent clamping, for
   /// recognizing a libuv-provided `uv_buf_t.base` as user-owned even after
   /// the buffer shrank, so the runtime never frees it.
-  pub(crate) fn window_base(&self) -> Option<*mut u8> {
+  pub fn window_base(&self) -> Option<*mut u8> {
     let data = self.backing_store.data()?;
     // SAFETY: pointer arithmetic only, within/at the pinned allocation.
     Some(unsafe { (data.as_ptr() as *mut u8).add(self.byte_offset) })
@@ -289,25 +289,25 @@ impl LibUvStreamWrap {
     self.stream.get() as *mut uv_stream_t
   }
 
-  pub(crate) fn set_fd(&self, fd: i32) {
+  pub fn set_fd(&self, fd: i32) {
     self.fd.set(fd);
   }
 
-  pub(crate) fn get_fd(&self) -> i32 {
+  pub fn get_fd(&self) -> i32 {
     self.fd.get()
   }
 
-  pub(crate) fn handle_wrap(&self) -> &HandleWrap {
+  pub fn handle_wrap(&self) -> &HandleWrap {
     &self.base
   }
 
-  pub(crate) fn handle_data_ptr(&self) -> *mut std::ffi::c_void {
+  pub fn handle_data_ptr(&self) -> *mut std::ffi::c_void {
     (&*self.handle_data as *const StreamHandleData)
       .cast_mut()
       .cast()
   }
 
-  pub(crate) fn js_handle_global(
+  pub fn js_handle_global(
     &self,
     scope: &mut v8::PinScope,
   ) -> Option<v8::Global<v8::Object>> {
@@ -316,7 +316,7 @@ impl LibUvStreamWrap {
   }
 
   #[allow(dead_code, reason = "used by upcoming TCPWrap/TLSWrap")]
-  pub(crate) fn set_js_handle(
+  pub fn set_js_handle(
     &self,
     handle: v8::Global<v8::Object>,
     scope: &mut v8::PinScope,
@@ -331,7 +331,7 @@ impl LibUvStreamWrap {
 
   /// Clear the JS handle reference when the native handle is closing so the
   /// wrapper no longer keeps the JS object alive.
-  pub(crate) fn clear_js_handle(&self) {
+  pub fn clear_js_handle(&self) {
     // SAFETY: single-threaded access.
     unsafe {
       *self.handle_data.js_handle.get() = GlobalHandle::None;
@@ -372,7 +372,7 @@ impl LibUvStreamWrap {
   }
 
   #[allow(dead_code, reason = "used by upcoming TLSWrap")]
-  pub(crate) fn set_read_interceptor_for_stream(
+  pub fn set_read_interceptor_for_stream(
     stream: *mut uv_stream_t,
     interceptor: Option<ReadInterceptor>,
   ) {
@@ -390,8 +390,11 @@ impl LibUvStreamWrap {
     }
   }
 
-  #[allow(dead_code, reason = "used by upcoming TLSWrap")]
-  pub(crate) fn read_start_intercepted_for_stream(
+  #[allow(
+    clippy::not_unsafe_ptr_arg_deref,
+    reason = "internal stream_wrap helper called with libuv stream pointer"
+  )]
+  pub fn read_start_intercepted_for_stream(
     stream: *mut uv_stream_t,
   ) -> i32 {
     let Some(handle_data_ptr) = Self::stable_handle_data(stream) else {
@@ -428,7 +431,11 @@ impl LibUvStreamWrap {
     }
   }
 
-  pub(crate) fn read_stop_for_stream(stream: *mut uv_stream_t) -> i32 {
+  #[allow(
+    clippy::not_unsafe_ptr_arg_deref,
+    reason = "internal stream_wrap helper called with libuv stream pointer"
+  )]
+  pub fn read_stop_for_stream(stream: *mut uv_stream_t) -> i32 {
     let Some(handle_data_ptr) = Self::stable_handle_data(stream) else {
       return UV_EBADF;
     };
@@ -491,7 +498,7 @@ impl LibUvStreamWrap {
     }
   }
 
-  pub(crate) fn read_stop_internal(&self) -> i32 {
+  pub fn read_stop_internal(&self) -> i32 {
     let stream = self.stream_ptr();
     if stream.is_null() {
       return UV_EBADF;
@@ -520,7 +527,7 @@ impl LibUvStreamWrap {
   /// Must be called before the uv handle memory is freed.
   /// Only call this on handles that OWN the uv stream (e.g. TCPWrap),
   /// not on wrappers that borrow it (e.g. TLSWrap).
-  pub(crate) fn detach_stream(&self) {
+  pub fn detach_stream(&self) {
     // The native handle is no longer ours to close; forget it so the base
     // `HandleWrap` never calls `uv_close` on freed memory.
     self.base.clear_handle();
@@ -882,7 +889,7 @@ fn user_owned_buf(
 /// completion, ...). Uses globalThis.reportError() to report the exception as
 /// uncaught, matching Node's MakeCallback behavior where unhandled exceptions
 /// from native callbacks terminate the process.
-pub(crate) fn call_fatal_exception(
+pub fn call_fatal_exception(
   scope: &mut v8::PinScope,
   exception: v8::Local<v8::Value>,
 ) {
@@ -908,7 +915,7 @@ pub(crate) fn call_fatal_exception(
 /// does: an exception it throws is reported as uncaught (instead of being
 /// left pending and dropped), and when it returns its `process.nextTick`
 /// callbacks and microtasks run before the next native callback starts.
-pub(crate) fn make_native_callback(
+pub fn make_native_callback(
   scope: &mut v8::PinScope,
   func: v8::Local<v8::Function>,
   recv: v8::Local<v8::Value>,
@@ -933,7 +940,11 @@ pub(crate) fn make_native_callback(
 }
 
 /// Free a buffer allocated by on_uv_alloc.
-pub(crate) fn free_uv_buf(buf: *const uv_buf_t) {
+#[allow(
+  clippy::not_unsafe_ptr_arg_deref,
+  reason = "internal stream_wrap helper called with libuv buffer pointer"
+)]
+pub fn free_uv_buf(buf: *const uv_buf_t) {
   // SAFETY: buf is a valid uv_buf_t from on_uv_alloc; base was allocated with alloc(len, 1).
   unsafe {
     if !(*buf).base.is_null() && (*buf).len > 0 {
@@ -954,7 +965,7 @@ pub(crate) fn free_uv_buf(buf: *const uv_buf_t) {
 /// # Safety
 /// `loop_ptr` must be a valid, initialized `uv_loop_t` whose `data` field
 /// contains the raw `Global<Context>` installed by `register_uv_loop`.
-pub(crate) unsafe fn clone_context_from_uv_loop(
+pub unsafe fn clone_context_from_uv_loop(
   isolate: &mut v8::Isolate,
   loop_ptr: *mut uv_compat::uv_loop_t,
 ) -> v8::Global<v8::Context> {

@@ -97,7 +97,16 @@ deno_napi.workspace = true
 deno_net.workspace = true
 deno_node.workspace = true
 deno_node_crypto.workspace = true
+deno_node_fs = { workspace = true, features = ["sync_fs"] }
+deno_node_http.workspace = true
+deno_node_net.workspace = true
+deno_node_perf.workspace = true
 deno_node_sqlite.workspace = true
+deno_node_streams.workspace = true
+deno_node_tls.workspace = true
+deno_node_vm.workspace = true
+deno_node_wasi.workspace = true
+deno_node_zlib.workspace = true
 deno_opfs = { workspace = true, optional = true }
 deno_os.workspace = true
 deno_path_util.workspace = true

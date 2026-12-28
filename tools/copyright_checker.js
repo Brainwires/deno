@@ -60,7 +60,7 @@ export async function checkCopyright() {
 
     // c
     "*.c",
-    ":!:ext/node/ops/llhttp/c/**",
+    ":!:ext/node_http/llhttp/c/**",
 
     // toml
     "*Cargo.toml",

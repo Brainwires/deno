@@ -33,9 +33,9 @@ use deno_core::uv_compat::uv_stream_t;
 use deno_core::v8;
 
 use super::sys;
-use crate::ops::stream_wrap::LibUvStreamWrap;
-use crate::ops::stream_wrap::clone_context_from_uv_loop;
-use crate::ops::stream_wrap_state::ReadInterceptor;
+use deno_node_streams::stream_wrap::LibUvStreamWrap;
+use deno_node_streams::stream_wrap::clone_context_from_uv_loop;
+use deno_node_streams::stream_wrap_state::ReadInterceptor;
 
 // JS callback indices — must match the constants in http_parser.ts
 const K_ON_MESSAGE_BEGIN: u32 = 0;

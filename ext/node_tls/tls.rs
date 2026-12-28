@@ -50,8 +50,6 @@ use sys_traits::EnvVar;
 use sys_traits::FsRead;
 use webpki_root_certs;
 
-use crate::ExtNodeSys;
-
 #[derive(Clone)]
 pub(crate) struct NodeTlsState {
   pub(crate) custom_ca_certs: Option<Vec<String>>,
@@ -91,10 +89,9 @@ pub(crate) struct NodeTlsState {
     Option<Arc<dyn deno_tls::rustls::client::ResolvesClientCert>>,
   /// Every client session rustls produced in this isolate, by the id the
   /// JS session buffer names (see `tls_session`).
-  pub(crate) session_registry:
-    Arc<crate::ops::tls_session::ClientSessionRegistry>,
+  pub(crate) session_registry: Arc<crate::tls_session::ClientSessionRegistry>,
   /// Server session ticketers by `ticketKeys`.
-  pub(crate) ticketers: crate::ops::tls_session::TicketerCache,
+  pub(crate) ticketers: crate::tls_session::TicketerCache,
   /// Cached verifiers for client contexts with an explicit `ca` list, keyed
   /// by (SHA-256 of the CA DERs, rejectUnauthorized), so that resumption's
   /// verifier identity check holds across connections with the same `ca`.
@@ -227,7 +224,7 @@ pub enum CaCertificatesError {
 
 #[op2]
 #[serde]
-pub fn op_node_get_ca_certificates<TSys: ExtNodeSys + 'static>(
+pub fn op_node_get_ca_certificates<TSys: crate::NodeTlsSys + 'static>(
   state: &mut OpState,
   #[string] kind: String,
 ) -> Result<Vec<String>, CaCertificatesError> {

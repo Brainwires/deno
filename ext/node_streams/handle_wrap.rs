@@ -262,7 +262,7 @@ unsafe impl GarbageCollected for AsyncWrap {
 }
 
 impl AsyncWrap {
-  pub(crate) fn create(state: &mut OpState, provider: i32) -> Self {
+  pub fn create(state: &mut OpState, provider: i32) -> Self {
     let async_id = next_async_id(state);
 
     Self {
@@ -333,7 +333,7 @@ unsafe impl GarbageCollected for HandleWrap {
 }
 
 impl HandleWrap {
-  pub(crate) fn create(base: AsyncWrap, handle: Option<Handle>) -> Self {
+  pub fn create(base: AsyncWrap, handle: Option<Handle>) -> Self {
     Self {
       base,
       handle: Cell::new(handle),
@@ -345,23 +345,23 @@ impl HandleWrap {
   /// the handle is transferred to another object (e.g. an `Http2Session`
   /// consuming a `TCPWrap` stream) so this wrap no longer tries to close or
   /// free a handle it no longer owns.
-  pub(crate) fn clear_handle(&self) {
+  pub fn clear_handle(&self) {
     self.handle.set(None);
   }
 
-  pub(crate) fn is_alive(&self) -> bool {
+  pub fn is_alive(&self) -> bool {
     self.state.get() != State::Closed
   }
 
   #[allow(dead_code, reason = "used by upcoming TCPWrap/TLSWrap")]
-  pub(crate) fn set_state_closing(&self) {
+  pub fn set_state_closing(&self) {
     self.state.set(State::Closing);
   }
 
   /// Run the JS-side close callback without closing the native handle.
   /// Used by `reset` which has already closed the native handle via
   /// `uv_tcp_close_reset`.
-  pub(crate) fn run_close_callback(
+  pub fn run_close_callback(
     &self,
     op_state: Rc<RefCell<OpState>>,
     this: v8::Global<v8::Object>,
@@ -382,7 +382,7 @@ impl HandleWrap {
     uv_close(scope, op_state, this, on_close);
   }
 
-  pub(crate) fn close_handle(
+  pub fn close_handle(
     &self,
     op_state: Rc<RefCell<OpState>>,
     this: v8::Global<v8::Object>,
@@ -409,7 +409,7 @@ impl HandleWrap {
     Ok(())
   }
 
-  pub(crate) fn has_ref_handle(&self, state: &mut OpState) -> bool {
+  pub fn has_ref_handle(&self, state: &mut OpState) -> bool {
     if let Some(handle) = self.handle.get() {
       return match handle {
         Handle::Old(resource_id) => state.has_ref(resource_id),
@@ -421,7 +421,7 @@ impl HandleWrap {
     true
   }
 
-  pub(crate) fn ref_handle(&self, state: &mut OpState) {
+  pub fn ref_handle(&self, state: &mut OpState) {
     if self.is_alive()
       && let Some(handle) = self.handle.get()
     {
@@ -433,7 +433,7 @@ impl HandleWrap {
     }
   }
 
-  pub(crate) fn unref_handle(&self, state: &mut OpState) {
+  pub fn unref_handle(&self, state: &mut OpState) {
     if self.is_alive()
       && let Some(handle) = self.handle.get()
     {

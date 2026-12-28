@@ -3281,7 +3281,7 @@ impl Http2Session {
   }
 
   #[fast]
-  fn consume_stream(&self, #[cppgc] tcp: &crate::ops::tcp_wrap::TCPWrap) {
+  fn consume_stream(&self, #[cppgc] tcp: &deno_node_streams::tcp_wrap::TCPWrap) {
     // SAFETY: self.inner was allocated by Box::into_raw and is valid
     let session = unsafe { &mut *self.inner.get() };
     if session.session.is_null() {

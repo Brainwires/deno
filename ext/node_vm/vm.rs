@@ -702,7 +702,7 @@ impl ContextifyContext {
 
     scope.set_allow_wasm_code_generation_callback(allow_wasm_code_gen);
     context.set_allow_generation_from_strings(allow_code_gen_strings);
-    crate::ops::v8::install_gc_if_exposed(scope, context);
+    crate::v8::install_gc_if_exposed(scope, context);
     strip_v8_queue_microtask(scope, context);
 
     // For vanilla contexts, the sandbox IS the global proxy
@@ -892,7 +892,7 @@ pub fn create_v8_context<'a>(
     ctx
   };
 
-  crate::ops::v8::install_gc_if_exposed(scope, context);
+  crate::v8::install_gc_if_exposed(scope, context);
   strip_v8_queue_microtask(scope, context);
 
   scope.escape(context)

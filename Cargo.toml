@@ -32,7 +32,16 @@ members = [
   "ext/net",
   "ext/node",
   "ext/node_crypto",
+  "ext/node_fs",
+  "ext/node_http",
+  "ext/node_net",
+  "ext/node_perf",
   "ext/node_sqlite",
+  "ext/node_streams",
+  "ext/node_tls",
+  "ext/node_vm",
+  "ext/node_wasi",
+  "ext/node_zlib",
   "ext/opfs",
   "ext/pty",
   "ext/rt_helper",
@@ -162,7 +171,16 @@ deno_napi = { version = "0.191.0", path = "./ext/napi" }
 deno_net = { version = "0.252.0", path = "./ext/net" }
 deno_node = { version = "0.198.0", path = "./ext/node" }
 deno_node_crypto = { version = "0.30.0", path = "./ext/node_crypto" }
+deno_node_fs = { version = "0.1.0", path = "./ext/node_fs" }
+deno_node_http = { version = "0.1.0", path = "./ext/node_http" }
+deno_node_net = { version = "0.1.0", path = "./ext/node_net" }
+deno_node_perf = { version = "0.1.0", path = "./ext/node_perf" }
 deno_node_sqlite = { version = "0.30.0", path = "./ext/node_sqlite" }
+deno_node_streams = { version = "0.1.0", path = "./ext/node_streams" }
+deno_node_tls = { version = "0.1.0", path = "./ext/node_tls" }
+deno_node_vm = { version = "0.1.0", path = "./ext/node_vm" }
+deno_node_wasi = { version = "0.1.0", path = "./ext/node_wasi" }
+deno_node_zlib = { version = "0.1.0", path = "./ext/node_zlib" }
 deno_opfs = { version = "0.1.0", path = "./ext/opfs" }
 deno_os = { version = "0.77.0", path = "./ext/os" }
 deno_process = { version = "0.75.0", path = "./ext/process" }
@@ -286,7 +304,6 @@ fqdn = "0.5"
 futures = "0.3.31"
 glob = "0.3.1"
 h2 = "0.4.6"
-hdrhistogram = "7.5"
 hickory-proto = "0.26.1"
 hickory-resolver = { version = "0.26.1", features = ["tokio", "serde"] }
 hickory-server = "0.26.1"
@@ -408,7 +425,6 @@ thiserror = "2.0.12"
 # (Deno.listenTls / Deno.serve with an SNI resolver) from failing the handshake
 # on the spurious readable() that follows (DENEXT.md item 644).
 tokio = { version = "=1.54.1", features = ["full"] }
-tokio-eld = "0.3"
 tokio-metrics = { version = "0.3.0", features = ["rt"] }
 tokio-postgres = { version = "=0.7.18", default-features = false }
 tokio-rustls = { version = "0.26.0", default-features = false, features = ["aws_lc_rs", "tls12"] }
@@ -694,6 +710,24 @@ opt-level = 3
 [profile.release.package.deno_net]
 opt-level = 3
 [profile.release.package.deno_node]
+opt-level = 3
+[profile.release.package.deno_node_fs]
+opt-level = 3
+[profile.release.package.deno_node_http]
+opt-level = 3
+[profile.release.package.deno_node_net]
+opt-level = 3
+[profile.release.package.deno_node_perf]
+opt-level = 3
+[profile.release.package.deno_node_streams]
+opt-level = 3
+[profile.release.package.deno_node_tls]
+opt-level = 3
+[profile.release.package.deno_node_vm]
+opt-level = 3
+[profile.release.package.deno_node_wasi]
+opt-level = 3
+[profile.release.package.deno_node_zlib]
 opt-level = 3
 [profile.release.package.deno_runtime]
 opt-level = 3

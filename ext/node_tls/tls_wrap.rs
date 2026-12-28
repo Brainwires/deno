@@ -32,7 +32,6 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use deno_core::CppgcInherits;
 use deno_core::GarbageCollected;
 use deno_core::OpState;
 use deno_core::ToJsBuffer;
@@ -54,18 +53,18 @@ use deno_node_crypto::x509::CertificateObject;
 use deno_tls::rustls;
 use deno_tls::rustls_pemfile;
 
-use crate::ops::handle_wrap::AsyncWrap;
-use crate::ops::handle_wrap::HandleWrap;
-use crate::ops::handle_wrap::OwnedPtr;
-use crate::ops::handle_wrap::ProviderType;
-use crate::ops::stream_wrap::LibUvStreamWrap;
-use crate::ops::stream_wrap::StreamBaseState;
-use crate::ops::stream_wrap::call_fatal_exception;
-use crate::ops::stream_wrap::free_uv_buf;
-use crate::ops::stream_wrap_state::ReadInterceptor;
-use crate::ops::tls::NodeTlsState;
-use crate::ops::tls_session::ClientSessionLink;
-use crate::ops::tls_session::NodeClientSessionStore;
+use deno_node_streams::handle_wrap::AsyncWrap;
+use deno_node_streams::handle_wrap::HandleWrap;
+use deno_node_streams::handle_wrap::OwnedPtr;
+use deno_node_streams::handle_wrap::ProviderType;
+use deno_node_streams::stream_wrap::LibUvStreamWrap;
+use deno_node_streams::stream_wrap::StreamBaseState;
+use deno_node_streams::stream_wrap::call_fatal_exception;
+use deno_node_streams::stream_wrap::free_uv_buf;
+use deno_node_streams::stream_wrap_state::ReadInterceptor;
+use crate::tls::NodeTlsState;
+use crate::tls_session::ClientSessionLink;
+use crate::tls_session::NodeClientSessionStore;
 
 // ---------------------------------------------------------------------------
 // TLS connection wrapper — abstracts over client vs server
@@ -347,7 +346,7 @@ enum WriteCompletion {
 // ---------------------------------------------------------------------------
 
 enum TlsUserBuffer {
-  Active(crate::ops::stream_wrap::UserBuffer),
+  Active(deno_node_streams::stream_wrap::UserBuffer),
   Empty,
   Detached,
 }
@@ -2993,13 +2992,39 @@ unsafe extern "C" fn enc_write_cb(req: *mut uv_write_t, status: i32) {
 // TLSWrap — the CppGC object visible to JS
 // ---------------------------------------------------------------------------
 
-#[derive(CppgcInherits)]
-#[cppgc_inherits_from(LibUvStreamWrap)]
 #[repr(C)]
 pub struct TLSWrap {
   base: LibUvStreamWrap,
   inner: OwnedPtr<TLSWrapInner>,
 }
+
+// Cross-crate CppGC inheritance (`LibUvStreamWrap` lives in `deno_node_streams`):
+// `#[derive(CppgcInherits)]` emits a blanket transitive `Inherits` impl that
+// Rust coherence rejects across crates, so emit the concrete chain directly.
+const _: () = {
+  const OFFSET: usize = ::core::mem::offset_of!(TLSWrap, base);
+  assert!(OFFSET == 0, "base field must be at offset 0");
+  assert!(
+    ::core::mem::size_of::<LibUvStreamWrap>() != 0,
+    "zero-sized base types are not supported for inheritance between cppgc types"
+  );
+  assert!(
+    ::core::mem::align_of::<TLSWrap>()
+      >= ::core::mem::align_of::<LibUvStreamWrap>(),
+    "derived alignment must be >= base alignment for inheritance between cppgc types"
+  );
+};
+// SAFETY: `TLSWrap` is `#[repr(C)]` with `base: LibUvStreamWrap` at offset 0,
+// and `LibUvStreamWrap` inherits from `HandleWrap` -> `AsyncWrap`.
+unsafe impl deno_core::cppgc::Inherits<LibUvStreamWrap> for TLSWrap {}
+// SAFETY: `LibUvStreamWrap` inherits from `HandleWrap` at offset 0.
+unsafe impl deno_core::cppgc::Inherits<HandleWrap> for TLSWrap {}
+// SAFETY: `HandleWrap` inherits from `AsyncWrap` at offset 0.
+unsafe impl deno_core::cppgc::Inherits<AsyncWrap> for TLSWrap {}
+deno_core::_ops::inventory::submit!(deno_core::cppgc::verify_inherits::<
+  LibUvStreamWrap,
+  TLSWrap,
+>());
 
 // SAFETY: TLSWrap is CppGC-managed; trace correctly visits the base member
 unsafe impl GarbageCollected for TLSWrap {
@@ -3286,7 +3311,7 @@ impl TLSWrap {
   #[nofast]
   fn attach(
     &self,
-    #[cppgc] tcp: &crate::ops::tcp_wrap::TCPWrap,
+    #[cppgc] tcp: &deno_node_streams::tcp_wrap::TCPWrap,
     scope: &mut v8::PinScope,
     op_state: &mut OpState,
   ) -> i32 {
@@ -3298,7 +3323,7 @@ impl TLSWrap {
   #[nofast]
   fn attach_pipe(
     &self,
-    #[cppgc] pipe: &crate::ops::pipe_wrap::PipeWrap,
+    #[cppgc] pipe: &deno_node_streams::pipe_wrap::PipeWrap,
     scope: &mut v8::PinScope,
     op_state: &mut OpState,
   ) -> i32 {
@@ -3347,7 +3372,7 @@ impl TLSWrap {
       inner.user_buffer = Some(TlsUserBuffer::Empty);
     } else {
       inner.user_buffer =
-        crate::ops::stream_wrap::UserBuffer::from_view(scope, buffer)
+        deno_node_streams::stream_wrap::UserBuffer::from_view(scope, buffer)
           .map(TlsUserBuffer::Active);
     }
   }
@@ -6701,7 +6726,7 @@ fn build_client_config(
   // Also include NODE_EXTRA_CA_CERTS on the default CA path when not
   // overridden by setDefaultCACertificates().
   if use_default_ca && !used_custom_default_ca {
-    let extra = crate::ops::tls::load_extra_ca_certs_from_env();
+    let extra = crate::tls::load_extra_ca_certs_from_env();
     ca_certs.extend(extra.into_iter().map(|cert| cert.into_bytes()));
   }
 

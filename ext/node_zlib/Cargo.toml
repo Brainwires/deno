@@ -1,0 +1,22 @@
+# Copyright 2026 the Denext authors. MIT license.
+
+[package]
+name = "deno_node_zlib"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Node zlib, brotli, and zstd ops for Deno"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+brotli.workspace = true
+deno_core.workspace = true
+deno_error.workspace = true
+libc.workspace = true
+libz-sys.workspace = true
+thiserror.workspace = true
+zstd.workspace = true

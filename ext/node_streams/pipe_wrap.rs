@@ -24,15 +24,15 @@ use deno_core::v8;
 use deno_net::check_unix_socket_path;
 use deno_permissions::PermissionsContainer;
 
-use crate::ops::fd_adopt;
-use crate::ops::handle_wrap::AsyncWrap;
-use crate::ops::handle_wrap::Handle;
-use crate::ops::handle_wrap::HandleWrap;
-use crate::ops::handle_wrap::OwnedPtr;
-use crate::ops::handle_wrap::ProviderType;
-use crate::ops::stream_wrap::LibUvStreamWrap;
-use crate::ops::stream_wrap::clone_context_from_uv_loop;
-use crate::ops::stream_wrap::make_native_callback;
+use crate::fd_adopt;
+use crate::handle_wrap::AsyncWrap;
+use crate::handle_wrap::Handle;
+use crate::handle_wrap::HandleWrap;
+use crate::handle_wrap::OwnedPtr;
+use crate::handle_wrap::ProviderType;
+use crate::stream_wrap::LibUvStreamWrap;
+use crate::stream_wrap::clone_context_from_uv_loop;
+use crate::stream_wrap::make_native_callback;
 
 type UvPipe = uv_compat::uv_pipe_t;
 

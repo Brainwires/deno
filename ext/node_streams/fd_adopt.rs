@@ -53,7 +53,7 @@ enum Kind {
 }
 
 /// An adoption in progress: open `fd` with libuv, then call [`finish`].
-pub(crate) struct FdAdoption {
+pub struct FdAdoption {
   pub fd: i32,
   kind: Kind,
 }
@@ -75,7 +75,7 @@ fn is_stream_fd(fd: i32) -> bool {
 }
 
 /// Whether the isolate holds a grant that covers the whole process.
-pub(crate) fn has_process_wide_grant(state: &OpState, api_name: &str) -> bool {
+pub fn has_process_wide_grant(state: &OpState, api_name: &str) -> bool {
   let permissions = state.borrow::<PermissionsContainer>();
   permissions
     .check_has_all_permissions(Path::new(api_name))
@@ -96,7 +96,7 @@ fn has_unscoped_read_write(state: &OpState, api_name: &str) -> bool {
 /// at startup (see the module docs). Checked before the fd is claimed, so a
 /// refused isolate never takes it from one that may use it.
 #[cfg(unix)]
-pub(crate) fn may_adopt_inherited(
+pub fn may_adopt_inherited(
   state: &OpState,
   fd: i32,
   api_name: &str,
@@ -157,7 +157,7 @@ pub(crate) fn may_adopt_inherited(
 /// uv error code to hand back to JS (`EEXIST` for a descriptor another wrap
 /// or the runtime owns, `EPERM` for an unknown one without a process-wide
 /// grant).
-pub(crate) fn begin(
+pub fn begin(
   state: &mut OpState,
   fd: i32,
   api_name: &str,
@@ -250,7 +250,7 @@ pub(crate) fn begin(
 
 /// Record the outcome of the libuv open started with [`begin`]. `ret` is the
 /// open's return code; on success the adopted fd is tracked as UvOwned.
-pub(crate) fn finish(state: &mut OpState, adoption: FdAdoption, ret: i32) {
+pub fn finish(state: &mut OpState, adoption: FdAdoption, ret: i32) {
   let FdAdoption { fd, kind } = adoption;
   let table = state.borrow_mut::<deno_io::FdTable>();
   match kind {
@@ -302,7 +302,7 @@ pub(crate) fn finish(state: &mut OpState, adoption: FdAdoption, ret: i32) {
 /// Whether `TTY(fd)` may wrap `fd` with no permission check (see the module
 /// docs). Otherwise the caller falls back to its own permission check: read
 /// and write access to everything, which an inherited terminal needs too.
-pub(crate) fn tty_fd_needs_no_permission(state: &OpState, fd: i32) -> bool {
+pub fn tty_fd_needs_no_permission(state: &OpState, fd: i32) -> bool {
   if (0..=2).contains(&fd) {
     return true;
   }

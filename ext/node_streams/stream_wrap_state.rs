@@ -10,19 +10,19 @@ use deno_core::uv_compat::uv_stream_t;
 use deno_core::v8;
 
 #[derive(Clone, Copy)]
-pub(crate) struct ReadInterceptor {
+pub struct ReadInterceptor {
   pub ptr: *mut c_void,
   pub callback:
     unsafe fn(*mut c_void, *mut uv_stream_t, isize, *const uv_buf_t),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ReadCallbackKey {
+pub struct ReadCallbackKey {
   index: u32,
   generation: u32,
 }
 
-pub(crate) struct ReadCallbackState {
+pub struct ReadCallbackState {
   pub isolate: v8::UnsafeRawIsolatePtr,
   pub onread: Option<v8::Global<v8::Function>>,
   pub stream_base_state: Option<v8::Global<v8::Int32Array>>,
@@ -32,7 +32,7 @@ pub(crate) struct ReadCallbackState {
 }
 
 #[derive(Clone)]
-pub(crate) struct ReadCallbackSnapshot {
+pub struct ReadCallbackSnapshot {
   pub isolate: v8::UnsafeRawIsolatePtr,
   pub onread: Option<v8::Global<v8::Function>>,
   pub stream_base_state: Option<v8::Global<v8::Int32Array>>,
@@ -55,7 +55,7 @@ impl ReadCallbackState {
 }
 
 #[derive(Default)]
-pub(crate) struct ReadCallbackRegistry {
+pub struct ReadCallbackRegistry {
   slots: Vec<ReadCallbackSlot>,
   free_head: Option<u32>,
 }
@@ -130,7 +130,7 @@ impl ReadCallbackRegistry {
   }
 }
 
-pub(crate) struct WriteRequestCallbackState {
+pub struct WriteRequestCallbackState {
   pub isolate: v8::UnsafeRawIsolatePtr,
   pub req_wrap_obj: v8::Global<v8::Object>,
   pub stream_handle: v8::Global<v8::Object>,
@@ -174,19 +174,19 @@ pub(crate) struct WriteRequestCallbackState {
     smallvec::SmallVec<[v8::SharedRef<v8::BackingStore>; 4]>,
 }
 
-pub(crate) struct ShutdownRequestCallbackState {
+pub struct ShutdownRequestCallbackState {
   pub isolate: v8::UnsafeRawIsolatePtr,
   pub req_wrap_obj: v8::Global<v8::Object>,
   pub stream_handle: v8::Global<v8::Object>,
 }
 
-pub(crate) enum RequestCallbackState {
+pub enum RequestCallbackState {
   Write(WriteRequestCallbackState),
   Shutdown(ShutdownRequestCallbackState),
 }
 
 #[derive(Default)]
-pub(crate) struct RequestCallbackRegistry {
+pub struct RequestCallbackRegistry {
   next_id: usize,
   states: HashMap<usize, RequestCallbackState>,
 }

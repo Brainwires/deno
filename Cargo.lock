@@ -3573,24 +3573,13 @@ version = "0.1.0"
 name = "deno_node"
 version = "0.198.0"
 dependencies = [
- "aws-lc-rs",
- "base64 0.22.1",
  "boxed_error",
- "brotli",
- "bytes",
- "cc",
  "deno_ast",
  "deno_core",
- "deno_crypto_provider",
  "deno_dotenv",
  "deno_error",
  "deno_fs",
- "deno_inspector_server",
  "deno_io",
- "deno_native_certs",
- "deno_net",
- "deno_net_route",
- "deno_node_crypto",
  "deno_os",
  "deno_package_json",
  "deno_path_util",
@@ -3599,36 +3588,23 @@ dependencies = [
  "deno_resolver",
  "deno_signals",
  "deno_subprocess_windows",
- "deno_tls",
  "deno_whoami",
  "errno",
- "filetime",
- "hdrhistogram",
  "hmac 0.12.1",
  "idna",
- "ipnet",
  "libc",
- "libnghttp2",
- "libz-sys",
  "log",
  "nix 0.30.1",
  "node_resolver",
  "node_shim",
  "rand 0.8.6",
- "rustls-tokio-stream",
- "rustls-webpki",
  "serde",
  "sha2 0.10.8",
- "smallvec",
- "socket2 0.5.5",
  "sys_traits",
  "thiserror 2.0.21",
  "tokio",
- "tokio-eld",
  "url",
- "webpki-root-certs",
  "windows-sys 0.59.0",
- "zstd",
 ]
 
 [[package]]
@@ -3710,6 +3686,73 @@ dependencies = [
 ]
 
 [[package]]
+name = "deno_node_fs"
+version = "0.1.0"
+dependencies = [
+ "deno_core",
+ "deno_error",
+ "deno_fs",
+ "deno_io",
+ "deno_node_streams",
+ "deno_path_util",
+ "deno_permissions",
+ "libc",
+ "rand 0.8.6",
+ "thiserror 2.0.21",
+ "tokio",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "deno_node_http"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "cc",
+ "deno_core",
+ "deno_error",
+ "deno_net",
+ "deno_node_streams",
+ "deno_permissions",
+ "libnghttp2",
+ "log",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "deno_node_net"
+version = "0.1.0"
+dependencies = [
+ "deno_core",
+ "deno_error",
+ "deno_io",
+ "deno_net",
+ "deno_net_route",
+ "deno_permissions",
+ "ipnet",
+ "libc",
+ "serde",
+ "socket2 0.5.5",
+ "thiserror 2.0.21",
+ "tokio",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "deno_node_perf"
+version = "0.1.0"
+dependencies = [
+ "deno_core",
+ "deno_error",
+ "deno_inspector_server",
+ "deno_path_util",
+ "deno_permissions",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "deno_node_sqlite"
 version = "0.30.0"
 dependencies = [
@@ -3718,6 +3761,88 @@ dependencies = [
  "deno_permissions",
  "rusqlite",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "deno_node_streams"
+version = "0.1.0"
+dependencies = [
+ "deno_core",
+ "deno_error",
+ "deno_io",
+ "deno_net",
+ "deno_permissions",
+ "libc",
+ "serde",
+ "smallvec",
+ "socket2 0.5.5",
+ "tokio",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "deno_node_tls"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "bytes",
+ "deno_core",
+ "deno_error",
+ "deno_native_certs",
+ "deno_net",
+ "deno_node_crypto",
+ "deno_node_streams",
+ "deno_permissions",
+ "deno_tls",
+ "log",
+ "rand 0.8.6",
+ "rustls-tokio-stream",
+ "rustls-webpki",
+ "serde",
+ "sha2 0.10.8",
+ "sys_traits",
+ "thiserror 2.0.21",
+ "tokio",
+ "webpki-root-certs",
+]
+
+[[package]]
+name = "deno_node_vm"
+version = "0.1.0"
+dependencies = [
+ "deno_core",
+ "deno_error",
+ "deno_permissions",
+ "tokio",
+]
+
+[[package]]
+name = "deno_node_wasi"
+version = "0.1.0"
+dependencies = [
+ "deno_core",
+ "deno_crypto_provider",
+ "deno_error",
+ "deno_io",
+ "deno_permissions",
+ "filetime",
+ "libc",
+ "thiserror 2.0.21",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "deno_node_zlib"
+version = "0.1.0"
+dependencies = [
+ "brotli",
+ "deno_core",
+ "deno_error",
+ "libc",
+ "libz-sys",
+ "thiserror 2.0.21",
+ "zstd",
 ]
 
 [[package]]
@@ -4105,7 +4230,16 @@ dependencies = [
  "deno_net",
  "deno_node",
  "deno_node_crypto",
+ "deno_node_fs",
+ "deno_node_http",
+ "deno_node_net",
+ "deno_node_perf",
  "deno_node_sqlite",
+ "deno_node_streams",
+ "deno_node_tls",
+ "deno_node_vm",
+ "deno_node_wasi",
+ "deno_node_zlib",
  "deno_opfs",
  "deno_os",
  "deno_path_util",
@@ -6280,20 +6414,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a5081f264ed7adee96ea4b4778b6bb9da0a7228b084587aa3bd3ff05da7c5a3b"
 dependencies = [
  "hashbrown 0.17.1",
-]
-
-[[package]]
-name = "hdrhistogram"
-version = "7.5.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "765c9198f173dd59ce26ff9f95ef0aafd0a0fe01fb9d72841bc5066a4c06511d"
-dependencies = [
- "base64 0.21.7",
- "byteorder",
- "crossbeam-channel",
- "flate2",
- "nom 7.1.3",
- "num-traits",
 ]
 
 [[package]]
@@ -12626,16 +12746,6 @@ dependencies = [
  "socket2 0.6.4",
  "tokio-macros",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "tokio-eld"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d06d816c6ab33079aa237f8d8a1f0f2018eb5cbd4096713f42c33aacf2502518"
-dependencies = [
- "hdrhistogram",
- "tokio",
 ]
 
 [[package]]

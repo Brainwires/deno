@@ -20,7 +20,7 @@ use super::session::debug_native_http2_enabled;
 use super::session::on_stream_read_callback;
 use super::types::STREAM_OPTION_EMPTY_PAYLOAD;
 use super::types::STREAM_OPTION_GET_TRAILERS;
-use crate::ops::handle_wrap::AsyncWrap;
+use deno_node_streams::handle_wrap::AsyncWrap;
 
 static NEXT_STREAM_DEBUG_ID: AtomicU64 = AtomicU64::new(1);
 
