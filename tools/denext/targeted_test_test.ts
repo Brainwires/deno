@@ -61,6 +61,8 @@ Deno.test("checkItem accepts every documented form", () => {
       "unit:pty_test",
       "unit_node:dgram_test",
       "integration:run::foo",
+      "integration_sandbox",
+      "integration_lsp:hover",
       "node_compat:parallel/test-dgram-bind.js",
       "libs:deno_core",
       "libs:deno_permissions:kernel_broker::net",

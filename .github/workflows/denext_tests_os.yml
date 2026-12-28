@@ -33,6 +33,18 @@ on:
         description: 'The pool the picked jobs prefer, as a pick-runners pool name (macos-arm64, macos-x64, windows-x64, windows-arm64, linux-x64-2204): each picked job runs there while it has a free slot, else on the os image. The action reads the pool''s RUNNER_* variable and DENEXT_POOL_HEALTH. Empty: every job on the os image'
         type: string
         default: ''
+      force_lean_node:
+        description: Run lean-node-spec even when `only` is set (used by affected_tests.py on narrow Node changes)
+        type: boolean
+        default: false
+      force_wpt_webrtc:
+        description: Run wpt-webrtc even when `only` is set (used by affected_tests.py on narrow WebRTC changes)
+        type: boolean
+        default: false
+      force_webrtc_mdns:
+        description: Run webrtc-mdns even when `only` is set (used by affected_tests.py on narrow WebRTC changes)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -145,17 +157,31 @@ jobs:
         with:
           cache-key: build
           sccache-endpoint: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
-      # Upstream's `Build debug` step, verbatim.
+      # Build core debug binaries (`deno`, `denort`, `test_server`) plus
+      # `test_ffi` and pre-compile every test harness binary this leg runs,
+      # once, so downstream test shards execute the prebuilt harnesses directly
+      # without rustup, V8, or Swatinem/rust-cache.
       - name: Build debug
-        run: cargo build --locked -p deno -p denort -p test_server --bin deno --bin denort --bin test_server --features=deno/panic-trace
-      - name: Pack binaries
         run: |
           set -euo pipefail
-          mkdir -p out
-          if [ "$RUNNER_OS" = Windows ]; then ext=.exe; else ext=; fi
-          for b in deno denort test_server; do cp "target/debug/$b$ext" out/; done
+          cargo build --locked -p deno -p denort -p test_server --bin deno --bin denort --bin test_server --features=deno/panic-trace
+          cargo build --locked -p test_ffi
+      - name: Build test harnesses and pack binaries
+        env:
+          TARGETED_MATRIX: ${{ inputs.only != '' && needs.plan.outputs.matrix || '' }}
+        run: |
+          set -euo pipefail
+          rm -rf out
+          python3 -I .github/denext-runtime/pack_test_bins.py \
+            --os "${{ inputs.os }}" \
+            --runner-os "$RUNNER_OS" \
+            --libs-only "${{ inputs.libs_only }}" \
+            --libs-and-unit "${{ inputs.libs_and_unit }}" \
+            --node-suites "${{ inputs.node_suites }}" \
+            --matrix "$TARGETED_MATRIX"
           tar -cf bins.tar -C out .
           ls -la out
+          if [ -d out/deps ]; then ls -la out/deps; fi
       # GitHub's artifact store sometimes stalls on this upload ("Upload
       # progress stalled") though the build passed: one retry, replacing any
       # partial artifact.
@@ -365,7 +391,7 @@ jobs:
     name: test wpt (webrtc)
     continue-on-error: true
     needs: [build, test-runner]
-    if: ${{ !cancelled() && needs.build.result == 'success' && inputs.os == 'ubuntu-22.04' && inputs.only == '' }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && inputs.os == 'ubuntu-22.04' && (inputs.only == '' || inputs.force_wpt_webrtc) }}
     runs-on: ${{ fromJSON(needs.test-runner.outputs.plan || '{}').wpt_webrtc || inputs.os }}
     timeout-minutes: 60
     defaults:
@@ -443,7 +469,7 @@ jobs:
   webrtc-mdns:
     name: webrtc mdns (ignored test, Linux pool)
     needs: [libs]
-    if: ${{ !cancelled() && needs.libs.result == 'success' && needs.libs.outputs.mdns_ran != 'true' && inputs.os == 'ubuntu-22.04' && inputs.only == '' && !(startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) }}
+    if: ${{ !cancelled() && needs.libs.result == 'success' && needs.libs.outputs.mdns_ran != 'true' && inputs.os == 'ubuntu-22.04' && (inputs.only == '' || inputs.force_webrtc_mdns) && !(startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) }}
     runs-on: ${{ fromJSON(vars.RUNNER_LINUX_X64 || '["self-hosted","denext-linux-x64"]') }}
     timeout-minutes: 90
     defaults:
@@ -479,7 +505,7 @@ jobs:
   lean-node-spec:
     name: lean formal node spec
     needs: [build]
-    if: ${{ !cancelled() && needs.build.result == 'success' && inputs.os == 'ubuntu-22.04' && inputs.only == '' }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && inputs.os == 'ubuntu-22.04' && (inputs.only == '' || inputs.force_lean_node) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     defaults:
@@ -605,7 +631,7 @@ jobs:
           if [ "$OS" = ubuntu-22.04 ]; then
             keys=(libs integration_0 integration_1 node_compat_0 node_compat_1 specs_0 specs_1 unit_node wpt_webrtc unit)
           elif [[ "$OS" == windows* ]]; then
-            if [ "$suites" = true ]; then keys+=(specs_0 specs_1); fi
+            if [ "$suites" = true ]; then keys+=(specs_0 specs_1 specs_2 specs_3); fi
             keys+=(libs)
             if [ "$NODE_SUITES" = true ]; then keys+=(node_compat_0 node_compat_1 unit_node); fi
             if [ "$suites" = true ] || [ "$LIBS_AND_UNIT" = true ]; then keys+=(unit); fi
@@ -619,6 +645,7 @@ jobs:
           # A targeted run picks for its own jobs (`<suite>_t<n>`, `libs`),
           # with the same pool choices by suite as below.
           if [ -n "$TARGETED_KEYS" ]; then read -ra keys <<<"$TARGETED_KEYS"; fi
+          if [ "$OS" = ubuntu-22.04 ] && [ "${{ inputs.force_wpt_webrtc }}" = true ]; then keys+=(wpt_webrtc); fi
           jobs=""
           # The long specs shards (70 min on win-x64, 80-85 on win-x64-brain, an i3)
           # ask for the fast Windows host only: windows-x64-fast is the label
@@ -677,7 +704,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.only != '' && needs.plan.outputs.matrix || (inputs.os == 'ubuntu-22.04' && '[{"suite":"unit","package":"unit_tests","shard":"","shard_total":"","shard_label":"","pick":"unit"},{"suite":"specs","package":"specs_tests","shard":"0","shard_total":"2","shard_label":" (1/2)","pick":"specs_0"},{"suite":"specs","package":"specs_tests","shard":"1","shard_total":"2","shard_label":" (2/2)","pick":"specs_1"},{"suite":"integration","package":"integration_tests","shard":"0","shard_total":"2","shard_label":" (1/2)","pick":"integration_0"},{"suite":"integration","package":"integration_tests","shard":"1","shard_total":"2","shard_label":" (2/2)","pick":"integration_1"},{"suite":"unit_node","package":"unit_node_tests","shard":"","shard_total":"","shard_label":"","pick":"unit_node"},{"suite":"node_compat","package":"node_compat_tests","shard":"0","shard_total":"2","shard_label":" (1/2)","pick":"node_compat_0"},{"suite":"node_compat","package":"node_compat_tests","shard":"1","shard_total":"2","shard_label":" (2/2)","pick":"node_compat_1"}]' || format('[{0}{1}{2}]', inputs.libs_and_unit && '{"suite":"unit","package":"unit_tests","shard":"","shard_total":"","shard_label":"","pick":"unit"}' || (!inputs.libs_only && '{"suite":"unit","package":"unit_tests","shard":"","shard_total":"","shard_label":"","pick":"unit"},{"suite":"specs","package":"specs_tests","shard":"0","shard_total":"2","shard_label":" (1/2)","pick":"specs_0"},{"suite":"specs","package":"specs_tests","shard":"1","shard_total":"2","shard_label":" (2/2)","pick":"specs_1"}' || ''), ((inputs.libs_and_unit || !inputs.libs_only) && inputs.node_suites) && ',' || '', inputs.node_suites && '{"suite":"node_compat","package":"node_compat_tests","shard":"0","shard_total":"2","shard_label":" (1/2)","pick":"node_compat_0"},{"suite":"node_compat","package":"node_compat_tests","shard":"1","shard_total":"2","shard_label":" (2/2)","pick":"node_compat_1"},{"suite":"unit_node","package":"unit_node_tests","shard":"","shard_total":"","shard_label":"","pick":"unit_node"}' || ''))) }}
+        include: ${{ fromJSON(inputs.only != '' && needs.plan.outputs.matrix || (inputs.os == 'ubuntu-22.04' && '[{"suite":"unit","package":"unit_tests","shard":"","shard_total":"","shard_label":"","pick":"unit"},{"suite":"specs","package":"specs_tests","shard":"0","shard_total":"2","shard_label":" (1/2)","pick":"specs_0"},{"suite":"specs","package":"specs_tests","shard":"1","shard_total":"2","shard_label":" (2/2)","pick":"specs_1"},{"suite":"integration","package":"integration_tests","shard":"0","shard_total":"2","shard_label":" (1/2)","pick":"integration_0"},{"suite":"integration","package":"integration_tests","shard":"1","shard_total":"2","shard_label":" (2/2)","pick":"integration_1"},{"suite":"unit_node","package":"unit_node_tests","shard":"","shard_total":"","shard_label":"","pick":"unit_node"},{"suite":"node_compat","package":"node_compat_tests","shard":"0","shard_total":"2","shard_label":" (1/2)","pick":"node_compat_0"},{"suite":"node_compat","package":"node_compat_tests","shard":"1","shard_total":"2","shard_label":" (2/2)","pick":"node_compat_1"}]' || format('[{0}{1}{2}]', inputs.libs_and_unit && '{"suite":"unit","package":"unit_tests","shard":"","shard_total":"","shard_label":"","pick":"unit"}' || (!inputs.libs_only && (inputs.os == 'windows-2022' && '{"suite":"unit","package":"unit_tests","shard":"","shard_total":"","shard_label":"","pick":"unit"},{"suite":"specs","package":"specs_tests","shard":"0","shard_total":"4","shard_label":" (1/4)","pick":"specs_0"},{"suite":"specs","package":"specs_tests","shard":"1","shard_total":"4","shard_label":" (2/4)","pick":"specs_1"},{"suite":"specs","package":"specs_tests","shard":"2","shard_total":"4","shard_label":" (3/4)","pick":"specs_2"},{"suite":"specs","package":"specs_tests","shard":"3","shard_total":"4","shard_label":" (4/4)","pick":"specs_3"}' || '{"suite":"unit","package":"unit_tests","shard":"","shard_total":"","shard_label":"","pick":"unit"},{"suite":"specs","package":"specs_tests","shard":"0","shard_total":"2","shard_label":" (1/2)","pick":"specs_0"},{"suite":"specs","package":"specs_tests","shard":"1","shard_total":"2","shard_label":" (2/2)","pick":"specs_1"}') || ''), ((inputs.libs_and_unit || !inputs.libs_only) && inputs.node_suites) && ',' || '', inputs.node_suites && '{"suite":"node_compat","package":"node_compat_tests","shard":"0","shard_total":"2","shard_label":" (1/2)","pick":"node_compat_0"},{"suite":"node_compat","package":"node_compat_tests","shard":"1","shard_total":"2","shard_label":" (2/2)","pick":"node_compat_1"},{"suite":"unit_node","package":"unit_node_tests","shard":"","shard_total":"","shard_label":"","pick":"unit_node"}' || ''))) }}
     defaults:
       run:
         shell: bash
@@ -695,16 +722,30 @@ jobs:
       - name: Clone submodule ./tests/node_compat/runner/suite
         if: matrix.suite == 'node_compat'
         run: git submodule update --init --depth=1 -- ./tests/node_compat/runner/suite
-      - uses: ./.github/denext-tests/setup
-        with:
-          cache-key: test-${{ matrix.suite }}
-          # The node suites' test crates need no bindgen: a pool image without
-          # VS's Clang component runs them.
-          libclang: ${{ matrix.pick && 'false' || 'true' }}
-          # None of the test harness crates (unit_tests, unit_node_tests,
-          # specs_tests, node_compat_tests, integration_tests, test_ffi) link V8.
-          need-v8: 'false'
-          sccache-endpoint: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
+      # Lightweight test-shard setup: all test harnesses and test_ffi were
+      # pre-compiled once in `build`, so test shards never run Swatinem/rust-cache,
+      # fetch_rusty_v8.py, libclang, cmake, protobuf, or setup-deno.
+      - name: Keep the test harness off Deno's hashy service
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            Windows) hosts=/c/Windows/System32/drivers/etc/hosts; grep -q hashy.deno.deno.net "$hosts" || echo "127.0.0.1 hashy.deno.deno.net" >>"$hosts" ;;
+            *) grep -q hashy.deno.deno.net /etc/hosts || echo "127.0.0.1 hashy.deno.deno.net" | sudo tee -a /etc/hosts >/dev/null ;;
+          esac
+          if curl -sf --max-time 5 https://hashy.deno.deno.net/ >/dev/null 2>&1; then
+            echo "::error::hashy.deno.deno.net is still reachable"; exit 1
+          fi
+      # Only suites whose tests spawn `cargo` at runtime (unix specs
+      # child_process_extra_pipes, and integration ffi/napi/sqlite_extension
+      # tests) need rustc/cargo on PATH. unit, unit_node, node_compat, Windows
+      # specs, and non-runtime split integration suites run with zero Rust setup.
+      - name: Rust toolchain (cargo-spawning tests only)
+        if: matrix.suite == 'integration' || matrix.suite == 'integration_runtime' || (matrix.suite == 'specs' && runner.os != 'Windows')
+        run: |
+          set -euo pipefail
+          tc=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$tc" --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=$tc" >>"$GITHUB_ENV"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -717,29 +758,62 @@ jobs:
           mkdir -p target/debug
           tar -xf bins.tar -C target/debug
           rm bins.tar
-          chmod +x target/debug/* || true
+          chmod +x target/debug/* target/debug/deps/* 2>/dev/null || true
           ls -la target/debug
+          if [ -d target/debug/deps ]; then ls -la target/debug/deps; fi
           target/debug/deno --version
-      - name: Build ffi (debug)
-        if: matrix.suite == 'specs' || matrix.suite == 'integration'
-        run: cargo build -p test_ffi
-      # Upstream's `Test (debug)` step. A targeted run's entry passes its
-      # filter (the harness's first argument after `--`); every other entry
-      # has none, and the command is upstream's.
+      # Run the prebuilt test harness binary directly from target/debug/deps/
+      # (where test_util::target_dir() resolves target/debug/ automatically).
       - name: Test (debug)
         env:
           CI_SHARD_INDEX: ${{ matrix.shard }}
           CI_SHARD_TOTAL: ${{ matrix.shard_total }}
           TEST_FILTER: ${{ matrix.filter }}
-        run: cargo test -p ${{ matrix.package }} --test ${{ matrix.suite }} ${TEST_FILTER:+-- "$TEST_FILTER"}
-      # The kernel sandbox's integration tests (a pseudo-terminal: the deny
-      # ceiling's prompt, a compiled program's refused prompt) on macOS arm64,
-      # whose leg has no integration suite: after the first specs shard, on
-      # its runner (test_ffi is built). On CI they fail, not skip, without an
-      # enforcer.
+          TEST_SUITE: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          ext=""
+          if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
+          if [ "$TEST_SUITE" = integration ]; then
+            failed=0
+            for part in integration_sandbox integration_lsp integration_runtime integration_pkg integration_tools; do
+              bin="target/debug/deps/test-$part$ext"
+              if [ ! -f "$bin" ]; then
+                echo "::error::missing prebuilt test binary: $bin" >&2
+                exit 1
+              fi
+              echo "::group::$bin ${TEST_FILTER:-}"
+              if ! "$bin" ${TEST_FILTER:+"$TEST_FILTER"}; then
+                failed=1
+              fi
+              echo "::endgroup::"
+            done
+            if [ "$failed" -ne 0 ]; then
+              echo "::error::one or more integration test binaries failed" >&2
+              exit 1
+            fi
+          else
+            bin="target/debug/deps/test-$TEST_SUITE$ext"
+            if [ ! -f "$bin" ]; then
+              echo "::error::missing prebuilt test binary: $bin" >&2
+              exit 1
+            fi
+            "$bin" ${TEST_FILTER:+"$TEST_FILTER"}
+          fi
+      # The kernel sandbox's integration tests (249 LOC integration_sandbox
+      # binary prebuilt in `build`) on macOS arm64, whose leg has no full
+      # integration suite: after the first specs shard. On CI they fail, not
+      # skip, without an enforcer.
       - name: Kernel sandbox integration tests (macOS)
         if: inputs.only == '' && inputs.os == 'macos-15' && matrix.suite == 'specs' && matrix.shard == '0'
-        run: cargo test -p integration_tests --test integration -- 'kernel_sandbox::'
+        run: |
+          set -euo pipefail
+          bin="target/debug/deps/test-integration_sandbox"
+          if [ ! -f "$bin" ]; then
+            echo "::error::missing prebuilt test binary: $bin" >&2
+            exit 1
+          fi
+          "$bin"
       - name: Ensure no git changes
         run: |
           if [[ -n "$(git status --porcelain)" ]]; then
@@ -755,9 +829,6 @@ jobs:
         continue-on-error: true
         with:
           name: test-results-${{ inputs.os }}-${{ matrix.suite }}${{ matrix.shard_total && format('-shard-{0}', matrix.shard) || '' }}${{ matrix.target || '' }}
-          path: target/test_results_${{ matrix.suite }}.json
+          path: target/test_results_${{ matrix.suite }}*.json
           if-no-files-found: ignore
           retention-days: 7
-      - name: sccache stats
-        if: always() && env.RUSTC_WRAPPER == 'sccache'
-        run: sccache --show-stats || true

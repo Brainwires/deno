@@ -44,7 +44,18 @@ const LEGS = [
   "windows",
   "windows-arm",
 ];
-const SUITES = ["unit", "unit_node", "specs", "integration", "node_compat"];
+const SUITES = [
+  "unit",
+  "unit_node",
+  "specs",
+  "integration",
+  "integration_sandbox",
+  "integration_lsp",
+  "integration_runtime",
+  "integration_pkg",
+  "integration_tools",
+  "node_compat",
+];
 const FILTER = /^[A-Za-z0-9_.:/@+=][A-Za-z0-9_.:/@+=-]*$/;
 
 export interface Options {

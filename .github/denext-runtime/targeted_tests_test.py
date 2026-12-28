@@ -55,6 +55,27 @@ class ParseOnly(unittest.TestCase):
             ],
         )
 
+    def test_split_integration_suites_are_accepted(self):
+        items = tt.parse_only(
+            "integration_sandbox integration_lsp:hover integration_runtime:run::foo"
+            " integration_pkg:npm integration_tools:fmt"
+        )
+        self.assertEqual(
+            items,
+            [
+                ("integration_sandbox", None, ""),
+                ("integration_lsp", None, "hover"),
+                ("integration_runtime", None, "run::foo"),
+                ("integration_pkg", None, "npm"),
+                ("integration_tools", None, "fmt"),
+            ],
+        )
+        matrix, libs, keys = tt.plan(items)
+        self.assertEqual(libs, [])
+        self.assertEqual(len(matrix), 5)
+        self.assertTrue(all(e["package"] == "integration_tests" for e in matrix))
+        self.assertEqual(keys[0], "integration_sandbox_t0")
+
     def test_a_suite_without_a_filter_runs_whole(self):
         self.assertEqual(tt.parse_only("specs"), [("specs", None, "")])
         self.assertEqual(

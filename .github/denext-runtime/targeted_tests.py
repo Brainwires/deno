@@ -56,6 +56,15 @@ SUITES = {
     "integration": "integration_tests",
     "node_compat": "node_compat_tests",
 }
+# Focused split integration binaries (tests/integration/Cargo.toml).
+INTEGRATION_SPLIT_SUITES = {
+    "integration_sandbox": "integration_tests",
+    "integration_lsp": "integration_tests",
+    "integration_runtime": "integration_tests",
+    "integration_pkg": "integration_tests",
+    "integration_tools": "integration_tests",
+}
+ALL_SUITES = {**SUITES, **INTEGRATION_SPLIT_SUITES}
 # denext_tests_os.yml's `Test libs` crates (targeted_tests_test.py checks the
 # two agree) and its `Test core libs` ones.
 LIB_CRATES = (
@@ -115,10 +124,10 @@ def parse_only(text):
                     f"'{raw}': '{crate}' is not a crate the lib tests run"
                     f" ({' '.join(LIB_CRATES + list(CORE_LIB_CRATES))})"
                 )
-        elif suite not in SUITES:
+        elif suite not in ALL_SUITES:
             raise Invalid(
                 f"'{raw}': unknown suite '{suite}' (one of"
-                f" {', '.join(list(SUITES) + ['libs'])})"
+                f" {', '.join(list(ALL_SUITES) + ['libs'])})"
             )
         elif sep and not rest:
             raise Invalid(f"'{raw}': an empty filter (leave out the ':')")
@@ -164,7 +173,7 @@ def plan(items):
         matrix.append(
             {
                 "suite": suite,
-                "package": SUITES[suite],
+                "package": ALL_SUITES[suite],
                 "shard": "",
                 "shard_total": "",
                 "shard_label": f" [{flt}]" if flt else " (whole suite)",
