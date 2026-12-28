@@ -1,5 +1,10 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
+#![allow(
+  clippy::disallowed_methods,
+  reason = "framework detection inspects the project directory on the host filesystem"
+)]
+
 //! Framework detection for `deno compile .`.
 //!
 //! Detects web frameworks (Next.js, Astro, Remix, React Router, SvelteKit,
@@ -10,10 +15,9 @@
 use std::path::Path;
 use std::path::PathBuf;
 
-use deno_core::anyhow::Context;
-use deno_core::anyhow::bail;
-use deno_core::error::AnyError;
-use deno_core::serde_json;
+use anyhow::Context;
+use anyhow::Error as AnyError;
+use anyhow::bail;
 
 /// Result of framework detection.
 #[derive(Debug)]
@@ -145,7 +149,7 @@ pub fn run_build_command(
       format!("Failed to run build command: {}", build_cmd.join(" "))
     })?;
   if !status.success() {
-    deno_core::anyhow::bail!(
+    bail!(
       "{} build failed (exit code: {})",
       detection.name,
       status.code().unwrap_or(-1)

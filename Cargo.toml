@@ -4,6 +4,7 @@
 resolver = "2"
 members = [
   "cli",
+  "cli/desktop",
   "cli/lib",
   "cli/rt",
   "cli/rt_desktop",
@@ -58,6 +59,7 @@ members = [
   "libs/deno_v8",
   "libs/dotenv",
   "libs/eszip",
+  "libs/framework_detect",
   "libs/http_h1",
   "libs/inspector_server",
   "libs/link_flags",
@@ -177,6 +179,7 @@ denort_helper = { version = "0.58.0", path = "./ext/rt_helper" }
 deno_bench_util = { version = "0.254.0", path = "./tests/bench_util" }
 deno_build_info = { version = "0.1.0", path = "./libs/build_info" }
 deno_cache_dir = { version = "0.52.0", path = "./libs/cache_dir" }
+deno_cli_desktop = { version = "0.1.0", path = "./cli/desktop" }
 deno_cli_parser = { version = "0.10.0", path = "./libs/cli_parser" }
 deno_cli_types = { version = "0.1.0", path = "./libs/cli_types" }
 deno_config = { version = "0.110.0", features = ["workspace"], path = "./libs/config" }
@@ -189,6 +192,7 @@ deno_crash_report = { version = "0.1.0", path = "./libs/crash_report" }
 deno_crypto_provider = { version = "0.54.0", path = "./libs/crypto" }
 deno_dotenv = { version = "0.29.0", path = "./libs/dotenv" }
 deno_features = { version = "0.57.0", path = "./runtime/features" }
+deno_framework_detect = { version = "0.1.0", path = "./libs/framework_detect" }
 deno_http_h1 = { version = "0.11.0", path = "./libs/http_h1" }
 deno_inspector_server = { version = "0.34.0", path = "./libs/inspector_server" }
 deno_lib = { version = "0.78.0", path = "./cli/lib" }

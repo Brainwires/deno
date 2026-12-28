@@ -59,19 +59,20 @@ SUITES = {
 # denext_tests_os.yml's `Test libs` crates (targeted_tests_test.py checks the
 # two agree) and its `Test core libs` ones.
 LIB_CRATES = (
-    "deno denort node_shim bsdiff_helper deno_lib denort_desktop deno_snapshots"
-    " deno_bundle_runtime deno_cache deno_canvas deno_cron deno_crypto"
+    "deno deno_cli_desktop deno_framework_detect denort node_shim bsdiff_helper"
+    " deno_lib denort_desktop deno_snapshots deno_bundle_runtime deno_cache"
+    " deno_canvas deno_cron deno_crypto deno_desktop deno_desktop_update"
     " deno_fetch deno_ffi deno_fs deno_http deno_image deno_io deno_kv"
     " deno_napi napi_sym deno_net deno_node deno_node_crypto deno_node_sqlite"
     " deno_sql deno_pty denort_helper deno_signals deno_telemetry deno_url"
     " deno_web deno_webgpu deno_webidl deno_webrtc deno_opfs deno_websocket"
     " deno_webstorage deno_cache_dir deno_cli_parser deno_config"
-    " deno_crypto_provider deno_v8 deno_dotenv eszip deno_http_h1"
-    " deno_inspector_server deno_lockfile deno_maybe_sync napi_sys"
-    " node_resolver deno_npm deno_npm_cache deno_npm_installer deno_npmrc"
-    " deno_package_json deno_print deno_resolver deno_sandbox deno_runtime"
-    " deno_features deno_permissions deno_subprocess_windows deno_os"
-    " deno_process deno_html_rewriter deno_tls test_util"
+    " deno_crash_report deno_crypto_provider deno_v8 deno_dotenv eszip"
+    " deno_http_h1 deno_inspector_server deno_lockfile deno_maybe_sync"
+    " napi_sys node_resolver deno_npm deno_npm_cache deno_npm_installer"
+    " deno_npmrc deno_package_json deno_print deno_resolver deno_sandbox"
+    " deno_runtime deno_features deno_permissions deno_subprocess_windows"
+    " deno_os deno_process deno_html_rewriter deno_tls test_util"
 ).split()
 CORE_LIB_CRATES = ("deno_core", "serde_v8", "deno_ops")
 # The `os` names -> the leg (its runner image name, the caller job's name).
