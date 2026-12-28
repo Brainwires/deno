@@ -164,6 +164,53 @@ TS
     *"\"version\":\"$VERSION\""*) ;;
     *) echo "::error::slim app version mismatch: $out" >&2; exit 1 ;;
   esac
+  if [ "${DENORT_PINNED:-}" = 1 ]; then
+    slim_asset="deno-denort-slim-$VERSION-$TARGET.zip"
+    slim_rel="$work/release-slim/denext-runtime-v$VERSION"
+    mkdir -p "$slim_rel"
+    cp "$(unix_path "$DENORT_SLIM_ARCHIVE")" "$slim_rel/$slim_asset"
+    py=python3; command -v python3 >/dev/null 2>&1 || py=python
+    "$py" -I - "$(native_path "$work/release-slim")" "$(native_path "$work/port-slim")" <<'PY' &
+import functools, http.server, os, socketserver, sys
+root, port_file = sys.argv[1], sys.argv[2]
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=root)
+class Server(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+server = Server(("127.0.0.1", 0), handler)
+with open(port_file + ".tmp", "w") as f:
+    f.write(str(server.server_address[1]))
+os.replace(port_file + ".tmp", port_file)
+server.serve_forever()
+PY
+    slim_server=$!
+    trap 'kill "$slim_server" 2>/dev/null || true' EXIT
+    wait_for_file "$work/port-slim" "$slim_server" || { echo "::error::the slim loopback release server did not start" >&2; exit 1; }
+    slim_base="http://127.0.0.1:$(cat "$work/port-slim")"
+    case "$TARGET" in
+      *-windows-msvc) slim_app2=slim_app2.exe; slim_app3=slim_app3.exe ;;
+      *) slim_app2=slim_app2; slim_app3=slim_app3 ;;
+    esac
+    (cd "$work/app-slim" && DENO_DIR="$work/deno-dir-slim-pinned" DENEXT_DENORT_BASE_URL="$slim_base" "$deno" compile --no-config -o slim_app2 main.ts)
+    out2=$("$work/app-slim/$slim_app2" | tr -d '\r')
+    case "$out2" in
+      *"--full-runtime"*) echo "compiled onto pinned $slim_base/denext-runtime-v$VERSION/$slim_asset with no SHA256SUMS" ;;
+      *) echo "::error::pinned slim app did not report --full-runtime error: $out2" >&2; exit 1 ;;
+    esac
+    printf 'x' >>"$slim_rel/$slim_asset"
+    set +e
+    err=$(cd "$work/app-slim" && DENO_DIR="$work/deno-dir-slim-tampered" DENEXT_DENORT_BASE_URL="$slim_base" "$deno" compile --no-config -o slim_app3 main.ts 2>&1)
+    rc=$?
+    set -e
+    echo "$err"
+    test "$rc" != 0 || { echo "::error::deno compile took a denort-slim archive whose SHA-256 is not the pinned one" >&2; exit 1; }
+    case "$err" in
+      *"this CLI was built with"*) echo "a changed $slim_asset is refused" ;;
+      *) echo "::error::deno compile failed on the changed slim archive, but not on its SHA-256" >&2; exit 1 ;;
+    esac
+    kill "$slim_server" 2>/dev/null || true
+  fi
   echo "::endgroup::"
 fi
 

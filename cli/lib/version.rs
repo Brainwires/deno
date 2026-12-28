@@ -75,16 +75,221 @@ pub fn upstream_deno_version() -> &'static str {
   build_info_seed().upstream_deno_version
 }
 
+/// Name of the `libsui` section carrying pre-sign stamped `denort` and
+/// `denort-slim` archive SHA-256 pin lists (<= 16 bytes for Mach-O).
+pub const DENORT_PINS_SECTION: &str = "denortpins";
+
+/// First line of a valid [`DENORT_PINS_SECTION`] payload.
+pub const DENORT_PINS_HEADER: &str = "denext-denort-pins-v1";
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DenortPinsSection {
+  pub full: String,
+  pub slim: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DenortPinsParseError {
+  InvalidUtf8,
+  UnrecognizedHeader,
+  MalformedLine(String),
+  DuplicateField(&'static str),
+  InvalidList(&'static str, String),
+  MissingFull,
+}
+
+impl std::fmt::Display for DenortPinsParseError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::InvalidUtf8 => write!(f, "section is not valid UTF-8"),
+      Self::UnrecognizedHeader => write!(f, "unrecognized header"),
+      Self::MalformedLine(line) => write!(f, "malformed line '{line}'"),
+      Self::DuplicateField(field) => write!(f, "duplicate '{field}' field"),
+      Self::InvalidList(field, err) => write!(f, "invalid '{field}': {err}"),
+      Self::MissingFull => write!(f, "missing required 'full=' field"),
+    }
+  }
+}
+
+impl std::error::Error for DenortPinsParseError {}
+
+/// Validate and canonicalize a `<target>=<sha256>,...` pin list (sorted by
+/// target, lowercase 64-char hex digests, non-empty, no conflicting duplicates).
+pub fn normalize_denort_pin_list(list: &str) -> Result<String, String> {
+  let mut entries = std::collections::BTreeMap::<String, String>::new();
+  for entry in list.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+    let Some((target, hash)) = entry.split_once('=') else {
+      return Err(format!(
+        "malformed entry '{entry}' (want <target>=<sha256>)"
+      ));
+    };
+    let (target, hash) = (target.trim(), hash.trim().to_ascii_lowercase());
+    if target.is_empty()
+      || hash.len() != 64
+      || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+      return Err(format!(
+        "malformed entry '{entry}' (want <target>=<sha256>)"
+      ));
+    }
+    if let Some(prev) = entries.insert(target.to_string(), hash.clone())
+      && prev != hash
+    {
+      return Err(format!(
+        "two entries for {target} disagree ({prev} and {hash})"
+      ));
+    }
+  }
+  if entries.is_empty() {
+    return Err("empty pin list".to_string());
+  }
+  Ok(
+    entries
+      .into_iter()
+      .map(|(target, hash)| format!("{target}={hash}"))
+      .collect::<Vec<_>>()
+      .join(","),
+  )
+}
+
+/// Format a validated [`DENORT_PINS_SECTION`] payload suitable for embedding via
+/// `libsui` before code signing.
+pub fn format_denort_pins_section(
+  full: &str,
+  slim: Option<&str>,
+) -> Result<Vec<u8>, DenortPinsParseError> {
+  let full = normalize_denort_pin_list(full)
+    .map_err(|e| DenortPinsParseError::InvalidList("full", e))?;
+  let mut out = format!("{DENORT_PINS_HEADER}\nfull={full}\n");
+  if let Some(slim) = slim {
+    let slim = normalize_denort_pin_list(slim)
+      .map_err(|e| DenortPinsParseError::InvalidList("slim", e))?;
+    out.push_str(&format!("slim={slim}\n"));
+  }
+  Ok(out.into_bytes())
+}
+
+/// Parse and strictly validate a [`DENORT_PINS_SECTION`] payload.
+pub fn parse_denort_pins_section(
+  bytes: &[u8],
+) -> Result<DenortPinsSection, DenortPinsParseError> {
+  let text = std::str::from_utf8(bytes)
+    .map_err(|_| DenortPinsParseError::InvalidUtf8)?;
+  let mut lines = text.lines();
+  let Some(header) = lines.next() else {
+    return Err(DenortPinsParseError::UnrecognizedHeader);
+  };
+  if header != DENORT_PINS_HEADER {
+    return Err(DenortPinsParseError::UnrecognizedHeader);
+  }
+  let mut full: Option<String> = None;
+  let mut slim: Option<String> = None;
+  for line in lines {
+    if line.is_empty() {
+      continue;
+    }
+    let Some((key, value)) = line.split_once('=') else {
+      return Err(DenortPinsParseError::MalformedLine(line.to_string()));
+    };
+    match key {
+      "full" => {
+        if full.is_some() {
+          return Err(DenortPinsParseError::DuplicateField("full"));
+        }
+        let normalized = normalize_denort_pin_list(value)
+          .map_err(|e| DenortPinsParseError::InvalidList("full", e))?;
+        full = Some(normalized);
+      }
+      "slim" => {
+        if slim.is_some() {
+          return Err(DenortPinsParseError::DuplicateField("slim"));
+        }
+        let normalized = normalize_denort_pin_list(value)
+          .map_err(|e| DenortPinsParseError::InvalidList("slim", e))?;
+        slim = Some(normalized);
+      }
+      _ => return Err(DenortPinsParseError::MalformedLine(line.to_string())),
+    }
+  }
+  let Some(full) = full else {
+    return Err(DenortPinsParseError::MissingFull);
+  };
+  Ok(DenortPinsSection { full, slim })
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum StampedDenortPins {
+  Absent,
+  Valid {
+    full: &'static str,
+    slim: Option<&'static str>,
+  },
+  Malformed(&'static str),
+}
+
+static STAMPED_DENORT_PINS: OnceLock<StampedDenortPins> = OnceLock::new();
+
+fn leak_str(s: String) -> &'static str {
+  Box::leak(s.into_boxed_str())
+}
+
+fn load_stamped_denort_pins() -> StampedDenortPins {
+  let bytes = match libsui::find_section(DENORT_PINS_SECTION) {
+    Ok(Some(bytes)) => bytes,
+    Ok(None) | Err(_) => return StampedDenortPins::Absent,
+  };
+  match parse_denort_pins_section(bytes) {
+    Ok(parsed) => StampedDenortPins::Valid {
+      full: leak_str(parsed.full),
+      slim: parsed.slim.map(leak_str),
+    },
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    Err(DenortPinsParseError::UnrecognizedHeader)
+      if std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|s| ReleaseChannel::deserialize(s).ok())
+        .is_some() =>
+    {
+      // On Intel macOS `libsui::find_section` returns the single appended
+      // `<~sui-data~>` payload regardless of section name; ignore a valid
+      // `denover` release-channel section when no `denortpins` was stamped.
+      StampedDenortPins::Absent
+    }
+    Err(err) => StampedDenortPins::Malformed(leak_str(format!(
+      "invalid {DENORT_PINS_SECTION} section: {err}"
+    ))),
+  }
+}
+
+fn stamped_denort_pins() -> &'static StampedDenortPins {
+  STAMPED_DENORT_PINS.get_or_init(load_stamped_denort_pins)
+}
+
 /// denext (DENEXT.md item 188): the SHA-256 of every `denort` archive of
 /// this CLI's release, as `<target>=<sha256>` entries separated by commas.
+/// Prefers the pre-sign stamped `libsui` `denortpins` section when present
+/// (failing closed if malformed), falling back to `BuildInfoSeed` (`option_env!`).
 pub fn denort_sha256s() -> Option<&'static str> {
-  build_info_seed().denort_sha256s
+  match stamped_denort_pins() {
+    StampedDenortPins::Valid { full, .. } => Some(full),
+    StampedDenortPins::Malformed(msg) => Some(msg),
+    StampedDenortPins::Absent => build_info_seed().denort_sha256s,
+  }
 }
 
 /// denext: the SHA-256 of every `denort-slim` archive of this CLI's release,
 /// same format and security model as [`denort_sha256s`].
 pub fn denort_slim_sha256s() -> Option<&'static str> {
-  build_info_seed().denort_slim_sha256s
+  match stamped_denort_pins() {
+    StampedDenortPins::Valid { slim, .. } => match slim {
+      Some(list) => Some(list),
+      // Fail closed when a binary was stamped with `denortpins` full pins only,
+      // rather than silently falling back to unpinned SHA256SUMS.
+      None => Some("invalid denortpins section: missing slim list"),
+    },
+    StampedDenortPins::Malformed(msg) => Some(msg),
+    StampedDenortPins::Absent => build_info_seed().denort_slim_sha256s,
+  }
 }
 
 /// The Node.js version that Deno reports through `process.version` /
@@ -363,5 +568,85 @@ mod tests {
       release_channel_from_version_string(seed.upstream_deno_version),
       DENO_VERSION_INFO.release_channel
     );
+  }
+
+  #[test]
+  fn denort_pins_section_round_trip_and_tamper_rejection() {
+    let h1 = "A".repeat(64);
+    let h2 = "b".repeat(64);
+    let h3 = "c".repeat(64);
+    let full_in =
+      format!("x86_64-unknown-linux-gnu={h1}, aarch64-apple-darwin={h2}");
+    let slim_in = format!("aarch64-apple-darwin={h3}");
+
+    let encoded = format_denort_pins_section(&full_in, Some(&slim_in)).unwrap();
+    let parsed = parse_denort_pins_section(&encoded).unwrap();
+    assert_eq!(
+      parsed,
+      DenortPinsSection {
+        full: format!(
+          "aarch64-apple-darwin={},x86_64-unknown-linux-gnu={}",
+          "b".repeat(64),
+          "a".repeat(64),
+        ),
+        slim: Some(format!("aarch64-apple-darwin={}", "c".repeat(64))),
+      }
+    );
+
+    // Full-only payload is valid too.
+    let encoded_full = format_denort_pins_section(&full_in, None).unwrap();
+    let parsed_full = parse_denort_pins_section(&encoded_full).unwrap();
+    assert_eq!(parsed_full.slim, None);
+
+    // Reject non-UTF8, bad header, unknown field, duplicate field, missing full,
+    // malformed digest, and conflicting duplicate target.
+    assert_eq!(
+      parse_denort_pins_section(&[0xff, 0xfe]),
+      Err(DenortPinsParseError::InvalidUtf8)
+    );
+    assert_eq!(
+      parse_denort_pins_section(b"denext-denort-pins-v99\nfull=x\n"),
+      Err(DenortPinsParseError::UnrecognizedHeader)
+    );
+    assert_eq!(
+      parse_denort_pins_section(b""),
+      Err(DenortPinsParseError::UnrecognizedHeader)
+    );
+    assert!(matches!(
+      parse_denort_pins_section(
+        format!("{DENORT_PINS_HEADER}\nfull=x={h2}\nextra=foo\n").as_bytes()
+      ),
+      Err(DenortPinsParseError::MalformedLine(_))
+    ));
+    assert_eq!(
+      parse_denort_pins_section(
+        format!("{DENORT_PINS_HEADER}\nfull=x={h2}\nfull=x={h2}\n").as_bytes()
+      ),
+      Err(DenortPinsParseError::DuplicateField("full"))
+    );
+    assert_eq!(
+      parse_denort_pins_section(
+        format!("{DENORT_PINS_HEADER}\nslim=x={h2}\n").as_bytes()
+      ),
+      Err(DenortPinsParseError::MissingFull)
+    );
+    assert!(matches!(
+      parse_denort_pins_section(
+        format!("{DENORT_PINS_HEADER}\nfull=x=nothex\n").as_bytes()
+      ),
+      Err(DenortPinsParseError::InvalidList("full", _))
+    ));
+    assert!(matches!(
+      parse_denort_pins_section(
+        format!("{DENORT_PINS_HEADER}\nfull=x={h2},x={h3}\n").as_bytes()
+      ),
+      Err(DenortPinsParseError::InvalidList("full", _))
+    ));
+    assert!(matches!(
+      parse_denort_pins_section(
+        format!("{DENORT_PINS_HEADER}\nfull=x={h2}\nslim=\n").as_bytes()
+      ),
+      Err(DenortPinsParseError::InvalidList("slim", _))
+    ));
   }
 }

@@ -127,6 +127,56 @@ class CheckCli(unittest.TestCase):
             with self.assertRaisesRegex(pins.PinError, "denort-slim SHA-256"):
                 pins.check_cli(V, dist, release=True)
 
+    def test_stamped_libsui_denortpins_section_is_verified_strictly(self):
+        with tempfile.TemporaryDirectory() as dist:
+            for t in TARGETS:
+                with zipfile.ZipFile(os.path.join(dist, f"deno-denort-{V}-{t}.zip"), "w") as z:
+                    z.writestr("denort", f"denort {t}")
+                with zipfile.ZipFile(os.path.join(dist, f"deno-denort-slim-{V}-{t}.zip"), "w") as z:
+                    z.writestr("denort", f"denort-slim {t}")
+            full_csv = ",".join(
+                f"{t}={pins.sha256_file(os.path.join(dist, f'deno-denort-{V}-{t}.zip'))}"
+                for t in TARGETS
+            )
+            slim_csv = ",".join(
+                f"{t}={pins.sha256_file(os.path.join(dist, f'deno-denort-slim-{V}-{t}.zip'))}"
+                for t in TARGETS
+            )
+            # Include the bare header string earlier in .rodata to prove it is ignored.
+            payload = (
+                b"\x7fELF rodata denext-denort-pins-v1\x00section "
+                + f"denext-denort-pins-v1\nfull={full_csv}\nslim={slim_csv}\n".encode()
+                + b"\x00tail"
+            )
+            for t in TARGETS:
+                binary = "deno.exe" if t.endswith("windows-msvc") else "deno"
+                with zipfile.ZipFile(os.path.join(dist, f"deno-cli-{V}-{t}.zip"), "w") as z:
+                    z.writestr(binary, payload)
+            pins.check_cli(V, dist, release=True)
+
+            # Swapping full and slim lists must be refused even though every hash
+            # appears somewhere in the binary.
+            swapped = (
+                b"\x7fELF "
+                + f"denext-denort-pins-v1\nfull={slim_csv}\nslim={full_csv}\n".encode()
+                + b"\x00"
+            )
+            with zipfile.ZipFile(os.path.join(dist, f"deno-cli-{V}-{TARGETS[0]}.zip"), "w") as z:
+                z.writestr("deno", swapped)
+            with self.assertRaisesRegex(pins.PinError, "stamped denortpins"):
+                pins.check_cli(V, dist, release=True)
+
+            # Missing slim= line when denort-slim archives exist must be refused.
+            no_slim = (
+                b"\x7fELF "
+                + f"denext-denort-pins-v1\nfull={full_csv}\n".encode()
+                + b"\x00"
+            )
+            with zipfile.ZipFile(os.path.join(dist, f"deno-cli-{V}-{TARGETS[0]}.zip"), "w") as z:
+                z.writestr("deno", no_slim)
+            with self.assertRaisesRegex(pins.PinError, "no slim= list"):
+                pins.check_cli(V, dist, release=True)
+
 
 class CheckManifest(unittest.TestCase):
     def manifest(self, targets=TARGETS):

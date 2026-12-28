@@ -4645,6 +4645,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "denort_pin_stamper"
+version = "0.1.0"
+dependencies = [
+ "libsui",
+]
+
+[[package]]
 name = "der"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -213,7 +213,9 @@ JOBS = (
     ("laufey", "laufey_runner", ()),
     ("denort", "runner", ()),
     ("denort_bin", "runner", ()),
-    ("cli", "runner", ("denort_bin",)),
+    ("denort_slim_bin", "runner", ()),
+    ("cli_build", "runner", ()),
+    ("cli", "runner", ("denort_bin", "denort_slim_bin", "cli_build")),
     ("package", "package_runner", ("laufey", "denort")),
     ("e2e_fork", "gui_runner", ("package", "cli")),
 )

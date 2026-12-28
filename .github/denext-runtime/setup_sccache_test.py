@@ -199,7 +199,7 @@ class WorkflowWiring(unittest.TestCase):
     def test_runtime_workflow_wires_sccache_with_hermetic_release_guard(self):
         with open(RUNTIME_WORKFLOW, encoding="utf-8") as f:
             text = f.read()
-        for job in ("laufey", "denort", "denort_bin", "cli"):
+        for job in ("laufey", "denort", "denort_bin", "denort_slim_bin", "cli_build"):
             block = job_block(text, job)
             self.assertIn("setup_sccache.sh", block, job)
             self.assertIn(
