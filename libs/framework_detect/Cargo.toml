@@ -1,0 +1,23 @@
+# Copyright 2018-2026 the Deno authors. MIT license.
+
+[package]
+name = "deno_framework_detect"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Web framework detection for deno compile and deno desktop"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+anyhow.workspace = true
+deno_terminal.workspace = true
+jsonc-parser = { workspace = true, features = ["serde"] }
+log.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

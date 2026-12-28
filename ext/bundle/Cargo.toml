@@ -11,6 +11,7 @@ description = "Bundle runtime API for Deno"
 
 [dependencies]
 async-trait.workspace = true
+deno_cli_types.workspace = true
 deno_core.workspace = true
 deno_error.workspace = true
 deno_permissions.workspace = true

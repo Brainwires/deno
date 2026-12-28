@@ -6,6 +6,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+pub use deno_cli_types::BundleFormat;
+pub use deno_cli_types::BundlePlatform;
+pub use deno_cli_types::PackageHandling;
+pub use deno_cli_types::SourceMapType;
+pub use deno_cli_types::define;
 use deno_core::FromV8;
 use deno_core::OpState;
 use deno_core::ToV8;
@@ -14,8 +19,6 @@ use deno_core::error::AnyError;
 use deno_core::op2;
 use deno_error::JsErrorBox;
 use deno_permissions::PermissionsContainer;
-
-pub mod define;
 
 deno_core::extension!(
   deno_bundle_runtime,
@@ -99,68 +102,6 @@ pub struct BundleOptions {
   pub define: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Copy, Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum BundlePlatform {
-  Browser,
-  #[default]
-  Deno,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Copy, Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum BundleFormat {
-  #[default]
-  Esm,
-  Cjs,
-  Iife,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Copy, Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum SourceMapType {
-  #[default]
-  Linked,
-  Inline,
-  External,
-}
-
-impl std::fmt::Display for BundleFormat {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    match self {
-      BundleFormat::Esm => write!(f, "esm"),
-      BundleFormat::Cjs => write!(f, "cjs"),
-      BundleFormat::Iife => write!(f, "iife"),
-    }
-  }
-}
-
-impl std::fmt::Display for SourceMapType {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    match self {
-      SourceMapType::Linked => write!(f, "linked"),
-      SourceMapType::Inline => write!(f, "inline"),
-      SourceMapType::External => write!(f, "external"),
-    }
-  }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Copy, Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum PackageHandling {
-  #[default]
-  Bundle,
-  External,
-}
-
-impl std::fmt::Display for PackageHandling {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    match self {
-      PackageHandling::Bundle => write!(f, "bundle"),
-      PackageHandling::External => write!(f, "external"),
-    }
-  }
-}
 #[derive(Debug, Clone, FromV8, ToV8)]
 pub struct Message {
   pub text: String,

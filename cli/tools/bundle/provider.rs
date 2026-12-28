@@ -127,7 +127,23 @@ impl BundleProvider for CliBundleProvider {
     flags_clone.type_check_mode = crate::args::TypeCheckMode::None;
     let write_output = options.write
       && (options.output_dir.is_some() || options.output_path.is_some());
-    let bundle_flags: crate::args::BundleFlags = options.into();
+    let bundle_flags = crate::args::BundleFlags {
+      entrypoints: options.entrypoints,
+      output_path: options.output_path,
+      output_dir: options.output_dir,
+      external: options.external,
+      format: options.format,
+      minify: options.minify,
+      keep_names: options.keep_names,
+      code_splitting: options.code_splitting,
+      platform: options.platform,
+      watch: false,
+      sourcemap: options.sourcemap,
+      inline_imports: options.inline_imports,
+      packages: options.packages,
+      declaration: false,
+      define: options.define.into_iter().collect(),
+    };
     flags_clone.subcommand = DenoSubcommand::Bundle(bundle_flags.clone());
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {

@@ -10,23 +10,22 @@ use std::num::NonZeroU32;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
-pub use deno_bundle_runtime::BundleFormat;
-use deno_bundle_runtime::BundleOptions;
-pub use deno_bundle_runtime::BundlePlatform;
-pub use deno_bundle_runtime::PackageHandling;
-pub use deno_bundle_runtime::SourceMapType;
+pub use deno_cli_types::BundleFormat;
+pub use deno_cli_types::BundlePlatform;
+pub use deno_cli_types::CaData;
+pub use deno_cli_types::InspectPublishUid;
+pub use deno_cli_types::PackageHandling;
+pub use deno_cli_types::SourceMapType;
+pub use deno_cli_types::UnstableConfig;
 pub use deno_config::deno_json::NewestDependencyDate;
 pub use deno_config::deno_json::NodeModulesDirMode;
 pub use deno_config::deno_json::NodeModulesLinkerMode;
-pub use deno_core::url::Url;
-pub use deno_lib::args::CaData;
-pub use deno_lib::args::UnstableConfig;
 pub use deno_npm_installer::PackagesAllowedScripts;
-pub use deno_runtime::deno_inspector_server::InspectPublishUid;
 use deno_semver::package::PackageReq;
 pub use log::Level;
 use serde::Deserialize;
 use serde::Serialize;
+pub use url::Url;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum ConfigFlag {
@@ -508,7 +507,7 @@ pub struct InstallEntrypointsFlags {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct JSONReferenceFlags {
-  pub json: deno_core::serde_json::Value,
+  pub json: serde_json::Value,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -825,28 +824,6 @@ pub struct BundleFlags {
   pub declaration: bool,
   /// `--define KEY=VALUE` substitutions, in the order given.
   pub define: Vec<(String, String)>,
-}
-
-impl From<BundleOptions> for BundleFlags {
-  fn from(value: BundleOptions) -> Self {
-    Self {
-      entrypoints: value.entrypoints,
-      output_path: value.output_path,
-      output_dir: value.output_dir,
-      external: value.external,
-      format: value.format,
-      minify: value.minify,
-      keep_names: value.keep_names,
-      code_splitting: value.code_splitting,
-      platform: value.platform,
-      watch: false,
-      sourcemap: value.sourcemap,
-      inline_imports: value.inline_imports,
-      packages: value.packages,
-      declaration: false,
-      define: value.define.into_iter().collect(),
-    }
-  }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

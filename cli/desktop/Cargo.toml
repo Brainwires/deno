@@ -1,0 +1,63 @@
+# Copyright 2018-2026 the Deno authors. MIT license.
+
+[package]
+name = "deno_cli_desktop"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Desktop bundling, packaging, HMR, and DevTools mux for deno desktop"
+
+[lib]
+path = "src/lib.rs"
+
+[build-dependencies]
+sha2.workspace = true
+zstd.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+backhand.workspace = true
+cab.workspace = true
+cfb.workspace = true
+console_static_text.workspace = true
+deno_cli_parser.workspace = true
+deno_config = { workspace = true, features = ["sync", "workspace"] }
+deno_core.workspace = true
+deno_framework_detect.workspace = true
+deno_inspector_server.workspace = true
+deno_lib.workspace = true
+deno_path_util.workspace = true
+deno_terminal.workspace = true
+editpe.workspace = true
+faster-hex.workspace = true
+fastwebsockets.workspace = true
+flate2.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+liblzma.workspace = true
+log = { workspace = true, features = ["serde"] }
+msi.workspace = true
+plist = "1"
+regex.workspace = true
+rpm.workspace = true
+sha2.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+uuid = { workspace = true, features = ["serde", "v5"] }
+zip = { workspace = true, features = ["deflate-flate2"] }
+zstd.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_JobObjects"] }
+
+[dev-dependencies]
+deno_core = { workspace = true, features = ["v8"] }
+glob.workspace = true

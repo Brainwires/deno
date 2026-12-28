@@ -1,0 +1,18 @@
+# Copyright 2026 the Denext authors. MIT license.
+
+[package]
+name = "denort_pin_stamper"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+repository.workspace = true
+description = "Stamps validated denort SHA-256 pins into a deno binary before signing"
+
+[[bin]]
+name = "denort_pin_stamper"
+path = "main.rs"
+
+[dependencies]
+libsui.workspace = true

@@ -75,6 +75,73 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+def parse_pin_list(label, text):
+    """Parse `<target>=<sha256>,...` into `{target: lowercase_sha256}`."""
+    parsed = {}
+    for entry in filter(None, (e.strip() for e in text.split(","))):
+        target, sep, digest = entry.partition("=")
+        target, digest = target.strip(), digest.strip().lower()
+        if not sep or not target or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise PinError(f"{label}: malformed entry '{entry}'")
+        prev = parsed.get(target)
+        if prev is not None and prev != digest:
+            raise PinError(f"{label}: conflicting entries for {target}")
+        parsed[target] = digest
+    if not parsed:
+        raise PinError(f"{label}: empty pin list")
+    return parsed
+
+
+STAMPED_PREFIX = b"denext-denort-pins-v1\nfull="
+
+
+def extract_stamped_pins(data):
+    """Extract `(full_map, slim_map_or_None)` from a stamped `libsui`
+    `denortpins` payload inside `data`, or `None` if no stamped payload is
+    present (legacy compile-time `option_env!` binary)."""
+    first = data.find(STAMPED_PREFIX)
+    if first == -1:
+        return None
+    if data.find(STAMPED_PREFIX, first + 1) != -1:
+        raise PinError("binary contains multiple stamped denortpins payloads")
+    # Payload lines are pure ASCII: header, `full=<csv>`, optional `slim=<csv>`.
+    # Bound scan to 16 KiB (6 targets * ~100 bytes * 2 lists < 2 KiB).
+    chunk = data[first : first + 16384]
+    text_bytes = bytearray()
+    for b in chunk:
+        if b in (0x0A, 0x0D) or 0x20 <= b <= 0x7E:
+            text_bytes.append(b)
+        else:
+            break
+    lines = text_bytes.decode("ascii").splitlines()
+    if not lines or lines[0] != "denext-denort-pins-v1":
+        raise PinError("malformed stamped denortpins header")
+    full_val = None
+    slim_val = None
+    for line in lines[1:]:
+        if not line:
+            break
+        if line.startswith("full="):
+            if full_val is not None:
+                raise PinError("stamped denortpins has duplicate full= line")
+            full_val = line[len("full=") :]
+        elif line.startswith("slim="):
+            if slim_val is not None:
+                raise PinError("stamped denortpins has duplicate slim= line")
+            slim_val = line[len("slim=") :]
+        else:
+            break
+    if full_val is None:
+        raise PinError("stamped denortpins is missing full= line")
+    full_map = parse_pin_list("stamped denortpins full", full_val)
+    slim_map = (
+        parse_pin_list("stamped denortpins slim", slim_val)
+        if slim_val is not None
+        else None
+    )
+    return full_map, slim_map
+
+
 def check_cli(version, dist, release=False):
     clis = archives(dist, "deno-cli-", version)
     denorts = archives(dist, "deno-denort-", version)
@@ -88,13 +155,20 @@ def check_cli(version, dist, release=False):
         require_release_targets("denort archives", list(denorts))
         if denort_slims:
             require_release_targets("denort-slim archives", list(denort_slims))
-    entries = {
-        target: f"{target}={sha256_file(os.path.join(dist, name))}".encode()
+    digests = {
+        target: sha256_file(os.path.join(dist, name)).lower()
         for target, name in denorts.items()
     }
-    slim_entries = {
-        target: f"{target}={sha256_file(os.path.join(dist, name))}".encode()
+    slim_digests = {
+        target: sha256_file(os.path.join(dist, name)).lower()
         for target, name in denort_slims.items()
+    }
+    entries = {
+        target: f"{target}={digest}".encode() for target, digest in digests.items()
+    }
+    slim_entries = {
+        target: f"{target}={digest}".encode()
+        for target, digest in slim_digests.items()
     }
     for target, name in sorted(clis.items()):
         binary = "deno.exe" if target.endswith("windows-msvc") else "deno"
@@ -103,20 +177,49 @@ def check_cli(version, dist, release=False):
         # A CLI of a target the run built no denort for would have no pin.
         if target not in entries:
             raise PinError(f"{name}: no denort archive for {target}")
-        absent = sorted(t for t, entry in entries.items() if entry not in data)
-        if absent:
-            raise PinError(f"{name}: {binary} does not carry the denort SHA-256 of {absent}")
-        if slim_entries:
-            if target not in slim_entries:
-                raise PinError(f"{name}: no denort-slim archive for {target}")
-            absent_slim = sorted(
-                t for t, entry in slim_entries.items() if entry not in data
+        if slim_entries and target not in slim_entries:
+            raise PinError(f"{name}: no denort-slim archive for {target}")
+        stamped = extract_stamped_pins(data)
+        if stamped is not None:
+            full_map, slim_map = stamped
+            absent = sorted(
+                t for t, digest in digests.items() if full_map.get(t) != digest
             )
-            if absent_slim:
+            if absent:
                 raise PinError(
-                    f"{name}: {binary} does not carry the denort-slim SHA-256 of {absent_slim}"
+                    f"{name}: {binary} stamped denortpins does not carry the denort SHA-256 of {absent}"
                 )
-        print(f"{name}: carries {len(entries)} denort SHA-256s")
+            if slim_entries:
+                if slim_map is None:
+                    raise PinError(
+                        f"{name}: {binary} stamped denortpins has no slim= list"
+                    )
+                absent_slim = sorted(
+                    t
+                    for t, digest in slim_digests.items()
+                    if slim_map.get(t) != digest
+                )
+                if absent_slim:
+                    raise PinError(
+                        f"{name}: {binary} stamped denortpins does not carry the denort-slim SHA-256 of {absent_slim}"
+                    )
+            mode = "stamped"
+        else:
+            absent = sorted(t for t, entry in entries.items() if entry not in data)
+            if absent:
+                raise PinError(
+                    f"{name}: {binary} does not carry the denort SHA-256 of {absent}"
+                )
+            if slim_entries:
+                absent_slim = sorted(
+                    t for t, entry in slim_entries.items() if entry not in data
+                )
+                if absent_slim:
+                    raise PinError(
+                        f"{name}: {binary} does not carry the denort-slim SHA-256 of {absent_slim}"
+                    )
+            mode = "compiled-in"
+        print(f"{name}: carries {len(entries)} denort SHA-256s ({mode})")
 
 
 def check_manifest(manifest):

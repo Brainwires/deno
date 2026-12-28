@@ -89,8 +89,11 @@ for d in dev sys home; do
 done
 $sudo mount -t proc /proc /sysroot/proc
 
-shims="$tmp/glibc-shims"
-mkdir -p "$shims"
+# Fixed canonical path inside /sysroot instead of $RUNNER_TEMP so
+# CARGO_TARGET_*_RUSTFLAGS is byte-identical across runners/slots for sccache.
+shims="/sysroot/denext-shims"
+$sudo mkdir -p "$shims"
+$sudo chown "$(id -u):$(id -g)" "$shims"
 "$cc" -c -fPIC -o "$shims/memfd_create_shim.o" "$root/tools/memfd_create_shim.c"
 "$cc" -c -fPIC -o "$shims/glibc_math_shim.o" "$root/tools/glibc_math_shim.c"
 

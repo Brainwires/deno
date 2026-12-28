@@ -16,7 +16,7 @@ fn main() {
         "Missing symbols list! Generate using tools/napi/generate_symbols_lists.js",
     );
 
-  println!("cargo:rustc-rerun-if-changed={}", symbols_path.display());
+  println!("cargo:rerun-if-changed={}", symbols_path.display());
 
   let path = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap())
     .join("napi_symbol_path.txt");

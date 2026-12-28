@@ -17,6 +17,31 @@ name = "integration"
 path = "mod.rs"
 harness = false
 
+[[test]]
+name = "integration_sandbox"
+path = "integration_sandbox.rs"
+harness = false
+
+[[test]]
+name = "integration_lsp"
+path = "integration_lsp.rs"
+harness = false
+
+[[test]]
+name = "integration_runtime"
+path = "integration_runtime.rs"
+harness = false
+
+[[test]]
+name = "integration_pkg"
+path = "integration_pkg.rs"
+harness = false
+
+[[test]]
+name = "integration_tools"
+path = "integration_tools.rs"
+harness = false
+
 [dev-dependencies]
 anyhow.workspace = true
 async-trait.workspace = true

@@ -267,7 +267,9 @@ jobs:
       reuse_laufey: ${{ steps.plan.outputs.reuse_laufey }}
       reuse_denort: ${{ steps.plan.outputs.reuse_denort }}
       reuse_denort_bin: ${{ steps.plan.outputs.reuse_denort_bin }}
+      reuse_denort_slim_bin: ${{ steps.plan.outputs.reuse_denort_slim_bin }}
       reuse_cli: ${{ steps.plan.outputs.reuse_cli }}
+      reuse_package: ${{ steps.plan.outputs.reuse_package }}
     steps:
       - id: checkout_2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -281,6 +283,7 @@ jobs:
             Cargo.lock
             .github/workflows/denext_runtime.yml
             .github/denext-runtime/tag_gate.py
+            .github/denext-runtime/test_carry_forward.py
             .github/denext-runtime/engine_staleness.py
             .github/denext-runtime/plan_matrix.py
             .github/denext-runtime/tag_reuse.py
@@ -298,6 +301,7 @@ jobs:
             Cargo.lock
             .github/workflows/denext_runtime.yml
             .github/denext-runtime/tag_gate.py
+            .github/denext-runtime/test_carry_forward.py
             .github/denext-runtime/engine_staleness.py
             .github/denext-runtime/plan_matrix.py
             .github/denext-runtime/tag_reuse.py
@@ -425,14 +429,17 @@ jobs:
           python3 -I .github/denext-runtime/engine_staleness.py "${tag_flag[@]}" --cef "$cef_version" ||
             { echo "::error::the engine staleness gate refused this release (see above)"; exit 1; }
 
-          # Deterministic content-addressed stage keys from git tree hashes and
-          # denext_runtime.yml's job definitions (tag_reuse.py --keys).
+          # Deterministic content-addressed stage keys from git tree hashes,
+          # per-target Cargo.lock dependency slices, and denext_runtime.yml's
+          # job definitions (tag_reuse.py --keys).
           keys_out=$(LAUFEY_SHA="$laufey_sha" GLIBC_CEILING="$GLIBC_CEILING" \
             python3 -I .github/denext-runtime/tag_reuse.py --keys)
           laufey_key=$(sed -n 's/^laufey_key=\([0-9a-f]\{16\}\)$/\1/p' <<<"$keys_out")
           denort_key=$(sed -n 's/^denort_key=\([0-9a-f]\{16\}\)$/\1/p' <<<"$keys_out")
           denort_bin_key=$(sed -n 's/^denort_bin_key=\([0-9a-f]\{16\}\)$/\1/p' <<<"$keys_out")
-          test -n "$laufey_key" && test -n "$denort_key" && test -n "$denort_bin_key" ||
+          denort_slim_bin_key=$(sed -n 's/^denort_slim_bin_key=\([0-9a-f]\{16\}\)$/\1/p' <<<"$keys_out")
+          package_key=$(sed -n 's/^package_key=\([0-9a-f]\{16\}\)$/\1/p' <<<"$keys_out")
+          test -n "$laufey_key" && test -n "$denort_key" && test -n "$denort_bin_key" && test -n "$denort_slim_bin_key" && test -n "$package_key" ||
             { echo "::error::tag_reuse.py --keys failed to produce stage keys: $keys_out"; exit 1; }
 
           if [ "$REF_TYPE" = tag ]; then
@@ -517,13 +524,17 @@ jobs:
 
           # The builds this run takes from an earlier run instead (empty:
           # build here). Tags and release_version dispatches take only
-          # cache=off trusted builds (laufey across commits by lk; denort,
-          # denort_bin and cli on the exact commit). Non-tag CI runs reuse
-          # laufey, denort and denort_bin across commits by lk / dk / bk.
+          # cache=off trusted builds (laufey and libdenort across commits by
+          # lk / dk; denort_bin, denort_slim_bin and cli on the exact commit;
+          # package/e2e_fork/rpm-smoke always run fresh on release). Non-tag CI
+          # runs reuse laufey, denort, denort_bin, denort_slim_bin and (when
+          # both laufey and denort are reused) package/rpm-smoke across commits.
           reuse_laufey=$REUSE_LAUFEY_RUN_ID
           reuse_denort=$REUSE_DENORT_RUN_ID
           reuse_denort_bin=
+          reuse_denort_slim_bin=
           reuse_cli=
+          reuse_package=
           if [ "$REF_TYPE" = tag ]; then
             reuse_mode=tag
           elif [ "$RELEASE_VERSION" = true ]; then
@@ -540,14 +551,15 @@ jobs:
                 want_targets=$(TARGETS="$TARGETS" python3 -I .github/denext-runtime/plan_matrix.py |
                   python3 -c 'import json, sys; print(",".join(t["target"] for t in json.load(sys.stdin)))')
                 skip_kinds=()
-                if [ "$CLI_ONLY" = true ]; then skip_kinds+=(laufey denort); fi
+                if [ "$CLI_ONLY" = true ]; then skip_kinds+=(laufey denort package); fi
                 if [ -n "$reuse_laufey" ]; then skip_kinds+=(laufey); fi
                 if [ -n "$reuse_denort" ]; then skip_kinds+=(denort); fi
                 skip_csv=$(IFS=,; echo "${skip_kinds[*]+"${skip_kinds[*]}"}")
                 if ! reuse=$(REPO="$REPO" SHA="$SHA" RUN_ID="$GITHUB_RUN_ID" VERSION="$version" \
                   LAUFEY_SHA="$laufey_sha" TARGETS="$want_targets" MODE="$reuse_mode" \
-                  LAUFEY_KEY="$laufey_key" DENORT_KEY="$denort_key" DENORT_BIN_KEY="$denort_bin_key" \
-                  SKIP_KINDS="$skip_csv" \
+                  LAUFEY_KEY="$laufey_key" DENORT_KEY="$denort_key" \
+                  DENORT_BIN_KEY="$denort_bin_key" DENORT_SLIM_BIN_KEY="$denort_slim_bin_key" \
+                  PACKAGE_KEY="$package_key" SKIP_KINDS="$skip_csv" \
                   python3 -I .github/denext-runtime/tag_reuse.py); then
                   reuse="::warning::tag_reuse.py failed: building everything"
                 fi
@@ -559,12 +571,14 @@ jobs:
                   reuse_denort=$(sed -n 's/^reuse_denort=\([0-9]*\)$/\1/p' <<<"$reuse")
                 fi
                 reuse_denort_bin=$(sed -n 's/^reuse_denort_bin=\([0-9]*\)$/\1/p' <<<"$reuse")
+                reuse_denort_slim_bin=$(sed -n 's/^reuse_denort_slim_bin=\([0-9]*\)$/\1/p' <<<"$reuse")
                 reuse_cli=$(sed -n 's/^reuse_cli=\([0-9]*\)$/\1/p' <<<"$reuse")
+                reuse_package=$(sed -n 's/^reuse_package=\([0-9]*\)$/\1/p' <<<"$reuse")
               fi
               ;;
           esac
           # A reused job holds no pool slot (plan_matrix.py SKIP_JOBS).
-          SKIP_JOBS="$SKIP_JOBS ${reuse_laufey:+laufey} ${reuse_denort:+denort} ${reuse_denort_bin:+denort_bin} ${reuse_cli:+cli}"
+          SKIP_JOBS="$SKIP_JOBS ${reuse_laufey:+laufey} ${reuse_denort:+denort} ${reuse_denort_bin:+denort_bin} ${reuse_denort_slim_bin:+denort_slim_bin} ${reuse_cli:+cli_build cli} ${reuse_package:+package}"
           export SKIP_JOBS
 
           # Each target's runners (`runner` for the build jobs, `gui_runner`
@@ -591,16 +605,18 @@ jobs:
             echo "reuse_laufey=$reuse_laufey"
             echo "reuse_denort=$reuse_denort"
             echo "reuse_denort_bin=$reuse_denort_bin"
+            echo "reuse_denort_slim_bin=$reuse_denort_slim_bin"
             echo "reuse_cli=$reuse_cli"
+            echo "reuse_package=$reuse_package"
             # This run's plan marker artifact (tag_reuse.py plan_marker).
-            echo "plan_marker=plan-v2_version=${version}_laufey=${laufey_sha}_cache=${cache}_lk=${laufey_key}_dk=${denort_key}_bk=${denort_bin_key}"
+            echo "plan_marker=plan-v3_version=${version}_laufey=${laufey_sha}_cache=${cache}_lk=${laufey_key}_dk=${denort_key}_bk=${denort_bin_key}_sbk=${denort_slim_bin_key}_pk=${package_key}"
           } >>"$GITHUB_OUTPUT"
           echo "version=$version deno=$deno_version upstream=$upstream_version laufey=$laufey_sha cef=$cef_version targets=$TARGETS"
-          echo "stage keys: lk=$laufey_key dk=$denort_key bk=$denort_bin_key"
+          echo "stage keys: lk=$laufey_key dk=$denort_key bk=$denort_bin_key sbk=$denort_slim_bin_key pk=$package_key"
           echo "matrix=$matrix"
-          echo "reuse ($reuse_mode): laufey=${reuse_laufey:-build} denort=${reuse_denort:-build} denort_bin=${reuse_denort_bin:-build} cli=${reuse_cli:-build}"
-          printf '{"version":"%s","laufey_sha":"%s","cache":"%s","lk":"%s","dk":"%s","bk":"%s","run_id":"%s"}\n' \
-            "$version" "$laufey_sha" "$cache" "$laufey_key" "$denort_key" "$denort_bin_key" "$GITHUB_RUN_ID" >"$RUNNER_TEMP/plan.json"
+          echo "reuse ($reuse_mode): laufey=${reuse_laufey:-build} denort=${reuse_denort:-build} denort_bin=${reuse_denort_bin:-build} denort_slim_bin=${reuse_denort_slim_bin:-build} cli=${reuse_cli:-build} package=${reuse_package:-build}"
+          printf '{"version":"%s","laufey_sha":"%s","cache":"%s","lk":"%s","dk":"%s","bk":"%s","sbk":"%s","pk":"%s","run_id":"%s"}\n' \
+            "$version" "$laufey_sha" "$cache" "$laufey_key" "$denort_key" "$denort_bin_key" "$denort_slim_bin_key" "$package_key" "$GITHUB_RUN_ID" >"$RUNNER_TEMP/plan.json"
 
       # The plan marker: its name records what this run builds with, which a
       # later tag run of the commit reads (tag_reuse.py) without downloading.
@@ -1035,6 +1051,10 @@ jobs:
           path: out/laufey-${{ matrix.target }}.tar
           retention-days: 14
 
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true
+
   # libdenort (the `denort_desktop` cdylib) from this branch, release profile
   # (fat LTO, codegen-units=1, opt-level=z), as deno's own release builds it.
   denort:
@@ -1102,6 +1122,26 @@ jobs:
           # Retries, timeouts and a fallback mirror; nothing fetched where
           # the image has the packages (apt_install.sh).
           bash .github/denext-runtime/apt_install.sh libclang-dev cmake
+          if ! command -v ld.lld >/dev/null 2>&1; then
+            if [ "$(id -u)" = 0 ] || sudo -n true 2>/dev/null; then
+              bash .github/denext-runtime/apt_install.sh lld
+            fi
+          fi
+
+      - name: Link with lld (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          if command -v ld.lld >/dev/null 2>&1; then
+            ld.lld --version
+            if [ "${{ matrix.target }}" = aarch64-unknown-linux-gnu ]; then
+              echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld -C link-arg=-Wl,--no-relax" >>"$GITHUB_ENV"
+            else
+              echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >>"$GITHUB_ENV"
+            fi
+          else
+            echo "::notice::no ld.lld on this image: the default linker"
+          fi
 
       - name: libclang (Windows)
         if: runner.os == 'Windows'
@@ -1177,6 +1217,7 @@ jobs:
       - name: Configure sccache
         env:
           CACHE_OFF: ${{ github.ref_type == 'tag' || inputs.release_version }}
+          SKIP_RELEASE_DEBUG: ${{ runner.os == 'Windows' && github.ref_type != 'tag' && github.event_name != 'workflow_dispatch' }}
           VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
         run: bash .github/denext-runtime/setup_sccache.sh
 
@@ -1185,10 +1226,13 @@ jobs:
       # A tag builds from a clean target/ and saves no cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: github.ref_type != 'tag' && !inputs.release_version
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
           prefix-key: denext-denort-v1
           key: ${{ matrix.target }}-${{ matrix.os }}
           cache-on-failure: false
+          save-if: ${{ runner.environment == 'github-hosted' }}
 
       # The `v8` crate is Brainwires/rusty_v8 (Cargo.toml's [patch.crates-io]):
       # its prebuilt library and binding come from that repository's release,
@@ -1393,6 +1437,10 @@ jobs:
           path: out/
           retention-days: 14
 
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true
+
   # This fork's own `deno` CLI (the CLI-side features: Vitest compatibility in
   # `deno test`, `Deno.SQL`, ...), release profile, with DENEXT_VERSION baked
   # in so `deno --version` names the build. It needs no laufey patch: the CLI
@@ -1556,6 +1604,7 @@ jobs:
       - name: Configure sccache
         env:
           CACHE_OFF: ${{ github.ref_type == 'tag' || inputs.release_version }}
+          SKIP_RELEASE_DEBUG: ${{ runner.os == 'Windows' && github.ref_type != 'tag' && github.event_name != 'workflow_dispatch' }}
           VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
         run: bash .github/denext-runtime/setup_sccache.sh
 
@@ -1564,10 +1613,13 @@ jobs:
       # A tag builds from a clean target/ and saves no cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: github.ref_type != 'tag' && !inputs.release_version
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
           prefix-key: denext-denort-bin-v1
           key: ${{ matrix.target }}-${{ matrix.os }}
           cache-on-failure: false
+          save-if: ${{ runner.environment == 'github-hosted' }}
 
       # The `v8` crate is Brainwires/rusty_v8 (Cargo.toml's [patch.crates-io]):
       # its prebuilt library and binding come from that repository's release,
@@ -1707,11 +1759,237 @@ jobs:
           OUT_DIR: dist
         run: bash .github/denext-runtime/assemble_denort.sh
 
-      # Slim standalone runtime (`denort-slim`): omits heavy optional extensions
-      # (WebGPU, WebRTC, Canvas, Image, MIDI, FFI, KV, Cron, OpenTelemetry,
-      # HTMLRewriter, OPFS, PTY, Deno.SQL) while keeping full V8, 100% Node.js
-      # compat, Web Standards, Deno core, and the kernel sandbox. Reuses this
-      # job's Cargo target/deps cache.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_2
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        # Sigstore's transparency log sometimes answers 404 for an entry it
+        # has just written: one retry below, after a pause.
+        continue-on-error: true
+        with:
+          subject-path: symbols/*.tar.gz
+
+      - name: Wait before retrying the attestation
+        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_2.outcome == 'failure'
+        shell: bash
+        run: sleep 30
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_2_retry
+        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_2.outcome == 'failure'
+        continue-on-error: true
+        with:
+          subject-path: symbols/*.tar.gz
+
+      - name: Wait before final attestation retry
+        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_2.outcome == 'failure' && steps.attest_2_retry.outcome == 'failure'
+        shell: bash
+        run: sleep 90
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_2.outcome == 'failure' && steps.attest_2_retry.outcome == 'failure'
+        with:
+          subject-path: symbols/*.tar.gz
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        with:
+          name: symbols-denort-bin-${{ matrix.target }}
+          path: symbols/
+          retention-days: 14
+          if-no-files-found: warn
+
+      # What denort was built with. Not in the archive (it holds just the
+      # binary, as Deno's own denort zips do): the cli job records it in its
+      # BUILD_INFO.json as denort.toolchain (the production audit's P9).
+      - name: Toolchain
+        run: |
+          set -euo pipefail
+          py=python3; command -v python3 >/dev/null 2>&1 || py=python
+          pkgs=()
+          if [ "${{ runner.os }}" = Linux ]; then pkgs=(--apt libclang-dev --apt cmake); fi
+          "$py" -I .github/denext-runtime/toolchain_info.py --out "dist/deno-denort-$VERSION-$TARGET.toolchain.json" \
+            --require rustc --require cargo ${pkgs[@]+"${pkgs[@]}"}
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_3
+        # Sigstore's transparency log sometimes answers 404 for an entry it
+        # has just written: one retry below, after a pause.
+        continue-on-error: true
+        with:
+          subject-path: dist/*.zip
+
+      - name: Wait before retrying the attestation
+        if: steps.attest_3.outcome == 'failure'
+        shell: bash
+        run: sleep 30
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_3_retry
+        if: steps.attest_3.outcome == 'failure'
+        continue-on-error: true
+        with:
+          subject-path: dist/*.zip
+
+      - name: Wait before final attestation retry
+        if: steps.attest_3.outcome == 'failure' && steps.attest_3_retry.outcome == 'failure'
+        shell: bash
+        run: sleep 90
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.attest_3.outcome == 'failure' && steps.attest_3_retry.outcome == 'failure'
+        with:
+          subject-path: dist/*.zip
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: denort-bin-${{ matrix.target }}
+          path: dist/
+          retention-days: 30
+
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true
+
+  # Slim standalone runtime (`denort-slim`): omits 14 optional extensions
+  # (WebGPU, WebRTC, Canvas, Image, MIDI, FFI, KV, Cron, HTMLRewriter, OPFS,
+  # PTY, Deno.SQL, Desktop, Desktop Update) while keeping full V8, 100% Node.js
+  # compat, Web Standards, Deno core, and the kernel sandbox. Runs IN PARALLEL
+  # with `denort_bin` and `cli_build`, with its own `sbk` reuse key.
+  denort_slim_bin:
+    name: denort slim bin / ${{ matrix.target }}
+    needs: setup
+    if: ${{ !needs.setup.outputs.reuse_denort_slim_bin }}
+    # Scopes signing secrets (APPLE_DEVELOPER_ID_CERT, …) to release tags and admin-only release-branch dispatches; all other runs use the secretless `ci` environment.
+    environment: ${{ ((github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (github.event_name == 'workflow_dispatch' && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'train/') || startsWith(github.ref_name, 'rel/')))) && 'release' || 'ci' }}
+    runs-on: ${{ ((startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && matrix.os) || matrix.runs_on.denort_slim_bin || matrix.runner || matrix.os }}
+    timeout-minutes: 355
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.setup.outputs.version }}
+    steps:
+      - name: Configure git
+        run: |
+          git config --global core.symlinks true
+          git config --global core.longpaths true
+
+      - id: checkout_7b
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          fetch-depth: 1
+          submodules: false
+      - if: steps.checkout_7b.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          submodules: false
+
+      - name: Free disk space (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift \
+            /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft || true
+          sudo docker image prune --all --force >/dev/null 2>&1 || true
+          df -h /
+
+      - name: Swap (Linux aarch64)
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          set -euo pipefail
+          free -h
+          sudo fallocate -l 16G /denext-swapfile
+          sudo chmod 600 /denext-swapfile
+          sudo mkswap /denext-swapfile >/dev/null
+          sudo swapon /denext-swapfile
+          free -h
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: bash .github/denext-runtime/apt_install.sh libclang-dev cmake
+
+      - name: libclang (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dirs = @()
+          if ($vs) { $dirs += "$vs\VC\Tools\Llvm\${{ runner.arch == 'ARM64' && 'ARM64' || 'x64' }}\bin", "$vs\VC\Tools\Llvm\x64\bin" }
+          $dirs += "$env:ProgramFiles\LLVM\bin"
+          foreach ($d in $dirs) {
+            if (Test-Path -LiteralPath "$d\libclang.dll") {
+              [IO.File]::AppendAllText($env:GITHUB_ENV, "LIBCLANG_PATH=$d`n")
+              Write-Output "LIBCLANG_PATH=$d"
+              exit 0
+            }
+          }
+          Write-Output '::error::libclang.dll not found'; exit 1
+
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        if: matrix.target == 'aarch64-apple-darwin'
+        with:
+          deno-version: ${{ env.STOCK_DENO_VERSION }}
+      - name: Install ld64.lld (macOS aarch64)
+        if: matrix.target == 'aarch64-apple-darwin'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash .github/denext-runtime/install_ld64.sh
+
+      - name: Rust toolchain
+        run: |
+          tc=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          [[ "$tc" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+            { echo "::error::rust-toolchain.toml's channel '$tc' is not an exact Rust release (x.y.z)"; exit 1; }
+          if [ "${{ matrix.target }}" = aarch64-pc-windows-msvc ]; then tc="$tc-${{ matrix.target }}"; fi
+          if [ "${{ matrix.rosetta }}" = true ]; then
+            tc="$tc-x86_64-apple-darwin"
+            force_non_host=--force-non-host
+            bash .github/denext-runtime/rosetta_tools.sh "$RUNNER_TEMP/rosetta-tools" "$GITHUB_ENV"
+            echo "$RUNNER_TEMP/rosetta-tools" >>"$GITHUB_PATH"
+          fi
+          rustup toolchain install "$tc" --profile minimal --no-self-update ${force_non_host:+"$force_non_host"}
+          echo "RUSTUP_TOOLCHAIN=$tc" >>"$GITHUB_ENV"
+
+      - name: Configure sccache
+        env:
+          CACHE_OFF: ${{ github.ref_type == 'tag' || inputs.release_version }}
+          SKIP_RELEASE_DEBUG: ${{ runner.os == 'Windows' && github.ref_type != 'tag' && github.event_name != 'workflow_dispatch' }}
+          VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
+        run: bash .github/denext-runtime/setup_sccache.sh
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: github.ref_type != 'tag' && !inputs.release_version
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
+        with:
+          prefix-key: denext-denort-slim-bin-v1
+          key: ${{ matrix.target }}-${{ matrix.os }}
+          cache-on-failure: false
+          save-if: ${{ runner.environment == 'github-hosted' }}
+
+      - name: Prebuilt V8
+        run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ matrix.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release/build --github-env
+
+      - name: glibc 2.27 sysroot (Linux)
+        if: runner.os == 'Linux'
+        timeout-minutes: 15
+        run: bash .github/denext-runtime/linux_sysroot.sh "$TARGET"
+
       - name: Build denort-slim
         env:
           DENEXT_VERSION: ${{ needs.setup.outputs.version }}
@@ -1809,111 +2087,92 @@ jobs:
         run: bash .github/denext-runtime/assemble_denort.sh
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        id: attest_2
+        id: attest_slim_sym
         if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-        # Sigstore's transparency log sometimes answers 404 for an entry it
-        # has just written: one retry below, after a pause.
         continue-on-error: true
         with:
           subject-path: symbols/*.tar.gz
 
       - name: Wait before retrying the attestation
-        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_2.outcome == 'failure'
+        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_slim_sym.outcome == 'failure'
         shell: bash
         run: sleep 30
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        id: attest_2_retry
-        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_2.outcome == 'failure'
+        id: attest_slim_sym_retry
+        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_slim_sym.outcome == 'failure'
         continue-on-error: true
         with:
           subject-path: symbols/*.tar.gz
 
       - name: Wait before final attestation retry
-        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_2.outcome == 'failure' && steps.attest_2_retry.outcome == 'failure'
+        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_slim_sym.outcome == 'failure' && steps.attest_slim_sym_retry.outcome == 'failure'
         shell: bash
         run: sleep 90
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_2.outcome == 'failure' && steps.attest_2_retry.outcome == 'failure'
+        if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && steps.attest_slim_sym.outcome == 'failure' && steps.attest_slim_sym_retry.outcome == 'failure'
         with:
           subject-path: symbols/*.tar.gz
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         with:
-          name: symbols-denort-bin-${{ matrix.target }}
+          name: symbols-denort-slim-bin-${{ matrix.target }}
           path: symbols/
           retention-days: 14
           if-no-files-found: warn
 
-      # What denort was built with. Not in the archive (it holds just the
-      # binary, as Deno's own denort zips do): the cli job records it in its
-      # BUILD_INFO.json as denort.toolchain (the production audit's P9).
-      - name: Toolchain
-        run: |
-          set -euo pipefail
-          py=python3; command -v python3 >/dev/null 2>&1 || py=python
-          pkgs=()
-          if [ "${{ runner.os }}" = Linux ]; then pkgs=(--apt libclang-dev --apt cmake); fi
-          "$py" -I .github/denext-runtime/toolchain_info.py --out "dist/deno-denort-$VERSION-$TARGET.toolchain.json" \
-            --require rustc --require cargo ${pkgs[@]+"${pkgs[@]}"}
-
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        id: attest_3
-        # Sigstore's transparency log sometimes answers 404 for an entry it
-        # has just written: one retry below, after a pause.
+        id: attest_slim_zip
         continue-on-error: true
         with:
           subject-path: dist/*.zip
 
       - name: Wait before retrying the attestation
-        if: steps.attest_3.outcome == 'failure'
+        if: steps.attest_slim_zip.outcome == 'failure'
         shell: bash
         run: sleep 30
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        id: attest_3_retry
-        if: steps.attest_3.outcome == 'failure'
+        id: attest_slim_zip_retry
+        if: steps.attest_slim_zip.outcome == 'failure'
         continue-on-error: true
         with:
           subject-path: dist/*.zip
 
       - name: Wait before final attestation retry
-        if: steps.attest_3.outcome == 'failure' && steps.attest_3_retry.outcome == 'failure'
+        if: steps.attest_slim_zip.outcome == 'failure' && steps.attest_slim_zip_retry.outcome == 'failure'
         shell: bash
         run: sleep 90
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: steps.attest_3.outcome == 'failure' && steps.attest_3_retry.outcome == 'failure'
+        if: steps.attest_slim_zip.outcome == 'failure' && steps.attest_slim_zip_retry.outcome == 'failure'
         with:
           subject-path: dist/*.zip
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: denort-bin-${{ matrix.target }}
+          name: denort-slim-bin-${{ matrix.target }}
           path: dist/
           retention-days: 30
 
-  cli:
-    name: cli / ${{ matrix.target }}
-    needs: [setup, denort_bin]
-    # !cancelled() (not success()): it builds on a reused denort bin (setup's
-    # reuse_denort_bin). Not always(): a cancelled run must not start it.
-    if: ${{ !cancelled() && needs.setup.result == 'success' && !needs.setup.outputs.reuse_cli && (needs.denort_bin.result == 'success' || (needs.denort_bin.result == 'skipped' && needs.setup.outputs.reuse_denort_bin != '')) }}
-    # Scopes signing secrets (APPLE_DEVELOPER_ID_CERT, …) to release tags and admin-only release-branch dispatches; all other runs use the secretless `ci` environment.
-    environment: ${{ ((github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (github.event_name == 'workflow_dispatch' && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'train/') || startsWith(github.ref_name, 'rel/')))) && 'release' || 'ci' }}
-    # matrix.runs_on.<job>: the self-hosted runner the repository variables
-    # name (matrix.runner) while its pool has a free slot this job would not
-    # wait for, else the image (the overflow, plan_matrix.py); the image on a
-    # fork's pull_request / pull_request_target (self-hosted never takes a
-    # fork's code).
-    runs-on: ${{ ((startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && matrix.os) || matrix.runs_on.cli || matrix.runner || matrix.os }}
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true
+
+  # Compiles the unsigned `deno` binary + `denort_pin_stamper` IN PARALLEL with
+  # `laufey`, `denort`, `denort_bin`, and `denort_slim_bin` (no dependency on
+  # denort SHA-256s: the fast `cli` finalize job stamps the `libsui`
+  # `denortpins` section BEFORE macOS/Windows code signing).
+  cli_build:
+    name: cli build / ${{ matrix.target }}
+    needs: setup
+    if: ${{ !needs.setup.outputs.reuse_cli }}
+    runs-on: ${{ ((startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && matrix.os) || matrix.runs_on.cli_build || matrix.runner || matrix.os }}
     timeout-minutes: 355
     permissions:
       contents: read
-      # Downloads a reused denort bin's archives from its run.
-      actions: read
       id-token: write
       attestations: write
     strategy:
@@ -1958,12 +2217,6 @@ jobs:
           sudo docker image prune --all --force >/dev/null 2>&1 || true
           df -h /
 
-      # The release build's last phase compiles the `deno` and `denort`
-      # crates side by side. On the arm64 runner every 3.0.0-denext.3 run
-      # lost the runner about 5 minutes into that phase ("The runner has
-      # received a shutdown signal", exit 143, disk 120 GB free), most likely
-      # out of memory; denext.2's build finished it. Swap keeps the one cargo
-      # invocation, so the binaries and their feature set are unchanged.
       - name: Swap (Linux aarch64)
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         run: |
@@ -1986,12 +2239,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: |
-          # PowerShell, not Git Bash: on windows-11-arm Git Bash's shell is x64 under emulation, and a `$(…)`
-          # fork of the x86 vswhere.exe there can die with STATUS_SINGLE_STEP (0x80000004; denext.27 gate, job
-          # 135200287470; git-for-windows#5239). Same lookup and fallbacks as before.
           $ErrorActionPreference = 'Stop'
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
-          # VS's own LLVM (x64, or ARM64 on windows-11-arm), else a system one.
           $dirs = @()
           if ($vs) { $dirs += "$vs\VC\Tools\Llvm\${{ runner.arch == 'ARM64' && 'ARM64' || 'x64' }}\bin", "$vs\VC\Tools\Llvm\x64\bin" }
           $dirs += "$env:ProgramFiles\LLVM\bin"
@@ -2004,11 +2253,6 @@ jobs:
           }
           Write-Output '::error::libclang.dll not found'; exit 1
 
-      # ld64.lld: the aarch64-apple-darwin rustflags in .cargo/config.toml link
-      # with -fuse-ld=lld, as deno's release does. install_ld64.sh takes it
-      # from LLVM's release archive and checks the archive and the linker
-      # against pinned SHA-256s: this job attests what it builds. The pinned
-      # Deno (BUILD_INFO.json's toolchain record) no longer fetches it.
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         if: matrix.target == 'aarch64-apple-darwin'
         with:
@@ -2022,28 +2266,11 @@ jobs:
       - name: Rust toolchain
         run: |
           tc=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-          # An exact release (1.100.1), never a moving channel (stable,
-          # nightly) or a bare minor: the build's toolchain is reproducible
-          # (the production audit's P9).
           [[ "$tc" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
             { echo "::error::rust-toolchain.toml's channel '$tc' is not an exact Rust release (x.y.z)"; exit 1; }
-          # Name the host on Windows on Arm: an emulated x64 rustup would
-          # otherwise install (and build with) an x86_64 toolchain.
           if [ "${{ matrix.target }}" = aarch64-pc-windows-msvc ]; then tc="$tc-${{ matrix.target }}"; fi
-          # x86_64-apple-darwin on the arm64 pool (plan_matrix.py `rosetta`):
-          # the x86_64 toolchain, so cargo, rustc and every build script run
-          # as x86_64 under Rosetta 2 and the build is a native x86_64 one.
-          # Not a cross build (`--target`): the snapshots are made in build
-          # scripts by the host's V8, and an arm64 V8's snapshot crashes the
-          # x86_64 binary on its first script (cli/build.rs refuses that).
-          # Below an x86_64 cargo the Command Line Tools' /usr/bin shims (cc,
-          # make, ar, xcrun) would start as x86_64 and fail to load libxcrun,
-          # which recent CLTs ship arm64 only: rosetta_tools.sh puts arm64
-          # wrappers for them first on PATH (the output stays x86_64) and
-          # has the cmake crate use Ninja instead of /usr/bin/make.
           if [ "${{ matrix.rosetta }}" = true ]; then
             tc="$tc-x86_64-apple-darwin"
-            # rustup refuses a non-host toolchain without this (arm64 host).
             force_non_host=--force-non-host
             bash .github/denext-runtime/rosetta_tools.sh "$RUNNER_TEMP/rosetta-tools" "$GITHUB_ENV"
             echo "$RUNNER_TEMP/rosetta-tools" >>"$GITHUB_PATH"
@@ -2051,11 +2278,10 @@ jobs:
           rustup toolchain install "$tc" --profile minimal --no-self-update ${force_non_host:+"$force_non_host"}
           echo "RUSTUP_TOOLCHAIN=$tc" >>"$GITHUB_ENV"
 
-      # Optional LAN sccache on self-hosted non-tag builds; forced off on tags
-      # and release_version builds so release artifacts stay hermetic.
       - name: Configure sccache
         env:
           CACHE_OFF: ${{ github.ref_type == 'tag' || inputs.release_version }}
+          SKIP_RELEASE_DEBUG: ${{ runner.os == 'Windows' && github.ref_type != 'tag' && github.event_name != 'workflow_dispatch' }}
           VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
         run: bash .github/denext-runtime/setup_sccache.sh
 
@@ -2064,84 +2290,23 @@ jobs:
       # A tag builds from a clean target/ and saves no cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: github.ref_type != 'tag' && !inputs.release_version
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
           prefix-key: denext-cli-v2
           key: ${{ matrix.target }}-${{ matrix.os }}
           cache-on-failure: false
+          save-if: ${{ runner.environment == 'github-hosted' }}
 
-      # The `v8` crate is Brainwires/rusty_v8 (Cargo.toml's [patch.crates-io]):
-      # its prebuilt library and binding come from that repository's release,
-      # checked against .github/denext-runtime/rusty_v8.sha256, never from
-      # denoland's (DENEXT.md item 162). Fails closed.
       - name: Prebuilt V8
-        # After the cache: rust-cache keeps only the build units of
-        # target/release, and on a partial key match it pre-cleans the
-        # restored tree the same way, deleting a gn_out seeded before it.
-        # --seed-dir puts the library back in target/release/build/gn_out,
-        # where the build script (skipped: its fingerprint was restored)
-        # would: it names the directory three levels above its OUT_DIR, which
-        # Cargo 1.100's build-dir layout puts at
-        # target/release/build/v8/<hash>/out.
         run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ matrix.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release/build --github-env
 
-      # Linux: link against upstream Deno's glibc 2.27 sysroot (clang + lld,
-      # the sysroot's flags and tools/'s shims) instead of the runner's glibc
-      # 2.35, so the binaries run on RHEL 8 / 9, Amazon Linux 2023, Debian 10+
-      # and Ubuntu 18.04+. Writes CC, CFLAGS and the target's cargo linker and
-      # rustflags to $GITHUB_ENV, and mounts the sysroot for "Check binary".
       - name: glibc 2.27 sysroot (Linux)
         if: runner.os == 'Linux'
         timeout-minutes: 15
         run: bash .github/denext-runtime/linux_sysroot.sh "$TARGET"
 
-      # Every target's denort archive from the `denort_bin` job: their
-      # SHA-256s are compiled into `deno` (DENEXT_DENORT_SHA256S; DENEXT.md
-      # item 188), and `deno compile` refuses a release denort with other
-      # bytes even when the release's SHA256SUMS lists them.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: denort-bin-*
-          path: denort-dist
-          merge-multiple: true
-          run-id: ${{ needs.setup.outputs.reuse_denort_bin || github.run_id }}
-          github-token: ${{ github.token }}
-
-      - name: denort SHA-256s
-        env:
-          RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/denext-runtime-v') }}
-          # A dispatch of every target proves the check on each OS before a tag.
-          ALL_TARGETS: ${{ inputs.targets == 'all' }}
-        run: |
-          set -euo pipefail
-          collect_pins() {
-            local prefix=$1 out_var=$2 list="" n=0 zip name target sum
-            for zip in denort-dist/"${prefix}"-"$VERSION"-*.zip; do
-              name=$(basename "$zip" .zip)
-              target=${name#"${prefix}"-"$VERSION"-}
-              sum=$(sha256sum "$zip" 2>/dev/null || shasum -a 256 "$zip")
-              # The archive is the one its job hashed.
-              grep -qF "${sum%% *}" "$zip.sha256" ||
-                { echo "::error::$zip does not match $zip.sha256"; exit 1; }
-              list="$list${list:+,}$target=${sum%% *}"
-              n=$((n + 1))
-            done
-            echo "$prefix archives: $n"
-            echo "$out_var=$list"
-            case ",$list" in
-              *",$TARGET="*) ;;
-              *) echo "::error::no $prefix archive for $TARGET from the denort_bin job"; exit 1 ;;
-            esac
-            if [ "$RELEASE_TAG" = true ] || [ "$ALL_TARGETS" = true ]; then
-              # Exactly the release's targets, not just six archives.
-              py=python3; command -v python3 >/dev/null 2>&1 || py=python
-              "$py" -I .github/denext-runtime/denort_pins.py check-list "$list"
-            fi
-            echo "$out_var=$list" >>"$GITHUB_ENV"
-          }
-          collect_pins deno-denort DENEXT_DENORT_SHA256S
-          collect_pins deno-denort-slim DENEXT_DENORT_SLIM_SHA256S
-
-      - name: Build deno
+      - name: Build deno + pin stamper
         env:
           # Deno.version.deno, `deno --version` and the user agent
           # (cli/lib/version.rs, denext_version); libdenort downloads keep
@@ -2153,25 +2318,18 @@ jobs:
           # panic-trace: the panic banner and crash reports carry a stack
           # trace for symbolicate.py (DENEXT.md item 180).
           cargo build --release --locked --bin deno --features deno/panic-trace
+          cargo build --release --locked -p denort_pin_stamper --bin denort_pin_stamper
           df -h . || true
           git diff --exit-code -- Cargo.lock
-          # Both lists are in the binary (cli/standalone/binary.rs,
-          # EMBEDDED_DENORT_SHA256S / EMBEDDED_DENORT_SLIM_SHA256S).
-          grep -aqF "$DENEXT_DENORT_SHA256S" target/release/deno${{ runner.os == 'Windows' && '.exe' || '' }} ||
-            { echo "::error::target/release/deno does not carry DENEXT_DENORT_SHA256S"; exit 1; }
-          grep -aqF "$DENEXT_DENORT_SLIM_SHA256S" target/release/deno${{ runner.os == 'Windows' && '.exe' || '' }} ||
-            { echo "::error::target/release/deno does not carry DENEXT_DENORT_SLIM_SHA256S"; exit 1; }
 
-      # What deno was built with (BUILD_INFO.json's toolchain): the runner
-      # image, rustc, cargo, the C compiler (the sysroot's clang on Linux)
-      # and the apt packages (the production audit's P9).
       - name: Toolchain
         run: |
           set -euo pipefail
           py=python3; command -v python3 >/dev/null 2>&1 || py=python
           pkgs=()
           if [ "${{ runner.os }}" = Linux ]; then pkgs=(--apt libclang-dev --apt cmake); fi
-          "$py" -I .github/denext-runtime/toolchain_info.py --out "$RUNNER_TEMP/toolchain.json" \
+          mkdir -p cli-unsigned
+          "$py" -I .github/denext-runtime/toolchain_info.py --out cli-unsigned/toolchain.json \
             --require rustc --require cargo ${pkgs[@]+"${pkgs[@]}"}
 
       # The split debug info of deno (collected BEFORE stripping so Linux
@@ -2217,8 +2375,6 @@ jobs:
                 test "$(lipo -archs "$b")" = "$([ "${TARGET%%-*}" = aarch64 ] && echo arm64 || echo x86_64)" ||
                   { echo "::error::$b is $(lipo -archs "$b"), not $TARGET"; exit 1; }
                 otool -L "$b"
-                # Stripping invalidates the linker's ad-hoc signature; re-sign
-                # ad hoc before checks (Developer ID sign runs next).
                 codesign --force --sign - "$b"
                 codesign --verify --verbose "$b"
               done
@@ -2228,54 +2384,21 @@ jobs:
                 file "$b"
                 ldd "$b" || true
               done
-              # The newest glibc each binary requires (its version
-              # references), at most GLIBC_CEILING: an older distro fails to
-              # exec a binary that needs a newer one.
               python3 -I .github/denext-runtime/glibc_ceiling.py "$GLIBC_CEILING" target/release/deno
-              # Only the libraries it may link (DENEXT.md item 233).
               python3 -I .github/denext-runtime/linux_needed.py target/release/deno
-              # And it runs on that glibc: inside the sysroot (Ubuntu 18.04,
-              # glibc 2.27) that linux_sysroot.sh mounted (denort: the
-              # denort_bin job's check).
               sudo chroot /sysroot "$PWD/target/release/deno" --version
               sudo chroot /sysroot "$PWD/target/release/deno" eval 'console.log(`eval ok on ${Deno.build.target}`)'
               ;;
             *-windows-msvc)
               ls -la target/release/deno.exe
-              # The machine type is the target's (an x64 toolchain on
-              # windows-11-arm would build x64 binaries).
               case "$TARGET" in aarch64-*) machine=arm64 ;; *) machine=x64 ;; esac
               python .github/denext-runtime/pe_deps.py "$machine" target/release/deno.exe
               ;;
           esac
 
-      # Developer ID + notarization (macOS) / Authenticode (Windows), before
-      # Assemble: the archive and its SHA-256 pin are made from the stripped,
-      # signed binary, and the smoke tests below run it (denort is signed in
-      # the denort_bin job).
-      - name: Sign (macOS)
-        if: runner.os == 'macOS'
-        env:
-          APPLE_DEVELOPER_ID_CERT: ${{ secrets.APPLE_DEVELOPER_ID_CERT }}
-          APPLE_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-        run: bash .github/denext-runtime/sign_macos.sh --entitlements cli/entitlements.plist target/release/deno
-
-      - name: Sign (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          WINDOWS_CODESIGN_PFX: ${{ secrets.WINDOWS_CODESIGN_PFX }}
-          WINDOWS_CODESIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PFX_PASSWORD }}
-        run: '& ./.github/denext-runtime/sign_windows.ps1 target/release/deno.exe'
-
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         id: attest_4
         if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-        # Sigstore's transparency log sometimes answers 404 for an entry it
-        # has just written: one retry below, after a pause.
         continue-on-error: true
         with:
           subject-path: symbols/*.tar.gz
@@ -2310,6 +2433,194 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+      - name: Stage unsigned CLI + pin stamper
+        run: |
+          set -euo pipefail
+          mkdir -p cli-unsigned
+          ext=${{ runner.os == 'Windows' && '.exe' || '' }}
+          cp "target/release/deno$ext" "cli-unsigned/deno$ext"
+          cp "target/release/denort_pin_stamper$ext" "cli-unsigned/denort_pin_stamper$ext"
+          ls -la cli-unsigned
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-unsigned-${{ matrix.target }}
+          path: cli-unsigned/
+          retention-days: 3
+
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true
+
+  # Fast CLI finalize job (~2 min, zero Rust compilation): downloads unsigned
+  # `deno` from `cli_build` + all targets' `denort` and `denort-slim` archives,
+  # stamps the validated `libsui` `denortpins` section BEFORE macOS/Windows
+  # code signing, assembles the CLI archive, smoke-tests with DENORT_PINNED=1,
+  # and attests.
+  cli:
+    name: cli / ${{ matrix.target }}
+    needs: [setup, denort_bin, denort_slim_bin, cli_build]
+    # !cancelled() (not success()): it finalizes on reused denort / denort-slim
+    # bins (setup's reuse_denort_bin / reuse_denort_slim_bin). Not always(): a
+    # cancelled run must not start it.
+    if: ${{ !cancelled() && needs.setup.result == 'success' && !needs.setup.outputs.reuse_cli && (needs.denort_bin.result == 'success' || (needs.denort_bin.result == 'skipped' && needs.setup.outputs.reuse_denort_bin != '')) && (needs.denort_slim_bin.result == 'success' || (needs.denort_slim_bin.result == 'skipped' && needs.setup.outputs.reuse_denort_slim_bin != '')) && needs.cli_build.result == 'success' }}
+    # Scopes signing secrets (APPLE_DEVELOPER_ID_CERT, …) to release tags and admin-only release-branch dispatches; all other runs use the secretless `ci` environment.
+    environment: ${{ ((github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (github.event_name == 'workflow_dispatch' && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'train/') || startsWith(github.ref_name, 'rel/')))) && 'release' || 'ci' }}
+    runs-on: ${{ ((startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && matrix.os) || matrix.runs_on.cli || matrix.runner || matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      # Downloads reused denort / denort-slim archives from earlier runs.
+      actions: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.setup.outputs.version }}
+    steps:
+      - id: checkout_8_finalize
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          sparse-checkout: |
+            .github/denext-runtime
+            cli/entitlements.plist
+            cli/tools/bundle/esbuild.rs
+            cli/tsc/typescript_pins.json
+            cli/tools/lint/tsgolint_pin.json
+            LICENSE.md
+          sparse-checkout-cone-mode: false
+      - if: steps.checkout_8_finalize.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github/denext-runtime
+            cli/entitlements.plist
+            cli/tools/bundle/esbuild.rs
+            cli/tsc/typescript_pins.json
+            cli/tools/lint/tsgolint_pin.json
+            LICENSE.md
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-unsigned-${{ matrix.target }}
+          path: cli-unsigned
+
+      # Every target's denort archive from `denort_bin`: their SHA-256s are
+      # stamped into `deno`'s pre-sign `libsui` `denortpins` section (P8).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: denort-bin-*
+          path: denort-dist
+          merge-multiple: true
+          run-id: ${{ needs.setup.outputs.reuse_denort_bin || github.run_id }}
+          github-token: ${{ github.token }}
+
+      # Every target's denort-slim archive from `denort_slim_bin`.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: denort-slim-bin-*
+          path: denort-slim-dist
+          merge-multiple: true
+          run-id: ${{ needs.setup.outputs.reuse_denort_slim_bin || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: denort SHA-256s
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/denext-runtime-v') }}
+          # A dispatch of every target proves the check on each OS before a tag.
+          ALL_TARGETS: ${{ inputs.targets == 'all' }}
+        run: |
+          set -euo pipefail
+          collect_pins() {
+            local dir=$1 prefix=$2 out_var=$3 list="" n=0 zip name target sum
+            for zip in "$dir"/"${prefix}"-"$VERSION"-*.zip; do
+              name=$(basename "$zip" .zip)
+              target=${name#"${prefix}"-"$VERSION"-}
+              sum=$(sha256sum "$zip" 2>/dev/null || shasum -a 256 "$zip")
+              # The archive is the one its job hashed.
+              grep -qF "${sum%% *}" "$zip.sha256" ||
+                { echo "::error::$zip does not match $zip.sha256"; exit 1; }
+              list="$list${list:+,}$target=${sum%% *}"
+              n=$((n + 1))
+            done
+            echo "$prefix archives: $n"
+            echo "$out_var=$list"
+            case ",$list" in
+              *",$TARGET="*) ;;
+              *) echo "::error::no $prefix archive for $TARGET"; exit 1 ;;
+            esac
+            if [ "$RELEASE_TAG" = true ] || [ "$ALL_TARGETS" = true ]; then
+              # Exactly the release's targets, not just six archives.
+              py=python3; command -v python3 >/dev/null 2>&1 || py=python
+              "$py" -I .github/denext-runtime/denort_pins.py check-list "$list"
+            fi
+            echo "$out_var=$list" >>"$GITHUB_ENV"
+          }
+          collect_pins denort-dist deno-denort DENEXT_DENORT_SHA256S
+          collect_pins denort-slim-dist deno-denort-slim DENEXT_DENORT_SLIM_SHA256S
+
+      # Pre-sign stamp: embed validated `denort` + `denort-slim` SHA-256 pin
+      # maps in a `libsui` `denortpins` section BEFORE macOS notarization and
+      # Windows Authenticode signing so the OS signature covers the pins (P8).
+      - name: Stamp denortpins (pre-sign)
+        run: |
+          set -euo pipefail
+          ext=${{ runner.os == 'Windows' && '.exe' || '' }}
+          deno_bin="cli-unsigned/deno$ext"
+          stamper="cli-unsigned/denort_pin_stamper$ext"
+          if [ "${{ runner.os }}" != Windows ]; then
+            chmod +x "$deno_bin" "$stamper"
+          fi
+          "$stamper" --input "$deno_bin" --output "$deno_bin" \
+            --full "$DENEXT_DENORT_SHA256S" --slim "$DENEXT_DENORT_SLIM_SHA256S"
+          "$stamper" --verify "$deno_bin" \
+            --full "$DENEXT_DENORT_SHA256S" --slim "$DENEXT_DENORT_SLIM_SHA256S"
+          case "$TARGET" in
+            *-apple-darwin)
+              test "$(lipo -archs "$deno_bin")" = "$([ "${TARGET%%-*}" = aarch64 ] && echo arm64 || echo x86_64)" ||
+                { echo "::error::$deno_bin is $(lipo -archs "$deno_bin"), not $TARGET after stamping"; exit 1; }
+              codesign --verify --verbose "$deno_bin"
+              ;;
+            *-linux-gnu)
+              python3 -I .github/denext-runtime/glibc_ceiling.py "$GLIBC_CEILING" "$deno_bin"
+              python3 -I .github/denext-runtime/linux_needed.py "$deno_bin"
+              ;;
+            *-windows-msvc)
+              case "$TARGET" in aarch64-*) machine=arm64 ;; *) machine=x64 ;; esac
+              python .github/denext-runtime/pe_deps.py "$machine" "$deno_bin"
+              ;;
+          esac
+
+      # Developer ID + notarization (macOS) / Authenticode (Windows), AFTER
+      # stamping `denortpins` and BEFORE Assemble: the OS signature covers the
+      # stamped pins, and the smoke tests below execute the signed binary.
+      - name: Sign (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_DEVELOPER_ID_CERT: ${{ secrets.APPLE_DEVELOPER_ID_CERT }}
+          APPLE_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: bash .github/denext-runtime/sign_macos.sh --entitlements cli/entitlements.plist cli-unsigned/deno
+
+      - name: Sign (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CODESIGN_PFX: ${{ secrets.WINDOWS_CODESIGN_PFX }}
+          WINDOWS_CODESIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PFX_PASSWORD }}
+        run: '& ./.github/denext-runtime/sign_windows.ps1 cli-unsigned/deno.exe'
+
       # The official esbuild for this target, verified against its pinned npm
       # integrity (and the registry's), for `deno bundle` to use offline.
       - name: Fetch esbuild
@@ -2321,30 +2632,18 @@ jobs:
           py=python3; command -v python3 >/dev/null 2>&1 || py=python
           "$py" -I .github/denext-runtime/fetch_esbuild.py "$TARGET" "$RUNNER_TEMP/esbuild"
 
-      # The pinned TypeScript 7 nightly that `deno lsp`'s tsgo backend runs
-      # (cli/tsc/typescript_pins.json, role "lsp"; unstable, off by default),
-      # verified against its pinned npm integrity and shipped beside deno as
-      # typescript-lsp/ so the backend never downloads one.
       - name: Fetch TypeScript (lsp)
         run: |
           set -euo pipefail
           py=python3; command -v python3 >/dev/null 2>&1 || py=python
           "$py" -I .github/denext-runtime/fetch_typescript.py lsp "$TARGET" "$RUNNER_TEMP/typescript-lsp"
 
-      # The pinned TypeScript 7.0 that `deno check` and every other
-      # type-checking command run by default (role "check"), verified the same
-      # way and shipped beside deno as typescript-check/: type checking never
-      # downloads a compiler.
       - name: Fetch TypeScript (check)
         run: |
           set -euo pipefail
           py=python3; command -v python3 >/dev/null 2>&1 || py=python
           "$py" -I .github/denext-runtime/fetch_typescript.py check "$TARGET" "$RUNNER_TEMP/typescript-check"
 
-      # The pinned tsgolint that `deno lint --type-aware` runs
-      # (cli/tools/lint/tsgolint_pin.json), verified against its pinned npm
-      # integrity and binary sha256 and shipped beside deno as tsgolint/, so
-      # type-aware linting works offline.
       - name: Fetch tsgolint
         run: |
           set -euo pipefail
@@ -2353,12 +2652,12 @@ jobs:
 
       - name: Assemble
         env:
-          DENO_BIN: target/release/${{ runner.os == 'Windows' && 'deno.exe' || 'deno' }}
+          DENO_BIN: cli-unsigned/${{ runner.os == 'Windows' && 'deno.exe' || 'deno' }}
           ESBUILD_DIR: ${{ runner.temp }}/esbuild
           TYPESCRIPT_LSP_DIR: ${{ runner.temp }}/typescript-lsp
           TYPESCRIPT_CHECK_DIR: ${{ runner.temp }}/typescript-check
           TSGOLINT_DIR: ${{ runner.temp }}/tsgolint
-          TOOLCHAIN_JSON: ${{ runner.temp }}/toolchain.json
+          TOOLCHAIN_JSON: cli-unsigned/toolchain.json
           DENORT_TOOLCHAIN_JSON: denort-dist/deno-denort-${{ needs.setup.outputs.version }}-${{ matrix.target }}.toolchain.json
           OUT_DIR: dist
           # The upstream Deno release the fork is built from (BUILD_INFO.json's
@@ -2369,9 +2668,9 @@ jobs:
         run: |
           set -euo pipefail
           bash .github/denext-runtime/assemble_cli.sh
-          # The denort & denort-slim archives the CLI was built with, released unchanged.
+          # The denort & denort-slim archives the CLI was stamped with, released unchanged.
           cp "denort-dist/deno-denort-$VERSION-$TARGET.zip" "denort-dist/deno-denort-$VERSION-$TARGET.zip.sha256" \
-             "denort-dist/deno-denort-slim-$VERSION-$TARGET.zip" "denort-dist/deno-denort-slim-$VERSION-$TARGET.zip.sha256" dist/
+             "denort-slim-dist/deno-denort-slim-$VERSION-$TARGET.zip" "denort-slim-dist/deno-denort-slim-$VERSION-$TARGET.zip.sha256" dist/
 
       # `deno --version` and Deno.version.deno name the build,
       # `typeof Deno.SQL` is "function", a Vitest suite passes under
@@ -2460,7 +2759,7 @@ jobs:
   package:
     name: package / ${{ matrix.target }}
     needs: [setup, laufey, denort]
-    if: ${{ !cancelled() && !inputs.cli_only && needs.setup.result == 'success' && (needs.laufey.result == 'success' || (needs.laufey.result == 'skipped' && needs.setup.outputs.reuse_laufey != '')) && (needs.denort.result == 'success' || (needs.denort.result == 'skipped' && needs.setup.outputs.reuse_denort != '')) }}
+    if: ${{ !cancelled() && !inputs.cli_only && !needs.setup.outputs.reuse_package && needs.setup.result == 'success' && (needs.laufey.result == 'success' || (needs.laufey.result == 'skipped' && needs.setup.outputs.reuse_laufey != '')) && (needs.denort.result == 'success' || (needs.denort.result == 'skipped' && needs.setup.outputs.reuse_denort != '')) }}
     # matrix.package_runner: this job launches the packaged app, so it needs a
     # GUI login session (plan_matrix.py `gui_runner`; on x64 Windows the
     # image, as its e2e installs an .msi per machine, which needs an elevated
@@ -2848,7 +3147,7 @@ jobs:
   e2e_fork:
     name: e2e (fork CLI) / ${{ matrix.target }}
     needs: [setup, package, cli]
-    if: ${{ !cancelled() && !inputs.cli_only && (needs.cli.result == 'success' || (needs.cli.result == 'skipped' && needs.setup.outputs.reuse_cli != '')) && (needs.package.result == 'success' || needs.package.result == 'failure') }}
+    if: ${{ !cancelled() && !inputs.cli_only && (needs.cli.result == 'success' || (needs.cli.result == 'skipped' && needs.setup.outputs.reuse_cli != '')) && (needs.package.result == 'success' || needs.package.result == 'failure' || (needs.package.result == 'skipped' && needs.setup.outputs.reuse_package != '')) }}
     # matrix.gui_runner: this job launches the packaged app, so it needs a
     # GUI login session (plan_matrix.py): the self-hosted runner the
     # repository variables name for that while its pool has a free slot this
@@ -2890,6 +3189,8 @@ jobs:
         with:
           name: runtime-${{ matrix.target }}
           path: dist
+          run-id: ${{ needs.setup.outputs.reuse_package || github.run_id }}
+          github-token: ${{ github.token }}
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -2964,7 +3265,7 @@ jobs:
     # `!cancelled()`, not the implicit success(): that also looks at
     # package's own needs, so a dispatch that reuses the denort or laufey
     # artifacts (both jobs skipped) would skip this job too.
-    if: ${{ !cancelled() && needs.package.result == 'success' && needs.setup.outputs.linux_matrix != '[]' }}
+    if: ${{ !cancelled() && !needs.setup.outputs.reuse_package && needs.package.result == 'success' && needs.setup.outputs.linux_matrix != '[]' }}
     # matrix.runner: the self-hosted runner the repository variables name,
     # else the image; the image on a fork's pull_request / pull_request_target (self-hosted never
     # takes a fork's code).
@@ -2998,6 +3299,8 @@ jobs:
         with:
           name: runtime-${{ matrix.target }}
           path: dist
+          run-id: ${{ needs.setup.outputs.reuse_package || github.run_id }}
+          github-token: ${{ github.token }}
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         env:
           NODE_OPTIONS: --dns-result-order=ipv4first
@@ -3023,7 +3326,7 @@ jobs:
     needs: [runners, setup, package, cli, e2e_fork, rpm-smoke]
     # A `cli_only` dry run has no package or e2e_fork job: it still writes
     # (and uploads) the manifest, from the CLI archives alone.
-    if: ${{ !cancelled() && (needs.cli.result == 'success' || (needs.cli.result == 'skipped' && needs.setup.outputs.reuse_cli != '')) && ((needs.package.result == 'success' && needs.e2e_fork.result == 'success') || (inputs.cli_only && needs.package.result == 'skipped' && needs.e2e_fork.result == 'skipped')) && (needs.rpm-smoke.result == 'success' || needs.rpm-smoke.result == 'skipped') }}
+    if: ${{ !cancelled() && (needs.cli.result == 'success' || (needs.cli.result == 'skipped' && needs.setup.outputs.reuse_cli != '')) && (((needs.package.result == 'success' || (needs.package.result == 'skipped' && needs.setup.outputs.reuse_package != '')) && needs.e2e_fork.result == 'success') || (inputs.cli_only && needs.package.result == 'skipped' && needs.e2e_fork.result == 'skipped')) && (needs.rpm-smoke.result == 'success' || needs.rpm-smoke.result == 'skipped') }}
     # Our linux-x64 pool while it has a free slot, else ubuntu-24.04 (runners).
     runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').publish || 'ubuntu-24.04' }}
     permissions:
@@ -3053,6 +3356,8 @@ jobs:
           pattern: runtime-*
           path: dist
           merge-multiple: true
+          run-id: ${{ needs.setup.outputs.reuse_package || github.run_id }}
+          github-token: ${{ github.token }}
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -3089,6 +3394,14 @@ jobs:
           path: symbols
           merge-multiple: true
           run-id: ${{ needs.setup.outputs.reuse_denort_bin }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.setup.outputs.reuse_denort_slim_bin != '' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
+        with:
+          pattern: symbols-denort-slim-bin-*
+          path: symbols
+          merge-multiple: true
+          run-id: ${{ needs.setup.outputs.reuse_denort_slim_bin }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.setup.outputs.reuse_cli != '' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')

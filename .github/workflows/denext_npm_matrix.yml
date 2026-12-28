@@ -46,6 +46,7 @@ env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
   RUST_BACKTRACE: full
+  GIT_COMMIT_HASH: '0000000000000000000000000000000000000000'
   TOOLS_DENO_VERSION: 2.9.7
 
 jobs:
@@ -150,6 +151,7 @@ jobs:
       - uses: ./.github/denext-tests/setup
         with:
           cache-key: npm-matrix
+          sccache-endpoint: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
       - name: Build debug
         run: cargo build --locked --bin deno
       - name: Start the services
@@ -172,3 +174,6 @@ jobs:
           path: npm-matrix.jsonl
           if-no-files-found: ignore
           retention-days: 14
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true

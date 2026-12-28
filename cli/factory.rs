@@ -816,7 +816,7 @@ impl CliFactory {
       let cli_options = self.cli_options()?;
       let npmrc = self.npmrc()?;
       Ok(Arc::new(
-        crate::supply_chain::advisories::OsvInstallGate::new(
+        crate::supply_chain::advisories::new_osv_install_gate(
           self.http_client_provider().clone(),
           npmrc.clone(),
           npmrc.supply_chain.advisory_check,
@@ -867,7 +867,7 @@ impl CliFactory {
       .with_deno_dir(self.deno_dir()?.root.clone())
       .with_known_packages(supply_chain.jail_known_packages)
       .with_node_headers(self.deno_dir().ok().map(|deno_dir| {
-        Arc::new(crate::supply_chain::node_headers::NodeHeaders::new(
+        Arc::new(crate::supply_chain::node_headers::new_node_headers(
           &deno_dir.root,
           self.http_client_provider().clone(),
         ))

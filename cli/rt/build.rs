@@ -6,7 +6,7 @@ fn main() {
     return;
   }
 
-  deno_runtime::deno_napi::print_linker_flags("denort");
+  deno_link_flags::print_napi_linker_flags("denort");
   #[cfg(feature = "full-extensions")]
-  deno_runtime::deno_webgpu::print_linker_flags("denort");
+  deno_link_flags::print_webgpu_linker_flags("denort");
 }

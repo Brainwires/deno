@@ -14,6 +14,10 @@ inputs:
     description: Optional LAN sccache WebDAV endpoint for self-hosted non-tag builds (falls back to the runner environment's SCCACHE_WEBDAV_ENDPOINT)
     required: false
     default: ''
+  need-v8:
+    description: Download and seed prebuilt librusty_v8 ('false' for test shards that only run prebuilt binaries and never link V8)
+    required: false
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -53,35 +57,40 @@ runs:
         # Retries, timeouts and a fallback mirror; nothing fetched where the
         # image has the packages (our Linux pool images do).
         bash .github/denext-runtime/apt_install.sh libclang-dev cmake protobuf-compiler
+        # Install lld when missing and apt can run (GitHub-hosted or privileged
+        # runners); self-hosted images without sudo keep their pre-baked lld.
+        if ! command -v ld.lld >/dev/null 2>&1; then
+          if [ "$(id -u)" = 0 ] || sudo -n true 2>/dev/null; then
+            bash .github/denext-runtime/apt_install.sh lld
+          fi
+        fi
 
-    # Linux arm64 links with lld (upstream's Linux CI links with lld too). With
-    # GNU ld, linking deno_snapshots' build script (V8, statically) beside five
-    # other rustc jobs was OOM-killed in the linux-arm64 pool's container
-    # (6 CPUs, 6 GB + 2 GB swap): run 43880087120, and again when measured on
-    # 2026-11-17 (killed 169 s in); with lld the same build finished in 174 s.
-    # Pass -Wl,--no-relax: LLD's AArch64 R_AARCH64_ADR_GOT_PAGE relaxation
-    # miscompiles GCC 11's shared-adrp across basic blocks in aws-lc-sys's
-    # SHA512_Update (relaxing the second adrp+ldr to adrp+add while leaving the
-    # first unrelaxed, so the branch reads random .got bytes as OPENSSL_armcap_P
-    # and jumps into sha512su0 -> SIGILL on ARMv8.2 CPUs without SHA-512).
-    # The flags join .cargo/config.toml's target.'cfg(all())' ones (checked in
-    # the build's fingerprints). Our pool's image has ld.lld (a missing one is
-    # an error there); a GitHub image without it keeps its default linker.
-    - name: Link with lld (Linux arm64)
-      if: runner.os == 'Linux' && runner.arch == 'ARM64'
+    # Linux x64 and arm64 link debug builds with lld (faster links and much
+    # lower memory usage; upstream's Linux CI links with lld too). On arm64,
+    # GNU ld OOM-killed deno_snapshots' build script in the 6 GB + 2 GB swap
+    # pool container (run 43880087120), and we pass -Wl,--no-relax because
+    # LLD's AArch64 R_AARCH64_ADR_GOT_PAGE relaxation miscompiles GCC 11's
+    # shared-adrp across basic blocks in aws-lc-sys's SHA512_Update (SIGILL on
+    # ARMv8.2 CPUs without SHA-512).
+    - name: Link with lld (Linux)
+      if: runner.os == 'Linux'
       shell: bash
       run: |
         set -euo pipefail
         if command -v ld.lld >/dev/null 2>&1; then
           ld.lld --version
-          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld -C link-arg=-Wl,--no-relax" >>"$GITHUB_ENV"
-          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
-            # Cap parallel rustc/lld jobs inside the 6 GB + 2 GB swap arm64
-            # container so `test libs` linking `deno` beside other crates does
-            # not get OOM-killed (SIGKILL).
-            echo "CARGO_BUILD_JOBS=2" >>"$GITHUB_ENV"
+          if [ "$RUNNER_ARCH" = ARM64 ]; then
+            echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld -C link-arg=-Wl,--no-relax" >>"$GITHUB_ENV"
+            if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+              # Cap parallel rustc/lld jobs inside the 6 GB + 2 GB swap arm64
+              # container so `test libs` linking `deno` beside other crates does
+              # not get OOM-killed (SIGKILL).
+              echo "CARGO_BUILD_JOBS=2" >>"$GITHUB_ENV"
+            fi
+          else
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >>"$GITHUB_ENV"
           fi
-        elif [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+        elif [ "$RUNNER_ARCH" = ARM64 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
           echo "::error::no ld.lld on this runner: GNU ld does not fit the arm64 debug link in the pool's memory"; exit 1
         else
           echo "::notice::no ld.lld on this image: the default linker"
@@ -177,17 +186,6 @@ runs:
         VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ inputs.sccache-endpoint }}
       run: bash .github/denext-runtime/setup_sccache.sh
 
-    # The `v8` crate is Brainwires/rusty_v8 (Cargo.toml's [patch.crates-io]):
-    # its prebuilt library and binding come from that repository's release,
-    # checked against .github/denext-runtime/rusty_v8.sha256, never from
-    # denoland's (DENEXT.md item 162). Fails closed.
-    - name: Prebuilt V8
-      shell: bash
-      run: |
-        set -euo pipefail
-        target=$(rustc -vV | sed -n 's/^host: //p')
-        python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "$target" --dest "$RUNNER_TEMP/rusty_v8" --github-env
-
     # denext: prefer IPv4 (self-hosted Linux/macOS pools block IPv6 outbound)
     # and retry once after a short pause on a transient dl.deno.land blip.
     - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
@@ -236,15 +234,15 @@ runs:
         cache-on-failure: true
         save-if: ${{ runner.environment == 'github-hosted' }}
 
-    # The cache restores the v8 build-script fingerprint but not
-    # target/debug/build/gn_out, where the script puts the library (three
-    # levels above its OUT_DIR, target/debug/build/v8/<hash>/out in Cargo
-    # 1.100's build-dir layout), so the verified library goes there. After the restore: on a partial match the cache action
-    # empties target/ of what it doesn't keep first, which took a library seeded
-    # earlier with it (an unresolved `rusty_v8` link on any run with a cache).
-    - name: Seed the prebuilt V8 for a restored build
+    # The `v8` crate is Brainwires/rusty_v8 (Cargo.toml's [patch.crates-io]):
+    # fetch and verify once AFTER rust-cache (on a partial cache hit rust-cache
+    # cleans target/ first), seeding target/debug/build/gn_out and exporting
+    # RUSTY_V8_* to $GITHUB_ENV in a single pass. Skipped for test shards that
+    # never link V8 (need-v8: 'false').
+    - name: Prebuilt V8
+      if: inputs.need-v8 == 'true'
       shell: bash
       run: |
         set -euo pipefail
         target=$(rustc -vV | sed -n 's/^host: //p')
-        python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "$target" --dest "$RUNNER_TEMP/rusty_v8_seed" --seed-dir target/debug/build
+        python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "$target" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/debug/build --github-env

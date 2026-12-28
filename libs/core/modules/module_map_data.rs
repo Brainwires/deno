@@ -193,6 +193,13 @@ pub(crate) struct ModuleMapData {
   pub(crate) info: Vec<ModuleInfo>,
   /// [`ModuleName`] to [`SymbolicModule`] for modules.
   by_name: ModuleNameTypeMap<SymbolicModule>,
+  /// User-supplied module overrides for public runtime builtins (e.g. from a
+  /// Node.js `module.register()` / `module.registerHooks()` `load` hook).
+  /// Stored separately from `by_name` and never used for internal runtime
+  /// imports or `lazy_load_esm_module`, so user hooks can intercept `node:*`
+  /// builtins for user code without poisoning runtime modules or gaining
+  /// internal (`ext:`) privileges. Runtime-only — not snapshotted.
+  user_builtin_overrides: ModuleNameTypeMap<ModuleId>,
   /// The next ID used for a load.
   pub(crate) next_load_id: ModuleLoadId,
   /// If a main module has been loaded, points to it by index.
@@ -348,11 +355,10 @@ impl ModuleMapData {
     handle: v8::Global<v8::Module>,
     main: bool,
     requests: Vec<ModuleRequest>,
+    is_internal: bool,
   ) -> ModuleId {
     let data = self;
     let id = data.handles.len();
-    let is_internal =
-      crate::modules::map::is_internal_module_specifier(name.as_str());
     // If this module came from a `lazy_loaded_esm` source, V8 has now compiled
     // it and the module is reachable by name, so our heap copy of the source
     // text is dead weight — drop it. `known_lazy_esm` still records that the
@@ -387,6 +393,46 @@ impl ModuleMapData {
     });
 
     id
+  }
+
+  /// Register a user-supplied override for a runtime builtin without touching
+  /// `by_name` or `lazy_esm_sources`, so runtime code continues to resolve the
+  /// genuine builtin while user code receives this non-internal module.
+  pub fn create_user_builtin_override_info(
+    &mut self,
+    name: FastString,
+    module_type: ModuleType,
+    handle: v8::Global<v8::Module>,
+    requests: Vec<ModuleRequest>,
+  ) -> ModuleId {
+    let id = self.handles.len();
+    let (name1, name2) = name.into_cheap_copy();
+    self.handles_inverted.insert(handle.clone(), id);
+    self.handles.push(handle);
+    let requested_module_type = RequestedModuleType::from(module_type.clone());
+    self
+      .user_builtin_overrides
+      .insert(&requested_module_type, name1, id);
+    self.info.push(ModuleInfo {
+      id,
+      main: false,
+      name: name2,
+      requests,
+      module_type,
+      is_internal: false,
+    });
+    id
+  }
+
+  pub fn get_user_builtin_override(
+    &self,
+    name: &str,
+    requested_module_type: impl AsRef<RequestedModuleType>,
+  ) -> Option<ModuleId> {
+    self
+      .user_builtin_overrides
+      .get(requested_module_type.as_ref(), name)
+      .copied()
   }
 
   /// Get module id, following all aliases in case of module specifier

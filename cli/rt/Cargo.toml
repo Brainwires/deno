@@ -26,22 +26,22 @@ harness = false
 
 [features]
 default = ["v8", "full-extensions"]
-full-extensions = ["deno_runtime/full-extensions", "deno_snapshots/full-extensions"]
+desktop = ["deno_runtime/ext-desktop", "dep:notify"]
+full-extensions = ["desktop", "deno_runtime/full-extensions", "deno_snapshots/full-extensions"]
 slim = []
-quickjs = ["deno_core/quickjs", "v8/quickjs"]
-v8 = ["deno_core/v8", "v8/v8"]
+quickjs = ["deno_core/quickjs", "deno_snapshots/quickjs", "v8/quickjs"]
+v8 = ["deno_core/v8", "deno_snapshots/v8", "v8/v8"]
 # denext: crash reports carry `deno_panic`'s stack trace (release builds).
 panic-trace = ["deno_runtime/panic-trace"]
 
 [build-dependencies]
-deno_runtime = { workspace = true, default-features = false }
-deno_core.workspace = true
-v8.workspace = true
+deno_link_flags.workspace = true
 
 [dependencies]
 async-trait.workspace = true
 bincode.workspace = true
 deno_ast = { workspace = true, features = ["cjs"] }
+deno_build_info.workspace = true
 deno_cache_dir = { workspace = true, features = ["sync"] }
 deno_config = { workspace = true, features = ["sync", "workspace"] }
 deno_core.workspace = true
@@ -64,7 +64,7 @@ jsonc-parser = { workspace = true }
 libsui.workspace = true
 log = { workspace = true, features = ["serde"] }
 node_resolver.workspace = true
-notify.workspace = true
+notify = { workspace = true, optional = true }
 rustls.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

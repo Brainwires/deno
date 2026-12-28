@@ -1,14 +1,18 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
 pub mod bootstrap;
-pub mod desktop;
-pub mod desktop_cdp;
-pub mod desktop_update;
+#[cfg(feature = "ext-desktop")]
+pub use deno_desktop::desktop;
+#[cfg(feature = "ext-desktop")]
+pub use deno_desktop::desktop_cdp;
+#[cfg(feature = "ext-desktop")]
+pub use deno_desktop::system_stats;
+#[cfg(feature = "ext-desktop")]
+pub use deno_desktop_update as desktop_update;
 pub mod fs_events;
 pub mod http;
 pub mod permissions;
 pub mod runtime;
-pub mod system_stats;
 pub mod tty;
 pub mod web_worker;
 pub mod worker_host;

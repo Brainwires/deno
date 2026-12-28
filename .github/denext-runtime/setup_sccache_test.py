@@ -90,6 +90,8 @@ class SetupSccacheScript(unittest.TestCase):
         self.assertIn("hermetic", out)
         self.assertEqual(written.get("RUSTC_WRAPPER"), "")
         self.assertEqual(written.get("CARGO_BUILD_RUSTC_WRAPPER"), "")
+        self.assertEqual(written.get("CMAKE_C_COMPILER_LAUNCHER"), "")
+        self.assertEqual(written.get("CMAKE_CXX_COMPILER_LAUNCHER"), "")
 
     def test_tag_ref_forces_empty_rustc_wrapper(self):
         out, written = self.run_script(
@@ -102,6 +104,8 @@ class SetupSccacheScript(unittest.TestCase):
         self.assertIn("hermetic", out)
         self.assertEqual(written.get("RUSTC_WRAPPER"), "")
         self.assertEqual(written.get("CARGO_BUILD_RUSTC_WRAPPER"), "")
+        self.assertEqual(written.get("CMAKE_C_COMPILER_LAUNCHER"), "")
+        self.assertEqual(written.get("CMAKE_CXX_COMPILER_LAUNCHER"), "")
 
     def test_github_hosted_is_noop(self):
         out, written = self.run_script(
@@ -129,8 +133,30 @@ class SetupSccacheScript(unittest.TestCase):
             self.assertIn("sccache: enabled", out)
             self.assertEqual(written.get("RUSTC_WRAPPER"), "sccache")
             self.assertEqual(written.get("CARGO_BUILD_RUSTC_WRAPPER"), "sccache")
+            self.assertEqual(written.get("CMAKE_C_COMPILER_LAUNCHER"), "sccache")
+            self.assertEqual(written.get("CMAKE_CXX_COMPILER_LAUNCHER"), "sccache")
             self.assertEqual(written.get("SCCACHE_WEBDAV_ENDPOINT"), endpoint)
             self.assertEqual(written.get("CARGO_INCREMENTAL"), "0")
+            self.assertNotIn("CARGO_PROFILE_RELEASE_DEBUG", written)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_skip_release_debug_only_when_enabled(self):
+        server = _Server(("127.0.0.1", 0), _QuietHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            endpoint = f"http://127.0.0.1:{port}/sccache/"
+            _, written = self.run_script(
+                {
+                    "RUNNER_ENVIRONMENT": "self-hosted",
+                    "VAR_SCCACHE_WEBDAV_ENDPOINT": endpoint,
+                    "SKIP_RELEASE_DEBUG": "true",
+                }
+            )
+            self.assertEqual(written.get("CARGO_PROFILE_RELEASE_DEBUG"), "0")
         finally:
             server.shutdown()
             server.server_close()
@@ -165,13 +191,15 @@ class SetupSccacheScript(unittest.TestCase):
         self.assertIn("unreachable", out)
         self.assertEqual(written.get("RUSTC_WRAPPER"), "")
         self.assertEqual(written.get("CARGO_BUILD_RUSTC_WRAPPER"), "")
+        self.assertEqual(written.get("CMAKE_C_COMPILER_LAUNCHER"), "")
+        self.assertEqual(written.get("CMAKE_CXX_COMPILER_LAUNCHER"), "")
 
 
 class WorkflowWiring(unittest.TestCase):
     def test_runtime_workflow_wires_sccache_with_hermetic_release_guard(self):
         with open(RUNTIME_WORKFLOW, encoding="utf-8") as f:
             text = f.read()
-        for job in ("laufey", "denort", "denort_bin", "cli"):
+        for job in ("laufey", "denort", "denort_bin", "denort_slim_bin", "cli_build"):
             block = job_block(text, job)
             self.assertIn("setup_sccache.sh", block, job)
             self.assertIn(

@@ -1,0 +1,15 @@
+# Copyright 2026 the Denext authors. MIT license.
+
+[package]
+name = "deno_link_flags"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Linker flag helpers for Deno binary build scripts"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]

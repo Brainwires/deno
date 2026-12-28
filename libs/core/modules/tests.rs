@@ -600,14 +600,16 @@ fn assert_lazy_module_interruption(path: &str, source: &'static str) {
         specifier.to_string().into(),
         source.to_string().into(),
       );
-      let id = module_map
-        .new_es_module(
+      let crate::modules::map::NewModuleResult::Ready(id) = module_map
+        .new_module_from_js_source_with_pending(
           scope,
           false,
+          ModuleType::JavaScript,
           specifier.to_string().into(),
           source.to_string().into(),
           false,
           None,
+          true,
         )
         .unwrap();
       module_map.instantiate_module(scope, id).unwrap();
@@ -1030,6 +1032,58 @@ async fn test_lazy_loaded_esm() {
       "#,
     )
     .unwrap();
+}
+
+/// While a lazy ESM module is being loaded, imports are resolved with
+/// internal privileges, and the load drains the microtask queue, so user code
+/// can run in that window. A dynamic `import()` only identifies its referrer
+/// by name, which user code can pick (here via `evalContext`, in Deno via
+/// `node:vm`'s `filename`), so it must not get internal privileges from that.
+#[tokio::test]
+async fn dynamic_import_with_forged_internal_referrer_during_lazy_load() {
+  deno_core::extension!(test_ext, lazy_loaded_esm = [dir "modules/testdata", "lazy_loaded.js"]);
+
+  let mut runtime = JsRuntime::new(RuntimeOptions {
+    extensions: vec![test_ext::init()],
+    ..Default::default()
+  });
+
+  runtime
+    .execute_script(
+      "setup.js",
+      r#"
+      queueMicrotask(() => {
+        const [result, error] = Deno.core.evalContext(
+          'import("ext:core/ops")',
+          "ext:forged_referrer.js",
+        );
+        if (error) throw error.thrown;
+        globalThis.forgedImport = result;
+      });
+      // Drains the microtask above while the lazy module is being loaded.
+      Deno.core.createLazyLoader("ext:test_ext/lazy_loaded.js")();
+      if (globalThis.forgedImport === undefined) {
+        throw new Error("microtask did not run during the lazy load");
+      }
+      globalThis.forgedImportResult = globalThis.forgedImport.then(
+        (ops) => `imported ${Object.keys(ops).length} ops`,
+        (error) => error.message,
+      );
+      "#,
+    )
+    .unwrap();
+  let result = runtime
+    .execute_script("result.js", "globalThis.forgedImportResult")
+    .unwrap();
+  #[allow(deprecated, reason = "test code")]
+  let result = runtime.resolve_value(result).await.unwrap();
+  deno_core::scope!(scope, runtime);
+  let result = v8::Local::new(scope, result);
+  let result = result.to_rust_string_lossy(scope);
+  assert!(
+    result.contains("Importing ext: modules is only allowed"),
+    "{result}"
+  );
 }
 
 #[tokio::test]
@@ -1793,6 +1847,7 @@ async fn test_custom_module_type_default() {
           code_cache: None,
           module_url_specified: specifier_a,
           module_type: ModuleType::Other("bytes".into()),
+          is_internal: false,
         },
       )
       .unwrap_err()
@@ -1858,6 +1913,7 @@ async fn test_custom_module_type_callback_synthetic() {
           code_cache: None,
           module_url_specified: specifier_a,
           module_type: ModuleType::Other("foo".into()),
+          is_internal: false,
         },
       )
       .unwrap_err()
@@ -1884,6 +1940,7 @@ async fn test_custom_module_type_callback_synthetic() {
           code_cache: None,
           module_url_specified: specifier_a,
           module_type: ModuleType::Other("bar".into()),
+          is_internal: false,
         },
       )
       .unwrap()
@@ -1955,6 +2012,7 @@ export const foo = bytes;
           code_cache: None,
           module_url_specified: specifier_a,
           module_type: ModuleType::Other("foobar".into()),
+          is_internal: false,
         },
       )
       .unwrap()
@@ -2814,6 +2872,7 @@ async fn no_duplicate_loads() {
         code_cache: None,
         module_url_specified: module_specifier.clone().into(),
         module_url_found: found_specifier.map(|s| s.into()),
+        is_internal: false,
       };
       ModuleLoadResponse::Sync(Ok(module_source))
     }
@@ -3335,6 +3394,244 @@ async fn module_map_rejects_user_ext_imports_after_resolution() {
     assert!(message.contains("Importing ext: modules is only allowed"));
     assert!(message.contains("ext:core/ops"));
   }
+}
+
+/// A module loader (and so a Node.js loader hook) may serve a module under a
+/// `node:` specifier, as in Node.js. It's an ordinary user module: having an
+/// internal-looking name doesn't let it import `ext:` modules.
+#[tokio::test]
+async fn user_module_with_node_name_cannot_import_ext() {
+  let main_specifier = resolve_url("file:///main.js").unwrap();
+  let loader = StaticModuleLoader::new([
+    (main_specifier.clone(), r#"import "node:probe";"#),
+    (
+      resolve_url("node:probe").unwrap(),
+      r#"import { core } from "ext:core/mod.js"; globalThis.leaked = core;"#,
+    ),
+  ]);
+  let mut runtime = JsRuntime::new(RuntimeOptions {
+    module_loader: Some(Rc::new(loader)),
+    ..Default::default()
+  });
+
+  let err = runtime
+    .load_main_es_module(&main_specifier)
+    .await
+    .unwrap_err();
+  let message = err.to_string();
+  assert!(
+    message.contains(
+      "Importing ext: modules is only allowed from modules built into the runtime. Tried to import ext:core/mod.js from node:probe"
+    ),
+    "{message}"
+  );
+}
+
+/// Loads `file:///main.js` through a loader that answers with `source` under
+/// the redirected specifier `found`.
+async fn load_main_redirected_to(
+  extensions: Vec<crate::Extension>,
+  found: &'static str,
+  source: &'static str,
+) -> Result<crate::ModuleId, crate::error::CoreError> {
+  struct RedirectingLoader {
+    found: &'static str,
+    source: &'static str,
+  }
+
+  impl ModuleLoader for RedirectingLoader {
+    fn resolve(
+      &self,
+      specifier: &str,
+      referrer: &str,
+      _kind: ResolutionKind,
+    ) -> ModuleResolveResponse {
+      resolve_import(specifier, referrer).map_err(JsErrorBox::from_err)
+    }
+
+    fn load(
+      &self,
+      module_specifier: &ModuleSpecifier,
+      _maybe_referrer: Option<&ModuleLoadReferrer>,
+      _options: ModuleLoadOptions,
+    ) -> ModuleLoadResponse {
+      ModuleLoadResponse::Sync(Ok(ModuleSource::new_with_redirect(
+        ModuleType::JavaScript,
+        ModuleSourceCode::String(ModuleCodeString::from_static(self.source)),
+        module_specifier,
+        &resolve_url(self.found).unwrap(),
+        None,
+      )))
+    }
+  }
+
+  let main_specifier = resolve_url("file:///main.js").unwrap();
+  let mut runtime = JsRuntime::new(RuntimeOptions {
+    module_loader: Some(Rc::new(RedirectingLoader { found, source })),
+    extensions,
+    ..Default::default()
+  });
+  runtime.load_main_es_module(&main_specifier).await
+}
+
+#[tokio::test]
+async fn loader_can_redirect_to_unused_node_name() {
+  load_main_redirected_to(vec![], "node:custom", "export const x = 1;")
+    .await
+    .unwrap();
+
+  let message = load_main_redirected_to(
+    vec![],
+    "node:impostor",
+    r#"import { core } from "ext:core/mod.js";"#,
+  )
+  .await
+  .unwrap_err()
+  .to_string();
+  assert!(
+    message.contains(
+      "Importing ext: modules is only allowed from modules built into the runtime"
+    ),
+    "{message}"
+  );
+}
+
+/// `ext:` specifiers, and `node:` specifiers that name a module built into
+/// the runtime, can't be served by a module loader. Runtime modules import
+/// each other by name from the same module map, so a user module there would
+/// impersonate the built-in for runtime code too.
+#[tokio::test]
+async fn loader_cannot_provide_runtime_module_names() {
+  let message =
+    load_main_redirected_to(vec![], "ext:impostor.js", "export {};")
+      .await
+      .unwrap_err()
+      .to_string();
+  assert!(
+    message.contains(
+      r#"Module "ext:impostor.js" can't be provided by a module loader"#
+    ),
+    "{message}"
+  );
+
+  deno_core::extension!(
+    test_ext,
+    lazy_loaded_esm = [dir "modules/testdata", "node:lazy_runtime_module" = "lazy_loaded.js"]
+  );
+  let message = load_main_redirected_to(
+    vec![test_ext::init()],
+    "node:lazy_runtime_module",
+    "export {};",
+  )
+  .await
+  .unwrap_err()
+  .to_string();
+  assert!(
+    message.contains(
+      r#"Module "node:lazy_runtime_module" can't be provided by a module loader"#
+    ),
+    "{message}"
+  );
+}
+
+/// When a module loader opts into intercepting a public `node:` builtin via
+/// `should_load_synthetic_esm`, user code can receive a non-internal override
+/// module without replacing the runtime's own module map entry or granting the
+/// override access to `ext:` modules.
+#[tokio::test]
+async fn user_builtin_override_is_isolated_from_runtime_and_ext() {
+  struct BuiltinHookLoader {
+    main_source: &'static str,
+    hook_source: &'static str,
+  }
+
+  impl ModuleLoader for BuiltinHookLoader {
+    fn resolve(
+      &self,
+      specifier: &str,
+      referrer: &str,
+      _kind: ResolutionKind,
+    ) -> ModuleResolveResponse {
+      resolve_import(specifier, referrer).map_err(JsErrorBox::from_err)
+    }
+
+    fn load(
+      &self,
+      module_specifier: &ModuleSpecifier,
+      _maybe_referrer: Option<&ModuleLoadReferrer>,
+      _options: ModuleLoadOptions,
+    ) -> ModuleLoadResponse {
+      let source = if module_specifier.as_str() == "node:lazy_runtime_module" {
+        self.hook_source
+      } else {
+        self.main_source
+      };
+      ModuleLoadResponse::Sync(Ok(ModuleSource::new(
+        ModuleType::JavaScript,
+        ModuleSourceCode::String(ModuleCodeString::from_static(source)),
+        module_specifier,
+        None,
+      )))
+    }
+
+    fn should_load_synthetic_esm(&self, specifier: &str) -> bool {
+      specifier == "node:lazy_runtime_module"
+    }
+  }
+
+  deno_core::extension!(
+    test_ext,
+    lazy_loaded_esm = [dir "modules/testdata", "node:lazy_runtime_module" = "lazy_loaded.js"]
+  );
+
+  // 1. User code gets the hook's override while runtime `createLazyLoader`
+  //    still receives the genuine embedded runtime module.
+  let main_specifier = resolve_url("file:///main.js").unwrap();
+  let mut runtime = JsRuntime::new(RuntimeOptions {
+    module_loader: Some(Rc::new(BuiltinHookLoader {
+      main_source: r#"
+        const userMod = await import("node:lazy_runtime_module");
+        const runtimeMod = Deno.core.createLazyLoader("node:lazy_runtime_module")();
+        globalThis.result = `${userMod.default}:${runtimeMod.foo}:${runtimeMod.bar}`;
+      "#,
+      hook_source: r#"export default "overridden";"#,
+    })),
+    extensions: vec![test_ext::init()],
+    ..Default::default()
+  });
+  let mod_id = runtime.load_main_es_module(&main_specifier).await.unwrap();
+  let eval = runtime.mod_evaluate(mod_id);
+  runtime.run_event_loop(Default::default()).await.unwrap();
+  eval.await.unwrap();
+  let result = runtime
+    .execute_script("check.js", "globalThis.result")
+    .unwrap();
+  {
+    deno_core::scope!(scope, runtime);
+    let result = v8::Local::new(scope, result).to_rust_string_lossy(scope);
+    assert_eq!(result, "overridden:foo:123");
+  }
+
+  // 2. A hook-overridden builtin is non-internal and still cannot import `ext:`.
+  let mut runtime = JsRuntime::new(RuntimeOptions {
+    module_loader: Some(Rc::new(BuiltinHookLoader {
+      main_source: r#"import "node:lazy_runtime_module";"#,
+      hook_source: r#"import { core } from "ext:core/mod.js"; export default core;"#,
+    })),
+    extensions: vec![test_ext::init()],
+    ..Default::default()
+  });
+  let err = runtime
+    .load_main_es_module(&main_specifier)
+    .await
+    .unwrap_err()
+    .to_string();
+  assert!(
+    err.contains(
+      "Importing ext: modules is only allowed from modules built into the runtime"
+    ),
+    "{err}"
+  );
 }
 
 #[test]

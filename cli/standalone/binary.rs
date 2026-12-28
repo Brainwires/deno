@@ -672,9 +672,9 @@ impl<'a> DenoCompileBinaryWriter<'a> {
       // of each target's denort archive and needs no SHA256SUMS for it; a
       // target missing from that list is refused (item 226).
       let embedded_list = if use_slim {
-        EMBEDDED_DENORT_SLIM_SHA256S
+        deno_lib::version::denort_slim_sha256s()
       } else {
-        EMBEDDED_DENORT_SHA256S
+        deno_lib::version::denort_sha256s()
       };
       let pinned = embedded_denort_sha256(embedded_list, &target)
         .context("Reading the denort SHA-256 this CLI was built with.")?;
@@ -2091,31 +2091,14 @@ fn desktop_runtime_refusal(asset: &str) -> AnyError {
   )
 }
 
-/// denext (DENEXT.md item 188): the SHA-256 of every `denort` archive of
-/// this CLI's release, as `<target>=<sha256>` entries separated by commas
-/// (`DENEXT_DENORT_SHA256S` at compile time; the release workflow builds the
-/// archives first and passes their hashes to the CLI build, and
-/// `cli/build.rs` refuses a malformed list). `None` in a build without it (a
-/// local or test build), which verifies against the release's `SHA256SUMS`
-/// as before. A build with it trusts only the list: a target it does not
-/// name is refused, never checked against `SHA256SUMS` (item
-/// 226).
-const EMBEDDED_DENORT_SHA256S: Option<&str> =
-  option_env!("DENEXT_DENORT_SHA256S");
-
-/// denext: the SHA-256 of every `denort-slim` archive of this CLI's release,
-/// same format and security model as [`EMBEDDED_DENORT_SHA256S`].
-const EMBEDDED_DENORT_SLIM_SHA256S: Option<&str> =
-  option_env!("DENEXT_DENORT_SLIM_SHA256S");
-
-/// `target`'s SHA-256 in an embedded `<target>=<sha256>,...` list (see
-/// [`EMBEDDED_DENORT_SHA256S`]), lowercase. `None` only when there is no list
-/// (a build that falls back to the release's `SHA256SUMS`). An error for a
-/// malformed list, for two entries for `target` that disagree, and for a
-/// list with no entry for `target` (a target that release does not ship, or
-/// a dispatch build of some targets only): a release build must not fall
-/// back to the `SHA256SUMS` beside the archive it is checking (DENEXT.md item
-/// 226).
+/// `target`'s SHA-256 in an embedded `<target>=<sha256>,...` list (from
+/// `deno_lib::version::denort_sha256s` / `denort_slim_sha256s`), lowercase.
+/// `None` only when there is no list (a build that falls back to the release's
+/// `SHA256SUMS`). An error for a malformed list, for two entries for `target`
+/// that disagree, and for a list with no entry for `target` (a target that
+/// release does not ship, or a dispatch build of some targets only): a release
+/// build must not fall back to the `SHA256SUMS` beside the archive it is
+/// checking (DENEXT.md item 226).
 fn embedded_denort_sha256(
   list: Option<&str>,
   target: &str,

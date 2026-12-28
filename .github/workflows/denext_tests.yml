@@ -147,6 +147,10 @@ on:
         description: 'With only: the legs, comma-separated, no spaces: linux, linux-arm, macos, macos-x64, windows, windows-arm'
         type: string
         default: linux
+      no_carry_forward:
+        description: 'Disable content-addressed suite carry-forward and version-bump fast-path; force a completely fresh run'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -170,6 +174,9 @@ env:
   CARGO_PROFILE_DEV_DEBUG: '0'
   RUST_BACKTRACE: full
   RUST_LIB_BACKTRACE: '0'
+  # Pin a fixed commit hash in test builds so deno_lib (and everything above
+  # it) keeps its sccache key across commits. NEVER set in denext_runtime.yml.
+  GIT_COMMIT_HASH: '0000000000000000000000000000000000000000'
   # The Deno that runs the repo's tooling scripts (format.js, lint.js, ...).
   TOOLS_DENO_VERSION: 2.9.7
 
@@ -227,6 +234,14 @@ jobs:
       actions: read # reads this workflow's runs of the commit
     outputs:
       verified: ${{ steps.check.outputs.verified || 'false' }}
+      affected_mode: ${{ steps.affected.outputs.affected_mode || 'all' }}
+      run_os: ${{ steps.affected.outputs.run_os || 'true' }}
+      affected_only: ${{ steps.affected.outputs.affected_only || '' }}
+      run_lean_node: ${{ steps.affected.outputs.run_lean_node || 'true' }}
+      run_wpt_webrtc: ${{ steps.affected.outputs.run_wpt_webrtc || 'true' }}
+      run_webrtc_mdns: ${{ steps.affected.outputs.run_webrtc_mdns || 'true' }}
+      test_plan_marker: ${{ steps.test_plan.outputs.test_plan_marker || '' }}
+      no_carry_forward: ${{ inputs.no_carry_forward && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'push' && github.ref == 'refs/heads/development-denext'
@@ -235,6 +250,7 @@ jobs:
           sparse-checkout: |
             .github/denext-runtime/guard_verified.py
             .github/denext-runtime/tag_gate.py
+            .github/denext-runtime/test_carry_forward.py
           sparse-checkout-cone-mode: false
       - id: check
         if: github.event_name == 'push' && github.ref == 'refs/heads/development-denext'
@@ -264,6 +280,73 @@ jobs:
           else
             echo "verified=false" >>"$GITHUB_OUTPUT"
           fi
+      # Affected-test classifier for PRs and non-protected feature-branch pushes
+      # (.github/denext-runtime/affected_tests.py). Never runs on
+      # development-denext, rel/**, tags, or workflow_dispatch (full / targeted).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/development-denext' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/rel/') && !startsWith(github.ref, 'refs/tags/'))
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          submodules: false
+      - id: affected
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/development-denext' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/rel/') && !startsWith(github.ref, 'refs/tags/'))
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+          PUSH_BEFORE_SHA: ${{ github.event.before || '' }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -uo pipefail
+          base=""
+          if [ -n "$PR_BASE_SHA" ]; then
+            base="$PR_BASE_SHA"
+          elif [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            base="$PUSH_BEFORE_SHA"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            base="HEAD~1"
+          fi
+          if [ -n "$base" ] && out=$(python3 -I .github/denext-runtime/affected_tests.py --base "$base"); then
+            printf '%s\n' "$out" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "::warning::affected_tests.py could not narrow; running full Linux leg"
+            {
+              echo "affected_mode=all"
+              echo "run_os=true"
+              echo "affected_only="
+              echo "run_lean_node=true"
+              echo "run_wpt_webrtc=true"
+              echo "run_webrtc_mdns=true"
+            } >>"$GITHUB_OUTPUT"
+          fi
+      # Record deterministic input-closure suite keys (`test-plan-v1_...`) on
+      # non-targeted runs so subsequent runs and `tag_gate.py` can verify
+      # content-addressed suite carry-forward without re-walking old trees.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.check.outputs.verified != 'true' && !(github.event_name == 'workflow_dispatch' && inputs.only != '') && !(github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/development-denext' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/rel/') && !startsWith(github.ref, 'refs/tags/')))
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/denext-runtime/test_carry_forward.py
+          sparse-checkout-cone-mode: false
+      - id: test_plan
+        if: steps.check.outputs.verified != 'true' && !(github.event_name == 'workflow_dispatch' && inputs.only != '')
+        env:
+          SHA: ${{ github.sha }}
+          NO_CARRY_FORWARD: ${{ inputs.no_carry_forward && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          out=$(python3 -I .github/denext-runtime/test_carry_forward.py --keys --write-json "$RUNNER_TEMP/test-plan.json")
+          printf '%s\n' "$out"
+          marker=$(sed -n 's/^test_plan_marker=\(.*\)$/\1/p' <<<"$out")
+          test -n "$marker" || { echo "::error::test_carry_forward.py --keys emitted no test_plan_marker"; exit 1; }
+          echo "test_plan_marker=$marker" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.test_plan.outputs.test_plan_marker != ''
+        with:
+          name: ${{ steps.test_plan.outputs.test_plan_marker }}
+          path: ${{ runner.temp }}/test-plan.json
+          retention-days: 30
 
   # A targeted run (`only`, see the header): checks `only` and `os` and lists
   # what each leg runs. Nothing needs it; each leg's `targeted plan` checks
@@ -348,10 +431,22 @@ jobs:
       - name: tag_reuse_test.py
         if: runner.os == 'Linux'
         run: python3 -I .github/denext-runtime/tag_reuse_test.py
+      # Content-addressed suite carry-forward & version-bump equivalence checks.
+      - name: test_carry_forward_test.py
+        if: runner.os == 'Linux'
+        run: python3 -I .github/denext-runtime/test_carry_forward_test.py
       # The targeted-run selector (`only` / `os`, the legs' targeted plan).
       - name: targeted_tests_test.py
         if: runner.os == 'Linux'
         run: python3 -I .github/denext-runtime/targeted_tests_test.py
+      # Affected-test classifier for PRs and feature-branch pushes.
+      - name: affected_tests_test.py
+        if: runner.os == 'Linux'
+        run: python3 -I .github/denext-runtime/affected_tests_test.py
+      # Prebuilt test harness builder/stager (denext_tests_os.yml build job).
+      - name: pack_test_bins_test.py
+        if: runner.os == 'Linux'
+        run: python3 -I .github/denext-runtime/pack_test_bins_test.py
       # The verified-SHA guard (each push-triggered workflow's guard job).
       - name: guard_verified_test.py
         if: runner.os == 'Linux'
@@ -446,7 +541,7 @@ jobs:
       - name: lint.js
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: deno run --allow-write --allow-read --allow-run --allow-net --allow-env ./tools/lint.js
+        run: deno run --allow-write --allow-read --allow-run --allow-net --allow-env ./tools/lint.js ${{ runner.os != 'Linux' && '--rs' || '' }}
       # deno_core also builds on the QuickJS engine (deno_v8's `quickjs`
       # feature, the v8x crate). Nothing else builds that variant, so a V8
       # API change that v8x lacks would go unnoticed (upstream's V8 15.8 move
@@ -454,6 +549,9 @@ jobs:
       - name: deno_core on QuickJS
         if: runner.os == 'Linux'
         run: cargo check --locked -p deno_core --no-default-features --features quickjs,reactor-tokio
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true
 
   # RustSec advisories against Cargo.lock. Fails on any vulnerability that is
   # not listed, with its reasoning, in .cargo/audit.toml (warnings for
@@ -476,10 +574,19 @@ jobs:
       # cargo audit itself would stay green.
       - name: Conditional audit ignores still hold
         run: python3 -I .github/denext-runtime/audit_ignores.py
+      - name: Cache cargo-audit
+        id: cache-cargo-audit
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-0.22.1-${{ runner.os }}-${{ runner.arch }}
       - name: Install cargo-audit
+        if: steps.cache-cargo-audit.outputs.cache-hit != 'true'
         run: cargo install cargo-audit --locked --version 0.22.1
       - name: cargo audit
-        run: cargo audit --file Cargo.lock
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo audit --file Cargo.lock
 
   # Each leg passes its pool (`pick_pool`, a pick-runners pool name) and the
   # leg picks every job's runner itself: that pool while it has a free slot,
@@ -535,7 +642,7 @@ jobs:
   linux:
     name: ubuntu-22.04
     needs: guard
-    if: ${{ needs.guard.outputs.verified != 'true' && (!(github.event_name == 'workflow_dispatch' && inputs.only != '') || contains(format(',{0},', inputs.os), ',linux,')) }}
+    if: ${{ needs.guard.outputs.verified != 'true' && ((github.event_name == 'workflow_dispatch' && inputs.only != '' && contains(format(',{0},', inputs.os), ',linux,')) || (!(github.event_name == 'workflow_dispatch' && inputs.only != '') && needs.guard.outputs.run_os != 'false')) }}
     # Every job of the leg (build, libs, each test job) on the Ubuntu 22.04
     # Linux pool (RUNNER_LINUX_X64_2204, biscuits: the glibc floor of the
     # image, every package the setup action names baked in, so nothing is
@@ -548,8 +655,11 @@ jobs:
       actions: read # the leg's pickers read the repository's queued / running jobs
     with:
       os: ubuntu-22.04
-      # A targeted run's `only` (see the header), else ''.
-      only: ${{ github.event_name == 'workflow_dispatch' && inputs.only || '' }}
+      # A targeted run's `only`, or narrow PR affected items, else ''.
+      only: ${{ (github.event_name == 'workflow_dispatch' && inputs.only) || (needs.guard.outputs.affected_mode == 'narrow' && needs.guard.outputs.affected_only) || '' }}
+      force_lean_node: ${{ needs.guard.outputs.affected_mode == 'narrow' && needs.guard.outputs.run_lean_node == 'true' }}
+      force_wpt_webrtc: ${{ needs.guard.outputs.affected_mode == 'narrow' && needs.guard.outputs.run_wpt_webrtc == 'true' }}
+      force_webrtc_mdns: ${{ needs.guard.outputs.affected_mode == 'narrow' && needs.guard.outputs.run_webrtc_mdns == 'true' }}
       pick_all: true
       pick_pool: linux-x64-2204
 

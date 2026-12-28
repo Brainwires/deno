@@ -1,0 +1,32 @@
+# Copyright 2026 the Denext authors. MIT license.
+
+[package]
+name = "deno_kernel_policy"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Kernel sandbox policy model, planning, inheritance, desktop/compiled application, and broker wiring"
+
+[dependencies]
+anyhow.workspace = true
+deno_net_route.workspace = true
+deno_path_util.workspace = true
+deno_permissions.workspace = true
+deno_sandbox = { workspace = true, features = ["proxy"] }
+deno_terminal.workspace = true
+faster-hex.workspace = true
+log = { workspace = true, features = ["serde"] }
+parking_lot.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+sys_traits = { workspace = true, features = ["libc", "real", "strip_unc", "winapi"] }
+thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true

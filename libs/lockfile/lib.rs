@@ -357,6 +357,48 @@ impl WorkspaceConfigContent {
   }
 }
 
+/// The percent-encodings `url` 2.5.9 added for path characters it used to
+/// serialize literally, paired with that literal form.
+const PATH_ESCAPES_ADDED_IN_URL_2_5_9: [(&str, char); 2] =
+  [("%5E", '^'), ("%60", '`')];
+
+/// Spells a `remote` / `redirects` key the way every CLI before `url` 2.5.9
+/// serialized it: a literal `^` and `` ` `` in the path instead of `%5E` and
+/// `%60`. `https://esm.sh/zod@^3.22.4` is serialized as `zod@%5E3.22.4`
+/// since that `url` release, so without this an older lockfile's entry is
+/// never found and gets re-inserted under the new spelling, which is a
+/// "change" that `--frozen` rejects and that churns every such lockfile.
+/// Only the path part is touched; a query or fragment is left as written.
+pub fn legacy_url_key(key: &str) -> Cow<'_, str> {
+  let path_end = key.find(['?', '#']).unwrap_or(key.len());
+  let path = &key[..path_end];
+  if !PATH_ESCAPES_ADDED_IN_URL_2_5_9
+    .iter()
+    .any(|(escaped, _)| path.contains(escaped))
+  {
+    return Cow::Borrowed(key);
+  }
+  let mut out = path.to_string();
+  for (escaped, literal) in PATH_ESCAPES_ADDED_IN_URL_2_5_9 {
+    out = out.replace(escaped, &literal.to_string());
+  }
+  out.push_str(&key[path_end..]);
+  Cow::Owned(out)
+}
+
+fn legacy_url_keys(map: BTreeMap<String, String>) -> BTreeMap<String, String> {
+  if map
+    .keys()
+    .all(|k| matches!(legacy_url_key(k), Cow::Borrowed(_)))
+  {
+    return map;
+  }
+  map
+    .into_iter()
+    .map(|(k, v)| (legacy_url_key(&k).into_owned(), v))
+    .collect()
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct LockfileContent {
   pub packages: PackagesContent,
@@ -606,8 +648,8 @@ impl LockfileContent {
           npm,
         }
       },
-      redirects: deserialize_section(&mut json, "redirects")?,
-      remote: deserialize_section(&mut json, "remote")?,
+      redirects: legacy_url_keys(deserialize_section(&mut json, "redirects")?),
+      remote: legacy_url_keys(deserialize_section(&mut json, "remote")?),
       npm_remote: deserialize_section(&mut json, "npmRemote")?,
       workspace: {
         let mut workspace: WorkspaceConfigContent =
@@ -1148,6 +1190,12 @@ impl Lockfile {
     &self.content.remote
   }
 
+  /// The checksum recorded for a remote module, found under whichever
+  /// spelling of `^` and `` ` `` the caller uses (see [`legacy_url_key`]).
+  pub fn remote_checksum(&self, specifier: &str) -> Option<&String> {
+    self.content.remote.get(legacy_url_key(specifier).as_ref())
+  }
+
   /// package.json dependencies that aren't registry packages (a tarball URL,
   /// a git repository), by their specifier as written: a tarball's sha512
   /// integrity, a git dependency's resolved commit.
@@ -1189,6 +1237,10 @@ impl Lockfile {
   /// WARNING: It is up to the caller to ensure checksums of remote modules are
   /// valid before it is inserted here.
   pub fn insert_remote(&mut self, specifier: String, hash: String) {
+    let specifier = match legacy_url_key(&specifier) {
+      Cow::Borrowed(_) => specifier,
+      Cow::Owned(legacy) => legacy,
+    };
     let entry = self.content.remote.entry(specifier);
     match entry {
       BTreeMapEntry::Vacant(entry) => {
@@ -1325,6 +1377,10 @@ impl Lockfile {
       return;
     }
 
+    let from = match legacy_url_key(&from) {
+      Cow::Borrowed(_) => from,
+      Cow::Owned(legacy) => legacy,
+    };
     let entry = self.content.redirects.entry(from);
     match entry {
       BTreeMapEntry::Vacant(entry) => {
@@ -2041,6 +2097,92 @@ mod tests {
 }
 "#,
     );
+  }
+
+  #[test]
+  fn legacy_url_key_decodes_only_the_new_path_escapes() {
+    assert_eq!(
+      legacy_url_key("https://esm.sh/zod@%5E3.22.4?target=denonext&x=%5E"),
+      "https://esm.sh/zod@^3.22.4?target=denonext&x=%5E"
+    );
+    assert_eq!(
+      legacy_url_key("https://x.test/a%60b%20c"),
+      "https://x.test/a`b%20c"
+    );
+    assert!(matches!(
+      legacy_url_key("https://deno.land/std@0.190.0/mod.ts"),
+      Cow::Borrowed(_)
+    ));
+  }
+
+  #[test]
+  fn caret_keys_survive_the_url_2_5_9_serialization_change() {
+    // A lockfile written before url 2.5.9 keys this redirect and module by
+    // their literal-caret spelling; a CLI built after it serializes the
+    // same URLs with %5E. Neither direction may register as a change.
+    let mut lockfile = new_lockfile(NewLockfileOptions {
+      file_path: PathBuf::from("/foo/deno.lock"),
+      content: r#"{
+  "version": "4",
+  "redirects": {
+    "https://lib.deno.dev/x/grammy@^1.20/mod.ts": "https://deno.land/x/grammy@v1.27.0/mod.ts"
+  },
+  "remote": {
+    "https://cdn.test/pkg@^1/mod.ts": "aaaa"
+  }
+}"#,
+      overwrite: false,
+    })
+    .unwrap();
+    lockfile.insert_redirect(
+      "https://lib.deno.dev/x/grammy@%5E1.20/mod.ts".to_string(),
+      "https://deno.land/x/grammy@v1.27.0/mod.ts".to_string(),
+    );
+    lockfile.insert_remote(
+      "https://cdn.test/pkg@%5E1/mod.ts".to_string(),
+      "aaaa".to_string(),
+    );
+    assert!(!lockfile.has_content_changed);
+    assert_eq!(
+      lockfile.remote_checksum("https://cdn.test/pkg@%5E1/mod.ts"),
+      Some(&"aaaa".to_string())
+    );
+    assert_eq!(
+      lockfile.remote_checksum("https://cdn.test/pkg@^1/mod.ts"),
+      Some(&"aaaa".to_string())
+    );
+    assert_eq!(lockfile.content.redirects.len(), 1);
+    assert_eq!(lockfile.content.remote.len(), 1);
+
+    // A lockfile that was already written with the %5E spelling (by an
+    // upstream CLI on url 2.5.9) loads under the legacy keys, so an older
+    // CLI's lookups and inserts match it as well.
+    let lockfile = new_lockfile(NewLockfileOptions {
+      file_path: PathBuf::from("/foo/deno.lock"),
+      content: r#"{
+  "version": "5",
+  "redirects": {
+    "https://lib.deno.dev/x/grammy@%5E1.20/mod.ts": "https://deno.land/x/grammy@v1.27.0/mod.ts"
+  },
+  "remote": {
+    "https://cdn.test/pkg@%5E1/mod.ts": "aaaa"
+  }
+}"#,
+      overwrite: false,
+    })
+    .unwrap();
+    assert!(
+      lockfile
+        .content
+        .redirects
+        .contains_key("https://lib.deno.dev/x/grammy@^1.20/mod.ts")
+    );
+    assert!(
+      lockfile
+        .remote()
+        .contains_key("https://cdn.test/pkg@^1/mod.ts")
+    );
+    assert!(!lockfile.has_content_changed);
   }
 
   #[test]

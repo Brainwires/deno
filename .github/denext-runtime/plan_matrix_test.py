@@ -141,11 +141,11 @@ class Rosetta(unittest.TestCase):
         self.assertEqual(self.plan()["x86_64-apple-darwin"]["runner"], X64)
 
     def test_on_moves_the_build_jobs_to_the_arm_pool(self):
-        m = self.plan(MACOS_X64_ON_ARM="1", RUNNER_MACOS_ARM_SLOTS="4")
+        m = self.plan(MACOS_X64_ON_ARM="1", RUNNER_MACOS_ARM_SLOTS="8")
         x64 = m["x86_64-apple-darwin"]
         self.assertTrue(x64["rosetta"])
         self.assertEqual(x64["runner"], ARM)
-        for job in ("denort", "denort_bin", "cli"):
+        for job in ("denort", "denort_bin", "denort_slim_bin", "cli_build", "cli"):
             self.assertEqual(x64["runs_on"][job], ARM, job)
         # The jobs that launch the app stay native; the image names stay.
         self.assertEqual(x64["os"], "macos-15-intel")
@@ -208,9 +208,9 @@ class Rosetta(unittest.TestCase):
         self.assertEqual(on_pool(x64), [])
 
     def test_arm_free_keeps_the_arm_pool_first(self):
-        m = self.plan(MACOS_X64_ON_ARM="1", RUNNER_MACOS_ARM_SLOTS="4")
+        m = self.plan(MACOS_X64_ON_ARM="1", RUNNER_MACOS_ARM_SLOTS="8")
         x64 = m["x86_64-apple-darwin"]
-        for job in ("denort", "denort_bin", "cli"):
+        for job in ("denort", "denort_bin", "denort_slim_bin", "cli_build", "cli"):
             self.assertEqual(x64["runs_on"][job], ARM, job)
 
     def test_an_x64_gui_pool_takes_the_launch_jobs(self):
@@ -239,7 +239,7 @@ class Rosetta(unittest.TestCase):
     def test_x64_launch_jobs_on_the_arm_pool(self):
         # MACOS_X64_GUI_ON_ARM: the Tart guests (every privacy permission
         # pre-granted) run x86_64's package and e2e_fork under Rosetta 2.
-        m = self.plan(MACOS_X64_GUI_ON_ARM="1", RUNNER_MACOS_ARM_SLOTS="4", RUNNER_MACOS_X64_GUI=POOLS["RUNNER_MACOS_X64"])
+        m = self.plan(MACOS_X64_GUI_ON_ARM="1", RUNNER_MACOS_ARM_SLOTS="6", RUNNER_MACOS_X64_GUI=POOLS["RUNNER_MACOS_X64"])
         x64 = m["x86_64-apple-darwin"]
         self.assertEqual(x64["gui_runner"], ARM)
         self.assertEqual(x64["runs_on"]["package"], ARM)
@@ -316,10 +316,14 @@ class Overflow(unittest.TestCase):
     def test_no_two_legs_wait_for_one_slot(self):
         # Whatever the slots, the jobs that start together (after setup) on a
         # pool never outnumber its slots.
-        for slots in ("0", "1", "2", "3"):
+        for slots in ("0", "1", "2", "3", "4"):
             m = self.plan(RUNNER_MACOS_ARM_SLOTS=slots, RUNNER_MACOS_X64_SLOTS=slots)
             for name in ("aarch64-apple-darwin", "x86_64-apple-darwin"):
-                first = [k for k in ("denort", "denort_bin") if k in on_pool(m[name])]
+                first = [
+                    k
+                    for k in ("denort", "denort_bin", "denort_slim_bin", "cli_build")
+                    if k in on_pool(m[name])
+                ]
                 self.assertLessEqual(len(first), int(slots), (name, slots))
 
     def test_zero_slots_is_every_image(self):
@@ -342,10 +346,11 @@ class Overflow(unittest.TestCase):
         self.assertEqual(on_pool(x64), [])
 
     def test_health_slots_override_the_variable(self):
-        # Two free healthy slots: denort and denort bin both start on the pool.
+        # Two free healthy slots: denort_bin and denort_slim_bin (both feeding
+        # cli, chain length 2) both start on the pool.
         h = health({"denext-macos-x64": entry(slots=3, busy=1, healthy_slots=3)})
         x64 = self.plan(POOL_HEALTH=h, RUNNER_MACOS_X64_SLOTS="1")["x86_64-apple-darwin"]
-        self.assertEqual(on_pool(x64), ["cli", "denort", "denort_bin"])
+        self.assertEqual(on_pool(x64), ["cli", "denort_bin", "denort_slim_bin"])
 
     def test_health_healthy_slots_before_slots(self):
         # One of two hosts on the label is down: one healthy slot.
@@ -356,7 +361,7 @@ class Overflow(unittest.TestCase):
     def test_health_without_healthy_slots_uses_slots(self):
         h = health({"denext-macos-x64": entry(slots=2, busy=0)})
         x64 = self.plan(POOL_HEALTH=h)["x86_64-apple-darwin"]
-        self.assertEqual(on_pool(x64), ["cli", "denort", "denort_bin"])
+        self.assertEqual(on_pool(x64), ["cli", "denort_bin", "denort_slim_bin"])
 
     def test_unhealthy_or_paused_pool_sends_everything_to_the_image(self):
         for e in (entry(slots=2, ok=False), entry(slots=2, paused=True)):
@@ -387,7 +392,7 @@ class Overflow(unittest.TestCase):
     def test_cli_only_skips_the_runtime_jobs(self):
         m = self.plan(SKIP_JOBS="laufey denort package e2e_fork")
         x64 = m["x86_64-apple-darwin"]
-        self.assertEqual(list(x64["runs_on"]), ["denort_bin", "cli"])
+        self.assertEqual(list(x64["runs_on"]), ["denort_bin", "denort_slim_bin", "cli_build", "cli"])
         self.assertEqual(on_pool(x64), ["cli", "denort_bin"])
 
     def test_a_reused_denort_holds_no_slot(self):
@@ -429,12 +434,12 @@ class PoolFree(unittest.TestCase):
         return by_target(plan_matrix.plan({"TARGETS": "all", **POOLS, **env}))
 
     def test_pool_free_drives_allocation(self):
-        # Two free slots: denort and denort bin both start on the pool,
+        # Two free slots: denort_bin and denort_slim_bin both start on the pool,
         # whatever the slot variable says.
         x64 = self.plan(
             POOL_FREE=json.dumps({"denext-macos-x64": 2}), RUNNER_MACOS_X64_SLOTS="1"
         )["x86_64-apple-darwin"]
-        self.assertEqual(on_pool(x64), ["cli", "denort", "denort_bin"])
+        self.assertEqual(on_pool(x64), ["cli", "denort_bin", "denort_slim_bin"])
 
     def test_no_free_slot_overflows(self):
         for n in (0, -1):
@@ -470,11 +475,11 @@ class PoolFree(unittest.TestCase):
     def test_arm_full_and_x64_free_sends_the_x64_builds_to_mac_x64(self):
         m = self.plan(
             MACOS_X64_ON_ARM="1",
-            POOL_FREE=json.dumps({"denext-macos-arm64": 0, "denext-macos-x64": 2}),
+            POOL_FREE=json.dumps({"denext-macos-arm64": 0, "denext-macos-x64": 4}),
         )
         x64 = m["x86_64-apple-darwin"]
         self.assertTrue(x64["rosetta"])
-        for job in ("denort", "denort_bin", "cli"):
+        for job in ("denort", "denort_bin", "denort_slim_bin", "cli_build", "cli"):
             self.assertEqual(x64["runs_on"][job], X64, job)
         # Then GitHub: the jobs that launch the app (no GUI on mac-x64).
         self.assertEqual(x64["runs_on"]["package"], "macos-15-intel")
@@ -523,14 +528,14 @@ class MacosCap(unittest.TestCase):
     def test_default_cap_is_three(self):
         m = self.plan(POOL_FREE=self.FULL)
         arm, x64 = m["aarch64-apple-darwin"], m["x86_64-apple-darwin"]
-        # The first three overflows go to GitHub: arm64's denort and denort
-        # bin, and x86_64's denort bin (the longest chain first).
+        # The first three overflows go to GitHub: arm64's denort, denort_bin,
+        # and denort_slim_bin (all chain length 3 at depth 0, target 0 first).
         self.assertEqual(arm["runs_on"]["denort"], "macos-15")
         self.assertEqual(arm["runs_on"]["denort_bin"], "macos-15")
-        self.assertEqual(x64["runs_on"]["denort_bin"], "macos-15-intel")
+        self.assertEqual(arm["runs_on"]["denort_slim_bin"], "macos-15")
         # The rest wait for their (merely busy) pool.
-        self.assertEqual(on_pool(arm), ["cli", "e2e_fork", "package"])
-        self.assertEqual(on_pool(x64), ["cli", "denort"])
+        self.assertEqual(on_pool(arm), ["cli", "cli_build", "e2e_fork", "package"])
+        self.assertEqual(on_pool(x64), ["cli", "cli_build", "denort", "denort_bin", "denort_slim_bin"])
         # Pool-less legs take the image and do not count: both laufey legs
         # and x86_64's package and e2e_fork (no GUI session on mac-x64).
         self.assertEqual(arm["runs_on"]["laufey"], "macos-15")
@@ -546,10 +551,14 @@ class MacosCap(unittest.TestCase):
 
     def test_cap_zero_waits_for_every_pool(self):
         m = self.plan(POOL_FREE=self.FULL, MACOS_CAP="0")
-        self.assertEqual(on_pool(m["aarch64-apple-darwin"]),
-                         ["cli", "denort", "denort_bin", "e2e_fork", "package"])
+        self.assertEqual(
+            on_pool(m["aarch64-apple-darwin"]),
+            ["cli", "cli_build", "denort", "denort_bin", "denort_slim_bin", "e2e_fork", "package"],
+        )
         x64 = m["x86_64-apple-darwin"]
-        self.assertEqual(on_pool(x64), ["cli", "denort", "denort_bin"])
+        self.assertEqual(
+            on_pool(x64), ["cli", "cli_build", "denort", "denort_bin", "denort_slim_bin"]
+        )
         self.assertEqual(x64["runs_on"]["package"], "macos-15-intel")
         self.assertEqual(x64["runs_on"]["e2e_fork"], "macos-15-intel")
 
@@ -559,7 +568,7 @@ class MacosCap(unittest.TestCase):
             self.assertEqual(on_pool(m[name]), [], name)
 
     def test_free_slots_come_first(self):
-        free = json.dumps({"denext-macos-arm64": 2, "denext-macos-x64": 2})
+        free = json.dumps({"denext-macos-arm64": 4, "denext-macos-x64": 4})
         self.assertEqual(
             self.plan(POOL_FREE=free, MACOS_CAP="0"), self.plan(POOL_FREE=free, MACOS_CAP="99")
         )
@@ -579,24 +588,24 @@ class MacosCap(unittest.TestCase):
         self.assertEqual(on_pool(m["x86_64-unknown-linux-gnu"]), [])
         x64 = m["x86_64-apple-darwin"]
         # x86_64's laufey has no pool (the image, not counted); one overflow
-        # (denort bin), then denort and cli wait for mac-x64.
+        # (denort_bin), then the remaining build legs wait for mac-x64.
         self.assertEqual(x64["runs_on"]["laufey"], "macos-15-intel")
         self.assertEqual(x64["runs_on"]["denort_bin"], "macos-15-intel")
-        self.assertEqual(on_pool(x64), ["cli", "denort"])
+        self.assertEqual(on_pool(x64), ["cli", "cli_build", "denort", "denort_slim_bin"])
 
     def test_run_43756144777_busy_mac_x64_two_x86_legs_go_to_github(self):
         # denext.24 runtime run 43756144777: RUNNER_MACOS_ARM names an image (the
         # arm64 legs are pool-less), mac-x64 is busy 1/1 with another run's jobs
-        # queued on it (the picker's free: 0). Before the fix the three pool-less
-        # arm64 legs spent the cap and both x86_64 denort legs were forced onto
-        # mac-x64; now both take GitHub's image.
+        # queued on it (the picker's free: 0). Pool-less arm64 legs never spend
+        # the cap, so x86_64's first 3 build legs go to GitHub's image.
         m = by_target(plan_matrix.plan({
             "TARGETS": "all", "RUNNER_MACOS_ARM": "macos-latest",
             "RUNNER_MACOS_X64": POOLS["RUNNER_MACOS_X64"],
             "POOL_FREE": json.dumps({"denext-macos-x64": 0}), "MACOS_CAP": "3"}))
         x64 = m["x86_64-apple-darwin"]
-        self.assertEqual(x64["runs_on"]["denort"], "macos-15-intel")
         self.assertEqual(x64["runs_on"]["denort_bin"], "macos-15-intel")
+        self.assertEqual(x64["runs_on"]["denort_slim_bin"], "macos-15-intel")
+        self.assertEqual(x64["runs_on"]["cli_build"], "macos-15-intel")
         self.assertEqual(on_pool(m["aarch64-apple-darwin"]), [])
 
     def test_pool_less_legs_never_spend_the_cap(self):
@@ -607,8 +616,8 @@ class MacosCap(unittest.TestCase):
         x64 = m["x86_64-apple-darwin"]
         # the two overflows the cap allows are x86_64's own build legs
         self.assertEqual(x64["runs_on"]["denort_bin"], "macos-15-intel")
-        self.assertEqual(x64["runs_on"]["denort"], "macos-15-intel")
-        self.assertEqual(on_pool(x64), ["cli"])
+        self.assertEqual(x64["runs_on"]["denort_slim_bin"], "macos-15-intel")
+        self.assertEqual(on_pool(x64), ["cli", "cli_build", "denort"])
 
     def test_a_blocked_pool_is_never_waited_on(self):
         # attempt 2 of that run: mac-x64 stalled in attempt 1 (POOL_BLOCKED).
@@ -788,7 +797,7 @@ class GuiOnArm(unittest.TestCase):
         return by_target(plan_matrix.plan({"TARGETS": "all", **base, **env}))
 
     def test_on_by_default(self):
-        x64 = self.plan(RUNNER_MACOS_ARM_SLOTS="4")["x86_64-apple-darwin"]
+        x64 = self.plan(RUNNER_MACOS_ARM_SLOTS="6")["x86_64-apple-darwin"]
         self.assertEqual(x64["gui_runner"], ARM)
         self.assertEqual(x64["package_runner"], ARM)
         self.assertEqual(x64["runs_on"]["package"], ARM)
@@ -832,9 +841,12 @@ class GuiOnArm(unittest.TestCase):
     def test_the_launch_jobs_follow_the_x64_build_slot_on_the_arm_pool(self):
         # With the build on the arm64 pool too (MACOS_X64_ON_ARM), package
         # takes over denort's slot there and e2e_fork package's.
-        x64 = self.plan(MACOS_X64_ON_ARM="1", RUNNER_MACOS_ARM_SLOTS="4")["x86_64-apple-darwin"]
-        self.assertEqual(on_pool(x64), ["cli", "denort", "denort_bin", "e2e_fork", "package"])
-        for job in ("denort", "denort_bin", "cli", "package", "e2e_fork"):
+        x64 = self.plan(MACOS_X64_ON_ARM="1", RUNNER_MACOS_ARM_SLOTS="8")["x86_64-apple-darwin"]
+        self.assertEqual(
+            on_pool(x64),
+            ["cli", "cli_build", "denort", "denort_bin", "denort_slim_bin", "e2e_fork", "package"],
+        )
+        for job in ("denort", "denort_bin", "denort_slim_bin", "cli_build", "cli", "package", "e2e_fork"):
             self.assertEqual(x64["runs_on"][job], ARM, job)
 
     def test_past_the_cap_waits_on_the_arm_pool_but_never_a_blocked_one(self):
@@ -883,9 +895,11 @@ class GithubOff(unittest.TestCase):
         self.assertEqual(arm["laufey_runner"], ARM)
         self.assertEqual(
             on_pool(arm),
-            ["cli", "denort", "denort_bin", "e2e_fork", "laufey", "package"],
+            ["cli", "cli_build", "denort", "denort_bin", "denort_slim_bin", "e2e_fork", "laufey", "package"],
         )
-        self.assertEqual(on_pool(x64), ["cli", "denort", "denort_bin"])
+        self.assertEqual(
+            on_pool(x64), ["cli", "cli_build", "denort", "denort_bin", "denort_slim_bin"]
+        )
         # x86_64 laufey has no Homebrew-writable pool; it stays on macos-15-intel.
         self.assertEqual(x64["laufey_runner"], "macos-15-intel")
 
@@ -1004,7 +1018,7 @@ class Workflow(unittest.TestCase):
 
     def test_rosetta_builds_use_the_x86_64_toolchain(self):
         # Not --target: the snapshot build scripts must run an x86_64 V8.
-        for job in ("denort", "denort_bin", "cli"):
+        for job in ("denort", "denort_bin", "denort_slim_bin", "cli_build"):
             block = job_block(self.text, job)
             self.assertIn('if [ "${{ matrix.rosetta }}" = true ]; then\n            tc="$tc-x86_64-apple-darwin"', block, job)
             self.assertIn('bash .github/denext-runtime/rosetta_tools.sh "$RUNNER_TEMP/rosetta-tools" "$GITHUB_ENV"', block, job)
@@ -1014,7 +1028,7 @@ class Workflow(unittest.TestCase):
             self.assertIn("lipo -archs", block, job)
 
     def test_build_jobs_keep_the_build_runner(self):
-        for job in ("denort", "denort_bin", "cli"):
+        for job in ("denort", "denort_bin", "denort_slim_bin", "cli_build", "cli"):
             r = runs_on(job_block(self.text, job))
             self.assertIn("matrix.runner", r, job)
             self.assertNotIn("gui_runner", r, job)
