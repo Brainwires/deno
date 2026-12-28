@@ -13,6 +13,7 @@ description = "Inspector server for Deno runtime"
 path = "lib.rs"
 
 [dependencies]
+deno_cli_types.workspace = true
 deno_core.workspace = true
 deno_error.workspace = true
 deno_net_route.workspace = true

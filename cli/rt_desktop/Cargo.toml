@@ -34,6 +34,7 @@ panic-trace = ["deno_runtime/panic-trace", "denort/panic-trace"]
 native-tree = []
 
 [dependencies]
+deno_build_info.workspace = true
 deno_core.workspace = true
 deno_error.workspace = true
 deno_lib.workspace = true

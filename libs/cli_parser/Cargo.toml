@@ -13,17 +13,17 @@ description = "Zero-cost CLI argument parser for the Deno CLI"
 path = "src/lib.rs"
 
 [dependencies]
-deno_bundle_runtime.workspace = true
+deno_cli_types.workspace = true
 deno_config = { workspace = true, features = ["workspace"] }
-deno_core.workspace = true
-deno_lib.workspace = true
 deno_npm_installer.workspace = true
 deno_permissions.workspace = true
-deno_runtime.workspace = true
 deno_semver.workspace = true
+deno_terminal.workspace = true
 log.workspace = true
 serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 sys_traits = { workspace = true, features = ["real"] }
+url.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true

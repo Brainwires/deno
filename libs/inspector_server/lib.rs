@@ -47,24 +47,7 @@ use uuid::Uuid;
 /// the WebSocket URL for connecting to the debugger.
 pub struct InspectorServerUrl(pub String);
 
-/// Options for controlling where the inspector WebSocket URL is published.
-/// Mirrors Node.js --inspect-publish-uid behavior.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct InspectPublishUid {
-  /// Publish to stderr (console).
-  pub console: bool,
-  /// Publish via HTTP endpoint (/json, /json/list, /json/version).
-  pub http: bool,
-}
-
-impl Default for InspectPublishUid {
-  fn default() -> Self {
-    Self {
-      console: true,
-      http: true,
-    }
-  }
-}
+pub use deno_cli_types::InspectPublishUid;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ValidatedHost {

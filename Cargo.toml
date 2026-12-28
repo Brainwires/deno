@@ -42,8 +42,10 @@ members = [
   "ext/webrtc",
   "ext/websocket",
   "ext/webstorage",
+  "libs/build_info",
   "libs/cache_dir",
   "libs/cli_parser",
+  "libs/cli_types",
   "libs/config",
   "libs/core",
   "libs/core/examples/snapshot",
@@ -168,8 +170,10 @@ denort_helper = { version = "0.58.0", path = "./ext/rt_helper" }
 
 # workspace libraries
 deno_bench_util = { version = "0.254.0", path = "./tests/bench_util" }
+deno_build_info = { version = "0.1.0", path = "./libs/build_info" }
 deno_cache_dir = { version = "0.52.0", path = "./libs/cache_dir" }
 deno_cli_parser = { version = "0.10.0", path = "./libs/cli_parser" }
+deno_cli_types = { version = "0.1.0", path = "./libs/cli_types" }
 deno_config = { version = "0.110.0", features = ["workspace"], path = "./libs/config" }
 # Workspace binaries select the JavaScript engine at their top level. Keep the
 # backend-independent runtime defaults enabled here without pulling deno_core's

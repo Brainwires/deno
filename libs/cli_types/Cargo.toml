@@ -1,0 +1,18 @@
+# Copyright 2026 the Denext authors. MIT license.
+
+[package]
+name = "deno_cli_types"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Lightweight shared CLI configuration types without V8 or runtime dependencies"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+base64.workspace = true
+serde = { workspace = true, features = ["derive"] }
+sys_traits.workspace = true

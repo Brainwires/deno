@@ -4798,11 +4798,29 @@ fn prestart(engine: std::ffi::c_int) -> Result<(), i32> {
 ///
 /// # Safety
 /// `exit_code` must be null or point to a writable `int`.
+fn init_build_info() {
+  let s = deno_build_info::SEED;
+  deno_lib::version::init_build_info(deno_lib::version::BuildInfoSeed {
+    deno_version: s.deno_version,
+    upstream_deno_version: s.upstream_deno_version,
+    git_commit_hash: s.git_commit_hash,
+    git_commit_hash_short: s.git_commit_hash_short,
+    is_canary: s.is_canary,
+    is_rc: s.is_rc,
+    denext_version: s.denext_version,
+    denort_sha256s: s.denort_sha256s,
+    denort_slim_sha256s: s.denort_slim_sha256s,
+    profile: s.profile,
+    target: s.target,
+  });
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn laufey_runtime_prestart(
   engine: std::ffi::c_int,
   exit_code: *mut std::ffi::c_int,
 ) -> std::ffi::c_int {
+  init_build_info();
   // A panic here must not unwind into the host. The app then starts
   // without the sandbox having been decided, and the runtime's own guard
   // (`kernel_sandbox::check_compiled`) refuses a baked enforce that wasn't
@@ -4820,6 +4838,7 @@ pub unsafe extern "C" fn laufey_runtime_prestart(
 }
 
 laufey::main!(|| {
+  init_build_info();
   // Full-app self-update helper (`<exe> run denext-update-helper <mode>
   // <pid>`): swap or roll back the install, relaunch, exit. Before anything
   // else (and before the forked-worker check, which would take its `run`

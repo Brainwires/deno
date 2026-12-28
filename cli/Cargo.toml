@@ -59,6 +59,7 @@ zstd.workspace = true
 
 [dependencies]
 deno_ast = { workspace = true, features = ["cjs", "codegen", "proposal", "react", "sourcemap", "transforms", "typescript", "view", "visit", "utils"] }
+deno_build_info.workspace = true
 deno_bundle_runtime.workspace = true
 deno_cache_dir = { workspace = true, features = ["sync"] }
 deno_cli_parser.workspace = true

@@ -40,6 +40,7 @@ deno_link_flags.workspace = true
 async-trait.workspace = true
 bincode.workspace = true
 deno_ast = { workspace = true, features = ["cjs"] }
+deno_build_info.workspace = true
 deno_cache_dir = { workspace = true, features = ["sync"] }
 deno_config = { workspace = true, features = ["sync", "workspace"] }
 deno_core.workspace = true

@@ -238,7 +238,7 @@ pub fn convert(result: ParseResult) -> Result<Flags, CliError> {
   // Validate --location scheme (must be http/https), mirroring clap's
   // location value_parser. No-op when `--location` was not provided.
   if let Some(loc) = result.get_one("location") {
-    let url = deno_core::url::Url::parse(loc).map_err(|_| {
+    let url = url::Url::parse(loc).map_err(|_| {
       CliError::new(CliErrorKind::InvalidValue, "Failed to parse URL")
     })?;
     if !["http", "https"].contains(&url.scheme()) {
@@ -655,7 +655,7 @@ fn permission_args_parse(
     {
       eprintln!(
         "{} `allow-hrtime` and `deny-hrtime` have been removed in Deno 2, as high resolution time is now always allowed",
-        deno_runtime::colors::yellow("Warning")
+        deno_terminal::colors::yellow("Warning")
       );
     }
   }
@@ -890,7 +890,7 @@ fn cached_only_arg_parse(result: &ParseResult, flags: &mut Flags) {
 
 fn location_arg_parse(result: &ParseResult, flags: &mut Flags) {
   if let Some(loc) = result.get_one("location") {
-    flags.location = deno_core::url::Url::parse(loc).ok().map(|mut url| {
+    flags.location = url::Url::parse(loc).ok().map(|mut url| {
       // Mirror clap's location value_parser, which strips any credentials.
       let _ = url.set_username("");
       let _ = url.set_password(None);
@@ -3589,7 +3589,7 @@ pub fn apply_node_options(flags: &mut Flags) {
     {
       eprintln!(
         "{} NODE_OPTIONS {} ignored: this command would build {} into its output",
-        deno_runtime::colors::yellow("Warning"),
+        deno_terminal::colors::yellow("Warning"),
         ignored.join(" "),
         if ignored.len() == 1 { "it" } else { "them" },
       );
@@ -3715,9 +3715,9 @@ fn bundle_parse(
     .unwrap_or_default()
     .iter()
     .map(|raw| {
-      let (key, value) = deno_bundle_runtime::define::parse_define(raw)
+      let (key, value) = deno_cli_types::define::parse_define(raw)
         .map_err(|e| CliError::new(CliErrorKind::InvalidValue, e))?;
-      deno_bundle_runtime::define::validate_define(&key, &value)
+      deno_cli_types::define::validate_define(&key, &value)
         .map_err(|e| CliError::new(CliErrorKind::InvalidValue, e))?;
       Ok((key, value))
     })
@@ -3843,8 +3843,8 @@ fn json_reference_parse(flags: &mut Flags) {
   // This replaces the clap-based json_reference_parse.
   let root = &crate::defs::DENO_ROOT;
   let json_str = serialize_command_def(root, true);
-  let json = deno_core::serde_json::from_str(&json_str)
-    .unwrap_or_else(|_| deno_core::serde_json::Value::Null);
+  let json =
+    serde_json::from_str(&json_str).unwrap_or_else(|_| serde_json::Value::Null);
   flags.subcommand = DenoSubcommand::JSONReference(JSONReferenceFlags { json });
 }
 

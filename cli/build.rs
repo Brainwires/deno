@@ -416,42 +416,8 @@ fn emit_startup_order_link_args(out_dir: &Path) {
   }
 }
 
-/// denext (DENEXT.md item 188): `DENEXT_DENORT_SHA256S` and
-/// `DENEXT_DENORT_SLIM_SHA256S`, the SHA-256 of each target's
-/// `deno-denort[-slim]-<version>-<target>.zip` that `deno compile` accepts
-/// (cli/standalone/binary.rs, `EMBEDDED_DENORT_SHA256S` /
-/// `EMBEDDED_DENORT_SLIM_SHA256S`). The release workflow sets them; a
-/// malformed list fails the build here rather than every `deno compile` of the
-/// shipped CLI.
-fn check_denext_denort_sha256s() {
-  for var in ["DENEXT_DENORT_SHA256S", "DENEXT_DENORT_SLIM_SHA256S"] {
-    println!("cargo:rerun-if-env-changed={var}");
-    let Ok(list) = env::var(var) else {
-      continue;
-    };
-    let mut seen = std::collections::HashMap::new();
-    for entry in list.split(',').map(str::trim).filter(|e| !e.is_empty()) {
-      let Some((target, hash)) = entry.split_once('=') else {
-        panic!("{var}: malformed entry '{entry}' (want <target>=<sha256>)");
-      };
-      let (target, hash) = (target.trim(), hash.trim().to_ascii_lowercase());
-      assert!(
-        !target.is_empty()
-          && hash.len() == 64
-          && hash.bytes().all(|b| b.is_ascii_hexdigit()),
-        "{var}: malformed entry '{entry}' (want <target>=<sha256>)"
-      );
-      if let Some(previous) = seen.insert(target.to_string(), hash.clone()) {
-        assert_eq!(previous, hash, "{var}: two entries for {target} disagree");
-      }
-    }
-  }
-}
-
 fn main() {
   let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-
-  check_denext_denort_sha256s();
 
   check_appimage_runtime_hashes();
   compress_appimage_runtimes(&out_dir);
@@ -477,11 +443,6 @@ fn main() {
   // op_fetch_asset::trace_serializer();
 
   emit_startup_order_link_args(&out_dir);
-
-  if let Ok(c) = env::var("DENO_CANARY") {
-    println!("cargo:rustc-env=DENO_CANARY={c}");
-  }
-  println!("cargo:rerun-if-env-changed=DENO_CANARY");
 
   println!("cargo:rustc-env=TARGET={}", env::var("TARGET").unwrap());
   println!("cargo:rustc-env=PROFILE={}", env::var("PROFILE").unwrap());

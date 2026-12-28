@@ -2344,7 +2344,7 @@ impl LaufeyBackendResolver {
     let mut headers = http::HeaderMap::new();
     if let Ok(ua) = http::HeaderValue::from_str(&format!(
       "deno-desktop/{} (+https://deno.com)",
-      env!("CARGO_PKG_VERSION")
+      deno_lib::version::DENO_VERSION_INFO.deno
     )) {
       headers.insert(http::header::USER_AGENT, ua);
     }

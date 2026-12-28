@@ -5,8 +5,8 @@ use std::io::Cursor;
 use std::path::Path;
 use std::path::PathBuf;
 
-use base64::prelude::BASE64_STANDARD;
-use base64::prelude::Engine;
+pub use deno_cli_types::CaData;
+pub use deno_cli_types::UnstableConfig;
 use deno_npm::resolution::PackageIdNotFoundError;
 use deno_npm::resolution::ValidSerializedNpmResolutionSnapshot;
 use deno_npm_installer::process_state::NpmProcessState;
@@ -21,8 +21,6 @@ use deno_runtime::deno_tls::rustls::RootCertStore;
 use deno_runtime::deno_tls::rustls_pemfile;
 use deno_runtime::deno_tls::webpki_roots;
 use deno_semver::npm::NpmPackageReqReference;
-use serde::Deserialize;
-use serde::Serialize;
 use sys_traits::EnvVar;
 use thiserror::Error;
 
@@ -93,24 +91,6 @@ pub fn node_ipc_init(
     )))
   } else {
     Ok(None)
-  }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CaData {
-  /// The string is a file path
-  File(String),
-  /// The string holds the actual certificate
-  Bytes(Vec<u8>),
-}
-
-impl CaData {
-  pub fn parse(input: String) -> Option<Self> {
-    if let Some(x) = input.strip_prefix("base64:") {
-      Some(CaData::Bytes(BASE64_STANDARD.decode(x).ok()?))
-    } else {
-      Some(CaData::File(input))
-    }
   }
 }
 
@@ -283,53 +263,27 @@ pub fn resolve_npm_resolution_snapshot(
   }
 }
 
-#[derive(Clone, Default, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct UnstableConfig {
-  // TODO(bartlomieju): remove in Deno 2.5
-  pub legacy_flag_enabled: bool, // --unstable
-  pub detect_cjs: bool,
-  pub lazy_dynamic_imports: bool,
-  pub raw_imports: bool,
-  pub sloppy_imports: bool,
-  pub npm_lazy_caching: bool,
-  pub features: Vec<String>, // --unstabe-kv --unstable-cron
-}
+#[cfg(test)]
+mod tests {
+  use super::*;
 
-impl UnstableConfig {
-  pub fn fill_with_env(&mut self, sys: &impl EnvVar) {
-    fn maybe_set(sys: &impl EnvVar, value: &mut bool, var_name: &str) {
-      if !*value && has_flag_env_var(sys, var_name) {
-        *value = true;
-      }
-    }
-
-    maybe_set(
-      sys,
-      &mut self.lazy_dynamic_imports,
-      UNSTABLE_ENV_VAR_NAMES.lazy_dynamic_imports,
+  #[test]
+  fn unstable_config_env_var_names_match_runtime_features() {
+    assert_eq!(
+      deno_cli_types::ENV_VAR_LAZY_DYNAMIC_IMPORTS,
+      UNSTABLE_ENV_VAR_NAMES.lazy_dynamic_imports
     );
-    maybe_set(
-      sys,
-      &mut self.npm_lazy_caching,
-      UNSTABLE_ENV_VAR_NAMES.npm_lazy_caching,
+    assert_eq!(
+      deno_cli_types::ENV_VAR_NPM_LAZY_CACHING,
+      UNSTABLE_ENV_VAR_NAMES.npm_lazy_caching
     );
-    maybe_set(
-      sys,
-      &mut self.raw_imports,
-      UNSTABLE_ENV_VAR_NAMES.raw_imports,
+    assert_eq!(
+      deno_cli_types::ENV_VAR_RAW_IMPORTS,
+      UNSTABLE_ENV_VAR_NAMES.raw_imports
     );
-    maybe_set(
-      sys,
-      &mut self.sloppy_imports,
-      UNSTABLE_ENV_VAR_NAMES.sloppy_imports,
+    assert_eq!(
+      deno_cli_types::ENV_VAR_SLOPPY_IMPORTS,
+      UNSTABLE_ENV_VAR_NAMES.sloppy_imports
     );
-  }
-
-  pub fn enable_node_compat(&mut self) {
-    self.sloppy_imports = true;
-    self.detect_cjs = true;
-    if !self.features.iter().any(|f| f == "node-globals") {
-      self.features.push("node-globals".to_string());
-    }
   }
 }

@@ -2394,6 +2394,7 @@ dependencies = [
  "dashmap",
  "dbus",
  "deno_ast",
+ "deno_build_info",
  "deno_bundle_runtime",
  "deno_cache_dir",
  "deno_cli_parser",
@@ -2592,10 +2593,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "deno_build_info"
+version = "0.1.0"
+
+[[package]]
 name = "deno_bundle_runtime"
 version = "0.47.0"
 dependencies = [
  "async-trait",
+ "deno_cli_types",
  "deno_core",
  "deno_error",
  "deno_permissions",
@@ -2676,16 +2682,25 @@ name = "deno_cli_parser"
 version = "0.10.0"
 dependencies = [
  "criterion",
- "deno_bundle_runtime",
+ "deno_cli_types",
  "deno_config",
- "deno_core",
- "deno_lib",
  "deno_npm_installer",
  "deno_permissions",
- "deno_runtime",
  "deno_semver",
+ "deno_terminal",
  "log",
  "pretty_assertions",
+ "serde",
+ "serde_json",
+ "sys_traits",
+ "url",
+]
+
+[[package]]
+name = "deno_cli_types"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
  "serde",
  "sys_traits",
 ]
@@ -3148,6 +3163,7 @@ dependencies = [
 name = "deno_inspector_server"
 version = "0.34.0"
 dependencies = [
+ "deno_cli_types",
  "deno_core",
  "deno_error",
  "deno_net_route",
@@ -3225,10 +3241,10 @@ version = "0.78.0"
 dependencies = [
  "arc-swap",
  "aws-lc-rs",
- "base64 0.22.1",
  "boxed_error",
  "capacity_builder",
  "deno_bundle_runtime",
+ "deno_cli_types",
  "deno_error",
  "deno_fs",
  "deno_media_type",
@@ -4429,6 +4445,7 @@ dependencies = [
  "async-trait",
  "bincode",
  "deno_ast",
+ "deno_build_info",
  "deno_cache_dir",
  "deno_config",
  "deno_core",
@@ -4472,6 +4489,7 @@ name = "denort_desktop"
 version = "2.7.4"
 dependencies = [
  "bytes",
+ "deno_build_info",
  "deno_core",
  "deno_error",
  "deno_lib",

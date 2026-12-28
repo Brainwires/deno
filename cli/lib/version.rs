@@ -1,6 +1,7 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use deno_runtime::deno_telemetry::OtelRuntimeConfig;
 
@@ -13,16 +14,78 @@ pub fn otel_runtime_config() -> OtelRuntimeConfig {
   }
 }
 
-const GIT_COMMIT_HASH: &str = env!("GIT_COMMIT_HASH");
 const TYPESCRIPT: &str = "6.0.3";
-pub const DENO_VERSION: &str = env!("DENO_VERSION");
+
+/// Build-time version, commit, and release pin metadata provided by the
+/// binary entrypoint (`deno_build_info::SEED`) before `DENO_VERSION_INFO` is
+/// first read, so `deno_lib` stays decoupled from version bumps, git hashes,
+/// and release pin environment variables.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BuildInfoSeed {
+  pub deno_version: &'static str,
+  pub upstream_deno_version: &'static str,
+  pub git_commit_hash: &'static str,
+  pub git_commit_hash_short: &'static str,
+  pub is_canary: bool,
+  pub is_rc: bool,
+  pub denext_version: Option<&'static str>,
+  pub denort_sha256s: Option<&'static str>,
+  pub denort_slim_sha256s: Option<&'static str>,
+  pub profile: &'static str,
+  pub target: &'static str,
+}
+
+const FALLBACK_BUILD_INFO_SEED: BuildInfoSeed = BuildInfoSeed {
+  deno_version: "0.0.0-dev",
+  upstream_deno_version: "0.0.0",
+  git_commit_hash: "UNKNOWN",
+  git_commit_hash_short: "UNKNOWN",
+  is_canary: false,
+  is_rc: false,
+  denext_version: None,
+  denort_sha256s: None,
+  denort_slim_sha256s: None,
+  profile: "debug",
+  target: "unknown",
+};
+
+static BUILD_INFO_SEED: OnceLock<BuildInfoSeed> = OnceLock::new();
+
+/// Initialize build metadata from the binary entrypoint's `deno_build_info::SEED`.
+/// Subsequent calls are ignored.
+pub fn init_build_info(seed: BuildInfoSeed) {
+  let _ = BUILD_INFO_SEED.set(seed);
+}
+
+fn build_info_seed() -> &'static BuildInfoSeed {
+  BUILD_INFO_SEED.get().unwrap_or(&FALLBACK_BUILD_INFO_SEED)
+}
+
+/// The fork's own version (`cli/lib/version.txt`, e.g. `3.0.0-denext.N`).
+pub fn deno_version() -> &'static str {
+  build_info_seed().deno_version
+}
 
 /// denext: the upstream Deno release this fork is built from
 /// (`cli/lib/upstream_version.txt`; DENEXT.md "Versioning"). The fork's own
-/// version ([`DENO_VERSION`], `3.0.0-denext.N`) names no upstream release, so
+/// version ([`deno_version`], `3.0.0-denext.N`) names no upstream release, so
 /// everything that means upstream Deno uses this instead: the release channel
 /// and the `engines.deno` check.
-pub const UPSTREAM_DENO_VERSION: &str = env!("UPSTREAM_DENO_VERSION");
+pub fn upstream_deno_version() -> &'static str {
+  build_info_seed().upstream_deno_version
+}
+
+/// denext (DENEXT.md item 188): the SHA-256 of every `denort` archive of
+/// this CLI's release, as `<target>=<sha256>` entries separated by commas.
+pub fn denort_sha256s() -> Option<&'static str> {
+  build_info_seed().denort_sha256s
+}
+
+/// denext: the SHA-256 of every `denort-slim` archive of this CLI's release,
+/// same format and security model as [`denort_sha256s`].
+pub fn denort_slim_sha256s() -> Option<&'static str> {
+  build_info_seed().denort_slim_sha256s
+}
 
 /// The Node.js version that Deno reports through `process.version` /
 /// `process.versions.node`, used to enforce package.json `engines.node`
@@ -32,13 +95,11 @@ pub const UPSTREAM_DENO_VERSION: &str = env!("UPSTREAM_DENO_VERSION");
 /// the `process.version` polyfill, so the engines check and the reported value
 /// can never drift.
 pub use deno_node::NODE_VERSION;
-// TODO(bartlomieju): ideally we could remove this const.
-const IS_CANARY: bool = option_env!("DENO_CANARY").is_some();
-// TODO(bartlomieju): this is temporary, to allow Homebrew to cut RC releases as well
-const IS_RC: bool = option_env!("DENO_RC").is_some();
 
 pub static DENO_VERSION_INFO: std::sync::LazyLock<DenoVersionInfo> =
   std::sync::LazyLock::new(|| {
+    let seed = build_info_seed();
+
     #[cfg(not(all(
       debug_assertions,
       target_os = "macos",
@@ -49,54 +110,50 @@ pub static DENO_VERSION_INFO: std::sync::LazyLock<DenoVersionInfo> =
       .flatten()
       .and_then(|buf| std::str::from_utf8(buf).ok())
       .and_then(|str_| ReleaseChannel::deserialize(str_).ok())
-      .unwrap_or({
-        if IS_CANARY {
+      .unwrap_or_else(|| {
+        if seed.is_canary {
           ReleaseChannel::Canary
-        } else if IS_RC {
+        } else if seed.is_rc {
           ReleaseChannel::Rc
         } else {
-          release_channel_from_version_string(UPSTREAM_DENO_VERSION)
+          release_channel_from_version_string(seed.upstream_deno_version)
         }
       });
 
     #[cfg(all(debug_assertions, target_os = "macos", target_arch = "x86_64"))]
-    let release_channel = if IS_CANARY {
+    let release_channel = if seed.is_canary {
       ReleaseChannel::Canary
-    } else if IS_RC {
+    } else if seed.is_rc {
       ReleaseChannel::Rc
     } else {
-      release_channel_from_version_string(UPSTREAM_DENO_VERSION)
+      release_channel_from_version_string(seed.upstream_deno_version)
     };
 
-    let denext = denext_version(option_env!("DENEXT_VERSION"), DENO_VERSION)
+    let denext = denext_version(seed.denext_version, seed.deno_version)
       .filter(|_| release_channel != ReleaseChannel::Canary);
 
+    let deno: &'static str = if release_channel == ReleaseChannel::Canary {
+      Box::leak(
+        format!("{}+{}", seed.deno_version, seed.git_commit_hash_short)
+          .into_boxed_str(),
+      )
+    } else if let Some(denext) = denext {
+      denext
+    } else {
+      seed.deno_version
+    };
+
+    let user_agent: &'static str =
+      Box::leak(format!("Deno/{deno}").into_boxed_str());
+
     DenoVersionInfo {
-      deno: if release_channel == ReleaseChannel::Canary {
-        concat!(env!("DENO_VERSION"), "+", env!("GIT_COMMIT_HASH_SHORT"))
-      } else if let Some(denext) = denext {
-        denext
-      } else {
-        env!("DENO_VERSION")
-      },
+      deno,
 
       release_channel,
 
-      git_hash: GIT_COMMIT_HASH,
+      git_hash: seed.git_commit_hash,
 
-      // Keep in sync with `deno` field.
-      user_agent: if release_channel == ReleaseChannel::Canary {
-        concat!(
-          "Deno/",
-          env!("DENO_VERSION"),
-          "+",
-          env!("GIT_COMMIT_HASH_SHORT")
-        )
-      } else if let Some(denext) = denext {
-        Box::leak(format!("Deno/{denext}").into_boxed_str())
-      } else {
-        concat!("Deno/", env!("DENO_VERSION"))
-      },
+      user_agent,
 
       typescript: TYPESCRIPT,
 
@@ -136,7 +193,7 @@ impl DenoVersionInfo {
   /// denext: the identity marker of this fork's runtime (DENEXT.md item 99),
   /// on every build of it, release or not: the release's version
   /// ([`DenoVersionInfo::denext`]) or else the fork's own version
-  /// ([`DENO_VERSION`]). It is `Deno.build.denext` and the
+  /// ([`deno_version`]). It is `Deno.build.denext` and the
   /// `denext <version> (Brainwires)` line of `deno --version`, which upstream
   /// Deno has neither of, so a program can tell this runtime from upstream
   /// Deno by more than its version.
@@ -150,7 +207,7 @@ impl DenoVersionInfo {
     if self.release_channel == ReleaseChannel::Canary {
       self.git_hash
     } else {
-      DENO_VERSION
+      deno_version()
     }
   }
 }
@@ -176,7 +233,7 @@ fn denext_version(
 }
 
 fn denext_runtime(denext: Option<&'static str>) -> &'static str {
-  denext.unwrap_or(DENO_VERSION)
+  denext.unwrap_or_else(deno_version)
 }
 
 /// denext: the line `deno --version` adds after upstream's lines
@@ -257,7 +314,7 @@ mod tests {
     assert_eq!(denext_runtime(Some("3.0.0-rc.3")), "3.0.0-rc.3");
     assert_eq!(denext_runtime(Some("3.0.0-rc.3+ci.42")), "3.0.0-rc.3+ci.42");
     // any other build of the fork (tests, a local build): its own version
-    assert_eq!(denext_runtime(None), DENO_VERSION);
+    assert_eq!(denext_runtime(None), deno_version());
     assert!(!DENO_VERSION_INFO.denext_runtime().is_empty());
     assert_eq!(
       denext_version_line("3.0.0-rc.3"),
@@ -287,9 +344,9 @@ mod tests {
       ReleaseChannel::Stable
     );
     // this checkout's own versions parse
-    assert!(deno_semver::Version::parse_standard(DENO_VERSION).is_ok());
+    assert!(deno_semver::Version::parse_standard(deno_version()).is_ok());
     assert!(
-      deno_semver::Version::parse_standard(UPSTREAM_DENO_VERSION).is_ok()
+      deno_semver::Version::parse_standard(upstream_deno_version()).is_ok()
     );
   }
 
@@ -298,11 +355,12 @@ mod tests {
     // 3.0.0-rc.N / 3.0.0-denext.N name the fork's release, not an upstream
     // release candidate: the channel follows the upstream version it is
     // built from.
-    if IS_CANARY || IS_RC {
+    let seed = build_info_seed();
+    if seed.is_canary || seed.is_rc {
       return;
     }
     assert_eq!(
-      release_channel_from_version_string(UPSTREAM_DENO_VERSION),
+      release_channel_from_version_string(seed.upstream_deno_version),
       DENO_VERSION_INFO.release_channel
     );
   }
