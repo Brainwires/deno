@@ -600,14 +600,16 @@ fn assert_lazy_module_interruption(path: &str, source: &'static str) {
         specifier.to_string().into(),
         source.to_string().into(),
       );
-      let id = module_map
-        .new_es_module(
+      let crate::modules::map::NewModuleResult::Ready(id) = module_map
+        .new_module_from_js_source_with_pending(
           scope,
           false,
+          ModuleType::JavaScript,
           specifier.to_string().into(),
           source.to_string().into(),
           false,
           None,
+          true,
         )
         .unwrap();
       module_map.instantiate_module(scope, id).unwrap();
