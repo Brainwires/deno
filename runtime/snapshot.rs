@@ -125,6 +125,10 @@ pub fn create_runtime_snapshot(
     #[cfg(feature = "ext-desktop")]
     ops::desktop::deno_desktop::lazy_init(),
     #[cfg(feature = "ext-desktop")]
+    deno_desktop_system_stats::deno_desktop_system_stats::lazy_init(),
+    #[cfg(feature = "ext-desktop")]
+    deno_desktop_webview::deno_desktop_webview::lazy_init(),
+    #[cfg(feature = "ext-desktop")]
     ops::desktop_update::deno_desktop_update::lazy_init(),
     ops::bootstrap::deno_bootstrap::init(Some(snapshot_options), false),
     runtime::lazy_init(),

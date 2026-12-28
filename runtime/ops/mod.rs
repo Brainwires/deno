@@ -4,11 +4,11 @@ pub mod bootstrap;
 #[cfg(feature = "ext-desktop")]
 pub use deno_desktop::desktop;
 #[cfg(feature = "ext-desktop")]
-pub use deno_desktop::desktop_cdp;
-#[cfg(feature = "ext-desktop")]
-pub use deno_desktop::system_stats;
+pub use deno_desktop_system_stats::system_stats;
 #[cfg(feature = "ext-desktop")]
 pub use deno_desktop_update as desktop_update;
+#[cfg(feature = "ext-desktop")]
+pub use deno_desktop_webview::desktop_cdp;
 pub mod fs_events;
 pub mod http;
 pub mod permissions;

@@ -55,9 +55,12 @@ use tokio::sync::broadcast;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::desktop::DesktopApi;
-use super::desktop::DesktopFuture;
-use super::desktop::WebViewCapabilitiesInfo;
+use deno_desktop_api::DesktopApi;
+use deno_desktop_api::DesktopFuture;
+use deno_desktop_api::WebViewCapabilitiesInfo;
+use deno_desktop_api::get_webview_partition;
+pub use deno_desktop_api::register_webview_partition;
+use deno_desktop_api::unregister_webview_partition;
 
 /// Narrow backend slice used by the local CDP server. Automatically
 /// implemented for any `Arc<dyn DesktopApi>`.
@@ -230,7 +233,6 @@ struct ActiveServer {
 }
 
 struct CdpRegistry {
-  partitions: HashMap<u32, String>,
   servers: HashMap<u32, ActiveServer>,
   event_tx: broadcast::Sender<CdpEventMsg>,
 }
@@ -240,28 +242,19 @@ fn registry() -> &'static Mutex<CdpRegistry> {
   REG.get_or_init(|| {
     let (event_tx, _) = broadcast::channel(512);
     Mutex::new(CdpRegistry {
-      partitions: HashMap::new(),
       servers: HashMap::new(),
       event_tx,
     })
   })
 }
 
-/// Records the partition of a newly created web view so `enable_cdp` can
-/// enforce the private-partition restriction unconditionally.
-pub fn register_webview_partition(webview_id: u32, partition: &str) {
-  if let Ok(mut reg) = registry().lock() {
-    reg.partitions.insert(webview_id, partition.to_string());
-  }
-}
-
 /// Cleans up partition state and stops any active CDP server for `webview_id`.
 pub fn unregister_webview(webview_id: u32) {
+  unregister_webview_partition(webview_id);
   let shutdown = {
     let Ok(mut reg) = registry().lock() else {
       return;
     };
-    reg.partitions.remove(&webview_id);
     reg.servers.remove(&webview_id).and_then(|s| s.shutdown)
   };
   if let Some(tx) = shutdown {
@@ -304,15 +297,15 @@ async fn enable_cdp_with_backend(
   api: Arc<dyn CdpBackend>,
 ) -> Result<CdpSessionInfo, (&'static str, String)> {
   {
-    let reg = registry().lock().unwrap();
-    if let Some(partition) = reg.partitions.get(&webview_id)
-      && is_ephemeral_partition(partition)
+    if let Some(partition) = get_webview_partition(webview_id)
+      && is_ephemeral_partition(&partition)
     {
       return Err((
         "not_allowed",
         "CDP is disabled on private/ephemeral web view partitions".to_string(),
       ));
     }
+    let reg = registry().lock().unwrap();
     if let Some(existing) = reg.servers.get(&webview_id) {
       return Ok(existing.info.clone());
     }
@@ -1542,8 +1535,8 @@ const DEVTOOLS_FRONTEND_HTML: &str = r#"<!doctype html>
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::desktop::DesktopFuture;
-  use crate::desktop::WebViewCapabilitiesInfo;
+  use deno_desktop_api::DesktopFuture;
+  use deno_desktop_api::WebViewCapabilitiesInfo;
 
   struct FakeCdpDesktop {
     native: bool,

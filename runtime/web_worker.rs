@@ -729,6 +729,10 @@ impl WebWorker {
       #[cfg(feature = "ext-desktop")]
       ops::desktop::deno_desktop::init(),
       #[cfg(feature = "ext-desktop")]
+      deno_desktop_system_stats::deno_desktop_system_stats::init(),
+      #[cfg(feature = "ext-desktop")]
+      deno_desktop_webview::deno_desktop_webview::init(),
+      #[cfg(feature = "ext-desktop")]
       ops::desktop_update::deno_desktop_update::init(),
       ops::bootstrap::deno_bootstrap::init(
         options.startup_snapshot.and_then(|_| Default::default()),

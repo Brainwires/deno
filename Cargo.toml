@@ -17,7 +17,10 @@ members = [
   "ext/cron",
   "ext/crypto",
   "ext/desktop",
+  "ext/desktop_api",
+  "ext/desktop_system_stats",
   "ext/desktop_update",
+  "ext/desktop_webview",
   "ext/fetch",
   "ext/ffi",
   "ext/fs",
@@ -157,7 +160,10 @@ deno_canvas = { version = "0.122.0", path = "./ext/canvas" }
 deno_cron = { version = "0.140.0", path = "./ext/cron" }
 deno_crypto = { version = "0.274.0", path = "./ext/crypto" }
 deno_desktop = { version = "0.1.0", path = "./ext/desktop" }
+deno_desktop_api = { version = "0.1.0", path = "./ext/desktop_api" }
+deno_desktop_system_stats = { version = "0.1.0", path = "./ext/desktop_system_stats" }
 deno_desktop_update = { version = "0.1.0", path = "./ext/desktop_update" }
+deno_desktop_webview = { version = "0.1.0", path = "./ext/desktop_webview" }
 deno_fetch = { version = "0.284.0", path = "./ext/fetch" }
 deno_ffi = { version = "0.247.0", path = "./ext/ffi" }
 deno_fs = { version = "0.170.0", path = "./ext/fs" }

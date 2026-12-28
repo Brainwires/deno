@@ -2942,6 +2942,7 @@ dependencies = [
  "deno_canvas",
  "deno_core",
  "deno_crash_report",
+ "deno_desktop_api",
  "deno_desktop_update",
  "deno_error",
  "deno_fetch",
@@ -2949,11 +2950,6 @@ dependencies = [
  "deno_webgpu",
  "ed25519-dalek",
  "faster-hex",
- "fastwebsockets",
- "http",
- "http-body-util",
- "hyper",
- "libc",
  "log",
  "qbsdiff",
  "raw-window-handle",
@@ -2964,8 +2960,36 @@ dependencies = [
  "sys_traits",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "deno_desktop_api"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "deno_core",
+ "deno_error",
+ "deno_permissions",
+ "log",
+ "raw-window-handle",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "tokio",
  "url",
- "uuid",
+]
+
+[[package]]
+name = "deno_desktop_system_stats"
+version = "0.1.0"
+dependencies = [
+ "deno_core",
+ "deno_desktop_api",
+ "deno_error",
+ "deno_permissions",
+ "libc",
+ "serde",
+ "sys_traits",
  "windows-sys 0.59.0",
 ]
 
@@ -2992,6 +3016,26 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "deno_desktop_webview"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "deno_core",
+ "deno_desktop_api",
+ "deno_error",
+ "deno_permissions",
+ "faster-hex",
+ "fastwebsockets",
+ "http",
+ "http-body-util",
+ "hyper",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -4213,7 +4257,9 @@ dependencies = [
  "deno_cron",
  "deno_crypto",
  "deno_desktop",
+ "deno_desktop_system_stats",
  "deno_desktop_update",
+ "deno_desktop_webview",
  "deno_error",
  "deno_features",
  "deno_fetch",

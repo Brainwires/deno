@@ -1,0 +1,36 @@
+# Copyright 2026 the Denext authors. MIT license.
+
+[package]
+name = "deno_desktop_system_stats"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Desktop system stats sampler runtime extension for Denext"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+deno_core.workspace = true
+deno_desktop_api.workspace = true
+deno_error.workspace = true
+serde.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+  "Wdk_System_SystemInformation",
+  "Win32_Foundation",
+  "Win32_System_Performance",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_System_WindowsProgramming",
+] }
+
+[dev-dependencies]
+deno_permissions.workspace = true
+sys_traits = { workspace = true, features = ["real"] }
