@@ -329,8 +329,12 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
           # The self-hosted macOS runners (a bare label, or a JSON array);
           # unset: GitHub's images. The matrix carries them as `runner`.
+          # x86_64-apple-darwin release builds default to GitHub `macos-15-intel`
+          # (just like Linux/Windows release builds take GitHub images) so the
+          # 2-slot 2017 Intel MacBook pool never becomes a 3h+ bottleneck; set
+          # RUNNER_MACOS_X64_RELEASE to opt a faster self-hosted x64 Mac in.
           RUNNER_MACOS_ARM: ${{ vars.RUNNER_MACOS_ARM }}
-          RUNNER_MACOS_X64: ${{ vars.RUNNER_MACOS_X64 }}
+          RUNNER_MACOS_X64: ${{ vars.RUNNER_MACOS_X64_RELEASE || 'macos-15-intel' }}
           # Where the jobs that launch the app run (`gui_runner`: package,
           # e2e_fork); they need a GUI login session. See plan_matrix.py.
           # Unset, each follows its pool below; a GitHub image name sends
@@ -366,7 +370,7 @@ jobs:
           # labels that take no job (unhealthy, paused, unlisted, stalled): a
           # macOS leg past MACOS_CAP never waits on one of them.
           POOL_BLOCKED: ${{ steps.pools.outputs.blocked }}
-          MACOS_CAP: '3'
+          MACOS_CAP: '5'
           POOL_HEALTH: ${{ vars.DENEXT_POOL_HEALTH }}
           RUNNER_MACOS_ARM_SLOTS: ${{ vars.RUNNER_MACOS_ARM_SLOTS || '2' }}
           RUNNER_MACOS_X64_SLOTS: ${{ vars.RUNNER_MACOS_X64_SLOTS || '1' }}
@@ -1221,15 +1225,28 @@ jobs:
           VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
         run: bash .github/denext-runtime/setup_sccache.sh
 
-      # Never on a tag: a cache any branch or pull request run could have
-      # written must not reach a signed release (the production audit's P9).
-      # A tag builds from a clean target/ and saves no cache.
+      # Non-release cache (PRs / branch smokes): never read by signed tags.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: github.ref_type != 'tag' && !inputs.release_version
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
           prefix-key: denext-denort-v1
+          key: ${{ matrix.target }}-${{ matrix.os }}
+          cache-on-failure: false
+          save-if: ${{ runner.environment == 'github-hosted' }}
+
+      # Trusted-ref-only release cache: strictly isolated to denext-runtime-v*
+      # tags and protected-branch release_version dispatches (PRs and feature
+      # branches never read or write this prefix; GitHub isolates tag caches
+      # from non-default branches).
+      - name: Trusted release Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/')))
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
+        with:
+          prefix-key: denext-rel-trusted-denort-v1
           key: ${{ matrix.target }}-${{ matrix.os }}
           cache-on-failure: false
           save-if: ${{ runner.environment == 'github-hosted' }}
@@ -1608,15 +1625,25 @@ jobs:
           VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
         run: bash .github/denext-runtime/setup_sccache.sh
 
-      # Never on a tag: a cache any branch or pull request run could have
-      # written must not reach a signed release (the production audit's P9).
-      # A tag builds from a clean target/ and saves no cache.
+      # Non-release cache (PRs / branch smokes): never read by signed tags.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: github.ref_type != 'tag' && !inputs.release_version
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
           prefix-key: denext-denort-bin-v1
+          key: ${{ matrix.target }}-${{ matrix.os }}
+          cache-on-failure: false
+          save-if: ${{ runner.environment == 'github-hosted' }}
+
+      # Trusted-ref-only release cache (isolated from PRs/feature branches).
+      - name: Trusted release Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/')))
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
+        with:
+          prefix-key: denext-rel-trusted-denort-bin-v1
           key: ${{ matrix.target }}-${{ matrix.os }}
           cache-on-failure: false
           save-if: ${{ runner.environment == 'github-hosted' }}
@@ -1982,6 +2009,18 @@ jobs:
           cache-on-failure: false
           save-if: ${{ runner.environment == 'github-hosted' }}
 
+      # Trusted-ref-only release cache (isolated from PRs/feature branches).
+      - name: Trusted release Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/')))
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
+        with:
+          prefix-key: denext-rel-trusted-denort-slim-bin-v1
+          key: ${{ matrix.target }}-${{ matrix.os }}
+          cache-on-failure: false
+          save-if: ${{ runner.environment == 'github-hosted' }}
+
       - name: Prebuilt V8
         run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ matrix.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release/build --github-env
 
@@ -2285,15 +2324,25 @@ jobs:
           VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
         run: bash .github/denext-runtime/setup_sccache.sh
 
-      # Never on a tag: a cache any branch or pull request run could have
-      # written must not reach a signed release (the production audit's P9).
-      # A tag builds from a clean target/ and saves no cache.
+      # Non-release cache (PRs / branch smokes): never read by signed tags.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: github.ref_type != 'tag' && !inputs.release_version
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
           prefix-key: denext-cli-v2
+          key: ${{ matrix.target }}-${{ matrix.os }}
+          cache-on-failure: false
+          save-if: ${{ runner.environment == 'github-hosted' }}
+
+      # Trusted-ref-only release cache (isolated from PRs/feature branches).
+      - name: Trusted release Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/')))
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
+        with:
+          prefix-key: denext-rel-trusted-cli-v1
           key: ${{ matrix.target }}-${{ matrix.os }}
           cache-on-failure: false
           save-if: ${{ runner.environment == 'github-hosted' }}

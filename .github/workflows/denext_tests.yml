@@ -209,12 +209,9 @@ jobs:
         uses: Brainwires/.github/actions/pick-runners@8a0cb356b969132668442f9539b75d3173d59b3e # pick-runners (ETA overflow)
         with:
           # guard first (it runs first); cargo audit starts in guard's slot
-          # when guard ends (it needs guard). lint's macos-15 and windows-2022
-          # entries only on a run whose matrix has them; the windows-2022 one
-          # on the win-x64 pools (LLVM's libclang for the build scripts'
-          # bindgen is on both hosts since 2026-11-17) only on the refs those
-          # pools serve (the windows leg's pick_pool below), else the image.
-          jobs: ${{ format('guard=linux-x64@ubuntu-24.04 audit=~guard lint_linux=linux-x64-2204@ubuntu-22.04{0}{1}', (github.ref == 'refs/heads/development-denext' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.full) || (github.event_name == 'workflow_dispatch' && inputs.macos)) && ' lint_macos=macos-arm64@macos-15' || '', ((github.ref == 'refs/heads/development-denext' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.full) || (github.event_name == 'workflow_dispatch' && inputs.windows)) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref_name == 'development-denext' || github.ref_name == 'development' || github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/') || startsWith(github.ref_name, 'pretest/') || startsWith(github.ref_name, 'fix/') || startsWith(github.ref_name, 'feat/'))) && ' lint_windows=windows-x64@windows-2022' || '') }}
+          # when guard ends (it needs guard). lint_windows stays on GitHub's
+          # windows-2022 (~11m) instead of win-x64-brain's dual-core i3 (~46m).
+          jobs: ${{ format('guard=linux-x64@ubuntu-24.04 audit=~guard lint_linux=linux-x64-2204@ubuntu-22.04{0}', (github.ref == 'refs/heads/development-denext' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.full) || (github.event_name == 'workflow_dispatch' && inputs.macos)) && ' lint_macos=macos-arm64@macos-15' || '') }}
           vars: ${{ toJSON(vars) }}
 
   # The verified-SHA guard (.github/denext-runtime/guard_verified.py, DENEXT.md
@@ -683,11 +680,10 @@ jobs:
       libs_only: true
       # Plus unit_node + node_compat (2 shards).
       node_suites: true
-      # Every job of the leg (the build too) on the mac-x64 pool while it has
-      # a free slot, else GitHub's macos-15-intel, instead of queueing behind
-      # the release build.
-      pick_all: true
-      pick_pool: macos-x64
+      # Run Intel macOS tests directly on GitHub's macos-15-intel so the 2017
+      # MacBook pool never stalls the 6-OS test matrix.
+      pick_all: false
+      pick_pool: ''
 
   linux-arm64:
     name: ubuntu-22.04-arm
@@ -729,7 +725,7 @@ jobs:
       # pool (RUNNER_WINDOWS_ARM) while it has a free slot, else
       # windows-11-arm (see denext_tests_os.yml's test-runner).
       node_suites: true
-      # The Windows pools are not widened (ops/runners/allowlist.json): they
-      # serve only push / dispatch runs of these refs, and a job they refuse
-      # closes the pool. Any other run keeps the image (no pool).
-      pick_pool: ${{ ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref_name == 'development-denext' || github.ref_name == 'development' || github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/') || startsWith(github.ref_name, 'pretest/') || startsWith(github.ref_name, 'fix/') || startsWith(github.ref_name, 'feat/'))) && 'windows-arm64' || '' }}
+      # Run Windows ARM64 tests directly on GitHub's native windows-11-arm
+      # image (~20m vs ~55m on the local Mini VM, and keeps both Mini VM slots
+      # free for mac-arm).
+      pick_pool: ''
