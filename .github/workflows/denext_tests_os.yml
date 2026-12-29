@@ -683,6 +683,7 @@ jobs:
         uses: Brainwires/.github/actions/pick-runners@8a0cb356b969132668442f9539b75d3173d59b3e # pick-runners (ETA overflow)
         with:
           jobs: ${{ steps.keys.outputs.jobs }}
+          macos-cap: '0'
           vars: ${{ toJSON(vars) }}
 
   # unit and specs on every OS; on Linux also upstream's integration and
