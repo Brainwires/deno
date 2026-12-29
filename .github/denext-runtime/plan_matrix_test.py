@@ -1053,7 +1053,7 @@ class Workflow(unittest.TestCase):
         self.assertIsNotNone(m)
         self.assertRegex(m.group(1), r"(^| / |: )pick [^/]*runners?$")
         self.assertIn("uses: Brainwires/.github/actions/pick-runners@", setup)
-        self.assertIn("MACOS_CAP: '5'", setup)
+        self.assertIn("MACOS_CAP: '0'", setup)
         self.assertIn("POOL_HEALTH: ${{ vars.DENEXT_POOL_HEALTH }}", setup)
         self.assertIn("SKIP_JOBS:", setup)
         for _, slots_var in plan_matrix.SLOT_VARS:

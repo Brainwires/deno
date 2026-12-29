@@ -16,20 +16,29 @@ set -euo pipefail
 : "${GITHUB_ENV:?}"
 
 if [ "${CACHE_OFF:-}" = true ] || [ "${GITHUB_REF_TYPE:-}" = tag ]; then
-  {
-    echo "RUSTC_WRAPPER="
-    echo "CARGO_BUILD_RUSTC_WRAPPER="
-    echo "CMAKE_C_COMPILER_LAUNCHER="
-    echo "CMAKE_CXX_COMPILER_LAUNCHER="
-  } >>"$GITHUB_ENV"
-  echo "sccache: off (hermetic release build)"
-  exit 0
+  if [ "${RELEASE_TRUSTED_SCCACHE:-}" != true ]; then
+    {
+      echo "RUSTC_WRAPPER="
+      echo "CARGO_BUILD_RUSTC_WRAPPER="
+      echo "CMAKE_C_COMPILER_LAUNCHER="
+      echo "CMAKE_CXX_COMPILER_LAUNCHER="
+    } >>"$GITHUB_ENV"
+    echo "sccache: off (hermetic release build)"
+    exit 0
+  fi
 fi
 
 endpoint="${SCCACHE_WEBDAV_ENDPOINT:-${VAR_SCCACHE_WEBDAV_ENDPOINT:-}}"
 if [ "${RUNNER_ENVIRONMENT:-}" != self-hosted ] || [ -z "$endpoint" ]; then
   echo "sccache: off (${RUNNER_ENVIRONMENT:-unknown}, endpoint ${endpoint:+set}${endpoint:-unset})"
   exit 0
+fi
+
+# Isolate trusted release builds (tags / protected-branch release_version) into
+# a dedicated WebDAV sub-prefix so PR and feature-branch caches never reach a
+# signed release (production audit P9).
+if [ "${RELEASE_TRUSTED_SCCACHE:-}" = true ]; then
+  endpoint="${endpoint%/}/release-trusted"
 fi
 
 if ! command -v sccache >/dev/null 2>&1; then

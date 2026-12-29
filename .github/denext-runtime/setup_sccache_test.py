@@ -194,6 +194,32 @@ class SetupSccacheScript(unittest.TestCase):
         self.assertEqual(written.get("CMAKE_C_COMPILER_LAUNCHER"), "")
         self.assertEqual(written.get("CMAKE_CXX_COMPILER_LAUNCHER"), "")
 
+    def test_release_trusted_sccache_uses_isolated_prefix(self):
+        server = _Server(("127.0.0.1", 0), _QuietHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            endpoint = f"http://127.0.0.1:{port}/sccache"
+            out, written = self.run_script(
+                {
+                    "CACHE_OFF": "true",
+                    "GITHUB_REF_TYPE": "tag",
+                    "RELEASE_TRUSTED_SCCACHE": "true",
+                    "RUNNER_ENVIRONMENT": "self-hosted",
+                    "VAR_SCCACHE_WEBDAV_ENDPOINT": endpoint,
+                }
+            )
+            self.assertIn("sccache: enabled", out)
+            self.assertEqual(written.get("RUSTC_WRAPPER"), "sccache")
+            self.assertEqual(
+                written.get("SCCACHE_WEBDAV_ENDPOINT"),
+                f"{endpoint}/release-trusted",
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 class WorkflowWiring(unittest.TestCase):
     def test_runtime_workflow_wires_sccache_with_hermetic_release_guard(self):

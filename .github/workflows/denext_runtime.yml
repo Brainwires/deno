@@ -345,9 +345,8 @@ jobs:
           RUNNER_LINUX_ARM64_GUI: ${{ vars.RUNNER_LINUX_ARM64_GUI }}
           RUNNER_WINDOWS_X64_GUI: ${{ vars.RUNNER_WINDOWS_X64_GUI }}
           RUNNER_WINDOWS_ARM_GUI: ${{ vars.RUNNER_WINDOWS_ARM_GUI }}
-          # 1: x86_64-apple-darwin's build jobs run on the arm64 pool with the
-          # x86_64 toolchain under Rosetta 2 (`rosetta`, plan_matrix.py);
-          # unset: the mac-x64 pool.
+          # 1: x86_64-apple-darwin's build jobs run on the arm64 pool (Apple M5 Pro)
+          # with the x86_64 toolchain under Rosetta 2 (`rosetta`, plan_matrix.py).
           MACOS_X64_ON_ARM: ${{ vars.MACOS_X64_ON_ARM }}
           # x86_64-apple-darwin's package and e2e_fork on the arm64 GUI pool
           # under Rosetta 2: on unless this is 0 / false / off / no.
@@ -370,7 +369,7 @@ jobs:
           # labels that take no job (unhealthy, paused, unlisted, stalled): a
           # macOS leg past MACOS_CAP never waits on one of them.
           POOL_BLOCKED: ${{ steps.pools.outputs.blocked }}
-          MACOS_CAP: '5'
+          MACOS_CAP: '0'
           POOL_HEALTH: ${{ vars.DENEXT_POOL_HEALTH }}
           RUNNER_MACOS_ARM_SLOTS: ${{ vars.RUNNER_MACOS_ARM_SLOTS || '2' }}
           RUNNER_MACOS_X64_SLOTS: ${{ vars.RUNNER_MACOS_X64_SLOTS || '1' }}
@@ -1221,6 +1220,7 @@ jobs:
       - name: Configure sccache
         env:
           CACHE_OFF: ${{ github.ref_type == 'tag' || inputs.release_version }}
+          RELEASE_TRUSTED_SCCACHE: ${{ (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/'))) }}
           SKIP_RELEASE_DEBUG: ${{ runner.os == 'Windows' && github.ref_type != 'tag' && github.event_name != 'workflow_dispatch' }}
           VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
         run: bash .github/denext-runtime/setup_sccache.sh
@@ -1236,20 +1236,18 @@ jobs:
           cache-on-failure: false
           save-if: ${{ runner.environment == 'github-hosted' }}
 
-      # Trusted-ref-only release cache: strictly isolated to denext-runtime-v*
-      # tags and protected-branch release_version dispatches (PRs and feature
-      # branches never read or write this prefix; GitHub isolates tag caches
-      # from non-default branches).
-      - name: Trusted release Rust cache
+      # Read-only inheritance from development-denext's shared trusted cache
+      # (saves only in cli_build on development-denext to stay under GitHub's 10 GB quota).
+      - name: Trusted release Rust cache (restore)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/')))
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
-          prefix-key: denext-rel-trusted-denort-v1
-          key: ${{ matrix.target }}-${{ matrix.os }}
+          prefix-key: denext-rel-shared-v1
+          shared-key: ${{ matrix.target }}
           cache-on-failure: false
-          save-if: ${{ runner.environment == 'github-hosted' }}
+          save-if: false
 
       # The `v8` crate is Brainwires/rusty_v8 (Cargo.toml's [patch.crates-io]):
       # its prebuilt library and binding come from that repository's release,
@@ -1621,6 +1619,7 @@ jobs:
       - name: Configure sccache
         env:
           CACHE_OFF: ${{ github.ref_type == 'tag' || inputs.release_version }}
+          RELEASE_TRUSTED_SCCACHE: ${{ (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/'))) }}
           SKIP_RELEASE_DEBUG: ${{ runner.os == 'Windows' && github.ref_type != 'tag' && github.event_name != 'workflow_dispatch' }}
           VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
         run: bash .github/denext-runtime/setup_sccache.sh
@@ -1636,17 +1635,17 @@ jobs:
           cache-on-failure: false
           save-if: ${{ runner.environment == 'github-hosted' }}
 
-      # Trusted-ref-only release cache (isolated from PRs/feature branches).
-      - name: Trusted release Rust cache
+      # Read-only inheritance from development-denext's shared trusted cache.
+      - name: Trusted release Rust cache (restore)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/')))
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
-          prefix-key: denext-rel-trusted-denort-bin-v1
-          key: ${{ matrix.target }}-${{ matrix.os }}
+          prefix-key: denext-rel-shared-v1
+          shared-key: ${{ matrix.target }}
           cache-on-failure: false
-          save-if: ${{ runner.environment == 'github-hosted' }}
+          save-if: false
 
       # The `v8` crate is Brainwires/rusty_v8 (Cargo.toml's [patch.crates-io]):
       # its prebuilt library and binding come from that repository's release,
@@ -1995,6 +1994,7 @@ jobs:
       - name: Configure sccache
         env:
           CACHE_OFF: ${{ github.ref_type == 'tag' || inputs.release_version }}
+          RELEASE_TRUSTED_SCCACHE: ${{ (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/'))) }}
           SKIP_RELEASE_DEBUG: ${{ runner.os == 'Windows' && github.ref_type != 'tag' && github.event_name != 'workflow_dispatch' }}
           VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
         run: bash .github/denext-runtime/setup_sccache.sh
@@ -2009,17 +2009,17 @@ jobs:
           cache-on-failure: false
           save-if: ${{ runner.environment == 'github-hosted' }}
 
-      # Trusted-ref-only release cache (isolated from PRs/feature branches).
-      - name: Trusted release Rust cache
+      # Read-only inheritance from development-denext's shared trusted cache.
+      - name: Trusted release Rust cache (restore)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/')))
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
-          prefix-key: denext-rel-trusted-denort-slim-bin-v1
-          key: ${{ matrix.target }}-${{ matrix.os }}
+          prefix-key: denext-rel-shared-v1
+          shared-key: ${{ matrix.target }}
           cache-on-failure: false
-          save-if: ${{ runner.environment == 'github-hosted' }}
+          save-if: false
 
       - name: Prebuilt V8
         run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ matrix.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release/build --github-env
@@ -2320,13 +2320,14 @@ jobs:
       - name: Configure sccache
         env:
           CACHE_OFF: ${{ github.ref_type == 'tag' || inputs.release_version }}
+          RELEASE_TRUSTED_SCCACHE: ${{ (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/'))) }}
           SKIP_RELEASE_DEBUG: ${{ runner.os == 'Windows' && github.ref_type != 'tag' && github.event_name != 'workflow_dispatch' }}
           VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
         run: bash .github/denext-runtime/setup_sccache.sh
 
       # Non-release cache (PRs / branch smokes): never read by signed tags.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: github.ref_type != 'tag' && !inputs.release_version
+        if: github.ref_type != 'tag' && !inputs.release_version && github.ref != 'refs/heads/development-denext'
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
@@ -2335,17 +2336,19 @@ jobs:
           cache-on-failure: false
           save-if: ${{ runner.environment == 'github-hosted' }}
 
-      # Trusted-ref-only release cache (isolated from PRs/feature branches).
+      # Shared trusted release cache: saved ONLY on protected development-denext
+      # (1 cache per target so total stays < 10 GB GitHub quota), and inherited
+      # read-only by every denext-runtime-v* tag build.
       - name: Trusted release Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/')))
+        if: github.ref == 'refs/heads/development-denext' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/')))
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
-          prefix-key: denext-rel-trusted-cli-v1
-          key: ${{ matrix.target }}-${{ matrix.os }}
+          prefix-key: denext-rel-shared-v1
+          shared-key: ${{ matrix.target }}
           cache-on-failure: false
-          save-if: ${{ runner.environment == 'github-hosted' }}
+          save-if: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/development-denext' }}
 
       - name: Prebuilt V8
         run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ matrix.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release/build --github-env
