@@ -634,10 +634,9 @@ jobs:
       # A targeted run's `only` (see the header), else ''.
       only: ${{ github.event_name == 'workflow_dispatch' && inputs.only || '' }}
       node_suites: true
-      # The Windows pools are not widened (ops/runners/allowlist.json): they
-      # serve only push / dispatch runs of these refs, and a job they refuse
-      # closes the pool. Any other run keeps the image (no pool).
-      pick_pool: ${{ ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref_name == 'development-denext' || github.ref_name == 'development' || github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/') || startsWith(github.ref_name, 'pretest/') || startsWith(github.ref_name, 'fix/') || startsWith(github.ref_name, 'feat/'))) && 'windows-x64' || '' }}
+      # Run Windows x64 tests directly on GitHub's windows-2022 image (~20m
+      # build vs ~51m on win-x64-brain's dual-core i3).
+      pick_pool: ''
 
   linux:
     name: ubuntu-22.04

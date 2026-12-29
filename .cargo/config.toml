@@ -59,11 +59,15 @@ RUSTY_V8_MIRROR_FALLBACK = { value = "0", force = true }
 [target.x86_64-apple-darwin]
 rustflags = [
   "-C",
+  "force-unwind-tables=yes",
+  "-C",
   "link-args=-Wl,-fixup_chains -weak_framework Metal -weak_framework MetalPerformanceShaders -weak_framework QuartzCore -weak_framework CoreGraphics",
 ]
 
 [target.aarch64-apple-darwin]
 rustflags = [
+  "-C",
+  "force-unwind-tables=yes",
   "-C",
   # --icf=safe folds identical (address-insignificant) functions; ~6MB (~10%) idle RSS win, measured on release.
   # -fixup_chains: see [env] note above (chained fixups -> faster pre-main launch).

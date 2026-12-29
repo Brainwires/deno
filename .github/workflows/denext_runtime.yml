@@ -4,8 +4,8 @@
 # builds and smoke-tests this fork's own `deno` CLI for the same targets,
 # and on a `denext-runtime-v*` tag publishes a GitHub Release with SHA256SUMS
 # and a manifest.json. It runs on a push to development-denext (Linux x64
-# fast-smoke by default, to keep push feedback fast without 28-job storms) or
-# a rel/** branch (all 6 targets) that changes what the runtime is built from
+# fast-smoke by default, to keep push feedback fast without 28-job storms) that
+# changes what the runtime is built from
 # (the paths below: the cli / runtime / ext / libs crates, the workspace
 # manifests and toolchain, the laufey pin — LAUFEY_SHA below and
 # cli/rt_desktop/Cargo.toml — and this workflow with its scripts), by hand
@@ -59,7 +59,6 @@ on:
         default: false
   push:
     branches:
-      - 'rel/**'
       - 'development-denext'
     tags:
       - 'denext-runtime-v*'
