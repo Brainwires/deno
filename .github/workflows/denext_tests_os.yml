@@ -131,6 +131,7 @@ jobs:
           # Windows x64 build asks for the fast host (windows-x64-fast, the
           # MacBook's VM): on brain (an i3) it is the leg's long pole.
           jobs: ${{ format('build={0}@{1}', inputs.pick_pool == 'windows-x64' && 'windows-x64-fast' || inputs.pick_pool, inputs.os) }}
+          exclude-hosted: ${{ inputs.os == 'macos-15' && 'macos' || '' }}
           vars: ${{ toJSON(vars) }}
 
   build:
@@ -684,6 +685,7 @@ jobs:
         with:
           jobs: ${{ steps.keys.outputs.jobs }}
           macos-cap: '0'
+          exclude-hosted: ${{ inputs.os == 'macos-15' && 'macos' || '' }}
           vars: ${{ toJSON(vars) }}
 
   # unit and specs on every OS; on Linux also upstream's integration and
