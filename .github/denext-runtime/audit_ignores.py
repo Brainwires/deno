@@ -88,6 +88,7 @@ STABLE_ONLY = {
 }
 
 ZBUS_ADVISORY = "RUSTSEC-2026-0724"
+ZBUS_ADVISORIES = ("RUSTSEC-2026-0724", "RUSTSEC-2026-0740", "RUSTSEC-2026-0741")
 ZBUS_KEYRING_FEATURES = ("async-secret-service", "linux-native-async-persistent")
 
 
@@ -104,23 +105,35 @@ def lock_dependents(lock_text, crate):
 
 
 def check_uncompiled_zbus(audit_toml, lock_text, read_file):
-    """Fails if RUSTSEC-2026-0724 is ignored while zbus could be compiled."""
-    if ZBUS_ADVISORY not in ignored_advisories(audit_toml):
+    """Fails if any zbus/zvariant advisory is ignored while zbus/zvariant could be compiled."""
+    active = sorted(ignored_advisories(audit_toml) & set(ZBUS_ADVISORIES))
+    if not active:
         return []
+    label = ", ".join(active)
     errors = []
+    zvariant_users = [
+        p for p in lock_dependents(lock_text, "zvariant")
+        if p not in ("zbus", "zbus_names")
+    ]
+    if zvariant_users:
+        errors.append(
+            f"::error::.cargo/audit.toml ignores {label}, but Cargo.lock has "
+            f"non-zbus dependent(s) on zvariant: {', '.join(zvariant_users)}. "
+            "Upgrade zvariant to >= 5.15.2 and drop the ignore."
+        )
     zbus_users = [p for p in lock_dependents(lock_text, "zbus") if p != "secret-service"]
     if zbus_users:
         errors.append(
-            f"::error::.cargo/audit.toml ignores {ZBUS_ADVISORY}, but Cargo.lock has "
+            f"::error::.cargo/audit.toml ignores {label}, but Cargo.lock has "
             f"non-secret-service dependent(s) on zbus: {', '.join(zbus_users)}. "
-            "Upgrade zbus to >= 6.9.0 and drop the ignore."
+            "Upgrade zbus to >= 6.10.0 and drop the ignore."
         )
     ss_users = [p for p in lock_dependents(lock_text, "secret-service") if p != "keyring"]
     if ss_users:
         errors.append(
-            f"::error::.cargo/audit.toml ignores {ZBUS_ADVISORY}, but Cargo.lock has "
+            f"::error::.cargo/audit.toml ignores {label}, but Cargo.lock has "
             f"non-keyring dependent(s) on secret-service: {', '.join(ss_users)}. "
-            "Upgrade zbus to >= 6.9.0 and drop the ignore."
+            "Upgrade zbus to >= 6.10.0 and drop the ignore."
         )
     cli_toml = read_file("cli/Cargo.toml") or ""
     for line in cli_toml.splitlines():
@@ -129,8 +142,8 @@ def check_uncompiled_zbus(audit_toml, lock_text, read_file):
             enabled = [f for f in ZBUS_KEYRING_FEATURES if f'"{f}"' in stripped]
             if enabled:
                 errors.append(
-                    f"::error::.cargo/audit.toml ignores {ZBUS_ADVISORY}, but cli/Cargo.toml "
-                    f"enables keyring feature(s) {', '.join(enabled)} which compile zbus. "
+                    f"::error::.cargo/audit.toml ignores {label}, but cli/Cargo.toml "
+                    f"enables keyring feature(s) {', '.join(enabled)} which compile zbus/zvariant. "
                     "Upgrade keyring/zbus and drop the ignore."
                 )
     return errors
@@ -182,7 +195,7 @@ def main(argv):
     if not errors:
         held = sorted(
             ignored_advisories(audit_toml)
-            & (set(CONDITIONS) | set(STABLE_ONLY) | {ZBUS_ADVISORY})
+            & (set(CONDITIONS) | set(STABLE_ONLY) | set(ZBUS_ADVISORIES))
         )
         print(f"conditional audit ignores still unreachable: {', '.join(held) or 'none'}")
     return 1 if errors else 0
