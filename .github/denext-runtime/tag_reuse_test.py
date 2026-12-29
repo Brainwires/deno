@@ -831,10 +831,8 @@ class Workflow(unittest.TestCase):
         self.assertIn("name: cli-unsigned-${{ matrix.target }}", cli_build)
 
         cli = job_block(self.text, "cli")
-        self.assertIn(
-            "needs: [setup, denort_bin, denort_slim_bin, cli_build, mac_build_arm64, mac_build_x64]",
-            cli,
-        )
+        for dep in ("setup", "denort_bin", "denort_slim_bin", "cli_build", "mac_build_arm64", "mac_build_x64"):
+            self.assertIn(dep, cli.split("if:", 1)[0])
         # Pre-sign stamping MUST run BEFORE macOS and Windows signing!
         stamp_idx = cli.index("Stamp denortpins (pre-sign)")
         sign_mac_idx = cli.index("Sign (macOS)")

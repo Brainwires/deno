@@ -2636,7 +2636,14 @@ jobs:
   # and attests.
   cli:
     name: cli / ${{ matrix.target }}
-    needs: [setup, denort_bin, denort_slim_bin, cli_build, mac_build_arm64, mac_build_x64]
+    needs: [
+      setup,
+      denort_bin,
+      denort_slim_bin,
+      cli_build,
+      mac_build_arm64,
+      mac_build_x64,
+    ]
     # !cancelled() (not success()): it finalizes on reused denort / denort-slim
     # bins (setup's reuse_denort_bin / reuse_denort_slim_bin) and handles
     # single-target dispatches where non_mac_matrix or mac_*_matrix is empty.
@@ -3184,7 +3191,15 @@ jobs:
 
   publish:
     name: publish
-    needs: [setup, package, package_mac_arm64, package_mac_x64, cli, e2e_fork, rpm-smoke]
+    needs: [
+      setup,
+      package,
+      package_mac_arm64,
+      package_mac_x64,
+      cli,
+      e2e_fork,
+      rpm-smoke,
+    ]
     # A `cli_only` dry run has no package or e2e_fork job: it still writes
     # (and uploads) the manifest, from the CLI archives alone.
     if: ${{ !cancelled() && (needs.cli.result == 'success' || (needs.cli.result == 'skipped' && needs.setup.outputs.reuse_cli != '')) && ((((needs.setup.outputs.non_mac_matrix == '[]' || needs.package.result == 'success' || (needs.package.result == 'skipped' && needs.setup.outputs.reuse_package != '')) && (needs.setup.outputs.mac_arm64_matrix == '[]' || needs.package_mac_arm64.result == 'success' || (needs.package_mac_arm64.result == 'skipped' && needs.setup.outputs.reuse_package != '')) && (needs.setup.outputs.mac_x64_matrix == '[]' || needs.package_mac_x64.result == 'success' || (needs.package_mac_x64.result == 'skipped' && needs.setup.outputs.reuse_package != ''))) && needs.e2e_fork.result == 'success') || (inputs.cli_only && needs.package.result == 'skipped' && needs.package_mac_arm64.result == 'skipped' && needs.package_mac_x64.result == 'skipped' && needs.e2e_fork.result == 'skipped')) && (needs.rpm-smoke.result == 'success' || needs.rpm-smoke.result == 'skipped') }}
