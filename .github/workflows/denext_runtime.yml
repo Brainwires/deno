@@ -259,6 +259,9 @@ jobs:
       mac_x64_runner: ${{ steps.plan.outputs.mac_x64_runner }}
       mac_arm64_rosetta: ${{ steps.plan.outputs.mac_arm64_rosetta }}
       mac_x64_rosetta: ${{ steps.plan.outputs.mac_x64_rosetta }}
+      laufey_repository: ${{ steps.plan.outputs.laufey_repository }}
+      stock_deno_version: ${{ steps.plan.outputs.stock_deno_version }}
+      apple_team_id: ${{ steps.plan.outputs.apple_team_id }}
       version: ${{ steps.plan.outputs.version }}
       deno_version: ${{ steps.plan.outputs.deno_version }}
       upstream_version: ${{ steps.plan.outputs.upstream_version }}
@@ -630,6 +633,9 @@ jobs:
             echo "mac_x64_runner=$mac_x64_runner"
             echo "mac_arm64_rosetta=$mac_arm64_rosetta"
             echo "mac_x64_rosetta=$mac_x64_rosetta"
+            echo "laufey_repository=$LAUFEY_REPOSITORY"
+            echo "stock_deno_version=$STOCK_DENO_VERSION"
+            echo "apple_team_id=$APPLE_TEAM_ID"
             echo "version=$version"
             echo "deno_version=$deno_version"
             echo "upstream_version=$upstream_version"
@@ -1110,9 +1116,9 @@ jobs:
       rosetta: ${{ needs.setup.outputs.mac_arm64_rosetta == 'true' }}
       version: ${{ needs.setup.outputs.version }}
       laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
-      laufey_repository: ${{ env.LAUFEY_REPOSITORY }}
-      stock_deno_version: ${{ env.STOCK_DENO_VERSION }}
-      apple_team_id: ${{ env.APPLE_TEAM_ID }}
+      laufey_repository: ${{ needs.setup.outputs.laufey_repository }}
+      stock_deno_version: ${{ needs.setup.outputs.stock_deno_version }}
+      apple_team_id: ${{ needs.setup.outputs.apple_team_id }}
       release_version: ${{ inputs.release_version }}
       cli_only: ${{ inputs.cli_only }}
       reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
@@ -1137,9 +1143,9 @@ jobs:
       rosetta: ${{ needs.setup.outputs.mac_x64_rosetta == 'true' }}
       version: ${{ needs.setup.outputs.version }}
       laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
-      laufey_repository: ${{ env.LAUFEY_REPOSITORY }}
-      stock_deno_version: ${{ env.STOCK_DENO_VERSION }}
-      apple_team_id: ${{ env.APPLE_TEAM_ID }}
+      laufey_repository: ${{ needs.setup.outputs.laufey_repository }}
+      stock_deno_version: ${{ needs.setup.outputs.stock_deno_version }}
+      apple_team_id: ${{ needs.setup.outputs.apple_team_id }}
       release_version: ${{ inputs.release_version }}
       cli_only: ${{ inputs.cli_only }}
       reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
@@ -2945,7 +2951,7 @@ jobs:
       upstream_version: ${{ needs.setup.outputs.upstream_version }}
       laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
       cef_version: ${{ needs.setup.outputs.cef_version }}
-      stock_deno_version: ${{ env.STOCK_DENO_VERSION }}
+      stock_deno_version: ${{ needs.setup.outputs.stock_deno_version }}
       e2e_areas: ${{ inputs.e2e_areas }}
       reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
       reuse_laufey: ${{ needs.setup.outputs.reuse_laufey }}
@@ -2966,7 +2972,7 @@ jobs:
       upstream_version: ${{ needs.setup.outputs.upstream_version }}
       laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
       cef_version: ${{ needs.setup.outputs.cef_version }}
-      stock_deno_version: ${{ env.STOCK_DENO_VERSION }}
+      stock_deno_version: ${{ needs.setup.outputs.stock_deno_version }}
       e2e_areas: ${{ inputs.e2e_areas }}
       reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
       reuse_laufey: ${{ needs.setup.outputs.reuse_laufey }}
@@ -2987,7 +2993,7 @@ jobs:
       upstream_version: ${{ needs.setup.outputs.upstream_version }}
       laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
       cef_version: ${{ needs.setup.outputs.cef_version }}
-      stock_deno_version: ${{ env.STOCK_DENO_VERSION }}
+      stock_deno_version: ${{ needs.setup.outputs.stock_deno_version }}
       e2e_areas: ${{ inputs.e2e_areas }}
       reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
       reuse_laufey: ${{ needs.setup.outputs.reuse_laufey }}
