@@ -138,9 +138,9 @@ EOF
 
 if command -v zip >/dev/null 2>&1; then
   # Info-ZIP keeps the binary's executable bit.
-  (cd "$root" && zip -q -9 -r "$archive" .)
+  (cd "$root" && zip -q -6 -r "$archive" .)
 else
-  (cd "$root" && 7z a -tzip -bd -mx=9 "$(native_path "$archive")" . >/dev/null)
+  (cd "$root" && 7z a -tzip -bd -mx=5 -mmt=on "$(native_path "$archive")" . >/dev/null)
 fi
 echo "$(sha256_of "$archive")  $name.zip" >"$archive.sha256"
 echo "assembled $name.zip ($(size_of "$archive") bytes)"

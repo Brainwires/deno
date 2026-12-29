@@ -45,6 +45,10 @@ on:
         description: Run webrtc-mdns even when `only` is set (used by affected_tests.py on narrow WebRTC changes)
         type: boolean
         default: false
+      skip_wpt_webrtc:
+        description: Skip the report-only 25m wpt-webrtc suite (used on fast full=false Linux release-gate dispatches)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -76,7 +80,7 @@ jobs:
   plan:
     name: targeted plan
     if: ${{ inputs.only != '' }}
-    runs-on: ${{ (startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-24.04' || fromJSON(vars.RUNNER_LINUX_X64 || '"ubuntu-24.04"') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -109,9 +113,8 @@ jobs:
   build-runner:
     name: pick build runners
     if: ${{ inputs.pick_pool != '' }}
-    # Our Linux x64 pool, as denext_tests.yml's `pick runners` (see there); a
-    # fork's pull request, or RUNNER_LINUX_X64 unset: GitHub's ubuntu-24.04.
-    runs-on: ${{ (startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-24.04' || fromJSON(vars.RUNNER_LINUX_X64 || '"ubuntu-24.04"') }}
+    # GitHub's image: the pick must not wait in the queue it shortens.
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: read # the repository's queued / running jobs
@@ -391,7 +394,7 @@ jobs:
     name: test wpt (webrtc)
     continue-on-error: true
     needs: [build, test-runner]
-    if: ${{ !cancelled() && needs.build.result == 'success' && inputs.os == 'ubuntu-22.04' && (inputs.only == '' || inputs.force_wpt_webrtc) }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && inputs.os == 'ubuntu-22.04' && !inputs.skip_wpt_webrtc && (inputs.only == '' || inputs.force_wpt_webrtc) }}
     runs-on: ${{ fromJSON(needs.test-runner.outputs.plan || '{}').wpt_webrtc || inputs.os }}
     timeout-minutes: 60
     defaults:
@@ -589,9 +592,8 @@ jobs:
     name: pick runners
     needs: [build, plan]
     if: ${{ !cancelled() && (inputs.node_suites || inputs.pick_all) && inputs.pick_pool != '' && needs.build.result == 'success' }}
-    # Our Linux x64 pool, as denext_tests.yml's `pick runners` (see there); a
-    # fork's pull request, or RUNNER_LINUX_X64 unset: GitHub's ubuntu-24.04.
-    runs-on: ${{ (startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-24.04' || fromJSON(vars.RUNNER_LINUX_X64 || '"ubuntu-24.04"') }}
+    # GitHub's image: the pick must not wait in the queue it shortens.
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: read # the repository's queued / running jobs

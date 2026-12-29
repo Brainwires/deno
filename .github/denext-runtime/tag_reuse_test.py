@@ -831,7 +831,10 @@ class Workflow(unittest.TestCase):
         self.assertIn("name: cli-unsigned-${{ matrix.target }}", cli_build)
 
         cli = job_block(self.text, "cli")
-        self.assertIn("needs: [setup, denort_bin, denort_slim_bin, cli_build]", cli)
+        self.assertIn(
+            "needs: [setup, denort_bin, denort_slim_bin, cli_build, mac_build_arm64, mac_build_x64]",
+            cli,
+        )
         # Pre-sign stamping MUST run BEFORE macOS and Windows signing!
         stamp_idx = cli.index("Stamp denortpins (pre-sign)")
         sign_mac_idx = cli.index("Sign (macOS)")
@@ -841,9 +844,16 @@ class Workflow(unittest.TestCase):
         self.assertIn("DENORT_PINNED: '1'", cli)
 
     def test_downloads_follow_the_reuse(self):
+        pkg_wf_path = os.path.join(os.path.dirname(WORKFLOW), "denext_runtime_package.yml")
+        with open(pkg_wf_path, encoding="utf-8") as f:
+            pkg_wf_text = f.read()
+        for kind in ("denort", "laufey"):
+            self.assertIn(
+                f"run-id: ${{{{ inputs.reuse_{kind} || github.run_id }}}}",
+                pkg_wf_text,
+                ("package", kind),
+            )
         for job, kind in (
-            ("package", "denort"),
-            ("package", "laufey"),
             ("cli", "denort_bin"),
             ("cli", "denort_slim_bin"),
             ("e2e_fork", "cli"),
@@ -857,6 +867,27 @@ class Workflow(unittest.TestCase):
         publish = job_block(self.text, "publish")
         for kind in ("cli", "denort", "denort_bin", "denort_slim_bin", "package"):
             self.assertIn(f"needs.setup.outputs.reuse_{kind}", publish, kind)
+
+    def test_consolidated_macos_build_satisfies_kind_ok(self):
+        targets = ("aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu")
+        jobs = [
+            {"name": "mac build / aarch64-apple-darwin", "conclusion": "success"},
+            {"name": "mac build / x86_64-apple-darwin", "conclusion": "success"},
+            {"name": "denort / x86_64-unknown-linux-gnu", "conclusion": "success"},
+            {"name": "denort bin / x86_64-unknown-linux-gnu", "conclusion": "success"},
+            {"name": "denort slim bin / x86_64-unknown-linux-gnu", "conclusion": "success"},
+        ]
+        artifacts = []
+        for t in targets:
+            for p in (
+                "denort", "symbols-denort",
+                "denort-bin", "symbols-denort-bin",
+                "denort-slim-bin", "symbols-denort-slim-bin",
+            ):
+                artifacts.append({"name": f"{p}-{t}", "expired": False})
+        for kind in ("denort", "denort_bin", "denort_slim_bin"):
+            ok, why = tr.kind_ok(kind, jobs, artifacts, targets, require_symbols=True)
+            self.assertTrue(ok, (kind, why))
 
     def test_publish_attests_what_it_publishes(self):
         publish = job_block(self.text, "publish")

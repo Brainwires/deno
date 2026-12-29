@@ -42,6 +42,7 @@ PRERELEASE=${PRERELEASE:-}
 attempts=${UPLOAD_ATTEMPTS:-5}
 batch=${UPLOAD_BATCH:-8}
 backoff=${UPLOAD_BACKOFF:-15}
+jobs=${UPLOAD_JOBS:-1}
 case "$LATEST" in
   true | false) ;;
   *) echo "::error::LATEST must be true or false, not '$LATEST'" >&2; exit 1 ;;
@@ -74,18 +75,20 @@ releases_of_tag() {
 }
 
 # The release's assets, one `<name>\t<size>\t<state>\t<id>` per line, into
-# $work/assets.
+# the given file (default $work/assets).
 list_assets() {
+  local dest=${1:-$work/assets}
   gh api --paginate "repos/$REPO/releases/$release_id/assets?per_page=100" \
-    --jq '.[] | "\(.name)\t\(.size)\t\(.state)\t\(.id)"' >"$work/assets"
+    --jq '.[] | "\(.name)\t\(.size)\t\(.state)\t\(.id)"' >"$dest"
 }
 
 # Whether the asset named $1 is on the release, uploaded, with its file's size.
 asset_ok() {
+  local assets_file=${2:-$work/assets}
   awk -F'\t' -v n="$1" '
     FNR == NR { if ($1 == n) want = $2; next }
     $1 == n && $2 == want && $3 == "uploaded" { found = 1 }
-    END { exit !found }' "$work/expected" "$work/assets"
+    END { exit !found }' "$work/expected" "$assets_file"
 }
 
 # Prints each problem with the release's assets (missing, wrong size or state,
@@ -146,20 +149,23 @@ fi
 
 # Uploads one batch, retrying with only the files still missing.
 upload_batch() {
+  local bidx=$1
+  shift
+  local assets_file="$work/assets.$bidx"
   local try f name aid delay=$backoff
   for ((try = 1; try <= attempts; try++)); do
-    list_assets
+    list_assets "$assets_file"
     local -a pending=()
     for f in "$@"; do
       name=$(basename "$f")
-      asset_ok "$name" && continue
+      asset_ok "$name" "$assets_file" && continue
       pending+=("$f")
       # A half-stored asset of that name: gone before the upload.
       while IFS= read -r aid; do
         [ -n "$aid" ] || continue
         echo "deleting the incomplete asset $name ($aid)"
         gh api -X DELETE "repos/$REPO/releases/assets/$aid" >/dev/null || true
-      done < <(awk -F'\t' -v n="$name" '$1 == n { print $4 }' "$work/assets")
+      done < <(awk -F'\t' -v n="$name" '$1 == n { print $4 }' "$assets_file")
     done
     if [ "${#pending[@]}" -eq 0 ]; then
       return 0
@@ -175,16 +181,40 @@ upload_batch() {
     fi
   done
   # The last try may have stored everything despite its error.
-  list_assets
+  list_assets "$assets_file"
   for f in "$@"; do
-    asset_ok "$(basename "$f")" ||
+    asset_ok "$(basename "$f")" "$assets_file" ||
       { echo "::error::could not upload $f to $TAG after $attempts tries" >&2; return 1; }
   done
 }
 
-for ((i = 0; i < ${#files[@]}; i += batch)); do
-  upload_batch "${files[@]:i:batch}"
-done
+if [ "$jobs" -le 1 ]; then
+  bidx=0
+  for ((i = 0; i < ${#files[@]}; i += batch)); do
+    upload_batch "$bidx" "${files[@]:i:batch}"
+    bidx=$((bidx + 1))
+  done
+else
+  # Bounded-parallel batch upload (e.g. UPLOAD_JOBS=4 in CI) so 57 release
+  # assets finish in ~2m instead of ~8m, while preserving per-batch retries and
+  # the final asset_problems() verification below.
+  pids=()
+  bidx=0
+  failed=0
+  for ((i = 0; i < ${#files[@]}; i += batch)); do
+    upload_batch "$bidx" "${files[@]:i:batch}" &
+    pids+=($!)
+    bidx=$((bidx + 1))
+    if [ "${#pids[@]}" -ge "$jobs" ]; then
+      if ! wait "${pids[0]}"; then failed=1; fi
+      pids=("${pids[@]:1}")
+    fi
+  done
+  for pid in "${pids[@]}"; do
+    if ! wait "$pid"; then failed=1; fi
+  done
+  [ "$failed" -eq 0 ] || { echo "::error::one or more release upload batches failed" >&2; exit 1; }
+fi
 
 problems=$(asset_problems)
 if [ -n "$problems" ]; then

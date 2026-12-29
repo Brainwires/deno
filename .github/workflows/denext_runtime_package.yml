@@ -1,0 +1,372 @@
+# Reusable package + verify + smoke + E2E workflow for denext_runtime.yml.
+#
+# Called independently for Linux/Windows targets (`package`), macOS arm64
+# (`package_mac_arm64`), and macOS x64 (`package_mac_x64`) so no target's
+# packaging and E2E suite waits behind another platform's Rust compilation
+# (breaking the global matrix barrier). Because each caller sets `name: package`
+# and this job's name is `${{ matrix.target }}`, GitHub Actions names every job
+# `package / <target>` — preserving full compatibility with `tag_reuse.py` and
+# `guard_verified.py`.
+name: denext runtime (package)
+
+on:
+  workflow_call:
+    inputs:
+      matrix_json:
+        description: JSON array of target matrix entries from plan_matrix.py
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      upstream_version:
+        type: string
+        required: true
+      laufey_sha:
+        type: string
+        required: true
+      cef_version:
+        type: string
+        required: true
+      stock_deno_version:
+        type: string
+        required: true
+      e2e_areas:
+        type: string
+        default: ''
+      reuse_denort:
+        type: string
+        default: ''
+      reuse_laufey:
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+  attestations: write
+
+jobs:
+  pkg:
+    name: ${{ matrix.target }}
+    runs-on: ${{ ((startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && matrix.os) || matrix.runs_on.package || matrix.package_runner || matrix.os }}
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.matrix_json) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - id: checkout_9
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          sparse-checkout: |
+            .github/denext-runtime
+            LICENSE.md
+          sparse-checkout-cone-mode: false
+      - if: steps.checkout_9.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github/denext-runtime
+            LICENSE.md
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: denort-${{ matrix.target }}
+          path: dl/denort
+          run-id: ${{ inputs.reuse_denort || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: laufey-${{ matrix.target }}
+          path: dl/laufey
+          run-id: ${{ inputs.reuse_laufey || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Install runtime dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          bash .github/denext-runtime/apt_install.sh xvfb xauth dbus dbus-x11 \
+            libwebkit2gtk-4.1-0 libgtk-3-0 libnss3 libnspr4 libatk1.0-0 \
+            libatk-bridge2.0-0 libcups2 libdrm2 libgbm1 libasound2 libpango-1.0-0 \
+            libcairo2 libxcomposite1 libxdamage1 libxrandr2 libxkbcommon0 libxi6 \
+            libxext6 libxfixes3 libdbus-1-3 file \
+            xfwm4 wmctrl xdotool xdg-utils desktop-file-utils \
+            python3-gi gir1.2-glib-2.0 libglib2.0-bin openssl \
+            gnome-keyring gcr \
+            sway libgtk-layer-shell0
+
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        env:
+          NODE_OPTIONS: --dns-result-order=ipv4first
+        with:
+          deno-version: ${{ inputs.stock_deno_version }}
+
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        if: runner.os == 'Windows'
+        with:
+          arch: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+
+      - name: Check laufey ABI (libdenort vs hosts)
+        run: |
+          set -euo pipefail
+          host_api=$(tar -xOf "dl/laufey/laufey-$TARGET.tar" ./LAUFEY_API_VERSION)
+          host_sha=$(tar -xOf "dl/laufey/laufey-$TARGET.tar" ./licenses/LAUFEY_SHA)
+          rt_api=$(cat dl/denort/LAUFEY_API_VERSION)
+          rt_sha=$(cat dl/denort/LAUFEY_SHA)
+          echo "libdenort: laufey API $rt_api from $rt_sha"
+          echo "hosts:     laufey API $host_api from $host_sha"
+          if [ "$rt_api" != "$host_api" ]; then
+            echo "::error::laufey API mismatch: libdenort $rt_api, hosts $host_api"; exit 1
+          fi
+          if [ "$rt_sha" != "$host_sha" ]; then
+            echo "::error::laufey revision mismatch: libdenort $rt_sha, hosts $host_sha"; exit 1
+          fi
+          echo "LAUFEY_API_VERSION=$host_api" >>"$GITHUB_ENV"
+
+      - name: Assemble
+        id: assemble
+        env:
+          DENORT_DIR: dl/denort
+          LAUFEY_TAR: dl/laufey/laufey-${{ matrix.target }}.tar
+          OUT_DIR: dist
+          DENO_VERSION: ${{ inputs.upstream_version }}
+          DENO_SHA: ${{ github.sha }}
+          LAUFEY_SHA: ${{ inputs.laufey_sha }}
+          CEF_VERSION: ${{ inputs.cef_version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash .github/denext-runtime/assemble.sh
+
+      - name: Verify binaries
+        run: |
+          set -euo pipefail
+          . .github/denext-runtime/lib.sh
+          ext=$(archive_ext "$TARGET")
+          for backend in webview cef; do
+            d="$(unix_path "$RUNNER_TEMP")/verify-$backend"
+            rm -rf "$d"
+            unpack_archive "dist/deno-desktop-runtime-$VERSION-$TARGET-$backend.$ext" "$d"
+            echo "::group::verify $backend"
+            bash .github/denext-runtime/verify.sh "$TARGET" "$d"
+            echo "::endgroup::"
+          done
+
+      - name: Smoke (package, webview)
+        env:
+          ARCHIVE: dist/deno-desktop-runtime-${{ inputs.version }}-${{ matrix.target }}-webview.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
+          BACKEND: webview
+          WORK_DIR: ${{ runner.temp }}/smoke-webview
+        run: bash .github/denext-runtime/smoke.sh
+
+      - name: Smoke (package, cef)
+        env:
+          ARCHIVE: dist/deno-desktop-runtime-${{ inputs.version }}-${{ matrix.target }}-cef.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
+          BACKEND: cef
+          WORK_DIR: ${{ runner.temp }}/smoke-cef
+        run: bash .github/denext-runtime/smoke.sh
+
+      - name: Smoke (launch, webview)
+        id: launch_webview
+        env:
+          BACKEND: webview
+          WORK_DIR: ${{ runner.temp }}/smoke-webview
+        run: bash .github/denext-runtime/launch.sh
+
+      - name: Smoke (launch, cef)
+        id: launch_cef
+        env:
+          BACKEND: cef
+          WORK_DIR: ${{ runner.temp }}/smoke-cef
+        run: bash .github/denext-runtime/launch.sh
+
+      - name: E2E (webview)
+        id: e2e_webview
+        if: ${{ !cancelled() }}
+        env:
+          ARCHIVE: dist/deno-desktop-runtime-${{ inputs.version }}-${{ matrix.target }}-webview.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
+          BACKEND: webview
+          WORK_DIR: ${{ runner.temp }}/e2e-webview
+          E2E_OUT: ${{ runner.temp }}/e2e-out
+          E2E_AREAS: ${{ inputs.e2e_areas }}
+        run: bash .github/denext-runtime/e2e/e2e.sh
+
+      - name: E2E (cef)
+        id: e2e_cef
+        if: ${{ !cancelled() }}
+        env:
+          ARCHIVE: dist/deno-desktop-runtime-${{ inputs.version }}-${{ matrix.target }}-cef.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
+          BACKEND: cef
+          WORK_DIR: ${{ runner.temp }}/e2e-cef
+          E2E_OUT: ${{ runner.temp }}/e2e-out
+          E2E_AREAS: ${{ inputs.e2e_areas }}
+        run: bash .github/denext-runtime/e2e/e2e.sh
+
+      - name: E2E (cef, keyring locked, no session type)
+        id: e2e_keyring_locked
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        env:
+          ARCHIVE: dist/deno-desktop-runtime-${{ inputs.version }}-${{ matrix.target }}-cef.tar.gz
+          BACKEND: cef
+          WORK_DIR: ${{ runner.temp }}/e2e-keyring
+          E2E_OUT: ${{ runner.temp }}/e2e-out-keyring
+          E2E_VARIANT: keyring-locked
+          E2E_AREAS: keyring
+          E2E_SECRET_SERVICE: locked
+          E2E_SESSION_TYPE: unset
+        run: bash .github/denext-runtime/e2e/e2e.sh
+
+      - name: E2E (cef, keyring locked, KWallet activatable on GNOME)
+        id: e2e_keyring_kwallet
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        env:
+          ARCHIVE: dist/deno-desktop-runtime-${{ inputs.version }}-${{ matrix.target }}-cef.tar.gz
+          BACKEND: cef
+          WORK_DIR: ${{ runner.temp }}/e2e-keyring-kwallet
+          E2E_OUT: ${{ runner.temp }}/e2e-out-keyring-kwallet
+          E2E_VARIANT: keyring-kwallet
+          E2E_AREAS: keyring
+          E2E_SECRET_SERVICE: locked
+          E2E_SESSION_TYPE: unset
+          E2E_KWALLET: activatable
+        run: bash .github/denext-runtime/e2e/e2e.sh
+
+      - name: E2E (cef, OS-key cookies survive a locked keyring)
+        id: e2e_keyring_persist
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        env:
+          ARCHIVE: dist/deno-desktop-runtime-${{ inputs.version }}-${{ matrix.target }}-cef.tar.gz
+          BACKEND: cef
+          WORK_DIR: ${{ runner.temp }}/e2e-keyring-persist
+          E2E_OUT: ${{ runner.temp }}/e2e-out-keyring-persist
+          E2E_VARIANT: keyring-persist
+          E2E_AREAS: keyringpersist
+          E2E_SECRET_SERVICE: locked
+          E2E_SESSION_TYPE: unset
+        run: bash .github/denext-runtime/e2e/e2e.sh
+
+      - name: E2E (webview, Wayland)
+        id: e2e_wayland_webview
+        if: ${{ !cancelled() && matrix.target == 'x86_64-unknown-linux-gnu' }}
+        env:
+          ARCHIVE: dist/deno-desktop-runtime-${{ inputs.version }}-${{ matrix.target }}-webview.tar.gz
+          BACKEND: webview
+          WORK_DIR: ${{ runner.temp }}/e2e-wayland-webview
+          E2E_OUT: ${{ runner.temp }}/e2e-out-wayland
+          E2E_VARIANT: wayland-sway
+          E2E_DISPLAY: wayland
+          E2E_AREAS: ${{ inputs.e2e_areas }}
+        run: bash .github/denext-runtime/e2e/e2e.sh
+
+      - name: E2E (cef, Wayland)
+        id: e2e_wayland_cef
+        if: ${{ !cancelled() && matrix.target == 'x86_64-unknown-linux-gnu' }}
+        env:
+          ARCHIVE: dist/deno-desktop-runtime-${{ inputs.version }}-${{ matrix.target }}-cef.tar.gz
+          BACKEND: cef
+          WORK_DIR: ${{ runner.temp }}/e2e-wayland-cef
+          E2E_OUT: ${{ runner.temp }}/e2e-out-wayland
+          E2E_VARIANT: wayland-sway
+          E2E_DISPLAY: wayland
+          E2E_AREAS: ${{ inputs.e2e_areas }}
+        run: bash .github/denext-runtime/e2e/e2e.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: e2e-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/e2e-out/
+            ${{ runner.temp }}/e2e-webview/w/logs/
+            ${{ runner.temp }}/e2e-webview/w/e2e-results/
+            ${{ runner.temp }}/e2e-cef/w/logs/
+            ${{ runner.temp }}/e2e-cef/w/e2e-results/
+            ${{ runner.temp }}/e2e-out-keyring/
+            ${{ runner.temp }}/e2e-keyring/w/logs/
+            ${{ runner.temp }}/e2e-keyring/w/e2e-results/
+            ${{ runner.temp }}/e2e-out-keyring-kwallet/
+            ${{ runner.temp }}/e2e-keyring-kwallet/w/logs/
+            ${{ runner.temp }}/e2e-keyring-kwallet/w/e2e-results/
+            ${{ runner.temp }}/e2e-out-keyring-persist/
+            ${{ runner.temp }}/e2e-keyring-persist/w/logs/
+            ${{ runner.temp }}/e2e-keyring-persist/w/e2e-results/
+            ${{ runner.temp }}/e2e-out-wayland/
+            ${{ runner.temp }}/e2e-wayland-webview/w/logs/
+            ${{ runner.temp }}/e2e-wayland-webview/w/e2e-results/
+            ${{ runner.temp }}/e2e-wayland-cef/w/logs/
+            ${{ runner.temp }}/e2e-wayland-cef/w/e2e-results/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "### $TARGET"
+            echo "- package webview: ok, package cef: ok"
+            echo "- launch webview: ${{ steps.launch_webview.outcome }}"
+            echo "- launch cef: ${{ steps.launch_cef.outcome }}"
+            echo "- e2e webview: ${{ steps.e2e_webview.outcome }}"
+            echo "- e2e cef: ${{ steps.e2e_cef.outcome }}"
+            echo "- e2e webview, Wayland: ${{ steps.e2e_wayland_webview.outcome }}"
+            echo "- e2e cef, Wayland: ${{ steps.e2e_wayland_cef.outcome }}"
+            echo '```'
+            cat dist/*.sha256
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_6
+        continue-on-error: true
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+
+      - name: Wait before retrying the attestation
+        if: steps.attest_6.outcome == 'failure'
+        shell: bash
+        run: sleep 30
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_6_retry
+        if: steps.attest_6.outcome == 'failure'
+        continue-on-error: true
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+
+      - name: Wait before final attestation retry
+        if: steps.attest_6.outcome == 'failure' && steps.attest_6_retry.outcome == 'failure'
+        shell: bash
+        run: sleep 90
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.attest_6.outcome == 'failure' && steps.attest_6_retry.outcome == 'failure'
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' }}
+        with:
+          name: runtime-${{ matrix.target }}
+          path: dist/
+          retention-days: 30
+          compression-level: 0

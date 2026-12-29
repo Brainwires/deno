@@ -493,6 +493,17 @@ class Script(unittest.TestCase):
         p = self.guard("other.yml", {})
         self.assertEqual(p.returncode, 2)
 
+    def test_full_runtime_run_accepts_consolidated_mac_build(self):
+        jobs = []
+        for t in guard.tag_gate.LAUFEY_TARGETS:
+            for j in ("laufey", "cli", "package"):
+                jobs.append({"name": f"{j} / {t}", "conclusion": "success"})
+            if t.endswith("-apple-darwin"):
+                jobs.append({"name": f"mac build / {t}", "conclusion": "success"})
+            else:
+                jobs.append({"name": f"denort / {t}", "conclusion": "success"})
+        self.assertTrue(guard.full_runtime_run(jobs))
+
 
 if __name__ == "__main__":
     unittest.main()

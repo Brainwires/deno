@@ -972,6 +972,11 @@ class Workflow(unittest.TestCase):
     def setUpClass(cls):
         with open(WORKFLOW, encoding="utf-8") as f:
             cls.text = f.read()
+        wf_dir = os.path.dirname(WORKFLOW)
+        with open(os.path.join(wf_dir, "denext_runtime_package.yml"), encoding="utf-8") as f:
+            cls.package_text = f.read()
+        with open(os.path.join(wf_dir, "denext_runtime_macos_build.yml"), encoding="utf-8") as f:
+            cls.macos_build_text = f.read()
 
     def test_the_plan_step_uses_plan_matrix(self):
         setup = job_block(self.text, "setup")
@@ -981,18 +986,21 @@ class Workflow(unittest.TestCase):
             self.assertIn(f"{var}: ${{{{ vars.{var} }}}}", setup)
 
     def test_jobs_that_launch_the_app_use_the_gui_runner(self):
-        for job, field in (("package", "package_runner"), ("e2e_fork", "gui_runner")):
-            r = runs_on(job_block(self.text, job))
-            self.assertIn(f"matrix.{field}", r, job)
-            self.assertNotIn("matrix.runner ", r, job)
+        pkg_r = runs_on(job_block(self.package_text, "pkg"))
+        self.assertIn("matrix.package_runner", pkg_r, "package")
+        self.assertNotIn("matrix.runner ", pkg_r, "package")
+        e2e_r = runs_on(job_block(self.text, "e2e_fork"))
+        self.assertIn("matrix.gui_runner", e2e_r, "e2e_fork")
+        self.assertNotIn("matrix.runner ", e2e_r, "e2e_fork")
 
     def test_the_plan_step_passes_the_linux_and_windows_pools(self):
         setup = job_block(self.text, "setup")
         for var in ("RUNNER_LINUX_ARM64", "RUNNER_WINDOWS_X64", "RUNNER_WINDOWS_ARM",
                     "RUNNER_LINUX_X64_GUI", "RUNNER_LINUX_ARM64_GUI",
-                    "RUNNER_WINDOWS_X64_GUI", "RUNNER_WINDOWS_ARM_GUI",
-                    "MACOS_X64_GUI_ON_ARM"):
+                    "RUNNER_WINDOWS_X64_GUI", "MACOS_X64_GUI_ON_ARM"):
             self.assertIn(f"{var}: ${{{{ vars.{var} }}}}", setup)
+        self.assertIn("RUNNER_WINDOWS_ARM_GUI: ${{ vars.RUNNER_WINDOWS_ARM_GUI || 'windows-11-arm' }}", setup)
+        self.assertIn("MACOS_CONSOLIDATED: '1'", setup)
 
     def test_laufey_on_windows_works_without_chocolatey(self):
         # Our Windows pools have no Chocolatey: the job unpacks the same
@@ -1035,8 +1043,11 @@ class Workflow(unittest.TestCase):
 
     def test_every_pooled_job_reads_its_pick_first(self):
         for job, field, _ in plan_matrix.JOBS:
-            r = runs_on(job_block(self.text, job))
+            block = job_block(self.package_text, "pkg") if job == "package" else job_block(self.text, job)
+            r = runs_on(block)
             self.assertIn(f"matrix.runs_on.{job} || matrix.{field} || matrix.os", r, job)
+        mac_r = runs_on(job_block(self.macos_build_text, "build"))
+        self.assertIn("fromJSON(inputs.runs_on_json)", mac_r)
 
     def test_the_plan_step_passes_the_overflow_inputs(self):
         setup = job_block(self.text, "setup")
@@ -1087,7 +1098,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("    name: pick runners\n", runners)
         self.assertIn("    runs-on: ubuntu-24.04\n", runners)
         for job, key in (("guard", "guard"), ("setup", "setup"),
-                         ("e2e-harness", "harness"), ("publish", "publish")):
+                         ("e2e-harness", "harness")):
             block = job_block(self.text, job)
             self.assertIn(
                 f"runs-on: ${{{{ fromJSON(needs.runners.outputs.plan || '{{}}').{key} || 'ubuntu-24.04' }}}}",
@@ -1095,7 +1106,32 @@ class Workflow(unittest.TestCase):
             )
             self.assertRegex(block, r"needs: (runners|\[runners, )", job)
             self.assertIn(f" {key}=", " " + re.search(r"jobs: (.*)$", runners, re.M).group(1), job)
+        # publish uploads ~2.5 GB of release assets and stays pinned on GitHub ubuntu-24.04.
+        self.assertEqual(runs_on(job_block(self.text, "publish")), "ubuntu-24.04")
         self.assertIsNone(re.search(r"vars\.RUNNER_LINUX_X64(?![_A-Z0-9])", self.text))
+
+    def test_macos_consolidated_runs_both_arches_in_one_wave_and_cli_x64_on_fallback(self):
+        env = {
+            "TARGETS": "all",
+            "RUNNER_MACOS_ARM": json.dumps(ARM),
+            "RUNNER_MACOS_X64": json.dumps(X64),
+            "MACOS_X64_ON_ARM": "1",
+            "MACOS_CONSOLIDATED": "1",
+            "MACOS_CAP": "0",
+            "RUNNER_MACOS_ARM_SLOTS": "2",
+            "RUNNER_MACOS_X64_SLOTS": "1",
+            "POOL_FREE": json.dumps({"denext-macos-arm64": 2, "denext-macos-x64": 1}),
+        }
+        m = by_target(plan_matrix.plan(env))
+        arm = m["aarch64-apple-darwin"]
+        x64 = m["x86_64-apple-darwin"]
+        self.assertEqual(arm["runs_on"]["mac_build"], ARM)
+        self.assertEqual(x64["runs_on"]["mac_build"], ARM)
+        self.assertEqual(arm["runs_on"]["package"], ARM)
+        self.assertEqual(x64["runs_on"]["package"], ARM)
+        # package inherited mac-arm slot 2, so cli / x64 takes the free mac-x64 fallback!
+        self.assertEqual(x64["runs_on"]["cli"], X64)
+        self.assertEqual(arm["runs_on"]["cli"], ARM)
 
 
 if __name__ == "__main__":

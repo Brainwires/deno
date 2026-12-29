@@ -112,11 +112,18 @@ def full_runtime_run(jobs):
     """Whether a `denext runtime` run passed each per-target job for every
     target."""
     names = passed_jobs(jobs)
-    return all(
-        f"{job} / {target}" in names
-        for job in RUNTIME_JOBS
-        for target in tag_gate.LAUFEY_TARGETS
-    )
+    for job in RUNTIME_JOBS:
+        for target in tag_gate.LAUFEY_TARGETS:
+            if f"{job} / {target}" in names:
+                continue
+            if (
+                job == "denort"
+                and target.endswith("-apple-darwin")
+                and f"mac build / {target}" in names
+            ):
+                continue
+            return False
+    return True
 
 
 def is_release_branch(branch):

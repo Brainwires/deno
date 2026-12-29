@@ -97,6 +97,8 @@ import time
 
 WORKFLOW = "denext_runtime.yml"
 WORKFLOW_PATH = ".github/workflows/denext_runtime.yml"
+MACOS_BUILD_WORKFLOW_PATH = ".github/workflows/denext_runtime_macos_build.yml"
+PACKAGE_WORKFLOW_PATH = ".github/workflows/denext_runtime_package.yml"
 TAG_PREFIX = "denext-runtime-v"
 PLAN_V1_PREFIX = "plan-v1_"
 PLAN_V2_PREFIX = "plan-v2_"
@@ -434,6 +436,16 @@ def compute_stage_keys(
         # Fallback when Cargo.lock is not present on disk (e.g., synthetic tests).
         return ls_tree(repo_root, ("Cargo.lock",))
 
+    def _optional_workflow(rel_path):
+        full = os.path.join(repo_root, rel_path)
+        if os.path.isfile(full):
+            with open(full, encoding="utf-8") as f:
+                return [f"---workflow:{rel_path}---", f.read()]
+        return []
+
+    mac_wf_parts = _optional_workflow(MACOS_BUILD_WORKFLOW_PATH)
+    pkg_wf_parts = _optional_workflow(PACKAGE_WORKFLOW_PATH)
+
     denort_lines = ls_tree(repo_root, (*DENORT_TREE_PATHS, *DENORT_SCRIPTS))
     dk = _digest(
         [
@@ -443,6 +455,7 @@ def compute_stage_keys(
             *denort_lines,
             "---job:denort---",
             extract_job_block(workflow_text, "denort"),
+            *mac_wf_parts,
         ]
     )
 
@@ -455,6 +468,7 @@ def compute_stage_keys(
             *denort_bin_lines,
             "---job:denort_bin---",
             extract_job_block(workflow_text, "denort_bin"),
+            *mac_wf_parts,
         ]
     )
 
@@ -471,6 +485,7 @@ def compute_stage_keys(
             *denort_slim_lines,
             "---job:denort_slim_bin---",
             extract_job_block(workflow_text, "denort_slim_bin"),
+            *mac_wf_parts,
         ]
     )
 
@@ -485,6 +500,7 @@ def compute_stage_keys(
             extract_job_block(workflow_text, "package"),
             "---job:rpm-smoke---",
             extract_job_block(workflow_text, "rpm-smoke"),
+            *pkg_wf_parts,
         ]
     )
 
@@ -592,7 +608,12 @@ def kind_ok(kind, jobs, artifacts, targets, require_symbols=True):
     passed = {j.get("name") for j in jobs if j.get("conclusion") == "success"}
     live = {a.get("name") for a in artifacts if not a.get("expired")}
     for t in targets:
-        if f"{job} / {t}" not in passed:
+        mac_consolidated = (
+            t.endswith("-apple-darwin")
+            and kind in ("denort", "denort_bin", "denort_slim_bin")
+            and f"mac build / {t}" in passed
+        )
+        if f"{job} / {t}" not in passed and not mac_consolidated:
             return False, f"`{job} / {t}` did not pass"
         for p in want_prefixes:
             if f"{p}-{t}" not in live:

@@ -191,13 +191,9 @@ jobs:
   # its image (each runs-on's `||`).
   runners:
     name: pick runners
-    # Our Linux x64 pool (RUNNER_LINUX_X64, biscuits): no job of a run that is
-    # not a fork's pull request goes to a GitHub-hosted runner, the pickers
-    # included (2026-11-17, "use only our runners"). The cost: the pick waits
-    # for a free slot there, and while GitHub is on it counts its own slot as
-    # busy (one Linux job may overflow that would have fit). A fork's pull
-    # request, or the variable unset: GitHub's ubuntu-24.04, as before.
-    runs-on: ${{ (startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-24.04' || fromJSON(vars.RUNNER_LINUX_X64 || '"ubuntu-24.04"') }}
+    # GitHub's image: the pick must not wait in the queue it shortens (matches
+    # denext_runtime.yml; saves 7-15m when biscuits' 3 slots are busy).
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: read # the repository's queued / running jobs
@@ -355,7 +351,7 @@ jobs:
   targeted:
     name: targeted run marker
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.only != '') }}
-    runs-on: ${{ fromJSON(vars.RUNNER_LINUX_X64 || '"ubuntu-24.04"') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -659,6 +655,7 @@ jobs:
       force_lean_node: ${{ needs.guard.outputs.affected_mode == 'narrow' && needs.guard.outputs.run_lean_node == 'true' }}
       force_wpt_webrtc: ${{ needs.guard.outputs.affected_mode == 'narrow' && needs.guard.outputs.run_wpt_webrtc == 'true' }}
       force_webrtc_mdns: ${{ needs.guard.outputs.affected_mode == 'narrow' && needs.guard.outputs.run_webrtc_mdns == 'true' }}
+      skip_wpt_webrtc: ${{ github.event_name == 'workflow_dispatch' && !inputs.full && inputs.only == '' }}
       pick_all: true
       pick_pool: linux-x64-2204
 

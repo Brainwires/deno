@@ -1,0 +1,523 @@
+# Consolidated macOS release build for a single target (`aarch64-apple-darwin`
+# or `x86_64-apple-darwin`).
+#
+# Why consolidated: the self-hosted `mac-arm` pool has 2 slots (shared by both
+# macOS arches with MACOS_X64_ON_ARM=1 and MACOS_CAP=0). Splitting `denort`,
+# `denort_bin`, `denort_slim_bin` and `cli_build` into 4 separate jobs per arch
+# serialized 8 jobs into 4 waves (~65m) and paid 4x checkout, 4x LLVM/ld64.lld
+# download (~8.7m), 4x rusty_v8 download, 4x empty `target/release/` crate
+# fetches and 3x Apple notarizations. Building all needed binaries for one
+# target inside ONE job shares `target/release/` on disk, installs `ld64.lld`
+# once, notarizes all built binaries in a single `notarytool submit`, and lets
+# both macOS targets run in 1 wave in parallel (~19-30m total).
+#
+# Emits the exact same artifacts (`denort-<t>`, `denort-bin-<t>`,
+# `denort-slim-bin-<t>`, `cli-unsigned-<t>`, and `symbols-*`) as the separate
+# Linux/Windows jobs in `denext_runtime.yml`.
+name: denext runtime (macOS build)
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        required: true
+      os:
+        type: string
+        required: true
+      runs_on_json:
+        description: JSON-encoded runs-on (string or label array)
+        type: string
+        required: true
+      rosetta:
+        type: boolean
+        default: false
+      version:
+        type: string
+        required: true
+      laufey_sha:
+        type: string
+        required: true
+      laufey_repository:
+        type: string
+        required: true
+      stock_deno_version:
+        type: string
+        required: true
+      apple_team_id:
+        type: string
+        required: true
+      release_version:
+        type: boolean
+        default: false
+      cli_only:
+        type: boolean
+        default: false
+      reuse_denort:
+        type: string
+        default: ''
+      reuse_denort_bin:
+        type: string
+        default: ''
+      reuse_denort_slim_bin:
+        type: string
+        default: ''
+      reuse_cli:
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    name: ${{ inputs.target }}
+    environment: ${{ ((github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (github.event_name == 'workflow_dispatch' && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'train/') || startsWith(github.ref_name, 'rel/')))) && 'release' || 'ci' }}
+    runs-on: ${{ ((startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && inputs.os) || fromJSON(inputs.runs_on_json) }}
+    timeout-minutes: 355
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
+      TARGET: ${{ inputs.target }}
+      VERSION: ${{ inputs.version }}
+      LAUFEY_SHA: ${{ inputs.laufey_sha }}
+      LAUFEY_REPOSITORY: ${{ inputs.laufey_repository }}
+      APPLE_TEAM_ID: ${{ inputs.apple_team_id }}
+      BUILD_DENORT: ${{ inputs.reuse_denort == '' && !inputs.cli_only && 'true' || 'false' }}
+      BUILD_DENORT_BIN: ${{ inputs.reuse_denort_bin == '' && 'true' || 'false' }}
+      BUILD_DENORT_SLIM: ${{ inputs.reuse_denort_slim_bin == '' && 'true' || 'false' }}
+      BUILD_CLI: ${{ inputs.reuse_cli == '' && 'true' || 'false' }}
+    steps:
+      - name: Configure git
+        run: |
+          git config --global core.symlinks true
+          git config --global core.longpaths true
+
+      - id: checkout_mac
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          fetch-depth: 1
+          submodules: false
+      - if: steps.checkout_mac.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          submodules: false
+
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        if: inputs.target == 'aarch64-apple-darwin'
+        with:
+          deno-version: ${{ inputs.stock_deno_version }}
+
+      - name: Install ld64.lld (macOS aarch64)
+        if: inputs.target == 'aarch64-apple-darwin'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash .github/denext-runtime/install_ld64.sh
+
+      - name: Rust toolchain
+        run: |
+          set -euo pipefail
+          tc=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          [[ "$tc" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+            { echo "::error::rust-toolchain.toml's channel '$tc' is not an exact Rust release (x.y.z)"; exit 1; }
+          force_non_host=
+          if [ "${{ inputs.rosetta }}" = true ]; then
+            tc="$tc-x86_64-apple-darwin"
+            force_non_host=--force-non-host
+            bash .github/denext-runtime/rosetta_tools.sh "$RUNNER_TEMP/rosetta-tools" "$GITHUB_ENV"
+            echo "$RUNNER_TEMP/rosetta-tools" >>"$GITHUB_PATH"
+          fi
+          rustup toolchain install "$tc" --profile minimal --no-self-update ${force_non_host:+"$force_non_host"}
+          echo "RUSTUP_TOOLCHAIN=$tc" >>"$GITHUB_ENV"
+
+      - name: Configure sccache
+        env:
+          CACHE_OFF: ${{ github.ref_type == 'tag' || inputs.release_version }}
+          RELEASE_TRUSTED_SCCACHE: ${{ (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/'))) }}
+          VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
+        run: bash .github/denext-runtime/setup_sccache.sh
+
+      # Non-release cache (PRs / branch smokes): never read by signed tags.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: github.ref_type != 'tag' && !inputs.release_version && github.ref != 'refs/heads/development-denext'
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
+        with:
+          prefix-key: denext-cli-v2
+          key: ${{ inputs.target }}-${{ inputs.os }}
+          cache-on-failure: false
+          save-if: ${{ runner.environment == 'github-hosted' }}
+
+      # Shared trusted release cache: saved only on protected development-denext
+      # on GitHub-hosted runners; inherited read-only by signed tags.
+      - name: Trusted release Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: github.ref == 'refs/heads/development-denext' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/')))
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
+        with:
+          prefix-key: denext-rel-shared-v1
+          shared-key: ${{ inputs.target }}
+          cache-on-failure: false
+          save-if: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/development-denext' }}
+
+      - name: Prebuilt V8
+        run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ inputs.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release/build --github-env
+
+      - name: Record toolchain
+        run: |
+          set -euo pipefail
+          mkdir -p stage
+          python3 -I .github/denext-runtime/toolchain_info.py --out stage/TOOLCHAIN.json \
+            --require rustc --require cargo
+
+      # Step 1: Build deno + denort_pin_stamper + full denort in ONE Cargo
+      # invocation so all ~800 shared crates resolve, fetch and compile ONCE in
+      # target/release/.
+      - name: Build deno + denort + pin stamper
+        if: env.BUILD_CLI == 'true' || env.BUILD_DENORT_BIN == 'true'
+        env:
+          DENEXT_VERSION: ${{ inputs.version }}
+          COLLECT_SYMBOLS: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          df -h . || true
+          pkgs=()
+          feats=()
+          if [ "$BUILD_CLI" = true ]; then
+            pkgs+=(-p deno --bin deno -p denort_pin_stamper --bin denort_pin_stamper)
+            feats+=(deno/panic-trace)
+          fi
+          if [ "$BUILD_DENORT_BIN" = true ]; then
+            pkgs+=(-p denort --bin denort)
+            feats+=(denort/panic-trace)
+          fi
+          feat_csv=$(IFS=,; echo "${feats[*]}")
+          cargo build --release --locked "${pkgs[@]}" --features "$feat_csv"
+          git diff --exit-code -- Cargo.lock
+
+          want_arch=$([ "${TARGET%%-*}" = aarch64 ] && echo arm64 || echo x86_64)
+          mkdir -p stage-sign cli-unsigned symbols-cli symbols-denort-bin
+
+          if [ "$BUILD_CLI" = true ]; then
+            if [ "$COLLECT_SYMBOLS" = true ]; then
+              bash .github/denext-runtime/collect_symbols.sh "deno-symbols-$VERSION-$TARGET" symbols-cli deno
+            fi
+            b=target/release/deno
+            before=$(wc -c <"$b" | tr -d ' ')
+            strip -x -S "$b"
+            if [ -e "$b.dSYM" ]; then
+              bin_uuid=$(dwarfdump --uuid "$b" | awk '{print $2}' | head -1)
+              dsym_uuid=$(dwarfdump --uuid "$b.dSYM" | awk '{print $2}' | head -1)
+              test -n "$bin_uuid" && test "$bin_uuid" = "$dsym_uuid" ||
+                { echo "::error::UUID mismatch after strip: $b ($bin_uuid) vs $b.dSYM ($dsym_uuid)"; exit 1; }
+              rm -rf "$b.dSYM"
+            fi
+            after=$(wc -c <"$b" | tr -d ' ')
+            echo "stripped $b: $before -> $after bytes"
+            file "$b"
+            lipo -info "$b"
+            test "$(lipo -archs "$b")" = "$want_arch" ||
+              { echo "::error::$b is $(lipo -archs "$b"), not $TARGET"; exit 1; }
+            otool -L "$b"
+            codesign --force --sign - "$b"
+            codesign --verify --verbose "$b"
+            cp "$b" cli-unsigned/deno
+            cp target/release/denort_pin_stamper cli-unsigned/denort_pin_stamper
+            cp stage/TOOLCHAIN.json cli-unsigned/toolchain.json
+          fi
+
+          if [ "$BUILD_DENORT_BIN" = true ]; then
+            if [ "$COLLECT_SYMBOLS" = true ]; then
+              bash .github/denext-runtime/collect_symbols.sh "denort-symbols-$VERSION-$TARGET" symbols-denort-bin denort
+            fi
+            b=target/release/denort
+            before=$(wc -c <"$b" | tr -d ' ')
+            strip -x -S "$b"
+            if [ -e "$b.dSYM" ]; then
+              bin_uuid=$(dwarfdump --uuid "$b" | awk '{print $2}' | head -1)
+              dsym_uuid=$(dwarfdump --uuid "$b.dSYM" | awk '{print $2}' | head -1)
+              test -n "$bin_uuid" && test "$bin_uuid" = "$dsym_uuid" ||
+                { echo "::error::UUID mismatch after strip: $b ($bin_uuid) vs $b.dSYM ($dsym_uuid)"; exit 1; }
+              rm -rf "$b.dSYM"
+            fi
+            after=$(wc -c <"$b" | tr -d ' ')
+            echo "stripped $b: $before -> $after bytes"
+            file "$b"
+            lipo -info "$b"
+            test "$(lipo -archs "$b")" = "$want_arch" ||
+              { echo "::error::$b is $(lipo -archs "$b"), not $TARGET"; exit 1; }
+            otool -L "$b"
+            codesign --force --sign - "$b"
+            codesign --verify --verbose "$b"
+            # Move out before denort-slim overwrites target/release/denort.
+            mv "$b" stage-sign/denort
+          fi
+          df -h . || true
+
+      # Step 2: Build denort-slim in the SAME target/release/ directory.
+      - name: Build denort-slim
+        if: env.BUILD_DENORT_SLIM == 'true'
+        env:
+          DENEXT_VERSION: ${{ inputs.version }}
+          COLLECT_SYMBOLS: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p denort --bin denort --no-default-features --features v8,slim,panic-trace
+          git diff --exit-code -- Cargo.lock
+
+          want_arch=$([ "${TARGET%%-*}" = aarch64 ] && echo arm64 || echo x86_64)
+          mkdir -p stage-sign symbols-denort-slim
+          if [ "$COLLECT_SYMBOLS" = true ]; then
+            bash .github/denext-runtime/collect_symbols.sh "denort-slim-symbols-$VERSION-$TARGET" symbols-denort-slim denort
+          fi
+          b=target/release/denort
+          before=$(wc -c <"$b" | tr -d ' ')
+          strip -x -S "$b"
+          if [ -e "$b.dSYM" ]; then
+            bin_uuid=$(dwarfdump --uuid "$b" | awk '{print $2}' | head -1)
+            dsym_uuid=$(dwarfdump --uuid "$b.dSYM" | awk '{print $2}' | head -1)
+            test -n "$bin_uuid" && test "$bin_uuid" = "$dsym_uuid" ||
+              { echo "::error::UUID mismatch after strip: $b ($bin_uuid) vs $b.dSYM ($dsym_uuid)"; exit 1; }
+            rm -rf "$b.dSYM"
+          fi
+          after=$(wc -c <"$b" | tr -d ' ')
+          echo "stripped $b (slim): $before -> $after bytes"
+          file "$b"
+          lipo -info "$b"
+          test "$(lipo -archs "$b")" = "$want_arch" ||
+            { echo "::error::$b (slim) is $(lipo -archs "$b"), not $TARGET"; exit 1; }
+          otool -L "$b"
+          codesign --force --sign - "$b"
+          codesign --verify --verbose "$b"
+          # Distinct filename so single sign_macos.sh call's `zip -j` never collides with `denort`.
+          mv "$b" stage-sign/denort-slim
+
+      # Step 3: Build libdenort (denort_desktop) LAST because it patches Cargo.lock
+      # with the pinned laufey checkout (verified by lock_drift.py).
+      - name: Fetch laufey source
+        if: env.BUILD_DENORT == 'true'
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/laufey-src"
+          rm -rf "$dir"
+          git init -q "$dir"
+          git -C "$dir" fetch -q --depth=1 "https://github.com/$LAUFEY_REPOSITORY" "$LAUFEY_SHA"
+          git -C "$dir" checkout -q FETCH_HEAD
+          echo "LAUFEY_SRC=$dir" >>"$GITHUB_ENV"
+
+      - name: Build libdenort
+        if: env.BUILD_DENORT == 'true'
+        env:
+          COLLECT_SYMBOLS: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          src=$(awk '/^name = "laufey"$/{f=1} f&&/^source = /{print; exit}' Cargo.lock | sed 's/^source = "\(.*\)"$/\1/')
+          echo "Cargo.lock laufey source: $src"
+          case "$src" in
+            registry+https://github.com/rust-lang/crates.io-index) key=crates-io ;;
+            git+*) url=${src#git+}; url=${url%%\#*}; url=${url%%\?*}; key="\"$url\"" ;;
+            *) echo "::error::unexpected laufey source '$src'"; exit 1 ;;
+          esac
+          capi="$LAUFEY_SRC/capi"
+          patch="patch.$key.laufey.path=\"$capi\""
+          echo "cargo --config '$patch'"
+          mkdir -p target out-denort symbols-denort
+          cp Cargo.lock target/Cargo.lock.orig
+          cargo metadata --format-version 1 --config "$patch" >/dev/null
+          git diff --stat -- Cargo.lock
+          python3 .github/denext-runtime/lock_drift.py target/Cargo.lock.orig Cargo.lock
+          cargo build --release --locked --config "$patch" -p denort_desktop --features panic-trace
+
+          manifest=$(cargo metadata --format-version 1 --config "$patch" |
+            python3 -c 'import json,sys; print([p for p in json.load(sys.stdin)["packages"] if p["name"]=="laufey"][0]["manifest_path"])')
+          echo "laufey crate compiled from: $manifest"
+          api=$(sed -n 's/^pub const LAUFEY_API_VERSION: u32 = \([0-9]*\);/\1/p' "$(dirname "$manifest")/src/lib.rs")
+          test -n "$api" ||
+            { echo "::error::no 'pub const LAUFEY_API_VERSION: u32' in $(dirname "$manifest")/src/lib.rs (the laufey crate libdenort compiled against)"; exit 1; }
+          echo "$api" >out-denort/LAUFEY_API_VERSION
+          git -C "$LAUFEY_SRC" rev-parse HEAD >out-denort/LAUFEY_SHA
+          cp stage/TOOLCHAIN.json out-denort/TOOLCHAIN.json
+          echo "laufey API $api at $(cat out-denort/LAUFEY_SHA)"
+
+          if [ "$COLLECT_SYMBOLS" = true ]; then
+            bash .github/denext-runtime/collect_symbols.sh "deno-desktop-runtime-symbols-$VERSION-$TARGET" symbols-denort libdenort.dylib
+          fi
+          cp target/release/libdenort.dylib out-denort/libdenort.dylib
+          strip -x -S out-denort/libdenort.dylib
+          install_name_tool -id @rpath/libdenort.dylib out-denort/libdenort.dylib
+          codesign --force --sign - out-denort/libdenort.dylib
+          file out-denort/libdenort.dylib
+          lipo -info out-denort/libdenort.dylib
+          want_arch=$([ "${TARGET%%-*}" = aarch64 ] && echo arm64 || echo x86_64)
+          test "$(lipo -archs out-denort/libdenort.dylib)" = "$want_arch" ||
+            { echo "::error::libdenort.dylib is $(lipo -archs out-denort/libdenort.dylib), not $TARGET"; exit 1; }
+          otool -L out-denort/libdenort.dylib
+          ls -la out-denort
+
+      # Step 4: Sign and notarize all built binaries in ONE keychain + ONE
+      # `notarytool submit` round-trip (~1.2m instead of 3x sequential).
+      # Executables (`denort`, `denort-slim`) receive hardened runtime +
+      # entitlements; `libdenort.dylib` is signed as a dylib (sign_macos.sh).
+      - name: Sign & notarize built binaries (macOS)
+        if: env.BUILD_DENORT == 'true' || env.BUILD_DENORT_BIN == 'true' || env.BUILD_DENORT_SLIM == 'true'
+        env:
+          APPLE_DEVELOPER_ID_CERT: ${{ secrets.APPLE_DEVELOPER_ID_CERT }}
+          APPLE_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          to_sign=()
+          if [ "$BUILD_DENORT" = true ]; then to_sign+=(out-denort/libdenort.dylib); fi
+          if [ "$BUILD_DENORT_BIN" = true ]; then to_sign+=(stage-sign/denort); fi
+          if [ "$BUILD_DENORT_SLIM" = true ]; then to_sign+=(stage-sign/denort-slim); fi
+          bash .github/denext-runtime/sign_macos.sh --entitlements cli/entitlements.plist "${to_sign[@]}"
+
+      # Step 5: Assemble denort + denort-slim archives in parallel.
+      - name: Assemble denort & denort-slim
+        if: env.BUILD_DENORT_BIN == 'true' || env.BUILD_DENORT_SLIM == 'true'
+        run: |
+          set -euo pipefail
+          pids=()
+          if [ "$BUILD_DENORT_BIN" = true ]; then
+            mkdir -p dist-denort
+            cp stage/TOOLCHAIN.json "dist-denort/deno-denort-$VERSION-$TARGET.toolchain.json"
+            DENORT_BIN=stage-sign/denort OUT_DIR=dist-denort bash .github/denext-runtime/assemble_denort.sh &
+            pids+=($!)
+          fi
+          if [ "$BUILD_DENORT_SLIM" = true ]; then
+            mkdir -p dist-denort-slim
+            ASSET_PREFIX=deno-denort-slim DENORT_BIN=stage-sign/denort-slim OUT_DIR=dist-denort-slim bash .github/denext-runtime/assemble_denort.sh &
+            pids+=($!)
+          fi
+          for pid in "${pids[@]}"; do
+            wait "$pid"
+          done
+
+      # Step 6: Attest all produced symbol tarballs and denort zips.
+      - name: Stage attestation subjects
+        id: stage_attest
+        run: |
+          set -euo pipefail
+          mkdir -p attest-subjects
+          shopt -s nullglob
+          count=0
+          for f in symbols-denort/*.tar.gz symbols-denort-bin/*.tar.gz symbols-denort-slim/*.tar.gz symbols-cli/*.tar.gz dist-denort/*.zip dist-denort-slim/*.zip; do
+            ln -f "$f" "attest-subjects/$(basename "$f")"
+            count=$((count + 1))
+          done
+          ls -la attest-subjects
+          echo "has_files=$([ "$count" -gt 0 ] && echo true || echo false)" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_mac
+        if: steps.stage_attest.outputs.has_files == 'true'
+        continue-on-error: true
+        with:
+          subject-path: attest-subjects/*
+
+      - name: Wait before retrying the attestation
+        if: steps.stage_attest.outputs.has_files == 'true' && steps.attest_mac.outcome == 'failure'
+        run: sleep 30
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_mac_retry
+        if: steps.stage_attest.outputs.has_files == 'true' && steps.attest_mac.outcome == 'failure'
+        continue-on-error: true
+        with:
+          subject-path: attest-subjects/*
+
+      - name: Wait before final attestation retry
+        if: steps.stage_attest.outputs.has_files == 'true' && steps.attest_mac.outcome == 'failure' && steps.attest_mac_retry.outcome == 'failure'
+        run: sleep 90
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.stage_attest.outputs.has_files == 'true' && steps.attest_mac.outcome == 'failure' && steps.attest_mac_retry.outcome == 'failure'
+        with:
+          subject-path: attest-subjects/*
+
+      # Step 7: Upload the exact same artifact names expected by package, cli,
+      # publish, and tag_reuse.py. `compression-level: 0` avoids re-compressing
+      # already-compressed `.zip` / `.tar.gz` archives.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.BUILD_DENORT == 'true' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
+        with:
+          name: symbols-denort-${{ inputs.target }}
+          path: symbols-denort/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.BUILD_DENORT == 'true'
+        with:
+          name: denort-${{ inputs.target }}
+          path: out-denort/
+          retention-days: 14
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.BUILD_DENORT_BIN == 'true' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
+        with:
+          name: symbols-denort-bin-${{ inputs.target }}
+          path: symbols-denort-bin/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.BUILD_DENORT_BIN == 'true'
+        with:
+          name: denort-bin-${{ inputs.target }}
+          path: dist-denort/
+          retention-days: 30
+          compression-level: 0
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.BUILD_DENORT_SLIM == 'true' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
+        with:
+          name: symbols-denort-slim-bin-${{ inputs.target }}
+          path: symbols-denort-slim/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.BUILD_DENORT_SLIM == 'true'
+        with:
+          name: denort-slim-bin-${{ inputs.target }}
+          path: dist-denort-slim/
+          retention-days: 30
+          compression-level: 0
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.BUILD_CLI == 'true' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
+        with:
+          name: symbols-cli-${{ inputs.target }}
+          path: symbols-cli/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.BUILD_CLI == 'true'
+        with:
+          name: cli-unsigned-${{ inputs.target }}
+          path: cli-unsigned/
+          retention-days: 3
+
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats || true

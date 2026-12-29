@@ -36,9 +36,9 @@ mkdir -p "$rt_root"
 cp "$denort_bin" "$rt_root/$rt_bin"
 chmod +x "$rt_root/$rt_bin"
 if command -v zip >/dev/null 2>&1; then
-  (cd "$rt_root" && zip -q -9 -r "$rt_archive" .)
+  (cd "$rt_root" && zip -q -6 -r "$rt_archive" .)
 else
-  (cd "$rt_root" && 7z a -tzip -bd -mx=9 "$(native_path "$rt_archive")" . >/dev/null)
+  (cd "$rt_root" && 7z a -tzip -bd -mx=5 -mmt=on "$(native_path "$rt_archive")" . >/dev/null)
 fi
 echo "$(sha256_of "$rt_archive")  $rt_name.zip" >"$rt_archive.sha256"
 echo "assembled $rt_name.zip ($(size_of "$rt_archive") bytes)"

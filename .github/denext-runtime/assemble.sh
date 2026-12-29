@@ -137,7 +137,7 @@ EOF
   archive="$out_dir/$name.$ext"
   rm -f "$archive"
   if [ "$ext" = zip ]; then
-    (cd "$root" && 7z a -tzip -bd -mx=9 "$(native_path "$archive")" . >/dev/null)
+    (cd "$root" && 7z a -tzip -bd -mx=5 -mmt=on "$(native_path "$archive")" . >/dev/null)
   else
     tar -czf "$archive" -C "$root" .
   fi

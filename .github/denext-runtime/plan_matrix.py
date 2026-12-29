@@ -393,42 +393,68 @@ def allocate(targets, env):
     picked = picked_free(env)
     cap = 0 if "macos" in gh_off else macos_cap(env)
     blocked = picked_blocked(env)
+    consolidated_macos = _flag(env, "MACOS_CONSOLIDATED")
     hosted_macos = 0
     jobs = [j for j in JOBS if j[0] not in skip]
     needs = {k: [n for n in ns if n not in skip] for k, _, ns in jobs}
     field = {k: f for k, f, _ in jobs}
-    depth = {}
-    for k, _, _ in jobs:
-        depth[k] = 1 + max((depth[n] for n in needs[k]), default=-1)
+    mac_build_stages = ("denort", "denort_bin", "denort_slim_bin", "cli_build")
+    mac_jobs = [
+        ("laufey", "laufey_runner", ()),
+        ("mac_build", "runner", ()),
+        ("package", "package_runner", ("laufey", "mac_build")),
+        ("cli", "runner", ("mac_build",)),
+        ("e2e_fork", "gui_runner", ("package", "cli")),
+    ]
+    mac_skip = set(skip)
+    if all(s in skip for s in mac_build_stages):
+        mac_skip.add("mac_build")
+    mac_jobs = [j for j in mac_jobs if j[0] not in mac_skip]
+    mac_needs = {k: [n for n in ns if n not in mac_skip] for k, _, ns in mac_jobs}
+    mac_field = {k: f for k, f, _ in mac_jobs}
+
+    def _depths(job_list, needs_map):
+        d = {}
+        for k, _, _ in job_list:
+            d[k] = 1 + max((d[n] for n in needs_map[k]), default=-1)
+        return d
+
+    depth = _depths(jobs, needs)
+    mac_depth = _depths(mac_jobs, mac_needs)
     legs = []
     for ti, t in enumerate(targets):
         t["runs_on"] = {}
-        label = {k: _label(t[field[k]]) for k, _, _ in jobs}
+        use_mac = consolidated_macos and t["target"].endswith("-apple-darwin")
+        t_jobs = mac_jobs if use_mac else jobs
+        t_needs = mac_needs if use_mac else needs
+        t_field = mac_field if use_mac else field
+        t_depth = mac_depth if use_mac else depth
+        label = {k: _label(t[t_field[k]]) for k, _, _ in t_jobs}
 
-        def chain(k):
+        def chain(k, _jobs=t_jobs, _needs=t_needs, _label_map=label):
             return 1 + max(
-                (chain(s) for s, _, _ in jobs if k in needs[s] and label[s] == label[k]),
+                (chain(s, _jobs, _needs, _label_map) for s, _, _ in _jobs if k in _needs[s] and _label_map[s] == _label_map[k]),
                 default=0,
             )
 
-        for ji, (k, _, _) in enumerate(jobs):
-            legs.append((depth[k], -chain(k), ti, ji, t, k, label))
+        for ji, (k, _, _) in enumerate(t_jobs):
+            legs.append((t_depth[k], -chain(k), ti, ji, t, k, label, t_needs, t_field))
     legs.sort(key=lambda leg: leg[:4])
     free = {}
     held = {}  # (target index, job): the leg holds a slot not yet passed on
-    for _, _, ti, _, t, k, label in legs:
+    for _, _, ti, _, t, k, label, t_needs, t_field in legs:
         # The pools this leg may run on, in order: (label, runs-on).
         candidates = []
         if label[k] is not None:
-            candidates.append((label[k], t[field[k]]))
-        fallback = t.get("runner_fallback") if field[k] == "runner" else None
+            candidates.append((label[k], t[t_field[k]]))
+        fallback = t.get("runner_fallback") if t_field[k] == "runner" else None
         if fallback is not None:
             fl = _label(fallback)
             if fl is not None and fl != label[k]:
                 candidates.append((fl, fallback))
         chosen = None
         for pool, runner in candidates:
-            heir = next((n for n in needs[k] if held.get((ti, n)) == pool), None)
+            heir = next((n for n in t_needs[k] if held.get((ti, n)) == pool), None)
             if heir is not None:
                 del held[(ti, heir)]
                 chosen = (pool, runner)
@@ -461,7 +487,9 @@ def allocate(targets, env):
             held[(ti, k)] = chosen[0]
         t["runs_on"][k] = chosen[1] if chosen is not None else t["os"]
     for t in targets:
-        t["runs_on"] = {k: t["runs_on"][k] for k, _, _ in jobs}
+        use_mac = consolidated_macos and t["target"].endswith("-apple-darwin")
+        t_jobs = mac_jobs if use_mac else jobs
+        t["runs_on"] = {k: t["runs_on"][k] for k, _, _ in t_jobs}
     return targets
 
 

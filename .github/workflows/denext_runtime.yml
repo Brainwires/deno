@@ -74,6 +74,7 @@ on:
       - '.cargo/**'
       - '.github/denext-runtime/**'
       - '.github/workflows/denext_runtime.yml'
+      - '.github/workflows/denext_runtime_*.yml'
 
 permissions:
   contents: read
@@ -165,7 +166,7 @@ jobs:
           # setup starts in guard's slot when guard ends (it needs guard);
           # publish, hours later, follows guard's choice too rather than
           # holding a slot of this pick.
-          jobs: guard=linux-x64@ubuntu-24.04 setup=~guard harness=linux-x64@ubuntu-24.04 publish=~guard
+          jobs: guard=linux-x64@ubuntu-24.04 setup=~guard harness=linux-x64@ubuntu-24.04
           vars: ${{ toJSON(vars) }}
 
   # The verified-SHA guard (.github/denext-runtime/guard_verified.py, DENEXT.md
@@ -251,6 +252,13 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       linux_matrix: ${{ steps.plan.outputs.linux_matrix }}
+      non_mac_matrix: ${{ steps.plan.outputs.non_mac_matrix }}
+      mac_arm64_matrix: ${{ steps.plan.outputs.mac_arm64_matrix }}
+      mac_x64_matrix: ${{ steps.plan.outputs.mac_x64_matrix }}
+      mac_arm64_runner: ${{ steps.plan.outputs.mac_arm64_runner }}
+      mac_x64_runner: ${{ steps.plan.outputs.mac_x64_runner }}
+      mac_arm64_rosetta: ${{ steps.plan.outputs.mac_arm64_rosetta }}
+      mac_x64_rosetta: ${{ steps.plan.outputs.mac_x64_rosetta }}
       version: ${{ steps.plan.outputs.version }}
       deno_version: ${{ steps.plan.outputs.deno_version }}
       upstream_version: ${{ steps.plan.outputs.upstream_version }}
@@ -281,6 +289,8 @@ jobs:
             cli/rt_desktop/Cargo.toml
             Cargo.lock
             .github/workflows/denext_runtime.yml
+            .github/workflows/denext_runtime_macos_build.yml
+            .github/workflows/denext_runtime_package.yml
             .github/denext-runtime/tag_gate.py
             .github/denext-runtime/test_carry_forward.py
             .github/denext-runtime/engine_staleness.py
@@ -299,6 +309,8 @@ jobs:
             cli/rt_desktop/Cargo.toml
             Cargo.lock
             .github/workflows/denext_runtime.yml
+            .github/workflows/denext_runtime_macos_build.yml
+            .github/workflows/denext_runtime_package.yml
             .github/denext-runtime/tag_gate.py
             .github/denext-runtime/test_carry_forward.py
             .github/denext-runtime/engine_staleness.py
@@ -343,7 +355,13 @@ jobs:
           RUNNER_LINUX_X64_GUI: ${{ vars.RUNNER_LINUX_X64_GUI }}
           RUNNER_LINUX_ARM64_GUI: ${{ vars.RUNNER_LINUX_ARM64_GUI }}
           RUNNER_WINDOWS_X64_GUI: ${{ vars.RUNNER_WINDOWS_X64_GUI }}
-          RUNNER_WINDOWS_ARM_GUI: ${{ vars.RUNNER_WINDOWS_ARM_GUI }}
+          # Default Windows ARM64 launch jobs (package + e2e_fork) to GitHub's
+          # windows-11-arm image (zero MINI_VM_MAX contention with mac-arm and
+          # fast Azure artifact upload vs home uplink); override via repo var.
+          RUNNER_WINDOWS_ARM_GUI: ${{ vars.RUNNER_WINDOWS_ARM_GUI || 'windows-11-arm' }}
+          # Consolidate macOS builds into 1 job per target (denext_runtime_macos_build.yml)
+          # so mac-arm runs arm64 and x64 in 1 wave instead of 4 waves.
+          MACOS_CONSOLIDATED: '1'
           # 1: x86_64-apple-darwin's build jobs run on the arm64 pool (Apple M5 Pro)
           # with the x86_64 toolchain under Rosetta 2 (`rosetta`, plan_matrix.py).
           MACOS_X64_ON_ARM: ${{ vars.MACOS_X64_ON_ARM }}
@@ -595,9 +613,23 @@ jobs:
           # the macOS laufey legs and rpm-smoke.
           matrix=$(TARGETS="$TARGETS" python3 -I .github/denext-runtime/plan_matrix.py)
           linux_matrix=$(MATRIX="$matrix" python3 -c 'import json, os; print(json.dumps([t for t in json.loads(os.environ["MATRIX"]) if "-linux-" in t["target"]]))')
+          non_mac_matrix=$(MATRIX="$matrix" python3 -c 'import json, os; print(json.dumps([t for t in json.loads(os.environ["MATRIX"]) if not t["target"].endswith("-apple-darwin")]))')
+          mac_arm64_matrix=$(MATRIX="$matrix" python3 -c 'import json, os; print(json.dumps([t for t in json.loads(os.environ["MATRIX"]) if t["target"] == "aarch64-apple-darwin"]))')
+          mac_x64_matrix=$(MATRIX="$matrix" python3 -c 'import json, os; print(json.dumps([t for t in json.loads(os.environ["MATRIX"]) if t["target"] == "x86_64-apple-darwin"]))')
+          mac_arm64_runner=$(MATRIX="$mac_arm64_matrix" python3 -c 'import json, os; ms = json.loads(os.environ["MATRIX"]); t = ms[0] if ms else {}; print(json.dumps(t.get("runs_on", {}).get("mac_build") or t.get("runner") or t.get("os") or "macos-15"))')
+          mac_x64_runner=$(MATRIX="$mac_x64_matrix" python3 -c 'import json, os; ms = json.loads(os.environ["MATRIX"]); t = ms[0] if ms else {}; print(json.dumps(t.get("runs_on", {}).get("mac_build") or t.get("runner") or t.get("os") or "macos-15-intel"))')
+          mac_arm64_rosetta=$(MATRIX="$mac_arm64_matrix" python3 -c 'import json, os; ms = json.loads(os.environ["MATRIX"]); print("true" if ms and ms[0].get("rosetta") else "false")')
+          mac_x64_rosetta=$(MATRIX="$mac_x64_matrix" python3 -c 'import json, os; ms = json.loads(os.environ["MATRIX"]); print("true" if ms and ms[0].get("rosetta") else "false")')
           {
             echo "matrix=$matrix"
             echo "linux_matrix=$linux_matrix"
+            echo "non_mac_matrix=$non_mac_matrix"
+            echo "mac_arm64_matrix=$mac_arm64_matrix"
+            echo "mac_x64_matrix=$mac_x64_matrix"
+            echo "mac_arm64_runner=$mac_arm64_runner"
+            echo "mac_x64_runner=$mac_x64_runner"
+            echo "mac_arm64_rosetta=$mac_arm64_rosetta"
+            echo "mac_x64_rosetta=$mac_x64_rosetta"
             echo "version=$version"
             echo "deno_version=$deno_version"
             echo "upstream_version=$upstream_version"
@@ -1057,12 +1089,70 @@ jobs:
         if: always() && env.RUSTC_WRAPPER == 'sccache'
         run: sccache --show-stats || true
 
-  # libdenort (the `denort_desktop` cdylib) from this branch, release profile
-  # (fat LTO, codegen-units=1, opt-level=z), as deno's own release builds it.
+  # Consolidated macOS builds (1 job per arch on mac-arm's 2 slots instead of
+  # 4 serialized waves): builds deno + denort + denort-slim + libdenort in ONE
+  # shared target/release/, installs ld64.lld once, notarizes all binaries in
+  # one notarytool submit, and emits the exact same artifact names.
+  mac_build_arm64:
+    name: mac build
+    needs: setup
+    if: ${{ !cancelled() && needs.setup.result == 'success' && needs.setup.outputs.mac_arm64_matrix != '[]' && (!needs.setup.outputs.reuse_cli || !needs.setup.outputs.reuse_denort_bin || !needs.setup.outputs.reuse_denort_slim_bin || (!needs.setup.outputs.reuse_denort && !inputs.cli_only)) }}
+    uses: ./.github/workflows/denext_runtime_macos_build.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    with:
+      target: aarch64-apple-darwin
+      os: macos-15
+      runs_on_json: ${{ needs.setup.outputs.mac_arm64_runner }}
+      rosetta: ${{ needs.setup.outputs.mac_arm64_rosetta == 'true' }}
+      version: ${{ needs.setup.outputs.version }}
+      laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
+      laufey_repository: ${{ env.LAUFEY_REPOSITORY }}
+      stock_deno_version: ${{ env.STOCK_DENO_VERSION }}
+      apple_team_id: ${{ env.APPLE_TEAM_ID }}
+      release_version: ${{ inputs.release_version }}
+      cli_only: ${{ inputs.cli_only }}
+      reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
+      reuse_denort_bin: ${{ needs.setup.outputs.reuse_denort_bin }}
+      reuse_denort_slim_bin: ${{ needs.setup.outputs.reuse_denort_slim_bin }}
+      reuse_cli: ${{ needs.setup.outputs.reuse_cli }}
+
+  mac_build_x64:
+    name: mac build
+    needs: setup
+    if: ${{ !cancelled() && needs.setup.result == 'success' && needs.setup.outputs.mac_x64_matrix != '[]' && (!needs.setup.outputs.reuse_cli || !needs.setup.outputs.reuse_denort_bin || !needs.setup.outputs.reuse_denort_slim_bin || (!needs.setup.outputs.reuse_denort && !inputs.cli_only)) }}
+    uses: ./.github/workflows/denext_runtime_macos_build.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    with:
+      target: x86_64-apple-darwin
+      os: macos-15-intel
+      runs_on_json: ${{ needs.setup.outputs.mac_x64_runner }}
+      rosetta: ${{ needs.setup.outputs.mac_x64_rosetta == 'true' }}
+      version: ${{ needs.setup.outputs.version }}
+      laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
+      laufey_repository: ${{ env.LAUFEY_REPOSITORY }}
+      stock_deno_version: ${{ env.STOCK_DENO_VERSION }}
+      apple_team_id: ${{ env.APPLE_TEAM_ID }}
+      release_version: ${{ inputs.release_version }}
+      cli_only: ${{ inputs.cli_only }}
+      reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
+      reuse_denort_bin: ${{ needs.setup.outputs.reuse_denort_bin }}
+      reuse_denort_slim_bin: ${{ needs.setup.outputs.reuse_denort_slim_bin }}
+      reuse_cli: ${{ needs.setup.outputs.reuse_cli }}
+
+  # libdenort (the `denort_desktop` cdylib) from this branch for Linux & Windows
+  # (macOS targets build in `mac_build_arm64` / `mac_build_x64` above).
   denort:
     name: denort / ${{ matrix.target }}
     needs: setup
-    if: ${{ !needs.setup.outputs.reuse_denort && !inputs.cli_only }}
+    if: ${{ !needs.setup.outputs.reuse_denort && !inputs.cli_only && needs.setup.outputs.non_mac_matrix != '[]' }}
     # Scopes signing secrets (APPLE_DEVELOPER_ID_CERT, …) to release tags and admin-only release-branch dispatches; all other runs use the secretless `ci` environment.
     environment: ${{ ((github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (github.event_name == 'workflow_dispatch' && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'train/') || startsWith(github.ref_name, 'rel/')))) && 'release' || 'ci' }}
     # matrix.runs_on.<job>: the self-hosted runner the repository variables
@@ -1080,7 +1170,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.setup.outputs.matrix) }}
+        include: ${{ fromJSON(needs.setup.outputs.non_mac_matrix) }}
     defaults:
       run:
         shell: bash
@@ -1112,11 +1202,17 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift \
-            /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft || true
-          sudo docker image prune --all --force >/dev/null 2>&1 || true
-          df -h /
+          avail_gb=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          if [ "${avail_gb:-0}" -lt 32 ]; then
+            sudo rm -rf /usr/local/lib/android &
+            sudo rm -rf /opt/hostedtoolcache/CodeQL &
+            sudo rm -rf /usr/share/dotnet &
+            sudo rm -rf /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift &
+            wait || true
+            df -h /
+          else
+            echo "Free disk space sufficient (${avail_gb}G >= 32G); skipping prune"
+          fi
 
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
@@ -1443,6 +1539,7 @@ jobs:
           name: symbols-denort-${{ matrix.target }}
           path: symbols/
           retention-days: 14
+          compression-level: 0
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1469,7 +1566,7 @@ jobs:
   denort_bin:
     name: denort bin / ${{ matrix.target }}
     needs: setup
-    if: ${{ !needs.setup.outputs.reuse_denort_bin }}
+    if: ${{ !needs.setup.outputs.reuse_denort_bin && needs.setup.outputs.non_mac_matrix != '[]' }}
     # Scopes signing secrets (APPLE_DEVELOPER_ID_CERT, …) to release tags and admin-only release-branch dispatches; all other runs use the secretless `ci` environment.
     environment: ${{ ((github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (github.event_name == 'workflow_dispatch' && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'train/') || startsWith(github.ref_name, 'rel/')))) && 'release' || 'ci' }}
     # matrix.runs_on.<job>: the self-hosted runner the repository variables
@@ -1486,7 +1583,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.setup.outputs.matrix) }}
+        include: ${{ fromJSON(needs.setup.outputs.non_mac_matrix) }}
     defaults:
       run:
         shell: bash
@@ -1519,11 +1616,17 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift \
-            /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft || true
-          sudo docker image prune --all --force >/dev/null 2>&1 || true
-          df -h /
+          avail_gb=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          if [ "${avail_gb:-0}" -lt 32 ]; then
+            sudo rm -rf /usr/local/lib/android &
+            sudo rm -rf /opt/hostedtoolcache/CodeQL &
+            sudo rm -rf /usr/share/dotnet &
+            sudo rm -rf /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift &
+            wait || true
+            df -h /
+          else
+            echo "Free disk space sufficient (${avail_gb}G >= 32G); skipping prune"
+          fi
 
       # As the `cli` job's (the arm64 runner ran out of memory linking).
       - name: Swap (Linux aarch64)
@@ -1821,6 +1924,7 @@ jobs:
           name: symbols-denort-bin-${{ matrix.target }}
           path: symbols/
           retention-days: 14
+          compression-level: 0
           if-no-files-found: warn
 
       # What denort was built with. Not in the archive (it holds just the
@@ -1870,6 +1974,7 @@ jobs:
           name: denort-bin-${{ matrix.target }}
           path: dist/
           retention-days: 30
+          compression-level: 0
 
       - name: sccache stats
         if: always() && env.RUSTC_WRAPPER == 'sccache'
@@ -1883,7 +1988,7 @@ jobs:
   denort_slim_bin:
     name: denort slim bin / ${{ matrix.target }}
     needs: setup
-    if: ${{ !needs.setup.outputs.reuse_denort_slim_bin }}
+    if: ${{ !needs.setup.outputs.reuse_denort_slim_bin && needs.setup.outputs.non_mac_matrix != '[]' }}
     # Scopes signing secrets (APPLE_DEVELOPER_ID_CERT, …) to release tags and admin-only release-branch dispatches; all other runs use the secretless `ci` environment.
     environment: ${{ ((github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (github.event_name == 'workflow_dispatch' && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'train/') || startsWith(github.ref_name, 'rel/')))) && 'release' || 'ci' }}
     runs-on: ${{ ((startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && matrix.os) || matrix.runs_on.denort_slim_bin || matrix.runner || matrix.os }}
@@ -1895,7 +2000,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.setup.outputs.matrix) }}
+        include: ${{ fromJSON(needs.setup.outputs.non_mac_matrix) }}
     defaults:
       run:
         shell: bash
@@ -1926,11 +2031,17 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift \
-            /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft || true
-          sudo docker image prune --all --force >/dev/null 2>&1 || true
-          df -h /
+          avail_gb=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          if [ "${avail_gb:-0}" -lt 32 ]; then
+            sudo rm -rf /usr/local/lib/android &
+            sudo rm -rf /opt/hostedtoolcache/CodeQL &
+            sudo rm -rf /usr/share/dotnet &
+            sudo rm -rf /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift &
+            wait || true
+            df -h /
+          else
+            echo "Free disk space sufficient (${avail_gb}G >= 32G); skipping prune"
+          fi
 
       - name: Swap (Linux aarch64)
         if: matrix.target == 'aarch64-unknown-linux-gnu'
@@ -2159,6 +2270,7 @@ jobs:
           name: symbols-denort-slim-bin-${{ matrix.target }}
           path: symbols/
           retention-days: 14
+          compression-level: 0
           if-no-files-found: warn
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -2194,6 +2306,7 @@ jobs:
           name: denort-slim-bin-${{ matrix.target }}
           path: dist/
           retention-days: 30
+          compression-level: 0
 
       - name: sccache stats
         if: always() && env.RUSTC_WRAPPER == 'sccache'
@@ -2206,7 +2319,7 @@ jobs:
   cli_build:
     name: cli build / ${{ matrix.target }}
     needs: setup
-    if: ${{ !needs.setup.outputs.reuse_cli }}
+    if: ${{ !needs.setup.outputs.reuse_cli && needs.setup.outputs.non_mac_matrix != '[]' }}
     runs-on: ${{ ((startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && matrix.os) || matrix.runs_on.cli_build || matrix.runner || matrix.os }}
     timeout-minutes: 355
     permissions:
@@ -2216,7 +2329,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.setup.outputs.matrix) }}
+        include: ${{ fromJSON(needs.setup.outputs.non_mac_matrix) }}
     defaults:
       run:
         shell: bash
@@ -2249,11 +2362,17 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift \
-            /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft || true
-          sudo docker image prune --all --force >/dev/null 2>&1 || true
-          df -h /
+          avail_gb=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          if [ "${avail_gb:-0}" -lt 32 ]; then
+            sudo rm -rf /usr/local/lib/android &
+            sudo rm -rf /opt/hostedtoolcache/CodeQL &
+            sudo rm -rf /usr/share/dotnet &
+            sudo rm -rf /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift &
+            wait || true
+            df -h /
+          else
+            echo "Free disk space sufficient (${avail_gb}G >= 32G); skipping prune"
+          fi
 
       - name: Swap (Linux aarch64)
         if: matrix.target == 'aarch64-unknown-linux-gnu'
@@ -2482,6 +2601,7 @@ jobs:
           name: symbols-cli-${{ matrix.target }}
           path: symbols/
           retention-days: 14
+          compression-level: 0
           if-no-files-found: warn
 
       - name: Stage unsigned CLI + pin stamper
@@ -2510,11 +2630,11 @@ jobs:
   # and attests.
   cli:
     name: cli / ${{ matrix.target }}
-    needs: [setup, denort_bin, denort_slim_bin, cli_build]
+    needs: [setup, denort_bin, denort_slim_bin, cli_build, mac_build_arm64, mac_build_x64]
     # !cancelled() (not success()): it finalizes on reused denort / denort-slim
-    # bins (setup's reuse_denort_bin / reuse_denort_slim_bin). Not always(): a
-    # cancelled run must not start it.
-    if: ${{ !cancelled() && needs.setup.result == 'success' && !needs.setup.outputs.reuse_cli && (needs.denort_bin.result == 'success' || (needs.denort_bin.result == 'skipped' && needs.setup.outputs.reuse_denort_bin != '')) && (needs.denort_slim_bin.result == 'success' || (needs.denort_slim_bin.result == 'skipped' && needs.setup.outputs.reuse_denort_slim_bin != '')) && needs.cli_build.result == 'success' }}
+    # bins (setup's reuse_denort_bin / reuse_denort_slim_bin) and handles
+    # single-target dispatches where non_mac_matrix or mac_*_matrix is empty.
+    if: ${{ !cancelled() && needs.setup.result == 'success' && !needs.setup.outputs.reuse_cli && (needs.setup.outputs.non_mac_matrix == '[]' || ((needs.denort_bin.result == 'success' || (needs.denort_bin.result == 'skipped' && needs.setup.outputs.reuse_denort_bin != '')) && (needs.denort_slim_bin.result == 'success' || (needs.denort_slim_bin.result == 'skipped' && needs.setup.outputs.reuse_denort_slim_bin != '')) && needs.cli_build.result == 'success')) && (needs.setup.outputs.mac_arm64_matrix == '[]' || needs.mac_build_arm64.result == 'success') && (needs.setup.outputs.mac_x64_matrix == '[]' || needs.mac_build_x64.result == 'success') }}
     # Scopes signing secrets (APPLE_DEVELOPER_ID_CERT, …) to release tags and admin-only release-branch dispatches; all other runs use the secretless `ci` environment.
     environment: ${{ ((github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (github.event_name == 'workflow_dispatch' && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'train/') || startsWith(github.ref_name, 'rel/')))) && 'release' || 'ci' }}
     runs-on: ${{ ((startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && matrix.os) || matrix.runs_on.cli || matrix.runner || matrix.os }}
@@ -2799,394 +2919,78 @@ jobs:
           name: cli-${{ matrix.target }}
           path: dist/
           retention-days: 30
+          compression-level: 0
 
   # Assemble the archives, check them, package the smoke app with the stock
   # CLI, try to launch it, run the e2e suite (.github/denext-runtime/e2e)
   # on both backends, attest.
-  # `!cancelled()` lets it run when laufey or denort was skipped because a
-  # reuse_*_run_id supplies its artifacts. A failed laufey or denort skips it:
-  # running anyway only failed in download-artifact and then in every
-  # `!cancelled()` e2e step, burying the build failure under red packaging.
+  # Split across 3 independent calls to `denext_runtime_package.yml` (non-macOS
+  # Linux+Windows, macOS arm64, macOS x64) so each platform starts packaging
+  # the instant its own `denort` / `mac_build_*` finishes instead of waiting
+  # behind a global 6-target matrix barrier. All three callers share `name: package`,
+  # so GitHub Actions names every job `package / <target>`.
   package:
-    name: package / ${{ matrix.target }}
+    name: package
     needs: [setup, laufey, denort]
-    if: ${{ !cancelled() && !inputs.cli_only && !needs.setup.outputs.reuse_package && needs.setup.result == 'success' && (needs.laufey.result == 'success' || (needs.laufey.result == 'skipped' && needs.setup.outputs.reuse_laufey != '')) && (needs.denort.result == 'success' || (needs.denort.result == 'skipped' && needs.setup.outputs.reuse_denort != '')) }}
-    # matrix.package_runner: this job launches the packaged app, so it needs a
-    # GUI login session (plan_matrix.py `gui_runner`; on x64 Windows the
-    # image, as its e2e installs an .msi per machine, which needs an elevated
-    # administrator, and only the win-arm64 pool's job account is one):
-    # the self-hosted runner the repository variables name for that while
-    # its pool has a free slot this job would not wait for
-    # (matrix.runs_on.<job>, the overflow), else the image; the image on a
-    # fork's pull_request / pull_request_target (self-hosted never takes a
-    # fork's code).
-    runs-on: ${{ ((startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && matrix.os) || matrix.runs_on.package || matrix.package_runner || matrix.os }}
-    timeout-minutes: 180
+    if: ${{ !cancelled() && !inputs.cli_only && !needs.setup.outputs.reuse_package && needs.setup.result == 'success' && needs.setup.outputs.non_mac_matrix != '[]' && (needs.laufey.result == 'success' || (needs.laufey.result == 'skipped' && needs.setup.outputs.reuse_laufey != '')) && (needs.denort.result == 'success' || (needs.denort.result == 'skipped' && needs.setup.outputs.reuse_denort != '')) }}
+    uses: ./.github/workflows/denext_runtime_package.yml
     permissions:
       contents: read
       actions: read
       id-token: write
       attestations: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.setup.outputs.matrix) }}
-    defaults:
-      run:
-        shell: bash
-    env:
-      TARGET: ${{ matrix.target }}
-      VERSION: ${{ needs.setup.outputs.version }}
-    steps:
-      - id: checkout_9
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        continue-on-error: true
-        with:
-          sparse-checkout: |
-            .github/denext-runtime
-            LICENSE.md
-          sparse-checkout-cone-mode: false
-      # Once more when it failed: a sparse or partial clone fetches its blobs lazily, outside
-      # actions/checkout's own fetch retries (a GitHub HTTP/2 stream reset killed .36's e2e checkout).
-      - if: steps.checkout_9.outcome == 'failure'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: |
-            .github/denext-runtime
-            LICENSE.md
-          sparse-checkout-cone-mode: false
+    with:
+      matrix_json: ${{ needs.setup.outputs.non_mac_matrix }}
+      version: ${{ needs.setup.outputs.version }}
+      upstream_version: ${{ needs.setup.outputs.upstream_version }}
+      laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
+      cef_version: ${{ needs.setup.outputs.cef_version }}
+      stock_deno_version: ${{ env.STOCK_DENO_VERSION }}
+      e2e_areas: ${{ inputs.e2e_areas }}
+      reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
+      reuse_laufey: ${{ needs.setup.outputs.reuse_laufey }}
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: denort-${{ matrix.target }}
-          path: dl/denort
-          run-id: ${{ needs.setup.outputs.reuse_denort || github.run_id }}
-          github-token: ${{ github.token }}
+  package_mac_arm64:
+    name: package
+    needs: [setup, laufey, mac_build_arm64]
+    if: ${{ !cancelled() && !inputs.cli_only && !needs.setup.outputs.reuse_package && needs.setup.result == 'success' && needs.setup.outputs.mac_arm64_matrix != '[]' && (needs.laufey.result == 'success' || (needs.laufey.result == 'skipped' && needs.setup.outputs.reuse_laufey != '')) && (needs.mac_build_arm64.result == 'success' || (needs.mac_build_arm64.result == 'skipped' && needs.setup.outputs.reuse_denort != '')) }}
+    uses: ./.github/workflows/denext_runtime_package.yml
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    with:
+      matrix_json: ${{ needs.setup.outputs.mac_arm64_matrix }}
+      version: ${{ needs.setup.outputs.version }}
+      upstream_version: ${{ needs.setup.outputs.upstream_version }}
+      laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
+      cef_version: ${{ needs.setup.outputs.cef_version }}
+      stock_deno_version: ${{ env.STOCK_DENO_VERSION }}
+      e2e_areas: ${{ inputs.e2e_areas }}
+      reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
+      reuse_laufey: ${{ needs.setup.outputs.reuse_laufey }}
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: laufey-${{ matrix.target }}
-          path: dl/laufey
-          run-id: ${{ needs.setup.outputs.reuse_laufey || github.run_id }}
-          github-token: ${{ github.token }}
-
-      - name: Install runtime dependencies (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          # Retries, timeouts and a fallback mirror; nothing fetched where
-          # the image has the packages (apt_install.sh).
-          bash .github/denext-runtime/apt_install.sh xvfb xauth dbus dbus-x11 \
-            libwebkit2gtk-4.1-0 libgtk-3-0 libnss3 libnspr4 libatk1.0-0 \
-            libatk-bridge2.0-0 libcups2 libdrm2 libgbm1 libasound2 libpango-1.0-0 \
-            libcairo2 libxcomposite1 libxdamage1 libxrandr2 libxkbcommon0 libxi6 \
-            libxext6 libxfixes3 libdbus-1-3 file \
-            xfwm4 wmctrl xdotool xdg-utils desktop-file-utils \
-            python3-gi gir1.2-glib-2.0 libglib2.0-bin openssl \
-            gnome-keyring gcr \
-            sway libgtk-layer-shell0
-
-      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
-        env:
-          NODE_OPTIONS: --dns-result-order=ipv4first
-        with:
-          deno-version: ${{ env.STOCK_DENO_VERSION }}
-
-      # cl/lib for the Node-API probe addon smoke.sh builds into the app.
-      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
-        if: runner.os == 'Windows'
-        with:
-          arch: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
-
-      # laufey's init_api rejects any C ABI mismatch between the runtime and
-      # the host; fail here instead of at an app's first launch.
-      - name: Check laufey ABI (libdenort vs hosts)
-        run: |
-          set -euo pipefail
-          host_api=$(tar -xOf "dl/laufey/laufey-$TARGET.tar" ./LAUFEY_API_VERSION)
-          host_sha=$(tar -xOf "dl/laufey/laufey-$TARGET.tar" ./licenses/LAUFEY_SHA)
-          rt_api=$(cat dl/denort/LAUFEY_API_VERSION)
-          rt_sha=$(cat dl/denort/LAUFEY_SHA)
-          echo "libdenort: laufey API $rt_api from $rt_sha"
-          echo "hosts:     laufey API $host_api from $host_sha"
-          if [ "$rt_api" != "$host_api" ]; then
-            echo "::error::laufey API mismatch: libdenort $rt_api, hosts $host_api"; exit 1
-          fi
-          if [ "$rt_sha" != "$host_sha" ]; then
-            echo "::error::laufey revision mismatch: libdenort $rt_sha, hosts $host_sha"; exit 1
-          fi
-          echo "LAUFEY_API_VERSION=$host_api" >>"$GITHUB_ENV"
-
-      - name: Assemble
-        id: assemble
-        env:
-          DENORT_DIR: dl/denort
-          LAUFEY_TAR: dl/laufey/laufey-${{ matrix.target }}.tar
-          OUT_DIR: dist
-          # The upstream Deno release the fork is built from (BUILD_INFO.json's
-          # and manifest.json's deno.version; denext's pins read it as `deno`).
-          DENO_VERSION: ${{ needs.setup.outputs.upstream_version }}
-          DENO_SHA: ${{ github.sha }}
-          LAUFEY_SHA: ${{ needs.setup.outputs.laufey_sha }}
-          CEF_VERSION: ${{ needs.setup.outputs.cef_version }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: bash .github/denext-runtime/assemble.sh
-
-      - name: Verify binaries
-        run: |
-          set -euo pipefail
-          . .github/denext-runtime/lib.sh
-          ext=$(archive_ext "$TARGET")
-          for backend in webview cef; do
-            d="$(unix_path "$RUNNER_TEMP")/verify-$backend"
-            rm -rf "$d"
-            unpack_archive "dist/deno-desktop-runtime-$VERSION-$TARGET-$backend.$ext" "$d"
-            echo "::group::verify $backend"
-            bash .github/denext-runtime/verify.sh "$TARGET" "$d"
-            echo "::endgroup::"
-          done
-
-      - name: Smoke (package, webview)
-        env:
-          ARCHIVE: dist/deno-desktop-runtime-${{ needs.setup.outputs.version }}-${{ matrix.target }}-webview.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
-          BACKEND: webview
-          WORK_DIR: ${{ runner.temp }}/smoke-webview
-        run: bash .github/denext-runtime/smoke.sh
-
-      - name: Smoke (package, cef)
-        env:
-          ARCHIVE: dist/deno-desktop-runtime-${{ needs.setup.outputs.version }}-${{ matrix.target }}-cef.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
-          BACKEND: cef
-          WORK_DIR: ${{ runner.temp }}/smoke-cef
-        run: bash .github/denext-runtime/smoke.sh
-
-      # Launch = the real load check: the host loads libdenort (laufey's
-      # init_api rejects an ABI mismatch), the page loads from the app origin
-      # and a POST reaches Deno.serve. The app also loads the Node-API probe
-      # addon (.github/denext-runtime/napi-probe), linked and looked up at run
-      # time, from inside the host. Linux runs under Xvfb.
-      - name: Smoke (launch, webview)
-        id: launch_webview
-        env:
-          BACKEND: webview
-          WORK_DIR: ${{ runner.temp }}/smoke-webview
-        run: bash .github/denext-runtime/launch.sh
-
-      - name: Smoke (launch, cef)
-        id: launch_cef
-        env:
-          BACKEND: cef
-          WORK_DIR: ${{ runner.temp }}/smoke-cef
-        run: bash .github/denext-runtime/launch.sh
-
-      # The e2e suite: one small app per feature area, packaged with the
-      # stock CLI against this archive and driven the way the OS would
-      # (deep links through the registered handler, the .msi on Windows, a
-      # full-app self-update, ...). Every check passes, fails, or is n/a with
-      # the reason. See .github/denext-runtime/e2e/run.ts and DENEXT.md.
-      - name: E2E (webview)
-        id: e2e_webview
-        if: ${{ !cancelled() }}
-        env:
-          ARCHIVE: dist/deno-desktop-runtime-${{ needs.setup.outputs.version }}-${{ matrix.target }}-webview.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
-          BACKEND: webview
-          WORK_DIR: ${{ runner.temp }}/e2e-webview
-          E2E_OUT: ${{ runner.temp }}/e2e-out
-          E2E_AREAS: ${{ inputs.e2e_areas }}
-        run: bash .github/denext-runtime/e2e/e2e.sh
-
-      - name: E2E (cef)
-        id: e2e_cef
-        if: ${{ !cancelled() }}
-        env:
-          ARCHIVE: dist/deno-desktop-runtime-${{ needs.setup.outputs.version }}-${{ matrix.target }}-cef.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
-          BACKEND: cef
-          WORK_DIR: ${{ runner.temp }}/e2e-cef
-          E2E_OUT: ${{ runner.temp }}/e2e-out
-          E2E_AREAS: ${{ inputs.e2e_areas }}
-        run: bash .github/denext-runtime/e2e/e2e.sh
-
-      # A real gnome-keyring whose login keyring is locked, gcr's prompter
-      # installed, an Xvfb display and XDG_SESSION_TYPE unset (as under cron
-      # or xvfb-run in a systemd service): no one can unlock it, so CEF must
-      # pick --password-store=basic (laufey API 45) and nothing that carries
-      # a cookie may stall.
-      - name: E2E (cef, keyring locked, no session type)
-        id: e2e_keyring_locked
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        env:
-          ARCHIVE: dist/deno-desktop-runtime-${{ needs.setup.outputs.version }}-${{ matrix.target }}-cef.tar.gz
-          BACKEND: cef
-          WORK_DIR: ${{ runner.temp }}/e2e-keyring
-          E2E_OUT: ${{ runner.temp }}/e2e-out-keyring
-          # The n/a baseline key (e2e/expected-na.json).
-          E2E_VARIANT: keyring-locked
-          E2E_AREAS: keyring
-          E2E_SECRET_SERVICE: locked
-          E2E_SESSION_TYPE: unset
-        run: bash .github/denext-runtime/e2e/e2e.sh
-
-      # The same locked keyring on a GNOME session where KDE's wallet is
-      # installed (kwalletd5 / 6 activatable, not running): Chromium uses
-      # libsecret there, so KWallet must not count and CEF still picks basic.
-      - name: E2E (cef, keyring locked, KWallet activatable on GNOME)
-        id: e2e_keyring_kwallet
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        env:
-          ARCHIVE: dist/deno-desktop-runtime-${{ needs.setup.outputs.version }}-${{ matrix.target }}-cef.tar.gz
-          BACKEND: cef
-          WORK_DIR: ${{ runner.temp }}/e2e-keyring-kwallet
-          E2E_OUT: ${{ runner.temp }}/e2e-out-keyring-kwallet
-          # The n/a baseline key (e2e/expected-na.json).
-          E2E_VARIANT: keyring-kwallet
-          E2E_AREAS: keyring
-          E2E_SECRET_SERVICE: locked
-          E2E_SESSION_TYPE: unset
-          E2E_KWALLET: activatable
-        run: bash .github/denext-runtime/e2e/e2e.sh
-
-      # One profile across launches with that keyring locked and unlocked in
-      # turn: a profile holding cookies encrypted with the OS key (v11) must
-      # never be switched to --password-store=basic (Chromium would delete
-      # them); the launch that can't reach the key waits for it, and the
-      # cookies are still there once the keyring is unlocked.
-      - name: E2E (cef, OS-key cookies survive a locked keyring)
-        id: e2e_keyring_persist
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        env:
-          ARCHIVE: dist/deno-desktop-runtime-${{ needs.setup.outputs.version }}-${{ matrix.target }}-cef.tar.gz
-          BACKEND: cef
-          WORK_DIR: ${{ runner.temp }}/e2e-keyring-persist
-          E2E_OUT: ${{ runner.temp }}/e2e-out-keyring-persist
-          # The n/a baseline key (e2e/expected-na.json).
-          E2E_VARIANT: keyring-persist
-          E2E_AREAS: keyringpersist
-          E2E_SECRET_SERVICE: locked
-          E2E_SESSION_TYPE: unset
-        run: bash .github/denext-runtime/e2e/e2e.sh
-
-      # The same suite on Wayland: real packaged windows on a headless sway, with
-      # no X server in the session, so a host can't fall back to X11. x86_64
-      # only: the n/a baseline was taken there. The wayland area asks the
-      # compositor what it sees; what no compositor (or sway) can do reports n/a.
-      - name: E2E (webview, Wayland)
-        id: e2e_wayland_webview
-        if: ${{ !cancelled() && matrix.target == 'x86_64-unknown-linux-gnu' }}
-        env:
-          ARCHIVE: dist/deno-desktop-runtime-${{ needs.setup.outputs.version }}-${{ matrix.target }}-webview.tar.gz
-          BACKEND: webview
-          WORK_DIR: ${{ runner.temp }}/e2e-wayland-webview
-          E2E_OUT: ${{ runner.temp }}/e2e-out-wayland
-          # The n/a baseline key (e2e/expected-na.json).
-          E2E_VARIANT: wayland-sway
-          E2E_DISPLAY: wayland
-          E2E_AREAS: ${{ inputs.e2e_areas }}
-        run: bash .github/denext-runtime/e2e/e2e.sh
-
-      - name: E2E (cef, Wayland)
-        id: e2e_wayland_cef
-        if: ${{ !cancelled() && matrix.target == 'x86_64-unknown-linux-gnu' }}
-        env:
-          ARCHIVE: dist/deno-desktop-runtime-${{ needs.setup.outputs.version }}-${{ matrix.target }}-cef.tar.gz
-          BACKEND: cef
-          WORK_DIR: ${{ runner.temp }}/e2e-wayland-cef
-          E2E_OUT: ${{ runner.temp }}/e2e-out-wayland
-          # The n/a baseline key (e2e/expected-na.json).
-          E2E_VARIANT: wayland-sway
-          E2E_DISPLAY: wayland
-          E2E_AREAS: ${{ inputs.e2e_areas }}
-        run: bash .github/denext-runtime/e2e/e2e.sh
-
-      # The reports, the launch logs and each app's own results file
-      # (w/e2e-results: what it recorded with r.set / r.mark, such as the
-      # dnd area's dialogWindowAfterMs), to tell a slow runner from a bug.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with:
-          name: e2e-${{ matrix.target }}
-          path: |
-            ${{ runner.temp }}/e2e-out/
-            ${{ runner.temp }}/e2e-webview/w/logs/
-            ${{ runner.temp }}/e2e-webview/w/e2e-results/
-            ${{ runner.temp }}/e2e-cef/w/logs/
-            ${{ runner.temp }}/e2e-cef/w/e2e-results/
-            ${{ runner.temp }}/e2e-out-keyring/
-            ${{ runner.temp }}/e2e-keyring/w/logs/
-            ${{ runner.temp }}/e2e-keyring/w/e2e-results/
-            ${{ runner.temp }}/e2e-out-keyring-kwallet/
-            ${{ runner.temp }}/e2e-keyring-kwallet/w/logs/
-            ${{ runner.temp }}/e2e-keyring-kwallet/w/e2e-results/
-            ${{ runner.temp }}/e2e-out-keyring-persist/
-            ${{ runner.temp }}/e2e-keyring-persist/w/logs/
-            ${{ runner.temp }}/e2e-keyring-persist/w/e2e-results/
-            ${{ runner.temp }}/e2e-out-wayland/
-            ${{ runner.temp }}/e2e-wayland-webview/w/logs/
-            ${{ runner.temp }}/e2e-wayland-webview/w/e2e-results/
-            ${{ runner.temp }}/e2e-wayland-cef/w/logs/
-            ${{ runner.temp }}/e2e-wayland-cef/w/e2e-results/
-          retention-days: 14
-          if-no-files-found: warn
-
-      - name: Summary
-        if: ${{ !cancelled() }}
-        run: |
-          {
-            echo "### $TARGET"
-            echo "- package webview: ok, package cef: ok"
-            echo "- launch webview: ${{ steps.launch_webview.outcome }}"
-            echo "- launch cef: ${{ steps.launch_cef.outcome }}"
-            echo "- e2e webview: ${{ steps.e2e_webview.outcome }}"
-            echo "- e2e cef: ${{ steps.e2e_cef.outcome }}"
-            echo "- e2e webview, Wayland: ${{ steps.e2e_wayland_webview.outcome }}"
-            echo "- e2e cef, Wayland: ${{ steps.e2e_wayland_cef.outcome }}"
-            echo '```'
-            cat dist/*.sha256
-            echo '```'
-          } >>"$GITHUB_STEP_SUMMARY"
-
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        id: attest_6
-        # Sigstore's transparency log sometimes answers 404 for an entry it
-        # has just written: one retry below, after a pause.
-        continue-on-error: true
-        with:
-          subject-path: |
-            dist/*.tar.gz
-            dist/*.zip
-
-      - name: Wait before retrying the attestation
-        if: steps.attest_6.outcome == 'failure'
-        shell: bash
-        run: sleep 30
-
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        id: attest_6_retry
-        if: steps.attest_6.outcome == 'failure'
-        continue-on-error: true
-        with:
-          subject-path: |
-            dist/*.tar.gz
-            dist/*.zip
-
-      - name: Wait before final attestation retry
-        if: steps.attest_6.outcome == 'failure' && steps.attest_6_retry.outcome == 'failure'
-        shell: bash
-        run: sleep 90
-
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: steps.attest_6.outcome == 'failure' && steps.attest_6_retry.outcome == 'failure'
-        with:
-          subject-path: |
-            dist/*.tar.gz
-            dist/*.zip
-
-      # Also after a failed e2e step: the e2e_fork job runs its areas on these
-      # archives either way (publish still needs this job to pass).
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.assemble.outcome == 'success' }}
-        with:
-          name: runtime-${{ matrix.target }}
-          path: dist/
-          retention-days: 30
+  package_mac_x64:
+    name: package
+    needs: [setup, laufey, mac_build_x64]
+    if: ${{ !cancelled() && !inputs.cli_only && !needs.setup.outputs.reuse_package && needs.setup.result == 'success' && needs.setup.outputs.mac_x64_matrix != '[]' && (needs.laufey.result == 'success' || (needs.laufey.result == 'skipped' && needs.setup.outputs.reuse_laufey != '')) && (needs.mac_build_x64.result == 'success' || (needs.mac_build_x64.result == 'skipped' && needs.setup.outputs.reuse_denort != '')) }}
+    uses: ./.github/workflows/denext_runtime_package.yml
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    with:
+      matrix_json: ${{ needs.setup.outputs.mac_x64_matrix }}
+      version: ${{ needs.setup.outputs.version }}
+      upstream_version: ${{ needs.setup.outputs.upstream_version }}
+      laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
+      cef_version: ${{ needs.setup.outputs.cef_version }}
+      stock_deno_version: ${{ env.STOCK_DENO_VERSION }}
+      e2e_areas: ${{ inputs.e2e_areas }}
+      reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
+      reuse_laufey: ${{ needs.setup.outputs.reuse_laufey }}
 
   # The e2e areas whose app only this fork's own CLI packages as the runtime
   # expects (run.ts's FORK_CLI_AREAS: sidecarint's run grant expands
@@ -3197,8 +3001,8 @@ jobs:
   # build, and still runs when that build fails.
   e2e_fork:
     name: e2e (fork CLI) / ${{ matrix.target }}
-    needs: [setup, package, cli]
-    if: ${{ !cancelled() && !inputs.cli_only && (needs.cli.result == 'success' || (needs.cli.result == 'skipped' && needs.setup.outputs.reuse_cli != '')) && (needs.package.result == 'success' || needs.package.result == 'failure' || (needs.package.result == 'skipped' && needs.setup.outputs.reuse_package != '')) }}
+    needs: [setup, package, package_mac_arm64, package_mac_x64, cli]
+    if: ${{ !cancelled() && !inputs.cli_only && (needs.cli.result == 'success' || (needs.cli.result == 'skipped' && needs.setup.outputs.reuse_cli != '')) && (needs.setup.outputs.non_mac_matrix == '[]' || needs.package.result == 'success' || needs.package.result == 'failure' || (needs.package.result == 'skipped' && needs.setup.outputs.reuse_package != '')) && (needs.setup.outputs.mac_arm64_matrix == '[]' || needs.package_mac_arm64.result == 'success' || needs.package_mac_arm64.result == 'failure' || (needs.package_mac_arm64.result == 'skipped' && needs.setup.outputs.reuse_package != '')) && (needs.setup.outputs.mac_x64_matrix == '[]' || needs.package_mac_x64.result == 'success' || needs.package_mac_x64.result == 'failure' || (needs.package_mac_x64.result == 'skipped' && needs.setup.outputs.reuse_package != '')) }}
     # matrix.gui_runner: this job launches the packaged app, so it needs a
     # GUI login session (plan_matrix.py): the self-hosted runner the
     # repository variables name for that while its pool has a free slot this
@@ -3374,12 +3178,13 @@ jobs:
 
   publish:
     name: publish
-    needs: [runners, setup, package, cli, e2e_fork, rpm-smoke]
+    needs: [setup, package, package_mac_arm64, package_mac_x64, cli, e2e_fork, rpm-smoke]
     # A `cli_only` dry run has no package or e2e_fork job: it still writes
     # (and uploads) the manifest, from the CLI archives alone.
-    if: ${{ !cancelled() && (needs.cli.result == 'success' || (needs.cli.result == 'skipped' && needs.setup.outputs.reuse_cli != '')) && (((needs.package.result == 'success' || (needs.package.result == 'skipped' && needs.setup.outputs.reuse_package != '')) && needs.e2e_fork.result == 'success') || (inputs.cli_only && needs.package.result == 'skipped' && needs.e2e_fork.result == 'skipped')) && (needs.rpm-smoke.result == 'success' || needs.rpm-smoke.result == 'skipped') }}
-    # Our linux-x64 pool while it has a free slot, else ubuntu-24.04 (runners).
-    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').publish || 'ubuntu-24.04' }}
+    if: ${{ !cancelled() && (needs.cli.result == 'success' || (needs.cli.result == 'skipped' && needs.setup.outputs.reuse_cli != '')) && ((((needs.setup.outputs.non_mac_matrix == '[]' || needs.package.result == 'success' || (needs.package.result == 'skipped' && needs.setup.outputs.reuse_package != '')) && (needs.setup.outputs.mac_arm64_matrix == '[]' || needs.package_mac_arm64.result == 'success' || (needs.package_mac_arm64.result == 'skipped' && needs.setup.outputs.reuse_package != '')) && (needs.setup.outputs.mac_x64_matrix == '[]' || needs.package_mac_x64.result == 'success' || (needs.package_mac_x64.result == 'skipped' && needs.setup.outputs.reuse_package != ''))) && needs.e2e_fork.result == 'success') || (inputs.cli_only && needs.package.result == 'skipped' && needs.package_mac_arm64.result == 'skipped' && needs.package_mac_x64.result == 'skipped' && needs.e2e_fork.result == 'skipped')) && (needs.rpm-smoke.result == 'success' || needs.rpm-smoke.result == 'skipped') }}
+    # Always GitHub's ubuntu-24.04: downloads + uploads ~2.5 GB of release assets
+    # (datacenter fiber vs home uplink).
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       # Downloads reused builds from their run; attests what a tag publishes.
@@ -3642,5 +3447,5 @@ jobs:
           # DENEXT.md item 558): one `gh release create <files>` lost the
           # denext.30 release to a 422 on an upload GitHub had stored. A re-run
           # reuses the tag's draft, or finds the release already complete.
-          LATEST=$latest PRERELEASE=$prerelease bash .github/denext-runtime/release_upload.sh notes.md \
+          LATEST=$latest PRERELEASE=$prerelease UPLOAD_JOBS=4 bash .github/denext-runtime/release_upload.sh notes.md \
             dist/*.tar.gz dist/*.zip dist/SHA256SUMS dist/manifest.json "${symbols[@]}"
