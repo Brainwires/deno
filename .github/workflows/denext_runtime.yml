@@ -1290,6 +1290,7 @@ jobs:
         with:
           prefix-key: denext-rel-shared-v2
           shared-key: ${{ matrix.target }}
+          cache-workspace-crates: true
           cache-on-failure: false
           save-if: false
 
@@ -1695,6 +1696,7 @@ jobs:
         with:
           prefix-key: denext-rel-shared-v2
           shared-key: ${{ matrix.target }}
+          cache-workspace-crates: true
           cache-on-failure: false
           save-if: false
 
@@ -2077,6 +2079,7 @@ jobs:
         with:
           prefix-key: denext-rel-shared-v2
           shared-key: ${{ matrix.target }}
+          cache-workspace-crates: true
           cache-on-failure: false
           save-if: false
 
@@ -2415,6 +2418,7 @@ jobs:
           prefix-key: denext-rel-shared-v2
           shared-key: ${{ matrix.target }}
           cache-all-crates: true
+          cache-workspace-crates: true
           cache-on-failure: false
           save-if: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/development-denext' }}
 

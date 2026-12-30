@@ -465,12 +465,13 @@ def allocate(targets, env):
                 else:
                     candidates.append((fl, fallback))
         chosen = None
-        for pool, runner in candidates:
-            heir = next((n for n in t_needs[k] if held.get((ti, n)) == pool), None)
-            if heir is not None:
-                del held[(ti, heir)]
-                chosen = (pool, runner)
-                break
+        if not (consolidated_macos and t["target"] == "x86_64-apple-darwin" and k == "cli"):
+            for pool, runner in candidates:
+                heir = next((n for n in t_needs[k] if held.get((ti, n)) == pool), None)
+                if heir is not None:
+                    del held[(ti, heir)]
+                    chosen = (pool, runner)
+                    break
         if chosen is None:
             for pool, runner in candidates:
                 if pool not in free:
