@@ -7098,8 +7098,9 @@
     },
     "pummel/test-heapsnapshot-near-heap-limit.js": {
       "linux": false,
+      "windows": false,
       "timeoutMs": 60000,
-      "reason": "Linux x86_64 hits V8 Check failed: timer.IsStarted() during --heapsnapshot-near-heap-limit OOM"
+      "reason": "Linux x86_64 and Windows ARM64 hit V8 Check failed: timer.IsStarted() during --heapsnapshot-near-heap-limit OOM"
     },
     "pummel/test-http-many-keep-alive-connections.js": {
       "timeoutMs": 30000,
