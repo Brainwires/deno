@@ -114,12 +114,31 @@ pub fn vendored_dir_name(role: &str) -> String {
 /// What `<tsc> --version` reports (`Version 7.1.0-dev.…` → `7.1.0-dev.…`),
 /// or `None` when it can't be run.
 pub fn version_of(path: &Path) -> Option<String> {
-  let output = std::process::Command::new(path)
-    .arg("--version")
-    .stdin(std::process::Stdio::null())
-    .stderr(std::process::Stdio::null())
-    .output()
-    .ok()?;
+  // Retry briefly on ETXTBSY (ExecutableFileBusy): on Linux a concurrent
+  // thread's fork/exec can momentarily inherit a freshly written executable's
+  // write fd between fork() and execve(), failing the first probe.
+  let mut output = None;
+  for attempt in 0..5 {
+    match std::process::Command::new(path)
+      .arg("--version")
+      .stdin(std::process::Stdio::null())
+      .stderr(std::process::Stdio::null())
+      .output()
+    {
+      Ok(out) => {
+        output = Some(out);
+        break;
+      }
+      Err(err)
+        if err.kind() == std::io::ErrorKind::ExecutableFileBusy
+          && attempt < 4 =>
+      {
+        std::thread::sleep(std::time::Duration::from_millis(10 << attempt));
+      }
+      Err(_) => return None,
+    }
+  }
+  let output = output?;
   if !output.status.success() {
     return None;
   }
