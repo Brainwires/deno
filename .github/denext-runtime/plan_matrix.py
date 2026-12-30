@@ -457,7 +457,13 @@ def allocate(targets, env):
         if fallback is not None:
             fl = _label(fallback)
             if fl is not None and fl != label[k]:
-                candidates.append((fl, fallback))
+                # Keep `cli / x86_64-apple-darwin` on the native Intel MacBook
+                # rather than consuming one of the Mac Mini's two shared VM
+                # slots (`mac-arm` + `win-arm64`).
+                if consolidated_macos and t["target"] == "x86_64-apple-darwin" and k == "cli":
+                    candidates.insert(0, (fl, fallback))
+                else:
+                    candidates.append((fl, fallback))
         chosen = None
         for pool, runner in candidates:
             heir = next((n for n in t_needs[k] if held.get((ti, n)) == pool), None)

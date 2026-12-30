@@ -91,11 +91,11 @@ $sudo apt-get -qq remove --purge -y man-db >/dev/null 2>&1 || true
 tries=${APT_INSTALL_TRIES:-4}
 delay=${APT_INSTALL_DELAY:-15}
 for ((try = 1; try <= tries; try++)); do
-  if [ "$try" -ge 3 ] && [ "${#mirrors[@]}" -gt 0 ]; then
-    use_mirror "${mirrors[$(((try - 3) % ${#mirrors[@]}))]}"
+  if [ "$try" -ge 2 ] && [ "${#mirrors[@]}" -gt 0 ]; then
+    use_mirror "${mirrors[$(((try - 2) % ${#mirrors[@]}))]}"
   fi
-  if timeout 600 $sudo apt-get "${apt_opts[@]}" update -q &&
-    timeout 1200 $sudo apt-get "${apt_opts[@]}" install -y ${recommends[@]+"${recommends[@]}"} "${missing[@]}"; then
+  if timeout 120 $sudo apt-get "${apt_opts[@]}" update -q &&
+    timeout 300 $sudo apt-get "${apt_opts[@]}" install -y ${recommends[@]+"${recommends[@]}"} "${missing[@]}"; then
     exit 0
   fi
   if [ "$try" -lt "$tries" ]; then

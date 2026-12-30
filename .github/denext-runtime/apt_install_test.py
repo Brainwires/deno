@@ -105,8 +105,8 @@ class AptInstall(unittest.TestCase):
         self.assertIn("-o Acquire::http::Timeout=30", install[0])
         update = [c for c in calls if c.endswith("update -q")]
         self.assertTrue(update and all("-o Acquire::Languages=none" in c for c in update))
-        self.assertIn("timeout 600", calls)
-        self.assertIn("timeout 1200", calls)
+        self.assertIn("timeout 120", calls)
+        self.assertIn("timeout 300", calls)
         self.assertIn("azure.archive.ubuntu.com", sources)
 
     def test_with_recommends(self):
@@ -115,24 +115,18 @@ class AptInstall(unittest.TestCase):
         install = [c for c in calls if c.endswith("install -y cmake")]
         self.assertEqual(len(install), 1, calls)
 
-    def test_a_failed_update_is_retried(self):
+    def test_a_failed_update_is_retried_on_fallback_mirror(self):
         result, calls, sources = self.run_script(["cmake"], fail_updates=1)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sum(1 for c in calls if c.endswith("update -q")), 2)
         self.assertIn("try 1 of 4 failed", result.stdout)
-        # Two tries on the image's own mirror: the sources are untouched.
-        self.assertIn("azure.archive.ubuntu.com", sources)
-
-    def test_the_third_try_uses_the_fallback_mirror(self):
-        result, _, sources = self.run_script(["cmake"], fail_updates=2)
-        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("apt sources now use http://archive.ubuntu.com/ubuntu", result.stdout)
         self.assertNotIn("azure.", sources)
         self.assertNotIn("security.ubuntu.com", sources)
         self.assertIn("URIs: http://archive.ubuntu.com/ubuntu/\n", sources)
 
-    def test_the_fourth_try_uses_the_next_mirror(self):
-        result, _, sources = self.run_script(["cmake"], fail_updates=3)
+    def test_the_third_try_uses_the_next_mirror(self):
+        result, _, sources = self.run_script(["cmake"], fail_updates=2)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("URIs: http://mirrors.edge.kernel.org/ubuntu/\n", sources)
 
