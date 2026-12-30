@@ -182,9 +182,9 @@ jobs:
           python3 -I .github/denext-runtime/toolchain_info.py --out stage/TOOLCHAIN.json \
             --require rustc --require cargo
 
-      # Step 1: Build deno + denort_pin_stamper + full denort in ONE Cargo
-      # invocation so all ~800 shared crates resolve, fetch and compile ONCE in
-      # target/release/.
+      # Step 1: Build deno + denort_pin_stamper + full denort sequentially in
+      # the SAME target/release/ directory so ~780 shared crates compile ONCE
+      # without cross-package Cargo feature unification.
       - name: Build deno + denort + pin stamper
         if: env.BUILD_CLI == 'true' || env.BUILD_DENORT_BIN == 'true'
         env:
@@ -193,18 +193,13 @@ jobs:
         run: |
           set -euo pipefail
           df -h . || true
-          pkgs=()
-          feats=()
           if [ "$BUILD_CLI" = true ]; then
-            pkgs+=(-p deno --bin deno -p denort_pin_stamper --bin denort_pin_stamper)
-            feats+=(deno/panic-trace)
+            cargo build --release --locked --bin deno --features deno/panic-trace
+            cargo build --release --locked -p denort_pin_stamper --bin denort_pin_stamper
           fi
           if [ "$BUILD_DENORT_BIN" = true ]; then
-            pkgs+=(-p denort --bin denort)
-            feats+=(denort/panic-trace)
+            cargo build --release --locked -p denort --bin denort --features denort/panic-trace
           fi
-          feat_csv=$(IFS=,; echo "${feats[*]}")
-          cargo build --release --locked "${pkgs[@]}" --features "$feat_csv"
           git diff --exit-code -- Cargo.lock
 
           want_arch=$([ "${TARGET%%-*}" = aarch64 ] && echo arm64 || echo x86_64)

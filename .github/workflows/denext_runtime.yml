@@ -1095,66 +1095,8 @@ jobs:
         if: always() && env.RUSTC_WRAPPER == 'sccache'
         run: sccache --show-stats || true
 
-  # Consolidated macOS builds (1 job per arch on mac-arm's 2 slots instead of
-  # 4 serialized waves): builds deno + denort + denort-slim + libdenort in ONE
-  # shared target/release/, installs ld64.lld once, notarizes all binaries in
-  # one notarytool submit, and emits the exact same artifact names.
-  mac_build_arm64:
-    name: mac build
-    needs: setup
-    if: ${{ !cancelled() && needs.setup.result == 'success' && needs.setup.outputs.mac_arm64_matrix != '[]' && (!needs.setup.outputs.reuse_cli || !needs.setup.outputs.reuse_denort_bin || !needs.setup.outputs.reuse_denort_slim_bin || (!needs.setup.outputs.reuse_denort && !inputs.cli_only)) }}
-    uses: ./.github/workflows/denext_runtime_macos_build.yml
-    secrets: inherit
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    with:
-      target: aarch64-apple-darwin
-      os: macos-15
-      runs_on_json: ${{ needs.setup.outputs.mac_arm64_runner }}
-      rosetta: ${{ needs.setup.outputs.mac_arm64_rosetta == 'true' }}
-      version: ${{ needs.setup.outputs.version }}
-      laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
-      laufey_repository: ${{ needs.setup.outputs.laufey_repository }}
-      stock_deno_version: ${{ needs.setup.outputs.stock_deno_version }}
-      apple_team_id: ${{ needs.setup.outputs.apple_team_id }}
-      release_version: ${{ inputs.release_version }}
-      cli_only: ${{ inputs.cli_only }}
-      reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
-      reuse_denort_bin: ${{ needs.setup.outputs.reuse_denort_bin }}
-      reuse_denort_slim_bin: ${{ needs.setup.outputs.reuse_denort_slim_bin }}
-      reuse_cli: ${{ needs.setup.outputs.reuse_cli }}
-
-  mac_build_x64:
-    name: mac build
-    needs: setup
-    if: ${{ !cancelled() && needs.setup.result == 'success' && needs.setup.outputs.mac_x64_matrix != '[]' && (!needs.setup.outputs.reuse_cli || !needs.setup.outputs.reuse_denort_bin || !needs.setup.outputs.reuse_denort_slim_bin || (!needs.setup.outputs.reuse_denort && !inputs.cli_only)) }}
-    uses: ./.github/workflows/denext_runtime_macos_build.yml
-    secrets: inherit
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    with:
-      target: x86_64-apple-darwin
-      os: macos-15-intel
-      runs_on_json: ${{ needs.setup.outputs.mac_x64_runner }}
-      rosetta: ${{ needs.setup.outputs.mac_x64_rosetta == 'true' }}
-      version: ${{ needs.setup.outputs.version }}
-      laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
-      laufey_repository: ${{ needs.setup.outputs.laufey_repository }}
-      stock_deno_version: ${{ needs.setup.outputs.stock_deno_version }}
-      apple_team_id: ${{ needs.setup.outputs.apple_team_id }}
-      release_version: ${{ inputs.release_version }}
-      cli_only: ${{ inputs.cli_only }}
-      reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
-      reuse_denort_bin: ${{ needs.setup.outputs.reuse_denort_bin }}
-      reuse_denort_slim_bin: ${{ needs.setup.outputs.reuse_denort_slim_bin }}
-      reuse_cli: ${{ needs.setup.outputs.reuse_cli }}
-
-  # libdenort (the `denort_desktop` cdylib) from this branch for Linux & Windows
-  # (macOS targets build in `mac_build_arm64` / `mac_build_x64` above).
+  # libdenort (the `denort_desktop` cdylib) from this branch, release profile
+  # (fat LTO, codegen-units=1, opt-level=z), as deno's own release builds it.
   denort:
     name: denort / ${{ matrix.target }}
     needs: setup
@@ -1328,7 +1270,7 @@ jobs:
 
       # Non-release cache (PRs / branch smokes): never read by signed tags.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: github.ref_type != 'tag' && !inputs.release_version
+        if: github.ref_type != 'tag' && !inputs.release_version && github.ref != 'refs/heads/development-denext'
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
@@ -1341,7 +1283,7 @@ jobs:
       # (saves only in cli_build on development-denext to stay under GitHub's 10 GB quota).
       - name: Trusted release Rust cache (restore)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/')))
+        if: github.ref == 'refs/heads/development-denext' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/')))
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
@@ -1734,7 +1676,7 @@ jobs:
 
       # Non-release cache (PRs / branch smokes): never read by signed tags.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: github.ref_type != 'tag' && !inputs.release_version
+        if: github.ref_type != 'tag' && !inputs.release_version && github.ref != 'refs/heads/development-denext'
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
@@ -1746,7 +1688,7 @@ jobs:
       # Read-only inheritance from development-denext's shared trusted cache.
       - name: Trusted release Rust cache (restore)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/')))
+        if: github.ref == 'refs/heads/development-denext' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/')))
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
@@ -2116,7 +2058,7 @@ jobs:
         run: bash .github/denext-runtime/setup_sccache.sh
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: github.ref_type != 'tag' && !inputs.release_version
+        if: github.ref_type != 'tag' && !inputs.release_version && github.ref != 'refs/heads/development-denext'
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
@@ -2128,7 +2070,7 @@ jobs:
       # Read-only inheritance from development-denext's shared trusted cache.
       - name: Trusted release Rust cache (restore)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/')))
+        if: github.ref == 'refs/heads/development-denext' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/')))
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
@@ -2629,6 +2571,66 @@ jobs:
         if: always() && env.RUSTC_WRAPPER == 'sccache'
         run: sccache --show-stats || true
 
+  # Consolidated macOS builds (1 job per arch on mac-arm's 2 slots instead of
+  # 4 serialized waves): builds deno + denort + denort-slim + libdenort in ONE
+  # shared target/release/, installs ld64.lld once, notarizes all binaries in
+  # one notarytool submit, and emits the exact same artifact names.
+  # Placed after `cli_build` (not between `laufey` and `denort`) so `laufey`'s
+  # content-addressed block hash in tag_reuse.py stays identical across releases.
+  mac_build_arm64:
+    name: mac build
+    needs: setup
+    if: ${{ !cancelled() && needs.setup.result == 'success' && needs.setup.outputs.mac_arm64_matrix != '[]' && (!needs.setup.outputs.reuse_cli || !needs.setup.outputs.reuse_denort_bin || !needs.setup.outputs.reuse_denort_slim_bin || (!needs.setup.outputs.reuse_denort && !inputs.cli_only)) }}
+    uses: ./.github/workflows/denext_runtime_macos_build.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    with:
+      target: aarch64-apple-darwin
+      os: macos-15
+      runs_on_json: ${{ needs.setup.outputs.mac_arm64_runner }}
+      rosetta: ${{ needs.setup.outputs.mac_arm64_rosetta == 'true' }}
+      version: ${{ needs.setup.outputs.version }}
+      laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
+      laufey_repository: ${{ needs.setup.outputs.laufey_repository }}
+      stock_deno_version: ${{ needs.setup.outputs.stock_deno_version }}
+      apple_team_id: ${{ needs.setup.outputs.apple_team_id }}
+      release_version: ${{ inputs.release_version == true }}
+      cli_only: ${{ inputs.cli_only == true }}
+      reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
+      reuse_denort_bin: ${{ needs.setup.outputs.reuse_denort_bin }}
+      reuse_denort_slim_bin: ${{ needs.setup.outputs.reuse_denort_slim_bin }}
+      reuse_cli: ${{ needs.setup.outputs.reuse_cli }}
+
+  mac_build_x64:
+    name: mac build
+    needs: setup
+    if: ${{ !cancelled() && needs.setup.result == 'success' && needs.setup.outputs.mac_x64_matrix != '[]' && (!needs.setup.outputs.reuse_cli || !needs.setup.outputs.reuse_denort_bin || !needs.setup.outputs.reuse_denort_slim_bin || (!needs.setup.outputs.reuse_denort && !inputs.cli_only)) }}
+    uses: ./.github/workflows/denext_runtime_macos_build.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    with:
+      target: x86_64-apple-darwin
+      os: macos-15-intel
+      runs_on_json: ${{ needs.setup.outputs.mac_x64_runner }}
+      rosetta: ${{ needs.setup.outputs.mac_x64_rosetta == 'true' }}
+      version: ${{ needs.setup.outputs.version }}
+      laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
+      laufey_repository: ${{ needs.setup.outputs.laufey_repository }}
+      stock_deno_version: ${{ needs.setup.outputs.stock_deno_version }}
+      apple_team_id: ${{ needs.setup.outputs.apple_team_id }}
+      release_version: ${{ inputs.release_version == true }}
+      cli_only: ${{ inputs.cli_only == true }}
+      reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
+      reuse_denort_bin: ${{ needs.setup.outputs.reuse_denort_bin }}
+      reuse_denort_slim_bin: ${{ needs.setup.outputs.reuse_denort_slim_bin }}
+      reuse_cli: ${{ needs.setup.outputs.reuse_cli }}
+
   # Fast CLI finalize job (~2 min, zero Rust compilation): downloads unsigned
   # `deno` from `cli_build` + all targets' `denort` and `denort-slim` archives,
   # stamps the validated `libsui` `denortpins` section BEFORE macOS/Windows
@@ -2959,7 +2961,7 @@ jobs:
       laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
       cef_version: ${{ needs.setup.outputs.cef_version }}
       stock_deno_version: ${{ needs.setup.outputs.stock_deno_version }}
-      e2e_areas: ${{ inputs.e2e_areas }}
+      e2e_areas: ${{ inputs.e2e_areas || '' }}
       reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
       reuse_laufey: ${{ needs.setup.outputs.reuse_laufey }}
 
@@ -2980,7 +2982,7 @@ jobs:
       laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
       cef_version: ${{ needs.setup.outputs.cef_version }}
       stock_deno_version: ${{ needs.setup.outputs.stock_deno_version }}
-      e2e_areas: ${{ inputs.e2e_areas }}
+      e2e_areas: ${{ inputs.e2e_areas || '' }}
       reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
       reuse_laufey: ${{ needs.setup.outputs.reuse_laufey }}
 
@@ -3001,7 +3003,7 @@ jobs:
       laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
       cef_version: ${{ needs.setup.outputs.cef_version }}
       stock_deno_version: ${{ needs.setup.outputs.stock_deno_version }}
-      e2e_areas: ${{ inputs.e2e_areas }}
+      e2e_areas: ${{ inputs.e2e_areas || '' }}
       reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
       reuse_laufey: ${{ needs.setup.outputs.reuse_laufey }}
 

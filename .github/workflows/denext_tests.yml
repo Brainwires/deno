@@ -400,7 +400,7 @@ jobs:
         run: git submodule update --init --recursive --depth=1 -- ./tests/util/std
       - uses: ./.github/denext-tests/setup
         with:
-          cache-key: lint
+          cache-key: build
           sccache-endpoint: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
       - name: format.js --check
         if: runner.os == 'Linux'
