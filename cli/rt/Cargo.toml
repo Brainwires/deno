@@ -2,7 +2,7 @@
 
 [package]
 name = "denort"
-version = "3.0.0-denext.64"
+version = "3.0.0-denext.65"
 authors.workspace = true
 default-run = "denort"
 edition.workspace = true
