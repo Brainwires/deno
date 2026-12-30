@@ -2606,10 +2606,41 @@ jobs:
       reuse_denort_slim_bin: ${{ needs.setup.outputs.reuse_denort_slim_bin }}
       reuse_cli: ${{ needs.setup.outputs.reuse_cli }}
 
+  mac_x64_denort:
+    name: denort
+    needs: setup
+    if: ${{ !cancelled() && needs.setup.result == 'success' && needs.setup.outputs.mac_x64_matrix != '[]' && !needs.setup.outputs.reuse_denort && !inputs.cli_only }}
+    uses: ./.github/workflows/denext_runtime_macos_build.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    with:
+      target: x86_64-apple-darwin
+      os: macos-15-intel
+      runs_on_json: ${{ needs.setup.outputs.mac_x64_runner }}
+      rosetta: ${{ needs.setup.outputs.mac_x64_rosetta == 'true' }}
+      version: ${{ needs.setup.outputs.version }}
+      laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
+      laufey_repository: ${{ needs.setup.outputs.laufey_repository }}
+      stock_deno_version: ${{ needs.setup.outputs.stock_deno_version }}
+      apple_team_id: ${{ needs.setup.outputs.apple_team_id }}
+      release_version: ${{ inputs.release_version == true }}
+      cli_only: ${{ inputs.cli_only == true }}
+      reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
+      reuse_denort_bin: ${{ needs.setup.outputs.reuse_denort_bin }}
+      reuse_denort_slim_bin: ${{ needs.setup.outputs.reuse_denort_slim_bin }}
+      reuse_cli: ${{ needs.setup.outputs.reuse_cli }}
+      build_denort: true
+      build_denort_bin: false
+      build_denort_slim: false
+      build_cli: false
+
   mac_build_x64:
     name: mac build
-    needs: setup
-    if: ${{ !cancelled() && needs.setup.result == 'success' && needs.setup.outputs.mac_x64_matrix != '[]' && !needs.setup.outputs.reuse_cli }}
+    needs: [setup, mac_x64_denort]
+    if: ${{ !cancelled() && needs.setup.result == 'success' && needs.setup.outputs.mac_x64_matrix != '[]' && (needs.mac_x64_denort.result == 'success' || needs.mac_x64_denort.result == 'skipped') && (!needs.setup.outputs.reuse_cli || !needs.setup.outputs.reuse_denort_slim_bin) }}
     uses: ./.github/workflows/denext_runtime_macos_build.yml
     secrets: inherit
     permissions:
@@ -2634,44 +2665,13 @@ jobs:
       reuse_cli: ${{ needs.setup.outputs.reuse_cli }}
       build_denort: false
       build_denort_bin: false
-      build_denort_slim: false
+      build_denort_slim: true
       build_cli: true
-
-  mac_x64_denort:
-    name: denort
-    needs: setup
-    if: ${{ !cancelled() && needs.setup.result == 'success' && needs.setup.outputs.mac_x64_matrix != '[]' && !needs.setup.outputs.reuse_denort && !inputs.cli_only }}
-    uses: ./.github/workflows/denext_runtime_macos_build.yml
-    secrets: inherit
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    with:
-      target: x86_64-apple-darwin
-      os: macos-15-intel
-      runs_on_json: ${{ needs.setup.outputs.mac_x64_native_runner }}
-      rosetta: false
-      version: ${{ needs.setup.outputs.version }}
-      laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
-      laufey_repository: ${{ needs.setup.outputs.laufey_repository }}
-      stock_deno_version: ${{ needs.setup.outputs.stock_deno_version }}
-      apple_team_id: ${{ needs.setup.outputs.apple_team_id }}
-      release_version: ${{ inputs.release_version == true }}
-      cli_only: ${{ inputs.cli_only == true }}
-      reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
-      reuse_denort_bin: ${{ needs.setup.outputs.reuse_denort_bin }}
-      reuse_denort_slim_bin: ${{ needs.setup.outputs.reuse_denort_slim_bin }}
-      reuse_cli: ${{ needs.setup.outputs.reuse_cli }}
-      build_denort: true
-      build_denort_bin: false
-      build_denort_slim: false
-      build_cli: false
 
   mac_x64_denort_bins:
     name: denort bin
-    needs: [setup, mac_x64_denort]
-    if: ${{ !cancelled() && needs.setup.result == 'success' && needs.setup.outputs.mac_x64_matrix != '[]' && (needs.mac_x64_denort.result == 'success' || needs.mac_x64_denort.result == 'skipped') && (!needs.setup.outputs.reuse_denort_bin || !needs.setup.outputs.reuse_denort_slim_bin) }}
+    needs: setup
+    if: ${{ !cancelled() && needs.setup.result == 'success' && needs.setup.outputs.mac_x64_matrix != '[]' && !needs.setup.outputs.reuse_denort_bin }}
     uses: ./.github/workflows/denext_runtime_macos_build.yml
     secrets: inherit
     permissions:
@@ -2696,7 +2696,7 @@ jobs:
       reuse_cli: ${{ needs.setup.outputs.reuse_cli }}
       build_denort: false
       build_denort_bin: true
-      build_denort_slim: true
+      build_denort_slim: false
       build_cli: false
 
   # Fast CLI finalize job (~2 min, zero Rust compilation): downloads unsigned
@@ -2718,7 +2718,7 @@ jobs:
     # !cancelled() (not success()): it finalizes on reused denort / denort-slim
     # bins (setup's reuse_denort_bin / reuse_denort_slim_bin) and handles
     # single-target dispatches where non_mac_matrix or mac_*_matrix is empty.
-    if: ${{ !cancelled() && needs.setup.result == 'success' && !needs.setup.outputs.reuse_cli && (needs.setup.outputs.non_mac_matrix == '[]' || ((needs.denort_bin.result == 'success' || (needs.denort_bin.result == 'skipped' && needs.setup.outputs.reuse_denort_bin != '')) && (needs.denort_slim_bin.result == 'success' || (needs.denort_slim_bin.result == 'skipped' && needs.setup.outputs.reuse_denort_slim_bin != '')) && needs.cli_build.result == 'success')) && (needs.setup.outputs.mac_arm64_matrix == '[]' || needs.mac_build_arm64.result == 'success') && (needs.setup.outputs.mac_x64_matrix == '[]' || (needs.mac_build_x64.result == 'success' && (needs.mac_x64_denort_bins.result == 'success' || (needs.mac_x64_denort_bins.result == 'skipped' && needs.setup.outputs.reuse_denort_bin != '' && needs.setup.outputs.reuse_denort_slim_bin != '')))) }}
+    if: ${{ !cancelled() && needs.setup.result == 'success' && !needs.setup.outputs.reuse_cli && (needs.setup.outputs.non_mac_matrix == '[]' || ((needs.denort_bin.result == 'success' || (needs.denort_bin.result == 'skipped' && needs.setup.outputs.reuse_denort_bin != '')) && (needs.denort_slim_bin.result == 'success' || (needs.denort_slim_bin.result == 'skipped' && needs.setup.outputs.reuse_denort_slim_bin != '')) && needs.cli_build.result == 'success')) && (needs.setup.outputs.mac_arm64_matrix == '[]' || needs.mac_build_arm64.result == 'success') && (needs.setup.outputs.mac_x64_matrix == '[]' || (needs.mac_build_x64.result == 'success' && (needs.mac_x64_denort_bins.result == 'success' || (needs.mac_x64_denort_bins.result == 'skipped' && needs.setup.outputs.reuse_denort_bin != '')))) }}
     # Scopes signing secrets (APPLE_DEVELOPER_ID_CERT, …) to release tags and admin-only release-branch dispatches; all other runs use the secretless `ci` environment.
     environment: ${{ ((github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (github.event_name == 'workflow_dispatch' && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'train/') || startsWith(github.ref_name, 'rel/')))) && 'release' || 'ci' }}
     runs-on: ${{ ((startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && matrix.os) || matrix.runs_on.cli || matrix.runner || matrix.os }}

@@ -479,6 +479,7 @@ jobs:
           name: denort-${{ inputs.target }}
           path: out-denort/
           retention-days: 14
+          compression-level: 1
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.BUILD_DENORT_BIN == 'true' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
@@ -529,6 +530,7 @@ jobs:
           name: cli-unsigned-${{ inputs.target }}
           path: cli-unsigned/
           retention-days: 3
+          compression-level: 1
 
       - name: sccache stats
         if: always() && env.RUSTC_WRAPPER == 'sccache'
