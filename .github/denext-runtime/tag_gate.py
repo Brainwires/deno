@@ -92,7 +92,7 @@ WORKFLOW = "denext_tests.yml"
 RUNTIME_WORKFLOW = "denext_runtime.yml"
 RUNTIME_WORKFLOW_PATH = ".github/workflows/denext_runtime.yml"
 TRUSTED_LAUFEY_BRANCH_PREFIXES = ("rel/", "train/", "denext-runtime-v")
-MAX_RECENT_LAUFEY_RUNS = 20
+MAX_RECENT_LAUFEY_RUNS = 50
 # Every release target's `laufey / <target>` job (plan_matrix.py's
 # ALL_TARGETS; tag_gate_test.py checks the two agree).
 LAUFEY_TARGETS = (
