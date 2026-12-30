@@ -997,10 +997,10 @@ class Workflow(unittest.TestCase):
         setup = job_block(self.text, "setup")
         for var in ("RUNNER_LINUX_ARM64", "RUNNER_WINDOWS_X64", "RUNNER_WINDOWS_ARM",
                     "RUNNER_LINUX_X64_GUI", "RUNNER_LINUX_ARM64_GUI",
-                    "RUNNER_WINDOWS_X64_GUI", "MACOS_X64_GUI_ON_ARM"):
+                    "RUNNER_WINDOWS_X64_GUI", "RUNNER_WINDOWS_ARM_GUI",
+                    "MACOS_X64_GUI_ON_ARM"):
             self.assertIn(f"{var}: ${{{{ vars.{var} }}}}", setup)
-        self.assertIn("RUNNER_WINDOWS_ARM_GUI: ${{ vars.RUNNER_WINDOWS_ARM_GUI || 'windows-11-arm' }}", setup)
-        self.assertIn("MACOS_CONSOLIDATED: '1'", setup)
+        self.assertIn("MACOS_CONSOLIDATED: 'arm64'", setup)
 
     def test_laufey_on_windows_works_without_chocolatey(self):
         # Our Windows pools have no Chocolatey: the job unpacks the same
@@ -1132,6 +1132,28 @@ class Workflow(unittest.TestCase):
         # package inherited mac-arm slot 2, so cli / x64 takes the free mac-x64 fallback!
         self.assertEqual(x64["runs_on"]["cli"], X64)
         self.assertEqual(arm["runs_on"]["cli"], ARM)
+
+    def test_macos_consolidated_arm64_keeps_x64_parallel_and_frees_mini_slot(self):
+        env = {
+            "TARGETS": "all",
+            "RUNNER_MACOS_ARM": json.dumps(ARM),
+            "RUNNER_MACOS_X64": "macos-15-intel",
+            "MACOS_X64_ON_ARM": "0",
+            "MACOS_X64_GUI_ON_ARM": "0",
+            "MACOS_CONSOLIDATED": "arm64",
+            "MACOS_CAP": "0",
+            "RUNNER_MACOS_ARM_SLOTS": "2",
+            "POOL_FREE": json.dumps({"denext-macos-arm64": 2}),
+        }
+        m = by_target(plan_matrix.plan(env))
+        arm = m["aarch64-apple-darwin"]
+        x64 = m["x86_64-apple-darwin"]
+        self.assertEqual(arm["runs_on"]["mac_build"], ARM)
+        self.assertEqual(arm["runs_on"]["package"], ARM)
+        self.assertEqual(arm["runs_on"]["cli"], ARM)
+        self.assertEqual(x64["runs_on"]["denort"], "macos-15-intel")
+        self.assertEqual(x64["runs_on"]["cli_build"], "macos-15-intel")
+        self.assertEqual(x64["runs_on"]["package"], "macos-15-intel")
 
 
 if __name__ == "__main__":

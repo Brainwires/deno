@@ -231,6 +231,7 @@ runs:
       with:
         prefix-key: denext-tests-v1
         key: ${{ inputs.cache-key }}
+        add-job-id-key: false
         cache-on-failure: true
         save-if: ${{ runner.environment == 'github-hosted' }}
 

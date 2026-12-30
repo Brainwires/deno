@@ -167,8 +167,9 @@ jobs:
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
-          prefix-key: denext-rel-shared-v1
+          prefix-key: denext-rel-shared-v2
           shared-key: ${{ inputs.target }}
+          cache-all-crates: true
           cache-on-failure: false
           save-if: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/development-denext' }}
 

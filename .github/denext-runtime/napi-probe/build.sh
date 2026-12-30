@@ -16,7 +16,12 @@ mkdir -p "$(dirname "$out")"
 
 case "$(uname -s)" in
   Darwin)
-    cc -O2 -Wall -bundle -undefined dynamic_lookup -o "$out" "$here/probe.c"
+    arch_flags=()
+    case "${TARGET:-}" in
+      x86_64-apple-darwin) arch_flags=(-arch x86_64) ;;
+      aarch64-apple-darwin) arch_flags=(-arch arm64) ;;
+    esac
+    cc -O2 -Wall "${arch_flags[@]}" -bundle -undefined dynamic_lookup -o "$out" "$here/probe.c"
     ;;
   Linux)
     cc -O2 -Wall -shared -fPIC -o "$out" "$here/probe.c"

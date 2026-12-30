@@ -393,7 +393,9 @@ def allocate(targets, env):
     picked = picked_free(env)
     cap = 0 if "macos" in gh_off else macos_cap(env)
     blocked = picked_blocked(env)
-    consolidated_macos = _flag(env, "MACOS_CONSOLIDATED")
+    consolidated_mode = (env.get("MACOS_CONSOLIDATED") or "").strip().lower()
+    consolidated_arm64 = consolidated_mode == "arm64"
+    consolidated_macos = consolidated_arm64 or _flag(env, "MACOS_CONSOLIDATED")
     hosted_macos = 0
     jobs = [j for j in JOBS if j[0] not in skip]
     needs = {k: [n for n in ns if n not in skip] for k, _, ns in jobs}
@@ -424,7 +426,11 @@ def allocate(targets, env):
     legs = []
     for ti, t in enumerate(targets):
         t["runs_on"] = {}
-        use_mac = consolidated_macos and t["target"].endswith("-apple-darwin")
+        use_mac = consolidated_macos and (
+            t["target"] == "aarch64-apple-darwin"
+            if consolidated_arm64
+            else t["target"].endswith("-apple-darwin")
+        )
         t_jobs = mac_jobs if use_mac else jobs
         t_needs = mac_needs if use_mac else needs
         t_field = mac_field if use_mac else field
@@ -487,7 +493,11 @@ def allocate(targets, env):
             held[(ti, k)] = chosen[0]
         t["runs_on"][k] = chosen[1] if chosen is not None else t["os"]
     for t in targets:
-        use_mac = consolidated_macos and t["target"].endswith("-apple-darwin")
+        use_mac = consolidated_macos and (
+            t["target"] == "aarch64-apple-darwin"
+            if consolidated_arm64
+            else t["target"].endswith("-apple-darwin")
+        )
         t_jobs = mac_jobs if use_mac else jobs
         t["runs_on"] = {k: t["runs_on"][k] for k, _, _ in t_jobs}
     return targets

@@ -358,13 +358,11 @@ jobs:
           RUNNER_LINUX_X64_GUI: ${{ vars.RUNNER_LINUX_X64_GUI }}
           RUNNER_LINUX_ARM64_GUI: ${{ vars.RUNNER_LINUX_ARM64_GUI }}
           RUNNER_WINDOWS_X64_GUI: ${{ vars.RUNNER_WINDOWS_X64_GUI }}
-          # Default Windows ARM64 launch jobs (package + e2e_fork) to GitHub's
-          # windows-11-arm image (zero MINI_VM_MAX contention with mac-arm and
-          # fast Azure artifact upload vs home uplink); override via repo var.
-          RUNNER_WINDOWS_ARM_GUI: ${{ vars.RUNNER_WINDOWS_ARM_GUI || 'windows-11-arm' }}
-          # Consolidate macOS builds into 1 job per target (denext_runtime_macos_build.yml)
-          # so mac-arm runs arm64 and x64 in 1 wave instead of 4 waves.
-          MACOS_CONSOLIDATED: '1'
+          RUNNER_WINDOWS_ARM_GUI: ${{ vars.RUNNER_WINDOWS_ARM_GUI }}
+          # Consolidate macOS arm64 builds into 1 job on mac-arm slot 1 (leaving
+          # Mini VM slot 2 free for win-arm64 GUI/package), while macOS x64 runs
+          # natively in parallel on macos-15-intel.
+          MACOS_CONSOLIDATED: 'arm64'
           # 1: x86_64-apple-darwin's build jobs run on the arm64 pool (Apple M5 Pro)
           # with the x86_64 toolchain under Rosetta 2 (`rosetta`, plan_matrix.py).
           MACOS_X64_ON_ARM: ${{ vars.MACOS_X64_ON_ARM }}
@@ -616,9 +614,9 @@ jobs:
           # the macOS laufey legs and rpm-smoke.
           matrix=$(TARGETS="$TARGETS" python3 -I .github/denext-runtime/plan_matrix.py)
           linux_matrix=$(MATRIX="$matrix" python3 -c 'import json, os; print(json.dumps([t for t in json.loads(os.environ["MATRIX"]) if "-linux-" in t["target"]]))')
-          non_mac_matrix=$(MATRIX="$matrix" python3 -c 'import json, os; print(json.dumps([t for t in json.loads(os.environ["MATRIX"]) if not t["target"].endswith("-apple-darwin")]))')
+          non_mac_matrix=$(MATRIX="$matrix" python3 -c 'import json, os; print(json.dumps([t for t in json.loads(os.environ["MATRIX"]) if t["target"] != "aarch64-apple-darwin"]))')
           mac_arm64_matrix=$(MATRIX="$matrix" python3 -c 'import json, os; print(json.dumps([t for t in json.loads(os.environ["MATRIX"]) if t["target"] == "aarch64-apple-darwin"]))')
-          mac_x64_matrix=$(MATRIX="$matrix" python3 -c 'import json, os; print(json.dumps([t for t in json.loads(os.environ["MATRIX"]) if t["target"] == "x86_64-apple-darwin"]))')
+          mac_x64_matrix='[]'
           mac_arm64_runner=$(MATRIX="$mac_arm64_matrix" python3 -c 'import json, os; ms = json.loads(os.environ["MATRIX"]); t = ms[0] if ms else {}; print(json.dumps(t.get("runs_on", {}).get("mac_build") or t.get("runner") or t.get("os") or "macos-15"))')
           mac_x64_runner=$(MATRIX="$mac_x64_matrix" python3 -c 'import json, os; ms = json.loads(os.environ["MATRIX"]); t = ms[0] if ms else {}; print(json.dumps(t.get("runs_on", {}).get("mac_build") or t.get("runner") or t.get("os") or "macos-15-intel"))')
           mac_arm64_rosetta=$(MATRIX="$mac_arm64_matrix" python3 -c 'import json, os; ms = json.loads(os.environ["MATRIX"]); print("true" if ms and ms[0].get("rosetta") else "false")')
@@ -1287,7 +1285,7 @@ jobs:
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
-          prefix-key: denext-rel-shared-v1
+          prefix-key: denext-rel-shared-v2
           shared-key: ${{ matrix.target }}
           cache-on-failure: false
           save-if: false
@@ -1692,7 +1690,7 @@ jobs:
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
-          prefix-key: denext-rel-shared-v1
+          prefix-key: denext-rel-shared-v2
           shared-key: ${{ matrix.target }}
           cache-on-failure: false
           save-if: false
@@ -2074,7 +2072,7 @@ jobs:
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
-          prefix-key: denext-rel-shared-v1
+          prefix-key: denext-rel-shared-v2
           shared-key: ${{ matrix.target }}
           cache-on-failure: false
           save-if: false
@@ -2411,8 +2409,9 @@ jobs:
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
-          prefix-key: denext-rel-shared-v1
+          prefix-key: denext-rel-shared-v2
           shared-key: ${{ matrix.target }}
+          cache-all-crates: true
           cache-on-failure: false
           save-if: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/development-denext' }}
 
