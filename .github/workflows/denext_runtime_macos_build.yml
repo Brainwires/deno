@@ -65,6 +65,18 @@ on:
       reuse_cli:
         type: string
         default: ''
+      build_denort:
+        type: boolean
+        default: true
+      build_denort_bin:
+        type: boolean
+        default: true
+      build_denort_slim:
+        type: boolean
+        default: true
+      build_cli:
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -92,10 +104,10 @@ jobs:
       LAUFEY_SHA: ${{ inputs.laufey_sha }}
       LAUFEY_REPOSITORY: ${{ inputs.laufey_repository }}
       APPLE_TEAM_ID: ${{ inputs.apple_team_id }}
-      BUILD_DENORT: ${{ inputs.reuse_denort == '' && !inputs.cli_only && 'true' || 'false' }}
-      BUILD_DENORT_BIN: ${{ inputs.reuse_denort_bin == '' && 'true' || 'false' }}
-      BUILD_DENORT_SLIM: ${{ inputs.reuse_denort_slim_bin == '' && 'true' || 'false' }}
-      BUILD_CLI: ${{ inputs.reuse_cli == '' && 'true' || 'false' }}
+      BUILD_DENORT: ${{ inputs.build_denort && inputs.reuse_denort == '' && !inputs.cli_only && 'true' || 'false' }}
+      BUILD_DENORT_BIN: ${{ inputs.build_denort_bin && inputs.reuse_denort_bin == '' && 'true' || 'false' }}
+      BUILD_DENORT_SLIM: ${{ inputs.build_denort_slim && inputs.reuse_denort_slim_bin == '' && 'true' || 'false' }}
+      BUILD_CLI: ${{ inputs.build_cli && inputs.reuse_cli == '' && 'true' || 'false' }}
     steps:
       - name: Configure git
         run: |
@@ -146,7 +158,11 @@ jobs:
           CACHE_OFF: ${{ github.ref_type == 'tag' || inputs.release_version }}
           RELEASE_TRUSTED_SCCACHE: ${{ (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/'))) }}
           VAR_SCCACHE_WEBDAV_ENDPOINT: ${{ vars.SCCACHE_WEBDAV_ENDPOINT }}
-        run: bash .github/denext-runtime/setup_sccache.sh
+        run: |
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          echo "/opt/homebrew/bin" >>"$GITHUB_PATH"
+          echo "/usr/local/bin" >>"$GITHUB_PATH"
+          bash .github/denext-runtime/setup_sccache.sh
 
       # Non-release cache (PRs / branch smokes): never read by signed tags.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

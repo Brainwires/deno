@@ -257,6 +257,7 @@ jobs:
       mac_x64_matrix: ${{ steps.plan.outputs.mac_x64_matrix }}
       mac_arm64_runner: ${{ steps.plan.outputs.mac_arm64_runner }}
       mac_x64_runner: ${{ steps.plan.outputs.mac_x64_runner }}
+      mac_x64_native_runner: ${{ steps.plan.outputs.mac_x64_native_runner }}
       mac_arm64_rosetta: ${{ steps.plan.outputs.mac_arm64_rosetta }}
       mac_x64_rosetta: ${{ steps.plan.outputs.mac_x64_rosetta }}
       laufey_repository: ${{ steps.plan.outputs.laufey_repository }}
@@ -359,10 +360,10 @@ jobs:
           RUNNER_LINUX_ARM64_GUI: ${{ vars.RUNNER_LINUX_ARM64_GUI }}
           RUNNER_WINDOWS_X64_GUI: ${{ vars.RUNNER_WINDOWS_X64_GUI }}
           RUNNER_WINDOWS_ARM_GUI: ${{ vars.RUNNER_WINDOWS_ARM_GUI }}
-          # Consolidate macOS arm64 builds into 1 job on mac-arm slot 1 (leaving
-          # Mini VM slot 2 free for win-arm64 GUI/package), while macOS x64 runs
-          # natively in parallel on macos-15-intel.
-          MACOS_CONSOLIDATED: 'arm64'
+          # Consolidate macOS builds: arm64 builds all 4 binaries on mac-arm slot 1;
+          # x64 builds deno CLI on mac-arm slot 2 (~20m, freeing Mini VM slot 2 for
+          # win-arm64 package) and libdenort + denort/slim natively on mac-x64.
+          MACOS_CONSOLIDATED: '1'
           # 1: x86_64-apple-darwin's build jobs run on the arm64 pool (Apple M5 Pro)
           # with the x86_64 toolchain under Rosetta 2 (`rosetta`, plan_matrix.py).
           MACOS_X64_ON_ARM: ${{ vars.MACOS_X64_ON_ARM }}
@@ -614,11 +615,12 @@ jobs:
           # the macOS laufey legs and rpm-smoke.
           matrix=$(TARGETS="$TARGETS" python3 -I .github/denext-runtime/plan_matrix.py)
           linux_matrix=$(MATRIX="$matrix" python3 -c 'import json, os; print(json.dumps([t for t in json.loads(os.environ["MATRIX"]) if "-linux-" in t["target"]]))')
-          non_mac_matrix=$(MATRIX="$matrix" python3 -c 'import json, os; print(json.dumps([t for t in json.loads(os.environ["MATRIX"]) if t["target"] != "aarch64-apple-darwin"]))')
+          non_mac_matrix=$(MATRIX="$matrix" python3 -c 'import json, os; print(json.dumps([t for t in json.loads(os.environ["MATRIX"]) if not t["target"].endswith("-apple-darwin")]))')
           mac_arm64_matrix=$(MATRIX="$matrix" python3 -c 'import json, os; print(json.dumps([t for t in json.loads(os.environ["MATRIX"]) if t["target"] == "aarch64-apple-darwin"]))')
-          mac_x64_matrix='[]'
+          mac_x64_matrix=$(MATRIX="$matrix" python3 -c 'import json, os; print(json.dumps([t for t in json.loads(os.environ["MATRIX"]) if t["target"] == "x86_64-apple-darwin"]))')
           mac_arm64_runner=$(MATRIX="$mac_arm64_matrix" python3 -c 'import json, os; ms = json.loads(os.environ["MATRIX"]); t = ms[0] if ms else {}; print(json.dumps(t.get("runs_on", {}).get("mac_build") or t.get("runner") or t.get("os") or "macos-15"))')
           mac_x64_runner=$(MATRIX="$mac_x64_matrix" python3 -c 'import json, os; ms = json.loads(os.environ["MATRIX"]); t = ms[0] if ms else {}; print(json.dumps(t.get("runs_on", {}).get("mac_build") or t.get("runner") or t.get("os") or "macos-15-intel"))')
+          mac_x64_native_runner=$(MATRIX="$mac_x64_matrix" python3 -c 'import json, os; ms = json.loads(os.environ["MATRIX"]); t = ms[0] if ms else {}; print(json.dumps(t.get("runner_fallback") or t.get("runner") or t.get("os") or "macos-15-intel"))')
           mac_arm64_rosetta=$(MATRIX="$mac_arm64_matrix" python3 -c 'import json, os; ms = json.loads(os.environ["MATRIX"]); print("true" if ms and ms[0].get("rosetta") else "false")')
           mac_x64_rosetta=$(MATRIX="$mac_x64_matrix" python3 -c 'import json, os; ms = json.loads(os.environ["MATRIX"]); print("true" if ms and ms[0].get("rosetta") else "false")')
           {
@@ -629,6 +631,7 @@ jobs:
             echo "mac_x64_matrix=$mac_x64_matrix"
             echo "mac_arm64_runner=$mac_arm64_runner"
             echo "mac_x64_runner=$mac_x64_runner"
+            echo "mac_x64_native_runner=$mac_x64_native_runner"
             echo "mac_arm64_rosetta=$mac_arm64_rosetta"
             echo "mac_x64_rosetta=$mac_x64_rosetta"
             echo "laufey_repository=$LAUFEY_REPOSITORY"
@@ -2606,7 +2609,7 @@ jobs:
   mac_build_x64:
     name: mac build
     needs: setup
-    if: ${{ !cancelled() && needs.setup.result == 'success' && needs.setup.outputs.mac_x64_matrix != '[]' && (!needs.setup.outputs.reuse_cli || !needs.setup.outputs.reuse_denort_bin || !needs.setup.outputs.reuse_denort_slim_bin || (!needs.setup.outputs.reuse_denort && !inputs.cli_only)) }}
+    if: ${{ !cancelled() && needs.setup.result == 'success' && needs.setup.outputs.mac_x64_matrix != '[]' && !needs.setup.outputs.reuse_cli }}
     uses: ./.github/workflows/denext_runtime_macos_build.yml
     secrets: inherit
     permissions:
@@ -2629,6 +2632,72 @@ jobs:
       reuse_denort_bin: ${{ needs.setup.outputs.reuse_denort_bin }}
       reuse_denort_slim_bin: ${{ needs.setup.outputs.reuse_denort_slim_bin }}
       reuse_cli: ${{ needs.setup.outputs.reuse_cli }}
+      build_denort: false
+      build_denort_bin: false
+      build_denort_slim: false
+      build_cli: true
+
+  mac_x64_denort:
+    name: denort
+    needs: setup
+    if: ${{ !cancelled() && needs.setup.result == 'success' && needs.setup.outputs.mac_x64_matrix != '[]' && !needs.setup.outputs.reuse_denort && !inputs.cli_only }}
+    uses: ./.github/workflows/denext_runtime_macos_build.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    with:
+      target: x86_64-apple-darwin
+      os: macos-15-intel
+      runs_on_json: ${{ needs.setup.outputs.mac_x64_native_runner }}
+      rosetta: false
+      version: ${{ needs.setup.outputs.version }}
+      laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
+      laufey_repository: ${{ needs.setup.outputs.laufey_repository }}
+      stock_deno_version: ${{ needs.setup.outputs.stock_deno_version }}
+      apple_team_id: ${{ needs.setup.outputs.apple_team_id }}
+      release_version: ${{ inputs.release_version == true }}
+      cli_only: ${{ inputs.cli_only == true }}
+      reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
+      reuse_denort_bin: ${{ needs.setup.outputs.reuse_denort_bin }}
+      reuse_denort_slim_bin: ${{ needs.setup.outputs.reuse_denort_slim_bin }}
+      reuse_cli: ${{ needs.setup.outputs.reuse_cli }}
+      build_denort: true
+      build_denort_bin: false
+      build_denort_slim: false
+      build_cli: false
+
+  mac_x64_denort_bins:
+    name: denort bin
+    needs: [setup, mac_x64_denort]
+    if: ${{ !cancelled() && needs.setup.result == 'success' && needs.setup.outputs.mac_x64_matrix != '[]' && (needs.mac_x64_denort.result == 'success' || needs.mac_x64_denort.result == 'skipped') && (!needs.setup.outputs.reuse_denort_bin || !needs.setup.outputs.reuse_denort_slim_bin) }}
+    uses: ./.github/workflows/denext_runtime_macos_build.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    with:
+      target: x86_64-apple-darwin
+      os: macos-15-intel
+      runs_on_json: ${{ needs.setup.outputs.mac_x64_native_runner }}
+      rosetta: false
+      version: ${{ needs.setup.outputs.version }}
+      laufey_sha: ${{ needs.setup.outputs.laufey_sha }}
+      laufey_repository: ${{ needs.setup.outputs.laufey_repository }}
+      stock_deno_version: ${{ needs.setup.outputs.stock_deno_version }}
+      apple_team_id: ${{ needs.setup.outputs.apple_team_id }}
+      release_version: ${{ inputs.release_version == true }}
+      cli_only: ${{ inputs.cli_only == true }}
+      reuse_denort: ${{ needs.setup.outputs.reuse_denort }}
+      reuse_denort_bin: ${{ needs.setup.outputs.reuse_denort_bin }}
+      reuse_denort_slim_bin: ${{ needs.setup.outputs.reuse_denort_slim_bin }}
+      reuse_cli: ${{ needs.setup.outputs.reuse_cli }}
+      build_denort: false
+      build_denort_bin: true
+      build_denort_slim: true
+      build_cli: false
 
   # Fast CLI finalize job (~2 min, zero Rust compilation): downloads unsigned
   # `deno` from `cli_build` + all targets' `denort` and `denort-slim` archives,
@@ -2644,11 +2713,12 @@ jobs:
       cli_build,
       mac_build_arm64,
       mac_build_x64,
+      mac_x64_denort_bins,
     ]
     # !cancelled() (not success()): it finalizes on reused denort / denort-slim
     # bins (setup's reuse_denort_bin / reuse_denort_slim_bin) and handles
     # single-target dispatches where non_mac_matrix or mac_*_matrix is empty.
-    if: ${{ !cancelled() && needs.setup.result == 'success' && !needs.setup.outputs.reuse_cli && (needs.setup.outputs.non_mac_matrix == '[]' || ((needs.denort_bin.result == 'success' || (needs.denort_bin.result == 'skipped' && needs.setup.outputs.reuse_denort_bin != '')) && (needs.denort_slim_bin.result == 'success' || (needs.denort_slim_bin.result == 'skipped' && needs.setup.outputs.reuse_denort_slim_bin != '')) && needs.cli_build.result == 'success')) && (needs.setup.outputs.mac_arm64_matrix == '[]' || needs.mac_build_arm64.result == 'success') && (needs.setup.outputs.mac_x64_matrix == '[]' || needs.mac_build_x64.result == 'success') }}
+    if: ${{ !cancelled() && needs.setup.result == 'success' && !needs.setup.outputs.reuse_cli && (needs.setup.outputs.non_mac_matrix == '[]' || ((needs.denort_bin.result == 'success' || (needs.denort_bin.result == 'skipped' && needs.setup.outputs.reuse_denort_bin != '')) && (needs.denort_slim_bin.result == 'success' || (needs.denort_slim_bin.result == 'skipped' && needs.setup.outputs.reuse_denort_slim_bin != '')) && needs.cli_build.result == 'success')) && (needs.setup.outputs.mac_arm64_matrix == '[]' || needs.mac_build_arm64.result == 'success') && (needs.setup.outputs.mac_x64_matrix == '[]' || (needs.mac_build_x64.result == 'success' && (needs.mac_x64_denort_bins.result == 'success' || (needs.mac_x64_denort_bins.result == 'skipped' && needs.setup.outputs.reuse_denort_bin != '' && needs.setup.outputs.reuse_denort_slim_bin != '')))) }}
     # Scopes signing secrets (APPLE_DEVELOPER_ID_CERT, …) to release tags and admin-only release-branch dispatches; all other runs use the secretless `ci` environment.
     environment: ${{ ((github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (github.event_name == 'workflow_dispatch' && (github.ref_name == 'development-denext' || startsWith(github.ref_name, 'train/') || startsWith(github.ref_name, 'rel/')))) && 'release' || 'ci' }}
     runs-on: ${{ ((startsWith(github.event_name, 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)) && matrix.os) || matrix.runs_on.cli || matrix.runner || matrix.os }}
@@ -2987,8 +3057,8 @@ jobs:
 
   package_mac_x64:
     name: package
-    needs: [setup, laufey, mac_build_x64]
-    if: ${{ !cancelled() && !inputs.cli_only && !needs.setup.outputs.reuse_package && needs.setup.result == 'success' && needs.setup.outputs.mac_x64_matrix != '[]' && (needs.laufey.result == 'success' || (needs.laufey.result == 'skipped' && needs.setup.outputs.reuse_laufey != '')) && (needs.mac_build_x64.result == 'success' || (needs.mac_build_x64.result == 'skipped' && needs.setup.outputs.reuse_denort != '')) }}
+    needs: [setup, laufey, mac_x64_denort]
+    if: ${{ !cancelled() && !inputs.cli_only && !needs.setup.outputs.reuse_package && needs.setup.result == 'success' && needs.setup.outputs.mac_x64_matrix != '[]' && (needs.laufey.result == 'success' || (needs.laufey.result == 'skipped' && needs.setup.outputs.reuse_laufey != '')) && (needs.mac_x64_denort.result == 'success' || (needs.mac_x64_denort.result == 'skipped' && needs.setup.outputs.reuse_denort != '')) }}
     uses: ./.github/workflows/denext_runtime_package.yml
     permissions:
       contents: read

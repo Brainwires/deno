@@ -1000,7 +1000,7 @@ class Workflow(unittest.TestCase):
                     "RUNNER_WINDOWS_X64_GUI", "RUNNER_WINDOWS_ARM_GUI",
                     "MACOS_X64_GUI_ON_ARM"):
             self.assertIn(f"{var}: ${{{{ vars.{var} }}}}", setup)
-        self.assertIn("MACOS_CONSOLIDATED: 'arm64'", setup)
+        self.assertIn("MACOS_CONSOLIDATED: '1'", setup)
 
     def test_laufey_on_windows_works_without_chocolatey(self):
         # Our Windows pools have no Chocolatey: the job unpacks the same
