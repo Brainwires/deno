@@ -87,6 +87,7 @@ Env: REPO, SHA, RUN_ID (this run), VERSION, LAUFEY_SHA, TARGETS (comma-sep),
      --keys, default cwd), GH_TOKEN for the gh CLI.
 """
 
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -982,22 +983,135 @@ def gh_blob(repo, sha):
     return line.strip()
 
 
-def gh_details(repo, run_id, head_sha, blobs):
-    jobs = [
-        json.loads(line)
-        for line in gh_lines([
-            "--paginate", f"repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100",
-            "--jq", ".jobs[] | {name, conclusion}",
-        ])
-    ]
-    artifacts = [
+def gh_artifacts(repo, run_id):
+    return [
         json.loads(line)
         for line in gh_lines([
             "--paginate", f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100",
             "--jq", ".artifacts[] | {name, expired}",
         ])
     ]
+
+
+def gh_jobs(repo, run_id):
+    return [
+        json.loads(line)
+        for line in gh_lines([
+            "--paginate", f"repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100",
+            "--jq", ".jobs[] | {name, conclusion}",
+        ])
+    ]
+
+
+def gh_details(repo, run_id, head_sha, blobs):
+    jobs = gh_jobs(repo, run_id)
+    artifacts = gh_artifacts(repo, run_id)
     return {"jobs": jobs, "artifacts": artifacts, "blob": blobs.get(head_sha)}
+
+
+def _marker_can_match_any(run, m, want, strict_release):
+    """Fast pre-filter before fetching `/jobs`: True if `m` could match any
+    still-needed stage in `want`."""
+    if m is None:
+        return False
+    if strict_release and m["cache"] != "off":
+        return False
+    same_commit = run.get("head_sha") == want["sha"]
+    skip_kinds = set(want.get("skip_kinds") or ())
+    if "laufey" not in skip_kinds and m["laufey"] == want["laufey_sha"]:
+        if want.get("lk") and m.get("lk"):
+            if m["lk"] == want["lk"]:
+                return True
+        elif same_commit:
+            return True
+    if "denort" not in skip_kinds and m["laufey"] == want["laufey_sha"]:
+        if want.get("dk") and m.get("dk"):
+            if m["dk"] == want["dk"]:
+                return True
+        elif same_commit:
+            return True
+    if m["version"] == want["version"]:
+        if same_commit and any(
+            k not in skip_kinds for k in ("denort_bin", "denort_slim_bin", "cli")
+        ):
+            return True
+        if not strict_release:
+            if (
+                "denort_bin" not in skip_kinds
+                and want.get("bk")
+                and m.get("bk") == want["bk"]
+            ):
+                return True
+            if (
+                "denort_slim_bin" not in skip_kinds
+                and want.get("sbk")
+                and m.get("sbk") == want["sbk"]
+            ):
+                return True
+            if (
+                "package" not in skip_kinds
+                and m["laufey"] == want["laufey_sha"]
+                and want.get("pk")
+                and m.get("pk") == want["pk"]
+                and m.get("lk") == want.get("lk")
+                and m.get("dk") == want.get("dk")
+            ):
+                return True
+    return False
+
+
+def _fast_gh_details_factory(repo, runs, want, blobs):
+    """Prefetch `/artifacts` in parallel for eligible runs and only fetch
+    `/jobs` for runs whose plan marker can actually match `want`. Cuts ~100
+    sequential `gh api` calls down to ~8 parallel calls (~5s vs ~150s)."""
+    strict_release = want.get("mode", "tag") in ("tag", "release")
+    max_cross = want.get("max_cross_runs", MAX_CROSS_COMMIT_DETAILS)
+    by_id = {r["id"]: r for r in runs}
+    ordered = sorted(
+        by_id.values(),
+        key=lambda r: (r.get("head_sha") == want["sha"], int(r["id"])),
+        reverse=True,
+    )
+    to_prefetch = []
+    cross_count = 0
+    for r in ordered:
+        ok, _ = eligible(r, want)
+        if not ok:
+            continue
+        if r.get("head_sha") != want["sha"]:
+            if cross_count >= max_cross:
+                continue
+            cross_count += 1
+        to_prefetch.append(r["id"])
+
+    prefetched_artifacts = {}
+    if to_prefetch:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            futs = {
+                pool.submit(gh_artifacts, repo, rid): rid for rid in to_prefetch
+            }
+            for fut, rid in futs.items():
+                prefetched_artifacts[rid] = fut.result()
+
+    def _details(rid):
+        run = by_id[rid]
+        artifacts = prefetched_artifacts.get(rid)
+        if artifacts is None:
+            artifacts = gh_artifacts(repo, rid)
+        m = marker_of(artifacts)
+        if not _marker_can_match_any(run, m, want, strict_release):
+            return {
+                "jobs": [],
+                "artifacts": artifacts,
+                "blob": blobs.get(run["head_sha"]),
+            }
+        return {
+            "jobs": gh_jobs(repo, rid),
+            "artifacts": artifacts,
+            "blob": blobs.get(run["head_sha"]),
+        }
+
+    return _details
 
 
 def check(env, runs_of=gh_runs, details_of=gh_details, blob_of=gh_blob, recent_runs_of=None):
@@ -1032,9 +1146,13 @@ def check(env, runs_of=gh_runs, details_of=gh_details, blob_of=gh_blob, recent_r
         if want["lk"] or want["dk"] or want["bk"] or want["sbk"] or want["pk"]:
             runs.extend(recent_runs_of(want["repo"]))
         by_id = {r["id"]: r for r in runs}
+        if details_of is gh_details:
+            details_fn = _fast_gh_details_factory(want["repo"], runs, want, blobs)
+        else:
+            details_fn = lambda rid: details_of(want["repo"], rid, by_id[rid]["head_sha"], blobs)
         return select(
             runs,
-            lambda rid: details_of(want["repo"], rid, by_id[rid]["head_sha"], blobs),
+            details_fn,
             want,
         )
     except Exception as e:  # noqa: BLE001 - any failure means a full build

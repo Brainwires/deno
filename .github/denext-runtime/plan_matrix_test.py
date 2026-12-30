@@ -977,6 +977,8 @@ class Workflow(unittest.TestCase):
             cls.package_text = f.read()
         with open(os.path.join(wf_dir, "denext_runtime_macos_build.yml"), encoding="utf-8") as f:
             cls.macos_build_text = f.read()
+        with open(os.path.join(wf_dir, "denext_runtime_e2e_fork.yml"), encoding="utf-8") as f:
+            cls.e2e_fork_text = f.read()
 
     def test_the_plan_step_uses_plan_matrix(self):
         setup = job_block(self.text, "setup")
@@ -989,7 +991,7 @@ class Workflow(unittest.TestCase):
         pkg_r = runs_on(job_block(self.package_text, "pkg"))
         self.assertIn("matrix.package_runner", pkg_r, "package")
         self.assertNotIn("matrix.runner ", pkg_r, "package")
-        e2e_r = runs_on(job_block(self.text, "e2e_fork"))
+        e2e_r = runs_on(job_block(self.e2e_fork_text, "e2e"))
         self.assertIn("matrix.gui_runner", e2e_r, "e2e_fork")
         self.assertNotIn("matrix.runner ", e2e_r, "e2e_fork")
 
@@ -1043,7 +1045,12 @@ class Workflow(unittest.TestCase):
 
     def test_every_pooled_job_reads_its_pick_first(self):
         for job, field, _ in plan_matrix.JOBS:
-            block = job_block(self.package_text, "pkg") if job == "package" else job_block(self.text, job)
+            if job == "package":
+                block = job_block(self.package_text, "pkg")
+            elif job == "e2e_fork":
+                block = job_block(self.e2e_fork_text, "e2e")
+            else:
+                block = job_block(self.text, job)
             r = runs_on(block)
             self.assertIn(f"matrix.runs_on.{job} || matrix.{field} || matrix.os", r, job)
         mac_r = runs_on(job_block(self.macos_build_text, "build"))

@@ -75,6 +75,7 @@ Prints `true` when the release of <version> becomes the repository's
 fork's order, `version_key`), else `false`.
 """
 
+import concurrent.futures
 import json
 import os
 import re
@@ -795,22 +796,31 @@ def _probe_carry_forward_and_version_bump(repo, sha, head_runs, no_carry_forward
         try:
             head_keys = tcf.compute_closure_keys(os.getcwd())
             recent = gh_recent_test_runs(repo)
+            multi_attempt = [
+                (anc, n)
+                for anc in recent
+                for n in range(1, int(anc.get("run_attempt") or 1))
+            ]
+            attempt_results = {}
+            if multi_attempt:
+                def _fetch_attempt(item):
+                    anc, n = item
+                    conc = gh_lines(
+                        [
+                            f"repos/{repo}/actions/runs/{anc['id']}/attempts/{n}",
+                            "--jq",
+                            ".conclusion",
+                        ]
+                    )[0]
+                    return (anc["id"], n), attempt_conclusion(repo, anc["id"], n, conc)
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                    for key, val in pool.map(_fetch_attempt, multi_attempt):
+                        attempt_results[key] = val
             for anc in recent:
                 last = int(anc.get("run_attempt") or 1)
                 anc["attempts"] = [
-                    attempt_conclusion(
-                        repo,
-                        anc["id"],
-                        n,
-                        gh_lines(
-                            [
-                                f"repos/{repo}/actions/runs/{anc['id']}/attempts/{n}",
-                                "--jq",
-                                ".conclusion",
-                            ]
-                        )[0],
-                    )
-                    for n in range(1, last)
+                    attempt_results[(anc["id"], n)] for n in range(1, last)
                 ]
             carried, _ = tcf.select_carry_forward(
                 head_runs=head_runs,
@@ -888,10 +898,14 @@ def main():
     runs = wait_for_pending(
         lambda: gh_runs(repo, sha), pending_wait(env.get("PENDING_WAIT"))
     )
-    contained_in = {
-        branch: gh_contains(repo, sha, branch)
-        for branch in release_branches(version)
-    }
+    branches = release_branches(version)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(branches)) as pool:
+        contained_in = dict(
+            zip(
+                branches,
+                pool.map(lambda b: gh_contains(repo, sha, b), branches),
+            )
+        )
     full_run, errors = evaluate(
         runs, lambda run_id: gh_legs(repo, run_id), contained_in
     )
@@ -931,9 +945,37 @@ def main():
                 for r in gh_recent_runtime_runs(repo)
                 if r.get("id") not in checked_ids
             ]
+            # Prefetch recent trusted runs' laufey jobs in parallel batches of 8
+            # (newest-first) so scanning up to MAX_RECENT_LAUFEY_RUNS takes ~4s
+            # instead of ~45s sequentially.
+            trusted_recent = [
+                r
+                for r in sorted(recent, key=lambda r: int(r["id"]), reverse=True)
+                if trusted_laufey_run(r, repo, own_run)
+            ][:MAX_RECENT_LAUFEY_RUNS]
+            prefetched_jobs = {}
+            batch_size = 8
+            with concurrent.futures.ThreadPoolExecutor(max_workers=batch_size) as pool:
+                for start in range(0, len(trusted_recent), batch_size):
+                    batch = trusted_recent[start : start + batch_size]
+                    futs = {
+                        r["id"]: pool.submit(gh_laufey_jobs, repo, r["id"])
+                        for r in batch
+                    }
+                    batch_hit = False
+                    for r in batch:
+                        rid = r["id"]
+                        jobs = futs[rid].result()
+                        prefetched_jobs[rid] = jobs
+                        if len(laufey_targets_built(jobs, laufey_sha)) == len(LAUFEY_TARGETS):
+                            batch_hit = True
+                    if batch_hit:
+                        break
             laufey_run, laufey_errors = evaluate_laufey(
                 (),
-                lambda run_id: gh_laufey_jobs(repo, run_id),
+                lambda run_id: prefetched_jobs[run_id]
+                if run_id in prefetched_jobs
+                else gh_laufey_jobs(repo, run_id),
                 laufey_sha,
                 repo,
                 sha,

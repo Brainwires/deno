@@ -34,6 +34,7 @@ import {
   gzip,
   keyPair,
   packArtifact,
+  type PackOverrides,
   type Payload,
   sha256,
   sign,
@@ -58,7 +59,12 @@ import {
   tail,
   waitExit,
 } from "../lib/runner.ts";
-import { readTreeManifest, stampTreeManifest } from "../lib/tree-manifest.ts";
+import {
+  embedTreeManifest,
+  readTreeManifest,
+  stampTreeManifest,
+  type TreeManifest,
+} from "../lib/tree-manifest.ts";
 
 const RES = path(DIR, "update");
 
@@ -206,10 +212,12 @@ export async function run(env: Env, rep: AreaReport) {
   // kept for the case that drops it).
   const EXE = `${NAME}.exe`;
   let unstampedExe2: Uint8Array | undefined;
+  let manifest2: TreeManifest | undefined;
   if (OS === "windows") {
     unstampedExe2 = await Deno.readFile(path(artifacts["2.0.0"], EXE));
     for (const v of ["1.0.0", "2.0.0", "3.0.0"]) {
       const m = await stampTreeManifest(artifacts[v], EXE, ID, v);
+      if (v === "2.0.0") manifest2 = m;
       log(`  ${v}: tree manifest of ${m.files.length} files`);
     }
   }
@@ -269,38 +277,40 @@ export async function run(env: Env, rep: AreaReport) {
     // Every real release is sequenced (2.0.0 -> 1000, 3.0.0 -> 1001) and
     // expires in a day, as a publisher that re-signs on a schedule writes.
     const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
-    for (const v of ["2.0.0", "3.0.0"]) {
-      const d = path(srv, `v${v[0]}`);
-      await Deno.mkdir(d, { recursive: true });
-      const archiveName = `${ID}-${v}-${platform}.tar.gz`;
-      const t0 = Date.now();
-      const { sha256: sum, size } = await packArtifact(
-        artifacts[v],
-        top,
-        path(d, archiveName),
-      );
-      payloads[v] = {
-        schema: 1,
-        app: ID,
-        version: v,
-        platforms: {
-          [platform]: {
-            url: `${base}/v${v[0]}/${archiveName}`,
-            sha256: sum,
-            size,
-            kind: "bundle",
+    await Promise.all(
+      ["2.0.0", "3.0.0"].map(async (v) => {
+        const d = path(srv, `v${v[0]}`);
+        await Deno.mkdir(d, { recursive: true });
+        const archiveName = `${ID}-${v}-${platform}.tar.gz`;
+        const t0 = Date.now();
+        const { sha256: sum, size } = await packArtifact(
+          artifacts[v],
+          top,
+          path(d, archiveName),
+        );
+        payloads[v] = {
+          schema: 1,
+          app: ID,
+          version: v,
+          platforms: {
+            [platform]: {
+              url: `${base}/v${v[0]}/${archiveName}`,
+              sha256: sum,
+              size,
+              kind: "bundle",
+            },
           },
-        },
-        publishedAt: new Date().toISOString(),
-        expiresAt,
-        sequence: 998 + Number(v[0]),
-      };
-      await Deno.writeTextFile(
-        path(d, "app-update.json"),
-        await sign(payloads[v], key),
-      );
-      log(`  published ${v}: ${size} bytes in ${Date.now() - t0} ms`);
-    }
+          publishedAt: new Date().toISOString(),
+          expiresAt,
+          sequence: 998 + Number(v[0]),
+        };
+        await Deno.writeTextFile(
+          path(d, "app-update.json"),
+          await sign(payloads[v], key),
+        );
+        log(`  published ${v}: ${size} bytes in ${Date.now() - t0} ms`);
+      }),
+    );
 
     const v2 = payloads["2.0.0"];
     const v2entry = v2.platforms[platform];
@@ -452,67 +462,97 @@ export async function run(env: Env, rep: AreaReport) {
         !!loose,
         signedFiles.map((f) => f.path),
       );
-      const variant = async (
-        n: string,
-        why: string,
-        change: (dir: string) => Promise<void>,
-      ) => {
-        const dir = path(work, "variants", n);
-        await Deno.mkdir(dir, { recursive: true });
-        await copyTree(artifacts["2.0.0"], path(dir, top));
-        await change(path(dir, top));
-        const archive = path(adv, `${n}.tar.gz`);
-        const { sha256: sum, size } = await packArtifact(
-          path(dir, top),
-          top,
-          archive,
-        );
-        await rm(dir);
-        await addCase(
-          n,
-          await sign(
-            withEntry({ url: `${base}/adv/${n}.tar.gz`, sha256: sum, size }),
-            key,
-          ),
-          { download: true },
-        );
-        treeCases[n] = why;
-      };
+      // Stream each variant directly from artifacts["2.0.0"] with in-memory
+      // overrides (zero multi-100MB copyTree/rm on disk) in parallel batches.
+      const variantSpecs: Array<[string, string, PackOverrides]> = [];
       if (loose) {
-        await variant(
+        const origLoose = await Deno.readFile(
+          path(artifacts["2.0.0"], ...loose.split("/")),
+        );
+        const changedLoose = new Uint8Array(origLoose.length + 1);
+        changedLoose.set(origLoose);
+        changedLoose[origLoose.length] = 0x20;
+        variantSpecs.push([
           "treeChanged",
           "differs from the signed manifest",
-          async (d) => {
-            const f = path(d, ...loose.split("/"));
-            await Deno.writeFile(f, new Uint8Array([0x20]), { append: true });
-          },
-        );
-        await variant(
+          { replace: new Map([[loose, changedLoose]]) },
+        ]);
+        variantSpecs.push([
           "treeMissing",
           "is listed but missing",
-          (d) => Deno.remove(path(d, ...loose.split("/"))),
-        );
+          { remove: new Set([loose]) },
+        ]);
       }
-      await variant(
+      variantSpecs.push([
         "treeExtra",
         "is not in the signed manifest",
-        (d) => Deno.writeTextFile(path(d, "extra.js"), "globalThis.x = 1;\n"),
-      );
-      await variant(
+        {
+          add: new Map([[
+            "extra.js",
+            new TextEncoder().encode("globalThis.x = 1;\n"),
+          ]]),
+        },
+      ]);
+      variantSpecs.push([
         "treeNone",
         "carries no signed tree manifest",
-        (d) => Deno.writeFile(path(d, EXE), unstampedExe2!),
-      );
-      await variant(
+        { replace: new Map([[EXE, unstampedExe2!]]) },
+      ]);
+      variantSpecs.push([
         "treeOtherApp",
         "the signed tree manifest is for app",
-        (d) => stampTreeManifest(d, EXE, `${ID}.other`, "2.0.0").then(() => {}),
-      );
-      await variant(
+        {
+          replace: new Map([[
+            EXE,
+            embedTreeManifest(unstampedExe2!, {
+              ...manifest2!,
+              appId: `${ID}.other`,
+            }),
+          ]]),
+        },
+      ]);
+      variantSpecs.push([
         "treeOtherVersion",
         "the signed tree manifest is for version",
-        (d) => stampTreeManifest(d, EXE, ID, "3.0.0").then(() => {}),
-      );
+        {
+          replace: new Map([[
+            EXE,
+            embedTreeManifest(unstampedExe2!, {
+              ...manifest2!,
+              version: "3.0.0",
+            }),
+          ]]),
+        },
+      ]);
+      const CONCURRENCY = 3;
+      for (let i = 0; i < variantSpecs.length; i += CONCURRENCY) {
+        await Promise.all(
+          variantSpecs.slice(i, i + CONCURRENCY).map(
+            async ([n, why, overrides]) => {
+              const archive = path(adv, `${n}.tar.gz`);
+              const { sha256: sum, size } = await packArtifact(
+                artifacts["2.0.0"],
+                top,
+                archive,
+                overrides,
+              );
+              await addCase(
+                n,
+                await sign(
+                  withEntry({
+                    url: `${base}/adv/${n}.tar.gz`,
+                    sha256: sum,
+                    size,
+                  }),
+                  key,
+                ),
+                { download: true },
+              );
+              treeCases[n] = why;
+            },
+          ),
+        );
+      }
     }
     // The packaged 2.0.0 / 3.0.0 are published (and copied above).
     for (const b of builds.slice(1)) await rm(b);

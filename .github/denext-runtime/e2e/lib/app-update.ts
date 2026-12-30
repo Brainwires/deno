@@ -7,6 +7,9 @@
 // of what denext's `denext desktop publish-update` writes, so the harness
 // needs nothing but the stock deno.
 
+import { createHash } from "node:crypto";
+import { createGzip } from "node:zlib";
+
 export const SIGNATURE_DOMAIN = "denext-app-update-v1\n";
 
 export interface PlatformEntry {
@@ -184,9 +187,19 @@ function modeOf(info: Deno.FileInfo, p: string): number {
   return /\.(exe|dll)$/i.test(p) ? 0o755 : 0o644;
 }
 
+export interface PackOverrides {
+  /** Replace the contents of existing files (relative POSIX paths under `top`). */
+  replace?: Map<string, Uint8Array>;
+  /** Omit existing files (relative POSIX paths under `top`). */
+  remove?: Set<string>;
+  /** Add extra files (relative POSIX paths under `top`) not in `artifact`. */
+  add?: Map<string, Uint8Array>;
+}
+
 async function* tarStream(
   artifact: string,
   top: string,
+  overrides?: PackOverrides,
 ): AsyncGenerator<Uint8Array> {
   const walk = async function* (
     dir: string,
@@ -204,14 +217,26 @@ async function* tarStream(
   };
   const rootInfo = await Deno.lstat(artifact);
   yield* entry(`${top}/`, "5", 0, modeOf(rootInfo, artifact));
+  const emitted = new Set<string>();
   for await (const [rel, info, full] of walk(artifact, "")) {
+    if (overrides?.remove?.has(rel)) continue;
     const name = `${top}/${rel}`;
     if (info.isDirectory) yield* entry(`${name}/`, "5", 0, modeOf(info, full));
     else if (info.isSymlink) {
       yield* entry(name, "2", 0, 0o777, await Deno.readLink(full));
     } else if (info.isFile) {
-      yield* entry(name, "0", info.size, modeOf(info, full));
-      const bytes = await Deno.readFile(full);
+      emitted.add(rel);
+      const bytes = overrides?.replace?.get(rel) ?? await Deno.readFile(full);
+      yield* entry(name, "0", bytes.length, modeOf(info, full));
+      yield bytes;
+      yield new Uint8Array((512 - bytes.length % 512) % 512);
+    }
+  }
+  if (overrides?.add) {
+    for (const rel of [...overrides.add.keys()].sort()) {
+      if (emitted.has(rel) || overrides.remove?.has(rel)) continue;
+      const bytes = overrides.add.get(rel)!;
+      yield* entry(`${top}/${rel}`, "0", bytes.length, 0o644);
       yield bytes;
       yield new Uint8Array((512 - bytes.length % 512) % 512);
     }
@@ -220,21 +245,76 @@ async function* tarStream(
 }
 
 /** Pack `artifact` (a directory: an app directory or a macOS bundle) into
- * `outFile`; its SHA-256 and size. */
+ * `outFile`; its SHA-256 and size. Streams through fast gzip (level 1)
+ * directly to disk while hashing incrementally to avoid buffering multi-100MB
+ * CEF bundles in memory. */
 export async function packArtifact(
   artifact: string,
   top: string,
   outFile: string,
+  overrides?: PackOverrides,
 ): Promise<{ sha256: string; size: number }> {
-  const gz = ReadableStream.from(tarStream(artifact, top)).pipeThrough(
-    new CompressionStream("gzip") as unknown as TransformStream<
-      Uint8Array,
-      Uint8Array
-    >,
-  );
-  const chunks: Uint8Array[] = [];
-  for await (const c of gz) chunks.push(c);
-  const bytes = concat(chunks);
-  await Deno.writeFile(outFile, bytes);
-  return { sha256: await sha256(bytes), size: bytes.length };
+  const file = await Deno.open(outFile, {
+    write: true,
+    create: true,
+    truncate: true,
+  });
+  const gzipStream = createGzip({ level: 1 });
+  const hash = createHash("sha256");
+  let size = 0;
+
+  let writeChain = Promise.resolve();
+  let streamErr: unknown = null;
+  const done = new Promise<void>((resolve, reject) => {
+    gzipStream.on("data", (chunk: Uint8Array) => {
+      const copy = new Uint8Array(
+        chunk.buffer,
+        chunk.byteOffset,
+        chunk.byteLength,
+      );
+      hash.update(copy);
+      size += copy.byteLength;
+      gzipStream.pause();
+      writeChain = writeChain.then(async () => {
+        let off = 0;
+        while (off < copy.byteLength) {
+          off += await file.write(copy.subarray(off));
+        }
+        gzipStream.resume();
+      }).catch((e) => {
+        streamErr = e;
+        gzipStream.destroy(e instanceof Error ? e : new Error(String(e)));
+      });
+    });
+    gzipStream.on("error", reject);
+    gzipStream.on("end", () => {
+      writeChain.then(resolve, reject);
+    });
+  });
+
+  try {
+    for await (const chunk of tarStream(artifact, top, overrides)) {
+      if (streamErr) throw streamErr;
+      if (chunk.byteLength === 0) continue;
+      if (!gzipStream.write(chunk)) {
+        await new Promise<void>((resolve, reject) => {
+          const onDrain = () => {
+            gzipStream.off("error", onErr);
+            resolve();
+          };
+          const onErr = (e: unknown) => {
+            gzipStream.off("drain", onDrain);
+            reject(e);
+          };
+          gzipStream.once("drain", onDrain);
+          gzipStream.once("error", onErr);
+        });
+      }
+    }
+    gzipStream.end();
+    await done;
+    return { sha256: hash.digest("hex"), size };
+  } finally {
+    file.close();
+  }
 }

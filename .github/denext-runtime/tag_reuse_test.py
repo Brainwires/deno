@@ -851,11 +851,18 @@ class Workflow(unittest.TestCase):
                 pkg_wf_text,
                 ("package", kind),
             )
+        e2e_wf_path = os.path.join(os.path.dirname(WORKFLOW), "denext_runtime_e2e_fork.yml")
+        with open(e2e_wf_path, encoding="utf-8") as f:
+            e2e_wf_text = f.read()
+        for kind in ("cli", "package"):
+            self.assertIn(
+                f"run-id: ${{{{ inputs.reuse_{kind} || github.run_id }}}}",
+                e2e_wf_text,
+                ("e2e_fork", kind),
+            )
         for job, kind in (
             ("cli", "denort_bin"),
             ("cli", "denort_slim_bin"),
-            ("e2e_fork", "cli"),
-            ("e2e_fork", "package"),
         ):
             self.assertIn(
                 f"run-id: ${{{{ needs.setup.outputs.reuse_{kind} || github.run_id }}}}",

@@ -39,13 +39,21 @@ cache_dir="${LD64_CACHE_DIR:-${RUNNER_TOOL_CACHE:+$RUNNER_TOOL_CACHE/denext-ld64
 cached="${cache_dir:+$cache_dir/$LLVM_VERSION/ld64.lld}"
 mkdir -p "$dir"
 
+webdav_url="${SCCACHE_WEBDAV_ENDPOINT:+${SCCACHE_WEBDAV_ENDPOINT%/}/ld64-$LLVM_VERSION-$LD64_SHA256.gz}"
 if [ -f "$bin" ] && [ "$(sha256_of "$bin")" = "$LD64_SHA256" ]; then
   echo "ld64.lld (LLD $LLVM_VERSION) already installed and verified"
 elif [ -n "$cached" ] && [ -f "$cached" ] && [ "$(sha256_of "$cached")" = "$LD64_SHA256" ]; then
   cp "$cached" "$bin.tmp"
   mv -f "$bin.tmp" "$bin"
   echo "ld64.lld (LLD $LLVM_VERSION) restored from $cached"
+elif [ -n "$webdav_url" ] && curl -fsSL --connect-timeout 2 --max-time 30 "$webdav_url" 2>/dev/null \
+  | gzip -dc >"$bin.tmp" 2>/dev/null \
+  && [ "$(sha256_of "$bin.tmp")" = "$LD64_SHA256" ]; then
+  chmod 755 "$bin.tmp"
+  mv -f "$bin.tmp" "$bin"
+  echo "ld64.lld (LLD $LLVM_VERSION) restored from LAN cache ($webdav_url)"
 else
+  rm -f "$bin.tmp"
   tmp=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ld64.XXXXXX")
   trap 'rm -rf "$tmp"' EXIT
   # The xz archive, not the zstd one: macOS's own tar reads xz, not zstd.
@@ -66,6 +74,11 @@ else
   if [ -n "$cached" ]; then
     { mkdir -p "$(dirname "$cached")" && cp "$bin" "$cached.tmp" && mv -f "$cached.tmp" "$cached"; } ||
       echo "::warning::could not keep ld64.lld in $cache_dir"
+  fi
+  if [ -n "$webdav_url" ]; then
+    gzip -c "$bin" >"$tmp/ld64.gz" &&
+      curl -fsS --connect-timeout 2 --max-time 60 -T "$tmp/ld64.gz" "$webdav_url" >/dev/null 2>&1 ||
+      echo "::notice::could not populate LAN cache for ld64.lld"
   fi
 fi
 
