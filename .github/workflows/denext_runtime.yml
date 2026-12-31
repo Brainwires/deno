@@ -180,8 +180,8 @@ jobs:
     name: verified-SHA guard
     needs: runners
     if: ${{ !cancelled() }}
-    # Our linux-x64 pool while it has a free slot, else ubuntu-24.04 (runners).
-    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').guard || 'ubuntu-24.04' }}
+    # GitHub-hosted ubuntu-24.04: 5s guard must never queue behind heavy self-hosted builds.
+    runs-on: ubuntu-24.04
     # its own wait (GUARD_WAIT, 20 minutes) and the API reads
     timeout-minutes: 30
     permissions:
@@ -247,8 +247,8 @@ jobs:
     name: 'setup: pick matrix runners'
     needs: [runners, guard]
     if: ${{ !cancelled() && needs.guard.result == 'success' && needs.guard.outputs.verified != 'true' }}
-    # Our linux-x64 pool while it has a free slot, else ubuntu-24.04 (runners).
-    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').setup || 'ubuntu-24.04' }}
+    # GitHub-hosted ubuntu-24.04: sub-minute matrix planner must never wait on self-hosted queues.
+    runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       linux_matrix: ${{ steps.plan.outputs.linux_matrix }}
@@ -673,8 +673,8 @@ jobs:
     name: e2e harness
     needs: [runners, guard]
     if: ${{ !cancelled() && needs.guard.result == 'success' && needs.guard.outputs.verified != 'true' }}
-    # Our linux-x64 pool while it has a free slot, else ubuntu-24.04 (runners).
-    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').harness || 'ubuntu-24.04' }}
+    # GitHub-hosted ubuntu-24.04: 18s type-check/harness must never block downstream e2e on self-hosted queues.
+    runs-on: ubuntu-24.04
     steps:
       - id: checkout_3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1147,6 +1147,9 @@ jobs:
           fetch-depth: 1
           submodules: false
 
+      - name: Restore deterministic mtimes
+        run: python3 -I .github/denext-runtime/restore_mtime.py
+
       - name: Free disk space (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -1280,19 +1283,21 @@ jobs:
           cache-on-failure: false
           save-if: ${{ runner.environment == 'github-hosted' }}
 
-      # Read-only inheritance from development-denext's shared trusted cache
-      # (saves only in cli_build on development-denext to stay under GitHub's 10 GB quota).
+      # Shared trusted release cache: win-x64's critical-path libdenort saves
+      # its exact feature-set cache on development-denext; all other targets
+      # restore read-only (keeping total repo cache permanently under 10 GiB).
       - name: Trusted release Rust cache (restore)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: github.ref == 'refs/heads/development-denext' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/')))
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
-          prefix-key: denext-rel-shared-v2
+          prefix-key: denext-rel-shared-v3
           shared-key: ${{ matrix.target }}
+          cache-all-crates: true
           cache-workspace-crates: true
           cache-on-failure: false
-          save-if: false
+          save-if: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/development-denext' && matrix.target == 'x86_64-pc-windows-msvc' }}
 
       # The `v8` crate is Brainwires/rusty_v8 (Cargo.toml's [patch.crates-io]):
       # its prebuilt library and binding come from that repository's release,
@@ -1327,6 +1332,7 @@ jobs:
           git init -q "$dir"
           git -C "$dir" fetch -q --depth=1 "https://github.com/$LAUFEY_REPOSITORY" "$LAUFEY_SHA"
           git -C "$dir" checkout -q FETCH_HEAD
+          python3 -I .github/denext-runtime/restore_mtime.py --repo "$dir"
           echo "LAUFEY_SRC=$dir" >>"$GITHUB_ENV"
 
       - name: Build libdenort
@@ -1562,6 +1568,9 @@ jobs:
           fetch-depth: 1
           submodules: false
 
+      - name: Restore deterministic mtimes
+        run: python3 -I .github/denext-runtime/restore_mtime.py
+
       - name: Free disk space (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -1694,7 +1703,7 @@ jobs:
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
-          prefix-key: denext-rel-shared-v2
+          prefix-key: denext-rel-shared-v3
           shared-key: ${{ matrix.target }}
           cache-workspace-crates: true
           cache-on-failure: false
@@ -1978,6 +1987,9 @@ jobs:
           fetch-depth: 1
           submodules: false
 
+      - name: Restore deterministic mtimes
+        run: python3 -I .github/denext-runtime/restore_mtime.py
+
       - name: Free disk space (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -2077,7 +2089,7 @@ jobs:
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
-          prefix-key: denext-rel-shared-v2
+          prefix-key: denext-rel-shared-v3
           shared-key: ${{ matrix.target }}
           cache-workspace-crates: true
           cache-on-failure: false
@@ -2310,6 +2322,9 @@ jobs:
           fetch-depth: 1
           submodules: false
 
+      - name: Restore deterministic mtimes
+        run: python3 -I .github/denext-runtime/restore_mtime.py
+
       - name: Free disk space (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -2406,21 +2421,21 @@ jobs:
           cache-on-failure: false
           save-if: ${{ runner.environment == 'github-hosted' }}
 
-      # Shared trusted release cache: saved ONLY on protected development-denext
-      # (1 cache per target so total stays < 10 GB GitHub quota), and inherited
-      # read-only by every denext-runtime-v* tag build.
+      # Shared trusted release cache: win-arm64 cli_build saves on
+      # development-denext (win-x64 saves in denort; linux targets build cold in
+      # 14-24m so total repo cache stays ~7.6 GB < 10 GiB without eviction).
       - name: Trusted release Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: github.ref == 'refs/heads/development-denext' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'denext-runtime-v')) || (inputs.release_version && (startsWith(github.ref_name, 'rel/') || startsWith(github.ref_name, 'train/')))
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
-          prefix-key: denext-rel-shared-v2
+          prefix-key: denext-rel-shared-v3
           shared-key: ${{ matrix.target }}
           cache-all-crates: true
           cache-workspace-crates: true
           cache-on-failure: false
-          save-if: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/development-denext' }}
+          save-if: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/development-denext' && matrix.target == 'aarch64-pc-windows-msvc' }}
 
       - name: Prebuilt V8
         run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ matrix.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release/build --github-env
@@ -2685,7 +2700,7 @@ jobs:
     with:
       target: x86_64-apple-darwin
       os: macos-15-intel
-      runs_on_json: ${{ needs.setup.outputs.mac_x64_native_runner }}
+      runs_on_json: '"macos-15-intel"'
       rosetta: false
       version: ${{ needs.setup.outputs.version }}
       laufey_sha: ${{ needs.setup.outputs.laufey_sha }}

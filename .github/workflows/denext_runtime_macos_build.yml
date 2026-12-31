@@ -126,6 +126,9 @@ jobs:
           fetch-depth: 1
           submodules: false
 
+      - name: Restore deterministic mtimes
+        run: python3 -I .github/denext-runtime/restore_mtime.py
+
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         if: inputs.target == 'aarch64-apple-darwin'
         with:
@@ -188,12 +191,12 @@ jobs:
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '5'
         with:
-          prefix-key: denext-rel-shared-v2
+          prefix-key: denext-rel-shared-v3
           shared-key: ${{ inputs.target }}
           cache-all-crates: true
           cache-workspace-crates: true
           cache-on-failure: false
-          save-if: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/development-denext' }}
+          save-if: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/development-denext' && inputs.build_denort }}
 
       - name: Prebuilt V8
         run: python3 -I .github/denext-runtime/fetch_rusty_v8.py --target "${{ inputs.target }}" --dest "$RUNNER_TEMP/rusty_v8" --seed-dir target/release/build --github-env
@@ -333,6 +336,7 @@ jobs:
           git init -q "$dir"
           git -C "$dir" fetch -q --depth=1 "https://github.com/$LAUFEY_REPOSITORY" "$LAUFEY_SHA"
           git -C "$dir" checkout -q FETCH_HEAD
+          python3 -I .github/denext-runtime/restore_mtime.py --repo "$dir"
           echo "LAUFEY_SRC=$dir" >>"$GITHUB_ENV"
 
       - name: Build libdenort

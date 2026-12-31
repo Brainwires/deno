@@ -1100,21 +1100,12 @@ class Workflow(unittest.TestCase):
         # Before the plan step reads it.
         self.assertLess(setup.index("- id: pools"), setup.index("- id: plan"))
 
-    def test_the_linux_jobs_take_the_picker(self):
-        runners = job_block(self.text, "runners")
-        self.assertIn("    name: pick runners\n", runners)
-        self.assertIn("    runs-on: ubuntu-24.04\n", runners)
-        for job, key in (("guard", "guard"), ("setup", "setup"),
-                         ("e2e-harness", "harness")):
-            block = job_block(self.text, job)
-            self.assertIn(
-                f"runs-on: ${{{{ fromJSON(needs.runners.outputs.plan || '{{}}').{key} || 'ubuntu-24.04' }}}}",
-                block, job,
-            )
-            self.assertRegex(block, r"needs: (runners|\[runners, )", job)
-            self.assertIn(f" {key}=", " " + re.search(r"jobs: (.*)$", runners, re.M).group(1), job)
-        # publish uploads ~2.5 GB of release assets and stays pinned on GitHub ubuntu-24.04.
-        self.assertEqual(runs_on(job_block(self.text, "publish")), "ubuntu-24.04")
+    def test_the_linux_jobs_stay_on_hosted_ubuntu(self):
+        # Sub-minute control-plane jobs (guard, setup, e2e-harness) and the
+        # release publisher stay pinned on GitHub ubuntu-24.04 so a saturated
+        # self-hosted linux-x64 pool never delays a release by hours.
+        for job in ("runners", "guard", "setup", "e2e-harness", "publish"):
+            self.assertEqual(runs_on(job_block(self.text, job)), "ubuntu-24.04", job)
         self.assertIsNone(re.search(r"vars\.RUNNER_LINUX_X64(?![_A-Z0-9])", self.text))
 
     def test_macos_consolidated_runs_both_arches_in_one_wave_and_cli_x64_on_fallback(self):
