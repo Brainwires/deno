@@ -26946,6 +26946,22 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        exposed).
      - Node tests enabled: none.
 
+678. **`feat(webrtc)`: `rtci-host` 0.12.0 / `rtci` 1.7.2** (`Cargo.toml`,
+     `Cargo.lock`, `tests/unit/webrtc_test.ts`).
+     - Bumps workspace `rtci-host` `0.8` → `0.12` (`0.12.0`) and updates all 18
+       `rtci*` crates `1.3.0` → `1.7.2`.
+     - Brings Chrome-grade GCC (`Trendline` + `LossBasedBweV2` + `L4S Prague`)
+       on `rtci`'s zero-vtable `DefaultMediaChain` fast path, continuous ICE
+       renomination, RFC 8016 TURN Mobility, sans-I/O HTTP `CONNECT` / SOCKS5
+       proxy & WebSocket-tunnelled TURN framing, 52 permanent historical RTC CVE
+       regression tests & parser hardening, CSPRNG fail-fast hardening in
+       `rtci-host`, and `rtci` 1.7.2's unnegotiated-feedback pacer bypass
+       (`transport-cc`, `ack ccfb`, and `goog-remb`).
+     - Updates `withoutCongestionFeedback` in `tests/unit/webrtc_test.ts` to
+       strip `goog-remb` alongside `transport-cc` and `ack ccfb`, now that
+       `rtci`'s default interceptor chain negotiates REMB fallback.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

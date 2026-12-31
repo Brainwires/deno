@@ -2556,19 +2556,19 @@ Deno.test("webrtcEcnMarksVideoEct1", async () => {
 });
 
 /** An SDP without congestion feedback: no transport-wide sequence number
- * extension, no `transport-cc` and no `ack ccfb` feedback. */
+ * extension, no `transport-cc`, no `ack ccfb`, and no `goog-remb` feedback. */
 function withoutCongestionFeedback(sdp: string): string {
   return sdp
     .split("\r\n")
     .filter((line) =>
       !/^a=extmap:\d+(\/\w+)? .*transport-wide-cc/.test(line) &&
-      !/^a=rtcp-fb:\S+ (transport-cc|ack ccfb)$/.test(line)
+      !/^a=rtcp-fb:\S+ (transport-cc|ack ccfb|goog-remb)$/.test(line)
     )
     .join("\r\n");
 }
 
-// A remote that negotiates no congestion feedback (no TWCC, no RFC 8888)
-// never reports on what it receives, so there is no estimate to pace at:
+// A remote that negotiates no congestion feedback (no TWCC, no RFC 8888, no
+// REMB) never reports on what it receives, so there is no estimate to pace at:
 // what is written goes out at the rate it is written, well above the
 // congestion controller's 300 kb/s start (paced at 2.5 times that), and
 // arrives in full. The stats report no estimate.
@@ -2593,7 +2593,10 @@ Deno.test("webrtcWithoutCongestionFeedbackIsNotPaced", async () => {
   await a.setRemoteDescription(b.localDescription!);
   toA();
   const answer = b.localDescription!.sdp;
-  assert(!/transport-wide-cc|transport-cc|ack ccfb/.test(answer), answer);
+  assert(
+    !/transport-wide-cc|transport-cc|ack ccfb|goog-remb/.test(answer),
+    answer,
+  );
   const { receiver } = await gotTrack;
   await Promise.all([connected(a), connected(b)]);
   let received = 0;
