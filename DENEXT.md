@@ -26974,8 +26974,8 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `WKFullScreenWindowController`, and restores bounds, visibility, and
        mouse hit-testing on fullscreen exit, PiP exit, and hidden → visible
        transitions.
-     - Windows (`WebView2`): subscribes to `ContainsFullScreenElementChanged`
-       to expand/restore the child host/controller and parent fullscreen state.
+     - Windows (`WebView2`): subscribes to `ContainsFullScreenElementChanged` to
+       expand/restore the child host/controller and parent fullscreen state.
      - Linux (`WebKitGTK` 6.0/4.1): enables `enable-fullscreen` and wires
        `enter-fullscreen` / `leave-fullscreen` with full-overlay allocation and
        parent window fullscreen toggling (GTK 4 & GTK 3).
