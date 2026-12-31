@@ -79,7 +79,10 @@ const DOWNLOAD_BODY = "denext-dl!\n";
 const DOWNLOAD_EVENT_MS = 60_000;
 const PROBE_SCRIPT = `
 console.log("wv-a-console");
-const out = { bindings: typeof window.bindings };
+const out = {
+  bindings: typeof window.bindings,
+  fullscreenEnabled: Boolean(document.fullscreenEnabled),
+};
 try {
   await window.bindings.e2eWvProbe();
   out.call = "called";
@@ -763,6 +766,11 @@ async function runSupported() {
       { appOrigin, appFetch: probe?.appFetch },
     );
   }
+  r.check(
+    "child web view enables HTML5 element fullscreen (document.fullscreenEnabled)",
+    probe !== null && probe.fullscreenEnabled === true,
+    { probe },
+  );
 
   // --- navigate, back ---
   let mark = log.length;

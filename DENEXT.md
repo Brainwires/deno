@@ -26962,6 +26962,29 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        `rtci`'s default interceptor chain negotiates REMB fallback.
      - Node tests enabled: none.
 
+679. **`fix(desktop)`: laufey v0.20.1 — HTML5 element fullscreen in child
+     webviews** (runtime `3.0.0-denext.68`; laufey `v0.20.1` at `cb833cf738f9`;
+     `cli/rt_desktop/Cargo.toml`, `Cargo.lock`, `cli/laufey_sums.lock`,
+     `.github/workflows/denext_runtime.yml`,
+     `.github/denext-runtime/e2e/apps/webview/main.ts`, `cli/Cargo.toml`,
+     `cli/rt/Cargo.toml`, `cli/lib/version.txt`).
+     - macOS (`WKWebView`): enables `elementFullscreenEnabled` (macOS 12.3+)
+       with KVC `fullScreenEnabled` fallback, observes `fullscreenState` (macOS
+       13+) to guard `ApplyFrame`/`SetVisible`/`Restack` against fighting
+       `WKFullScreenWindowController`, and restores bounds, visibility, and
+       mouse hit-testing on fullscreen exit, PiP exit, and hidden → visible
+       transitions.
+     - Windows (`WebView2`): subscribes to `ContainsFullScreenElementChanged`
+       to expand/restore the child host/controller and parent fullscreen state.
+     - Linux (`WebKitGTK` 6.0/4.1): enables `enable-fullscreen` and wires
+       `enter-fullscreen` / `leave-fullscreen` with full-overlay allocation and
+       parent window fullscreen toggling (GTK 4 & GTK 3).
+     - CEF: wires `CefDisplayHandler::OnFullscreenModeChange` with full-page
+       overlay expansion and parent window fullscreen toggling.
+     - E2E: checks `document.fullscreenEnabled === true` inside the child
+       webview probe across all targets.
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not
