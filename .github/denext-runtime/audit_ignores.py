@@ -88,8 +88,14 @@ STABLE_ONLY = {
 }
 
 ZBUS_ADVISORY = "RUSTSEC-2026-0724"
-ZBUS_ADVISORIES = ("RUSTSEC-2026-0724", "RUSTSEC-2026-0740", "RUSTSEC-2026-0741")
+ZBUS_ADVISORIES = (
+    "RUSTSEC-2026-0724",
+    "RUSTSEC-2026-0740",
+    "RUSTSEC-2026-0741",
+    "RUSTSEC-2026-0752",
+)
 ZBUS_KEYRING_FEATURES = ("async-secret-service", "linux-native-async-persistent")
+ZBUS_KEYRING_MANIFESTS = ("cli/Cargo.toml", "cli/ops_tools/Cargo.toml")
 
 
 def lock_dependents(lock_text, crate):
@@ -135,17 +141,18 @@ def check_uncompiled_zbus(audit_toml, lock_text, read_file):
             f"non-keyring dependent(s) on secret-service: {', '.join(ss_users)}. "
             "Upgrade zbus to >= 6.10.0 and drop the ignore."
         )
-    cli_toml = read_file("cli/Cargo.toml") or ""
-    for line in cli_toml.splitlines():
-        stripped = line.split("#", 1)[0]
-        if re.match(r"^\s*keyring\s*=", stripped):
-            enabled = [f for f in ZBUS_KEYRING_FEATURES if f'"{f}"' in stripped]
-            if enabled:
-                errors.append(
-                    f"::error::.cargo/audit.toml ignores {label}, but cli/Cargo.toml "
-                    f"enables keyring feature(s) {', '.join(enabled)} which compile zbus/zvariant. "
-                    "Upgrade keyring/zbus and drop the ignore."
-                )
+    for manifest in ZBUS_KEYRING_MANIFESTS:
+        cli_toml = read_file(manifest) or ""
+        for line in cli_toml.splitlines():
+            stripped = line.split("#", 1)[0]
+            if re.match(r"^\s*keyring\s*=", stripped):
+                enabled = [f for f in ZBUS_KEYRING_FEATURES if f'"{f}"' in stripped]
+                if enabled:
+                    errors.append(
+                        f"::error::.cargo/audit.toml ignores {label}, but {manifest} "
+                        f"enables keyring feature(s) {', '.join(enabled)} which compile zbus/zvariant. "
+                        "Upgrade keyring/zbus and drop the ignore."
+                    )
     return errors
 
 

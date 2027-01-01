@@ -40,19 +40,21 @@ ignore = [
   # take yet. audit_ignores.py fails the cargo-audit job if the toolchain turns
   # nightly or curve25519-dalek reaches 5.0.0 (AVX-512 on stable).
   "RUSTSEC-2026-0620",
-  # zbus 4.4.0 (RUSTSEC-2026-0724, RUSTSEC-2026-0740) & zvariant 4.2.0
-  # (RUSTSEC-2026-0741): D-Bus framing / message parsing DoS / panic bugs
-  # (fixed in zbus >= 5.19.2 / >= 6.10.0 and zvariant >= 5.15.2). Unreachable /
-  # uncompiled here: zbus and zvariant only enter Cargo.lock as optional
-  # dependencies of keyring 3.6.3 behind its disabled `async-secret-service`
-  # feature (`cli/Cargo.toml` enables `sync-secret-service`, which uses
-  # `dbus-secret-service` / `dbus`, not `secret-service` / `zbus`; `cargo tree
-  # --target all -i zbus -i zvariant` is empty). audit_ignores.py fails the
-  # cargo-audit job if any crate other than secret-service/keyring/zbus pulls
-  # zbus or zvariant in Cargo.lock or if cli/Cargo.toml enables keyring's
+  # zbus 4.4.0 (RUSTSEC-2026-0724, RUSTSEC-2026-0740, RUSTSEC-2026-0752) &
+  # zvariant 4.2.0 (RUSTSEC-2026-0741): D-Bus framing / message parsing DoS /
+  # deadlock bugs (fixed in zbus >= 5.19.3 / >= 6.12.0 and zvariant >= 5.15.2).
+  # Unreachable / uncompiled here: zbus and zvariant only enter Cargo.lock as
+  # optional dependencies of keyring 3.6.3 behind its disabled
+  # `async-secret-service` feature (`cli/ops_tools/Cargo.toml` enables
+  # `sync-secret-service`, which uses `dbus-secret-service` / `dbus`, not
+  # `secret-service` / `zbus`; `cargo tree --target all -i zbus -i zvariant` is
+  # empty). audit_ignores.py fails the cargo-audit job if any crate other than
+  # secret-service/keyring/zbus pulls zbus or zvariant in Cargo.lock or if
+  # cli/Cargo.toml or cli/ops_tools/Cargo.toml enables keyring's
   # async-secret-service feature. Remove when keyring is upgraded to 4.x+ (or
   # drops zbus 4).
   "RUSTSEC-2026-0724",
   "RUSTSEC-2026-0740",
   "RUSTSEC-2026-0741",
+  "RUSTSEC-2026-0752",
 ]

@@ -134,15 +134,24 @@ class Zbus(unittest.TestCase):
         self.assertEqual(ai.check_uncompiled_zbus(AUDIT_ZBUS, LOCK_ZBUS_OPT, read), [])
 
     def test_async_secret_service_feature_fails(self):
-        def read(path):
-            if path == "cli/Cargo.toml":
-                return 'keyring = { version = "3.6.3", features = ["async-secret-service"] }\n'
-            return None
+        for manifest in ("cli/Cargo.toml", "cli/ops_tools/Cargo.toml"):
+            def read(path, m=manifest):
+                if path == m:
+                    return 'keyring = { version = "3.6.3", features = ["async-secret-service"] }\n'
+                return None
 
-        errors = ai.check_uncompiled_zbus(AUDIT_ZBUS, LOCK_ZBUS_OPT, read)
+            errors = ai.check_uncompiled_zbus(AUDIT_ZBUS, LOCK_ZBUS_OPT, read)
+            self.assertEqual(len(errors), 1, manifest)
+            self.assertIn("RUSTSEC-2026-0724", errors[0])
+            self.assertIn("async-secret-service", errors[0])
+            self.assertIn(manifest, errors[0])
+
+    def test_rustsec_2026_0752_guarded(self):
+        audit_0752 = 'ignore = [\n  "RUSTSEC-2026-0752",\n]\n'
+        lock_extra = LOCK_ZBUS_OPT + '\n[[package]]\nname = "other"\nversion = "1.0.0"\ndependencies = [\n "zbus 4.4.0",\n]\n'
+        errors = ai.check_uncompiled_zbus(audit_0752, lock_extra, lambda _: None)
         self.assertEqual(len(errors), 1)
-        self.assertIn("RUSTSEC-2026-0724", errors[0])
-        self.assertIn("async-secret-service", errors[0])
+        self.assertIn("RUSTSEC-2026-0752", errors[0])
 
     def test_other_zbus_dependent_fails(self):
         lock_extra = LOCK_ZBUS_OPT + '\n[[package]]\nname = "other"\nversion = "1.0.0"\ndependencies = [\n "zbus 4.4.0",\n]\n'
