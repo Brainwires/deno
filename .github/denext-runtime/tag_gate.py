@@ -108,6 +108,30 @@ LAUFEY_TARGETS = (
 # checked out, so a job's step list says which laufey it built.
 LAUFEY_STEP = "Check out laufey"
 LAUFEY_MANIFEST = "cli/rt_desktop/Cargo.toml"
+LAUFEY_SUMS_LOCK = "cli/laufey_sums.lock"
+LAUFEY_REPOSITORY = "Brainwires/laufey"
+LAUFEY_CI_WORKFLOW = "ci.yml"
+LAUFEY_CI_WORKFLOW_PATH = ".github/workflows/ci.yml"
+LAUFEY_MIN_ARCHIVES = 18
+# Passing jobs required on a Brainwires/laufey `ci.yml` run to vouch for a
+# published Laufey release pinned in `cli/laufey_sums.lock` (every backend host
+# archive target + lint + capi tests; `webview / x86_64-unknown-linux-gnu` must
+# appear at least twice for GTK 3 + GTK 4).
+LAUFEY_CI_REQUIRED_JOBS = (
+    "lint",
+    "cargo test (capi)",
+    "cef / aarch64-apple-darwin",
+    "cef / aarch64-unknown-linux-gnu",
+    "cef / x86_64-apple-darwin",
+    "cef / x86_64-pc-windows-msvc",
+    "cef / x86_64-unknown-linux-gnu",
+    "webview / aarch64-apple-darwin",
+    "webview / aarch64-pc-windows-msvc",
+    "webview / aarch64-unknown-linux-gnu",
+    "webview / x86_64-apple-darwin",
+    "webview / x86_64-pc-windows-msvc",
+    "webview / x86_64-unknown-linux-gnu",
+)
 REQUIRED_LEGS = (
     "macos-15",
     "windows-2022",
@@ -433,6 +457,118 @@ def trusted_laufey_run(run, repo, own_run):
     return False
 
 
+def parse_laufey_sums_lock(text):
+    """Parse `cli/laufey_sums.lock` into `{"version", "commit", "archives"}`."""
+    version = None
+    commit = None
+    archives = []
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        m_ver = re.fullmatch(r"#\s*version:\s*(v\S+)", line)
+        if m_ver:
+            version = m_ver.group(1)
+            continue
+        m_sha = re.fullmatch(r"#\s*commit:\s*([0-9a-f]{40})", line)
+        if m_sha:
+            commit = m_sha.group(1)
+            continue
+        if line.startswith("#"):
+            continue
+        m_entry = re.fullmatch(
+            r"([0-9a-f]{64})  (laufey-\S+\.(?:tar\.gz|zip))", line
+        )
+        if m_entry:
+            archives.append(m_entry.group(2))
+    return {"version": version, "commit": commit, "archives": archives}
+
+
+def trusted_laufey_ci_run(run, laufey_repo):
+    """Whether a `Brainwires/laufey` `ci.yml` run is a completed, green,
+    same-repo run (never a fork or PR) eligible to vouch for a release."""
+    if run.get("repository") != laufey_repo or run.get("head_repository") != laufey_repo:
+        return False
+    if run.get("path") != LAUFEY_CI_WORKFLOW_PATH:
+        return False
+    if run.get("status") != "completed" or run.get("conclusion") != "success":
+        return False
+    return (run.get("event") or "") in ("push", "workflow_dispatch")
+
+
+def laufey_ci_vouched(jobs):
+    """Return `(ok, missing_jobs)` for a `Brainwires/laufey` `ci.yml` run."""
+    passed = {}
+    for job in jobs:
+        if job.get("conclusion") == "success":
+            name = job.get("name") or ""
+            passed[name] = passed.get(name, 0) + 1
+    missing = [n for n in LAUFEY_CI_REQUIRED_JOBS if passed.get(n, 0) < 1]
+    if passed.get("webview / x86_64-unknown-linux-gnu", 0) < 2:
+        if "webview / x86_64-unknown-linux-gnu" not in missing:
+            missing.append("webview / x86_64-unknown-linux-gnu (x2: gtk3 + gtk4)")
+    return (not missing), missing
+
+
+def evaluate_laufey_release(
+    laufey_sha,
+    sums_lock_text,
+    laufey_repo,
+    release_of,
+    tag_commit_of,
+    ci_runs_of,
+    ci_jobs_of,
+):
+    """Check whether a published `Brainwires/laufey` release pinned in
+    `cli/laufey_sums.lock` vouches that `laufey_sha` built green on every
+    target in Laufey's own full-matrix CI.
+
+    Fail-closed: requires exact commit match in `cli/laufey_sums.lock`, at
+    least `LAUFEY_MIN_ARCHIVES` pinned archives, a non-draft GitHub Release
+    for that tag, the tag peeling to `laufey_sha`, and a completed green
+    same-repo `ci.yml` run on `laufey_sha` passing `LAUFEY_CI_REQUIRED_JOBS`.
+    Returns `(vouch_id or None, detail)`.
+    """
+    parsed = parse_laufey_sums_lock(sums_lock_text)
+    version = parsed["version"]
+    commit = parsed["commit"]
+    archives = parsed["archives"]
+    if not version or not commit:
+        return None, f"{LAUFEY_SUMS_LOCK} missing version/commit directives"
+    if commit != laufey_sha:
+        return (
+            None,
+            f"{LAUFEY_SUMS_LOCK} pins commit {commit[:10]}, not {laufey_sha[:10]}",
+        )
+    if len(archives) < LAUFEY_MIN_ARCHIVES:
+        return (
+            None,
+            f"{LAUFEY_SUMS_LOCK} lists {len(archives)} archives (need >= {LAUFEY_MIN_ARCHIVES})",
+        )
+    release = release_of(version)
+    if not release or release.get("draft", True) or release.get("tag_name") != version:
+        return None, f"no published non-draft release {laufey_repo}@{version}"
+    tag_commit = tag_commit_of(version)
+    if tag_commit != laufey_sha:
+        return (
+            None,
+            f"tag {laufey_repo}@{version} points to {tag_commit or '<missing>'}, not {laufey_sha}",
+        )
+    runs = [r for r in ci_runs_of(laufey_sha) if trusted_laufey_ci_run(r, laufey_repo)]
+    runs.sort(key=lambda r: int(r["id"]), reverse=True)
+    for run in runs:
+        ok, _missing = laufey_ci_vouched(ci_jobs_of(run["id"]))
+        if ok:
+            return (
+                f"release:{version}@{run['id']}",
+                f"laufey release {laufey_repo}@{version} (ci run {run['id']}) vouches for {laufey_sha[:10]}",
+            )
+    return (
+        None,
+        f"no green full-matrix {laufey_repo} ci.yml run found for {laufey_sha[:10]}",
+    )
+
+
 def evaluate_laufey(
     runs,
     jobs_of,
@@ -443,6 +579,7 @@ def evaluate_laufey(
     recent_runs=(),
     own_run="",
     max_recent=MAX_RECENT_LAUFEY_RUNS,
+    release_vouch=None,
 ):
     """(laufey_run_id or None, [errors]).
 
@@ -454,6 +591,7 @@ def evaluate_laufey(
       commits or `development-denext` ran fast-smoke).
     jobs_of: run id -> its jobs (see laufey_targets_built).
     branches: where the commit may be dispatched from (for the message).
+    release_vouch: optional `(vouch_id, detail)` from `evaluate_laufey_release`.
     """
     seen = set()
     for run_id in sorted(runs):
@@ -483,17 +621,26 @@ def evaluate_laufey(
                 f" built laufey {laufey_sha} green on every target"
             )
             return run_id, []
+    if release_vouch:
+        vouch_id, detail = release_vouch
+        if vouch_id:
+            print(detail)
+            return vouch_id, []
+        if detail:
+            print(f"laufey release vouch not satisfied: {detail}")
     return None, [
         f"no denext runtime run of this commit (or recent trusted run) built"
         f" the pinned laufey ({laufey_sha}) green on every target"
-        f" ({', '.join(LAUFEY_TARGETS)})."
+        f" ({', '.join(LAUFEY_TARGETS)}), and no verified published laufey"
+        " release vouched for it."
         " 'denext tests' never compiles laufey's C++ backend hosts, so a"
-        " release needs that build first. Dispatch it from a branch whose head"
-        f" is {sha} ({' or '.join(branches)}): 'gh workflow run"
-        f" {RUNTIME_WORKFLOW} -R {repo} --ref <branch> -f targets=all' (leave"
-        " laufey_ref and reuse_laufey_run_id empty and cli_only off), wait"
-        " for every 'laufey / <target>' job to pass (the rest of that run"
-        " may be cancelled), then push the tag again on the same commit"
+        " release needs that build first. Either publish a verified laufey"
+        " release pinned in cli/laufey_sums.lock, or dispatch from a branch"
+        f" whose head is {sha} ({' or '.join(branches)}): 'gh workflow run"
+        f" {RUNTIME_WORKFLOW} -R {repo} --ref <branch> -f targets=all"
+        " -f laufey_only=true' (leave laufey_ref and reuse_laufey_run_id empty"
+        " and cli_only off), wait for every 'laufey / <target>' job to pass,"
+        " then push the tag again on the same commit"
     ]
 
 
@@ -727,6 +874,85 @@ def gh_laufey_jobs(repo, run_id):
                 "--jq",
                 '.jobs[] | select(.name | startswith("laufey / "))'
                 " | {name, conclusion, steps: [.steps[]?.name]}",
+            ]
+        )
+    ]
+
+
+def gh_laufey_release(laufey_repo, tag):
+    """Fetch a GitHub Release by tag from `laufey_repo`, or None on 404."""
+    try:
+        lines = gh_lines(
+            [
+                f"repos/{laufey_repo}/releases/tags/{tag}",
+                "--jq",
+                "{tag_name, draft, prerelease}",
+            ]
+        )
+        return json.loads(lines[0]) if lines else None
+    except subprocess.CalledProcessError:
+        return None
+
+
+def gh_laufey_tag_commit(laufey_repo, tag):
+    """Peel a tag ref in `laufey_repo` (lightweight or annotated) to its commit SHA."""
+    try:
+        lines = gh_lines(
+            [
+                f"repos/{laufey_repo}/git/ref/tags/{tag}",
+                "--jq",
+                "{type: .object.type, sha: .object.sha}",
+            ]
+        )
+        if not lines:
+            return None
+        obj = json.loads(lines[0])
+        for _ in range(3):
+            if obj.get("type") == "commit":
+                return obj.get("sha")
+            if obj.get("type") != "tag" or not obj.get("sha"):
+                return None
+            tlines = gh_lines(
+                [
+                    f"repos/{laufey_repo}/git/tags/{obj['sha']}",
+                    "--jq",
+                    "{type: .object.type, sha: .object.sha}",
+                ]
+            )
+            if not tlines:
+                return None
+            obj = json.loads(tlines[0])
+        return None
+    except subprocess.CalledProcessError:
+        return None
+
+
+def gh_laufey_ci_runs(laufey_repo, sha):
+    return [
+        json.loads(line)
+        for line in gh_lines(
+            [
+                "--paginate",
+                f"repos/{laufey_repo}/actions/workflows/{LAUFEY_CI_WORKFLOW}/runs"
+                f"?head_sha={sha}&per_page=100",
+                "--jq",
+                ".workflow_runs[] | {id, event, head_branch, head_sha, path,"
+                " status, conclusion, repository: .repository.full_name,"
+                " head_repository: .head_repository.full_name}",
+            ]
+        )
+    ]
+
+
+def gh_laufey_ci_jobs(laufey_repo, run_id):
+    return [
+        json.loads(line)
+        for line in gh_lines(
+            [
+                "--paginate",
+                f"repos/{laufey_repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100",
+                "--jq",
+                ".jobs[] | {name, conclusion}",
             ]
         )
     ]
@@ -971,6 +1197,24 @@ def main():
                             batch_hit = True
                     if batch_hit:
                         break
+            release_vouch = None
+            laufey_repo = env.get("LAUFEY_REPOSITORY", LAUFEY_REPOSITORY)
+            sums_lock_text = read_manifest(
+                env.get("LAUFEY_SUMS_LOCK", LAUFEY_SUMS_LOCK)
+            )
+            if sums_lock_text:
+                try:
+                    release_vouch = evaluate_laufey_release(
+                        laufey_sha=laufey_sha,
+                        sums_lock_text=sums_lock_text,
+                        laufey_repo=laufey_repo,
+                        release_of=lambda tag: gh_laufey_release(laufey_repo, tag),
+                        tag_commit_of=lambda tag: gh_laufey_tag_commit(laufey_repo, tag),
+                        ci_runs_of=lambda lsha: gh_laufey_ci_runs(laufey_repo, lsha),
+                        ci_jobs_of=lambda rid: gh_laufey_ci_jobs(laufey_repo, rid),
+                    )
+                except Exception as exc:  # noqa: BLE001 - fail closed
+                    release_vouch = (None, f"laufey release probe failed: {exc}")
             laufey_run, laufey_errors = evaluate_laufey(
                 (),
                 lambda run_id: prefetched_jobs[run_id]
@@ -982,6 +1226,7 @@ def main():
                 release_branches(version),
                 recent_runs=recent,
                 own_run=own_run,
+                release_vouch=release_vouch,
             )
         errors += laufey_errors
     for error in errors:

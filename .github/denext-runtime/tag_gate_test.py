@@ -573,6 +573,164 @@ class Laufey(unittest.TestCase):
         )
 
 
+class LaufeyReleaseVouch(unittest.TestCase):
+    def _sums_lock(self, version="v0.20.1", commit=LAUFEY, count=18):
+        lines = [
+            f"# version: {version}",
+            f"# commit: {commit}",
+            "",
+        ]
+        for i in range(count):
+            lines.append(f"{'a' * 64}  laufey-archive-{i}.tar.gz")
+        return "\n".join(lines) + "\n"
+
+    def _ci_run(
+        self,
+        run_id=53039330950,
+        repo="Brainwires/laufey",
+        head_repo="Brainwires/laufey",
+        event="workflow_dispatch",
+        status="completed",
+        conclusion="success",
+        path=gate.LAUFEY_CI_WORKFLOW_PATH,
+    ):
+        return {
+            "id": run_id,
+            "event": event,
+            "head_branch": "feat/fullscreen",
+            "head_sha": LAUFEY,
+            "path": path,
+            "status": status,
+            "conclusion": conclusion,
+            "repository": repo,
+            "head_repository": head_repo,
+        }
+
+    def _ci_jobs(self, include_gtk4=True, drop=()):
+        jobs = [
+            {"name": n, "conclusion": "success"}
+            for n in gate.LAUFEY_CI_REQUIRED_JOBS
+            if n not in drop
+        ]
+        if include_gtk4:
+            jobs.append(
+                {
+                    "name": "webview / x86_64-unknown-linux-gnu",
+                    "conclusion": "success",
+                }
+            )
+        return jobs
+
+    def test_valid_published_release_with_green_ci_vouches(self):
+        vouch_id, detail = gate.evaluate_laufey_release(
+            laufey_sha=LAUFEY,
+            sums_lock_text=self._sums_lock(),
+            laufey_repo="Brainwires/laufey",
+            release_of=lambda tag: {"tag_name": tag, "draft": False},
+            tag_commit_of=lambda _tag: LAUFEY,
+            ci_runs_of=lambda _sha: [self._ci_run(run_id=101), self._ci_run(run_id=202)],
+            ci_jobs_of=lambda _rid: self._ci_jobs(),
+        )
+        self.assertEqual(vouch_id, "release:v0.20.1@202")
+        self.assertIn("Brainwires/laufey@v0.20.1", detail)
+
+    def test_rejects_commit_mismatch_in_sums_lock(self):
+        vouch_id, detail = gate.evaluate_laufey_release(
+            laufey_sha=LAUFEY,
+            sums_lock_text=self._sums_lock(commit=OTHER_LAUFEY),
+            laufey_repo="Brainwires/laufey",
+            release_of=lambda tag: {"tag_name": tag, "draft": False},
+            tag_commit_of=lambda _tag: LAUFEY,
+            ci_runs_of=lambda _sha: [self._ci_run()],
+            ci_jobs_of=lambda _rid: self._ci_jobs(),
+        )
+        self.assertIsNone(vouch_id)
+        self.assertIn("pins commit", detail)
+
+    def test_rejects_too_few_archives_in_sums_lock(self):
+        vouch_id, _ = gate.evaluate_laufey_release(
+            laufey_sha=LAUFEY,
+            sums_lock_text=self._sums_lock(count=12),
+            laufey_repo="Brainwires/laufey",
+            release_of=lambda tag: {"tag_name": tag, "draft": False},
+            tag_commit_of=lambda _tag: LAUFEY,
+            ci_runs_of=lambda _sha: [self._ci_run()],
+            ci_jobs_of=lambda _rid: self._ci_jobs(),
+        )
+        self.assertIsNone(vouch_id)
+
+    def test_rejects_draft_or_missing_release(self):
+        for rel in (None, {"tag_name": "v0.20.1", "draft": True}):
+            vouch_id, _ = gate.evaluate_laufey_release(
+                laufey_sha=LAUFEY,
+                sums_lock_text=self._sums_lock(),
+                laufey_repo="Brainwires/laufey",
+                release_of=lambda _tag, r=rel: r,
+                tag_commit_of=lambda _tag: LAUFEY,
+                ci_runs_of=lambda _sha: [self._ci_run()],
+                ci_jobs_of=lambda _rid: self._ci_jobs(),
+            )
+            self.assertIsNone(vouch_id)
+
+    def test_rejects_tag_peeling_to_different_commit(self):
+        vouch_id, _ = gate.evaluate_laufey_release(
+            laufey_sha=LAUFEY,
+            sums_lock_text=self._sums_lock(),
+            laufey_repo="Brainwires/laufey",
+            release_of=lambda tag: {"tag_name": tag, "draft": False},
+            tag_commit_of=lambda _tag: OTHER_LAUFEY,
+            ci_runs_of=lambda _sha: [self._ci_run()],
+            ci_jobs_of=lambda _rid: self._ci_jobs(),
+        )
+        self.assertIsNone(vouch_id)
+
+    def test_rejects_partial_linux_only_or_missing_gtk4_ci(self):
+        for jobs in (
+            self._ci_jobs(include_gtk4=False),
+            self._ci_jobs(drop=("webview / x86_64-pc-windows-msvc",)),
+        ):
+            vouch_id, _ = gate.evaluate_laufey_release(
+                laufey_sha=LAUFEY,
+                sums_lock_text=self._sums_lock(),
+                laufey_repo="Brainwires/laufey",
+                release_of=lambda tag: {"tag_name": tag, "draft": False},
+                tag_commit_of=lambda _tag: LAUFEY,
+                ci_runs_of=lambda _sha: [self._ci_run()],
+                ci_jobs_of=lambda _rid, j=jobs: j,
+            )
+            self.assertIsNone(vouch_id)
+
+    def test_rejects_fork_or_pr_ci_runs(self):
+        bad_runs = [
+            self._ci_run(run_id=1, head_repo="fork/laufey"),
+            self._ci_run(run_id=2, event="pull_request"),
+            self._ci_run(run_id=3, conclusion="failure"),
+            self._ci_run(run_id=4, path=".github/workflows/other.yml"),
+        ]
+        vouch_id, _ = gate.evaluate_laufey_release(
+            laufey_sha=LAUFEY,
+            sums_lock_text=self._sums_lock(),
+            laufey_repo="Brainwires/laufey",
+            release_of=lambda tag: {"tag_name": tag, "draft": False},
+            tag_commit_of=lambda _tag: LAUFEY,
+            ci_runs_of=lambda _sha: bad_runs,
+            ci_jobs_of=lambda _rid: self._ci_jobs(),
+        )
+        self.assertIsNone(vouch_id)
+
+    def test_evaluate_laufey_accepts_release_vouch(self):
+        run_id, errors = gate.evaluate_laufey(
+            [],
+            lambda _rid: [],
+            LAUFEY,
+            "o/r",
+            "abc",
+            ["development-denext"],
+            release_vouch=("release:v0.20.1@53039330950", "laufey release vouched"),
+        )
+        self.assertEqual((run_id, errors), ("release:v0.20.1@53039330950", []))
+
+
 class Latest(unittest.TestCase):
     def test_newest_rc(self):
         self.assertFalse(
@@ -651,7 +809,7 @@ def jobs(*names):
 
 
 class Script(unittest.TestCase):
-    def gate(self, answers, manifest=MANIFEST, laufey=LAUFEY):
+    def gate(self, answers, manifest=MANIFEST, laufey=LAUFEY, sums_lock=None):
         with tempfile.TemporaryDirectory() as tmp:
             manifest_path = os.path.join(tmp, "Cargo.toml")
             with open(manifest_path, "w") as f:
@@ -673,6 +831,11 @@ class Script(unittest.TestCase):
                 "LAUFEY_MANIFEST": manifest_path,
                 "RUN_ID": OWN_RUN,
             }
+            if sums_lock is not None:
+                sums_path = os.path.join(tmp, "laufey_sums.lock")
+                with open(sums_path, "w") as f:
+                    f.write(sums_lock)
+                env["LAUFEY_SUMS_LOCK"] = sums_path
             return subprocess.run(
                 [sys.executable, "-I", GATE],
                 env=env,
@@ -882,6 +1045,53 @@ class Script(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("built the pinned laufey", result.stdout)
 
+    def test_passes_with_verified_laufey_release_when_no_prior_runtime_run(self):
+        answers = self.base()
+        answers[RUNTIME_RUNS] = f"{OWN_RUN}\n"
+        answers[RECENT_RUNTIME_RUNS] = ""
+        lrepo = "Brainwires/laufey"
+        answers[f"repos/{lrepo}/releases/tags/v0.20.1"] = (
+            '{"tag_name":"v0.20.1","draft":false,"prerelease":false}\n'
+        )
+        answers[f"repos/{lrepo}/git/ref/tags/v0.20.1"] = (
+            '{"type":"tag","sha":"1111111111111111111111111111111111111111"}\n'
+        )
+        answers[f"repos/{lrepo}/git/tags/1111111111111111111111111111111111111111"] = (
+            f'{{"type":"commit","sha":"{LAUFEY}"}}\n'
+        )
+        answers[
+            f"repos/{lrepo}/actions/workflows/ci.yml/runs?head_sha={LAUFEY}&per_page=100"
+        ] = (
+            json.dumps(
+                {
+                    "id": 7777,
+                    "event": "workflow_dispatch",
+                    "head_branch": "feat/fullscreen",
+                    "head_sha": LAUFEY,
+                    "path": ".github/workflows/ci.yml",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "repository": lrepo,
+                    "head_repository": lrepo,
+                }
+            )
+            + "\n"
+        )
+        ci_jobs = [
+            {"name": n, "conclusion": "success"}
+            for n in gate.LAUFEY_CI_REQUIRED_JOBS
+        ] + [{"name": "webview / x86_64-unknown-linux-gnu", "conclusion": "success"}]
+        answers[f"repos/{lrepo}/actions/runs/7777/jobs?filter=latest&per_page=100"] = (
+            "".join(json.dumps(j) + "\n" for j in ci_jobs)
+        )
+        sums_lock = (
+            f"# version: v0.20.1\n# commit: {LAUFEY}\n"
+            + "".join(f"{'b' * 64}  laufey-item-{i}.tar.gz\n" for i in range(18))
+        )
+        result = self.gate(answers, sums_lock=sums_lock)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("laufey_run=release:v0.20.1@7777", result.stdout)
+
     def test_refuses_a_pin_that_differs_from_the_crate(self):
         result = self.gate(self.base(), laufey=OTHER_LAUFEY)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
@@ -1033,6 +1243,8 @@ class CarryForwardAndVersionBump(unittest.TestCase):
         with open(rt_wf, encoding="utf-8") as f:
             r_text = f.read()
         self.assertIn(".github/denext-runtime/test_carry_forward.py", r_text)
+        self.assertIn("cli/laufey_sums.lock", r_text)
+        self.assertIn("laufey_only:", r_text)
 
 
 if __name__ == "__main__":
