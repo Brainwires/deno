@@ -96,7 +96,7 @@ export function unsettledEntries(
   return out;
 }
 
-/** The stage a source of cli/lib/kernel_sandbox.rs ships at. */
+/** The stage a source of libs/kernel_policy/src/kernel_sandbox.rs ships at. */
 export function shippedStage(source: string): string | null {
   const m = /pub const AUTO_STAGE: AutoStage = AutoStage::(\w+);/.exec(source);
   return m ? m[1].toLowerCase() : null;
@@ -470,7 +470,7 @@ if (import.meta.main) {
   // 4. the first-failure message, the report, doctor and the break-glass
   {
     const state = read("runtime/permissions/kernel_sandbox_state.rs") ?? "";
-    const mode = read("cli/lib/kernel_sandbox.rs") ?? "";
+    const mode = read("libs/kernel_policy/src/kernel_sandbox.rs") ?? "";
     const flags = read("libs/cli_parser/src/flags.rs") ?? "";
     const missing = [
       state.includes("refused by the kernel sandbox")
@@ -514,7 +514,7 @@ if (import.meta.main) {
 
   // 5. unfixed runs resolve to off, with tests
   {
-    const mode = read("cli/lib/kernel_sandbox.rs") ?? "";
+    const mode = read("libs/kernel_policy/src/kernel_sandbox.rs") ?? "";
     const rows = [
       '"--watch"',
       '"denext dev"',
@@ -530,14 +530,14 @@ if (import.meta.main) {
         : "fail",
       missing.length
         ? `auto_stage_matrix has no row for ${missing.join(", ")}`
-        : "auto_stage_matrix asserts off at every stage for each (cargo test -p deno_lib auto_stage_matrix)",
+        : "auto_stage_matrix asserts off at every stage for each (cargo test -p deno_kernel_policy auto_stage_matrix)",
     );
   }
 
   // 6. no gap is silent
   {
-    const tests = read("cli/lib/kernel_policy/tests.rs") ?? "";
-    const warn = read("cli/sandbox/warn.rs") ?? "";
+    const tests = read("libs/kernel_policy/src/kernel_policy/tests.rs") ?? "";
+    const warn = read("cli/core/src/sandbox/warn.rs") ?? "";
     const ok = tests.includes("fatal_gaps") &&
       warn.includes("fn fatal_gaps_are_the_fail_open_ones");
     add(
@@ -552,25 +552,26 @@ if (import.meta.main) {
 
   // 7. SECURITY.md states the boundary; one dry-run advisory went through
   {
-    // the policy lives in denext's repository (the runtime has none of its
-    // own); without a checkout it can't be read
-    let security: string | null = null;
+    const runtimeSecurity = (read("SECURITY.md") ?? "").toLowerCase();
+    let denextSecurity: string | null = null;
     if (args.denext) {
       try {
-        security = Deno.readTextFileSync(`${args.denext}/SECURITY.md`)
+        denextSecurity = Deno.readTextFileSync(`${args.denext}/SECURITY.md`)
           .toLowerCase();
       } catch {
-        security = "";
+        denextSecurity = "";
       }
     }
-    if (security === null) {
+    if (!runtimeSecurity.includes("kernel sandbox")) {
       add(
         "7",
         "SECURITY.md and a dry-run advisory",
-        "manual",
-        "pass --denext <checkout> to check that SECURITY.md states the boundary, and record the dry-run advisory that went through the private advisory fork",
+        "fail",
+        "SECURITY.md doesn't state the kernel sandbox's boundary (an escape from a kernel-held cell of the guarantee matrix is a vulnerability; a documented gap is not)",
       );
-    } else if (!security.includes("kernel sandbox")) {
+    } else if (
+      denextSecurity !== null && !denextSecurity.includes("kernel sandbox")
+    ) {
       add(
         "7",
         "SECURITY.md and a dry-run advisory",
@@ -582,7 +583,7 @@ if (import.meta.main) {
         "7",
         "SECURITY.md and a dry-run advisory",
         "manual",
-        "record the dry-run advisory that went through the private advisory fork",
+        "SECURITY.md states the boundary; record the dry-run advisory that went through the private advisory fork",
       );
     }
   }
