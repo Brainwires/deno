@@ -1409,7 +1409,14 @@ fn dir_flags() -> libc::c_int {
   {
     libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC
   }
-  #[cfg(not(target_os = "linux"))]
+  #[cfg(target_os = "macos")]
+  {
+    // macOS `O_SEARCH` opens a directory for traversal (`*at`) without
+    // requesting `file-read-data`, mirroring Linux's `O_PATH` so Seatbelt
+    // doesn't refuse walking an unreadable ancestor to a granted descendant.
+    O_SEARCH | libc::O_DIRECTORY | libc::O_CLOEXEC
+  }
+  #[cfg(not(any(target_os = "linux", target_os = "macos")))]
   {
     libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC
   }
@@ -1537,14 +1544,7 @@ fn open_path(
 }
 
 fn open_root(path: &Path) -> io::Result<Arc<OwnedFd>> {
-  let fd = match open_path(path, dir_flags(), 0) {
-    // macOS: a directory that can be searched but not listed
-    #[cfg(target_os = "macos")]
-    Err(err) if err.raw_os_error() == Some(libc::EACCES) => {
-      open_path(path, O_SEARCH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0)?
-    }
-    other => other?,
-  };
+  let fd = open_path(path, dir_flags(), 0)?;
   Ok(Arc::new(fd))
 }
 

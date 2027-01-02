@@ -578,6 +578,9 @@ pub fn cli_profile(plan: &MacosPlan) -> String {
         Ports::Any => p.push_str("(allow network-outbound (remote ip))\n"),
         Ports::List { ports } => {
           for port in ports {
+            if *port == 0 {
+              continue;
+            }
             p.push_str(&format!(
               "(allow network-outbound (remote ip \"*:{port}\"))\n"
             ));
@@ -590,13 +593,20 @@ pub fn cli_profile(plan: &MacosPlan) -> String {
           p.push_str("(allow network-inbound (local ip))\n");
         }
         Ports::List { ports } => {
-          for port in ports {
-            p.push_str(&format!(
-              "(allow network-bind (local ip \"*:{port}\"))\n"
-            ));
-            p.push_str(&format!(
-              "(allow network-inbound (local ip \"*:{port}\"))\n"
-            ));
+          if ports.contains(&0) {
+            // Port 0 requests an OS-assigned ephemeral port; Seatbelt rejects
+            // `*:0` as an invalid port in a network address.
+            p.push_str("(allow network-bind (local ip))\n");
+            p.push_str("(allow network-inbound (local ip))\n");
+          } else {
+            for port in ports {
+              p.push_str(&format!(
+                "(allow network-bind (local ip \"*:{port}\"))\n"
+              ));
+              p.push_str(&format!(
+                "(allow network-inbound (local ip \"*:{port}\"))\n"
+              ));
+            }
           }
         }
       }
@@ -608,23 +618,20 @@ pub fn cli_profile(plan: &MacosPlan) -> String {
     SbUnix::Denied => {}
     SbUnix::Open => {
       p.push_str("(allow network-outbound (remote unix-socket))\n");
+      p.push_str("(allow network-bind (local unix-socket))\n");
+      p.push_str("(allow network-inbound (local unix-socket))\n");
     }
     SbUnix::Filters { filters } => {
       for f in filters {
-        let path = match f {
-          SbFilter::Literal(path) => {
-            format!("(path-literal {})", quote_str(path))
-          }
-          SbFilter::Subpath(path) => format!(
-            "(path-regex #\"^{}(/|$)\")",
-            regex_escape(path).replace('"', "\\\"")
-          ),
-          SbFilter::Regex(r) => {
-            format!("(path-regex #\"{}\")", r.replace('"', "\\\""))
-          }
-        };
+        let path = unix_filter_text(f);
         p.push_str(&format!(
           "(allow network-outbound (remote unix-socket {path}))\n"
+        ));
+        p.push_str(&format!(
+          "(allow network-bind (local unix-socket {path}))\n"
+        ));
+        p.push_str(&format!(
+          "(allow network-inbound (local unix-socket {path}))\n"
         ));
       }
     }
@@ -836,6 +843,9 @@ pub fn desktop_profile(plan: &MacosPlan) -> String {
         Ports::Any => p.push_str("(allow network-outbound (remote ip))\n"),
         Ports::List { ports } => {
           for port in ports {
+            if *port == 0 {
+              continue;
+            }
             p.push_str(&format!(
               "(allow network-outbound (remote ip \"*:{port}\"))\n"
             ));
@@ -848,13 +858,18 @@ pub fn desktop_profile(plan: &MacosPlan) -> String {
           p.push_str("(allow network-inbound (local ip))\n");
         }
         Ports::List { ports } => {
-          for port in ports {
-            p.push_str(&format!(
-              "(allow network-bind (local ip \"*:{port}\"))\n"
-            ));
-            p.push_str(&format!(
-              "(allow network-inbound (local ip \"*:{port}\"))\n"
-            ));
+          if ports.contains(&0) {
+            p.push_str("(allow network-bind (local ip))\n");
+            p.push_str("(allow network-inbound (local ip))\n");
+          } else {
+            for port in ports {
+              p.push_str(&format!(
+                "(allow network-bind (local ip \"*:{port}\"))\n"
+              ));
+              p.push_str(&format!(
+                "(allow network-inbound (local ip \"*:{port}\"))\n"
+              ));
+            }
           }
         }
       }
@@ -1805,5 +1820,45 @@ mod tests {
     // no denies (a test's profile): no rule
     let p = profile(&[PathBuf::from("/proj")], &[], OsNet::Denied);
     assert!(!p.contains("file-write-unlink"), "{p}");
+  }
+
+  /// Port 0 (ephemeral bind / zero connect port) must never emit `*:0`, which
+  /// `sandbox_init` rejects as an invalid port, and `cli_profile` must allow
+  /// local Unix socket bind/inbound alongside outbound when Unix sockets are
+  /// permitted.
+  #[test]
+  fn port_zero_and_unix_listen_rules_are_valid_seatbelt() {
+    let mut plan = cli_plan();
+    plan.net = NetPlan::Ports {
+      connect: Ports::List {
+        ports: vec![0, 443],
+      },
+      bind: Ports::List { ports: vec![0] },
+    };
+    plan.unix = SbUnix::Open;
+    let p = cli_profile(&plan);
+    assert!(!p.contains("*:0"), "invalid Seatbelt port 0 in:\n{p}");
+    assert!(p.contains("(allow network-outbound (remote ip \"*:443\"))\n"));
+    assert!(p.contains("(allow network-bind (local ip))\n"));
+    assert!(p.contains("(allow network-inbound (local ip))\n"));
+    assert!(p.contains("(allow network-outbound (remote unix-socket))\n"));
+    assert!(p.contains("(allow network-bind (local unix-socket))\n"));
+    assert!(p.contains("(allow network-inbound (local unix-socket))\n"));
+
+    plan.unix = SbUnix::Filters {
+      filters: vec![SbFilter::Literal("/tmp/a.sock".into())],
+    };
+    let p = cli_profile(&plan);
+    assert!(p.contains(
+      "(allow network-bind (local unix-socket (path-literal \"/tmp/a.sock\")))\n"
+    ));
+    assert!(p.contains(
+      "(allow network-inbound (local unix-socket (path-literal \"/tmp/a.sock\")))\n"
+    ));
+
+    let dp = desktop_profile(&plan);
+    assert!(!dp.contains("*:0"), "invalid Seatbelt port 0 in:\n{dp}");
+    assert!(dp.contains("(allow network-bind (local ip))\n"));
+    assert!(dp.contains("(allow network-inbound (local ip))\n"));
   }
 }

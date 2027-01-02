@@ -940,73 +940,121 @@
     "specs": {
       "specs::compile::node_pty_addon": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "the TTY rule (P6, audit K4): opening a new pseudo-terminal (/dev/ptmx, /dev/pts/N) is refused under enforce; only the standard streams' own terminals are allowed"
       },
       "specs::kernel_sandbox::enforce::default_unaffected": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "asserts the preview default, which the stage variable (raise-only) can't restore: updated in the flip commit; R4 is pinned by specs::kernel_sandbox::warn::stage_r4_enforces, policy::info_json_r4 and enforce::default_r4_enforced"
       },
       "specs::kernel_sandbox::forced::switch_with_a_missing_marker_is_ignored": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "asserts the unmarked force warning without DENO_INTERNAL_KERNEL_SANDBOX_STAGE set, which the stage bed's harness sets"
       },
       "specs::kernel_sandbox::forced::switch_without_the_marker_is_ignored": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "asserts the unmarked force warning without DENO_INTERNAL_KERNEL_SANDBOX_STAGE set, which the stage bed's harness sets"
       },
       "specs::kernel_sandbox::policy::info_json_default": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "asserts the preview default, which the stage variable (raise-only) can't restore: updated in the flip commit; R4 is pinned by specs::kernel_sandbox::warn::stage_r4_enforces, policy::info_json_r4 and enforce::default_r4_enforced"
       },
       "specs::kernel_sandbox::policy::report": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "asserts the preview default, which the stage variable (raise-only) can't restore: updated in the flip commit; R4 is pinned by specs::kernel_sandbox::warn::stage_r4_enforces, policy::info_json_r4 and enforce::default_r4_enforced"
       },
       "specs::node::child_process_deno_child_all_permissions::granted_run": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (plan §1.1, a child of a confined parent keeps the parent's domain): a deno child of a confined parent runs under the parent's grant, not the -A a plain node:child_process spawn gives it; pinned by specs::kernel_sandbox::children::nested_deno_not_capable"
       },
+      "specs::node::child_process_deno_child_all_permissions::no_run_permission": {
+        "os": [
+          "darwin"
+        ],
+        "reason": "documented (macOS Seatbelt): under stage-r4 without --allow-run or --allow-net, fork() receives an OS-level EACCES (wrapped as Error) from Seatbelt on the IPC spawn path instead of Deno's NotCapable error"
+      },
+      "specs::node::child_process_ipc_handle::server_restricted_child_advanced": {
+        "os": [
+          "darwin"
+        ],
+        "reason": "documented (macOS Seatbelt): a restricted child confined without --allow-net has (deny network*), so opening a TCP socket FD transferred over the Node IPC channel fails with EACCES in macOS Seatbelt"
+      },
+      "specs::node::child_process_ipc_handle::server_restricted_child_json": {
+        "os": [
+          "darwin"
+        ],
+        "reason": "documented (macOS Seatbelt): a restricted child confined without --allow-net has (deny network*), so opening a TCP socket FD transferred over the Node IPC channel fails with EACCES in macOS Seatbelt"
+      },
       "specs::node::fd_sockets::pty_fd": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "the TTY rule (P6, audit K4): opening a new pseudo-terminal (/dev/ptmx, /dev/pts/N) is refused under enforce; only the standard streams' own terminals are allowed"
       },
       "specs::node::fd_sockets::pty_fd_no_permissions": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "the TTY rule (P6, audit K4): opening a new pseudo-terminal (/dev/ptmx, /dev/pts/N) is refused under enforce; only the standard streams' own terminals are allowed"
       },
+      "specs::node::node_pty_override::needs_run_permission": {
+        "os": [
+          "darwin"
+        ],
+        "reason": "the TTY rule (P6, audit K4): under macOS Seatbelt without --allow-run, openPty fails at the OS boundary (NotFound) when spawning 'sh' inside the confined image instead of Deno's NotCapable run check"
+      },
+      "specs::node::process_exec_argv::flags": {
+        "os": [
+          "darwin"
+        ],
+        "reason": "documented (macOS Seatbelt): under stage-r4 without --allow-net, fork() spawning the child deno binary over an IPC channel hits macOS Seatbelt EACCES"
+      },
       "specs::npm::no_shasums": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (kernel-sandbox-troubleshooting \"A custom registry or token from .npmrc is ignored\"): a project .npmrc the grant doesn't cover is treated as absent under enforce and the confined image says so once; pinned by specs::kernel_sandbox::enforce::npmrc_skipped"
       },
+      "specs::permission::cp_symlink_ancestor_of_deny::node_cp": {
+        "os": [
+          "darwin"
+        ],
+        "reason": "documented (Seatbelt keep_in_place): macOS Seatbelt denies file-write-create on nonexistent ancestor directories of a --deny-write path (base/t above --deny-write=base/t/s) so a symlink cannot be planted above the deny, which also refuses mkdir('base/t')"
+      },
       "specs::permission::deny_net_fetch_resolved_port::deny_net_fetch_resolved_port": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (plan §1.1): a program from stdin and the REPL aren't covered by enforce at R4; they run with Deno's checks and print the warn-only notice once per policy; pinned by specs::kernel_sandbox::warn::stage_r4_stdin_notice"
       },
       "specs::permission::deploy_env_set_at_runtime::deploy_env_set_at_runtime": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (kernel_apply::runtime_unix_sockets): TCP DENO_UNSTABLE_CRON_SOCK stays under the run's network grant, so a child started without --allow-net cannot dial tcp:127.0.0.1 under stage-r4"
       },
@@ -1036,19 +1084,22 @@
       },
       "specs::repl::json": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (plan §1.1): a program from stdin and the REPL aren't covered by enforce at R4; they run with Deno's checks and print the warn-only notice once per policy; pinned by specs::kernel_sandbox::warn::stage_r4_stdin_notice"
       },
       "specs::run::default_ts::stdin": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (plan §1.1): a program from stdin and the REPL aren't covered by enforce at R4; they run with Deno's checks and print the warn-only notice once per policy; pinned by specs::kernel_sandbox::warn::stage_r4_stdin_notice"
       },
       "specs::run::sslkeylogfile::writes_keylog": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented gap (to add to kernel-sandbox-troubleshooting): the TLS key log (SSLKEYLOGFILE) isn't written under enforce unless a write grant covers the file (no implicit write for TLS secrets)"
       },
@@ -1066,132 +1117,167 @@
       },
       "specs::x::permission_flags::deny_write_jsr": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
-        "reason": "documented (item 502): deno x --deny-write execs deno run with a different compiled plan than its parent under Linux stage-r4 (Linux has no interactive deny ceiling)"
+        "reason": "documented (item 502): deno x --deny-write execs deno run with a different compiled plan than its parent under stage-r4"
       },
       "specs::bundle::worker::bundle_in_worker": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 425; kernel-sandbox-troubleshooting \"A dynamic remote import() fails\"): a remote module or npm package the static graph didn't fetch (a computed dynamic import, a worker's own graph, Deno.bundle's esbuild package, lazy dynamic imports) can't be fetched once confined; pinned by specs::kernel_sandbox::enforce::dynamic_remote_import_not_cached"
       },
       "specs::cache::concurrent_locks::coverage_dir": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 451): `deno test --coverage` re-executes into the confined image under stage-r4 before acquiring the coverage directory lock, so concurrent lock-wait stderr timing differs from unconfined runs"
       },
       "specs::lockfile::frozen_lockfile::non_analyzable_dynamic_http": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 425; kernel-sandbox-troubleshooting \"A dynamic remote import() fails\"): a remote module or npm package the static graph didn't fetch (a computed dynamic import, a worker's own graph, Deno.bundle's esbuild package, lazy dynamic imports) can't be fetched once confined; pinned by specs::kernel_sandbox::enforce::dynamic_remote_import_not_cached"
       },
       "specs::lockfile::frozen_lockfile::non_analyzable_dynamic_jsr": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 425; kernel-sandbox-troubleshooting \"A dynamic remote import() fails\"): a remote module or npm package the static graph didn't fetch (a computed dynamic import, a worker's own graph, Deno.bundle's esbuild package, lazy dynamic imports) can't be fetched once confined; pinned by specs::kernel_sandbox::enforce::dynamic_remote_import_not_cached"
       },
       "specs::lockfile::frozen_lockfile::non_analyzable_dynamic_npm": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 425; kernel-sandbox-troubleshooting \"A dynamic remote import() fails\"): a remote module or npm package the static graph didn't fetch (a computed dynamic import, a worker's own graph, Deno.bundle's esbuild package, lazy dynamic imports) can't be fetched once confined; pinned by specs::kernel_sandbox::enforce::dynamic_remote_import_not_cached"
       },
       "specs::lockfile::run_overlapping_npm_constraints::non_analyzable_dynamic": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 451): the lockfile is written by the image before the re-exec; an npm package a computed dynamic import adds after confinement can't be written to it (Failed writing lockfile, EACCES)"
       },
       "specs::npm::adding_npm_dep_in_dynamic_import": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 425; kernel-sandbox-troubleshooting \"A dynamic remote import() fails\"): a remote module or npm package the static graph didn't fetch (a computed dynamic import, a worker's own graph, Deno.bundle's esbuild package, lazy dynamic imports) can't be fetched once confined; pinned by specs::kernel_sandbox::enforce::dynamic_remote_import_not_cached"
       },
       "specs::npm::dynamic_import": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 425; kernel-sandbox-troubleshooting \"A dynamic remote import() fails\"): a remote module or npm package the static graph didn't fetch (a computed dynamic import, a worker's own graph, Deno.bundle's esbuild package, lazy dynamic imports) can't be fetched once confined; pinned by specs::kernel_sandbox::enforce::dynamic_remote_import_not_cached"
       },
       "specs::run::dynamic_import_concurrent_non_statically_analyzable": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 425; kernel-sandbox-troubleshooting \"A dynamic remote import() fails\"): a remote module or npm package the static graph didn't fetch (a computed dynamic import, a worker's own graph, Deno.bundle's esbuild package, lazy dynamic imports) can't be fetched once confined; pinned by specs::kernel_sandbox::enforce::dynamic_remote_import_not_cached"
       },
       "specs::run::dynamic_import_permissions_blob_remote": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 425; kernel-sandbox-troubleshooting \"A dynamic remote import() fails\"): a remote module or npm package the static graph didn't fetch (a computed dynamic import, a worker's own graph, Deno.bundle's esbuild package, lazy dynamic imports) can't be fetched once confined; pinned by specs::kernel_sandbox::enforce::dynamic_remote_import_not_cached"
       },
       "specs::run::dynamic_import_permissions_remote_remote": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 425; kernel-sandbox-troubleshooting \"A dynamic remote import() fails\"): a remote module or npm package the static graph didn't fetch (a computed dynamic import, a worker's own graph, Deno.bundle's esbuild package, lazy dynamic imports) can't be fetched once confined; pinned by specs::kernel_sandbox::enforce::dynamic_remote_import_not_cached"
       },
       "specs::run::error_015_dynamic_import_permissions": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 425; kernel-sandbox-troubleshooting \"A dynamic remote import() fails\"): a remote module or npm package the static graph didn't fetch (a computed dynamic import, a worker's own graph, Deno.bundle's esbuild package, lazy dynamic imports) can't be fetched once confined; pinned by specs::kernel_sandbox::enforce::dynamic_remote_import_not_cached"
       },
       "specs::run::import_blob_url_imports": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 425; kernel-sandbox-troubleshooting \"A dynamic remote import() fails\"): a remote module or npm package the static graph didn't fetch (a computed dynamic import, a worker's own graph, Deno.bundle's esbuild package, lazy dynamic imports) can't be fetched once confined; pinned by specs::kernel_sandbox::enforce::dynamic_remote_import_not_cached"
       },
       "specs::run::lazy_dynamic_imports::enabled_config": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 425; kernel-sandbox-troubleshooting \"A dynamic remote import() fails\"): a remote module or npm package the static graph didn't fetch (a computed dynamic import, a worker's own graph, Deno.bundle's esbuild package, lazy dynamic imports) can't be fetched once confined; pinned by specs::kernel_sandbox::enforce::dynamic_remote_import_not_cached"
       },
       "specs::run::lazy_dynamic_imports::enabled_flag": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 425; kernel-sandbox-troubleshooting \"A dynamic remote import() fails\"): a remote module or npm package the static graph didn't fetch (a computed dynamic import, a worker's own graph, Deno.bundle's esbuild package, lazy dynamic imports) can't be fetched once confined; pinned by specs::kernel_sandbox::enforce::dynamic_remote_import_not_cached"
       },
       "specs::worker::worker_permissions_blob_remote": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 425; kernel-sandbox-troubleshooting \"A dynamic remote import() fails\"): a remote module or npm package the static graph didn't fetch (a computed dynamic import, a worker's own graph, Deno.bundle's esbuild package, lazy dynamic imports) can't be fetched once confined; pinned by specs::kernel_sandbox::enforce::dynamic_remote_import_not_cached"
       },
       "specs::worker::worker_permissions_data_remote": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 425; kernel-sandbox-troubleshooting \"A dynamic remote import() fails\"): a remote module or npm package the static graph didn't fetch (a computed dynamic import, a worker's own graph, Deno.bundle's esbuild package, lazy dynamic imports) can't be fetched once confined; pinned by specs::kernel_sandbox::enforce::dynamic_remote_import_not_cached"
       },
       "specs::worker::worker_permissions_dynamic_remote": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 425; kernel-sandbox-troubleshooting \"A dynamic remote import() fails\"): a remote module or npm package the static graph didn't fetch (a computed dynamic import, a worker's own graph, Deno.bundle's esbuild package, lazy dynamic imports) can't be fetched once confined; pinned by specs::kernel_sandbox::enforce::dynamic_remote_import_not_cached"
       },
       "specs::worker::worker_permissions_remote_remote": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 425; kernel-sandbox-troubleshooting \"A dynamic remote import() fails\"): a remote module or npm package the static graph didn't fetch (a computed dynamic import, a worker's own graph, Deno.bundle's esbuild package, lazy dynamic imports) can't be fetched once confined; pinned by specs::kernel_sandbox::enforce::dynamic_remote_import_not_cached"
       },
       "specs::worker::worker_permissions_static_remote_local": {
         "os": [
-          "linux"
+          "linux",
+          "darwin"
         ],
         "reason": "documented (item 425; kernel-sandbox-troubleshooting \"A dynamic remote import() fails\"): a remote module or npm package the static graph didn't fetch (a computed dynamic import, a worker's own graph, Deno.bundle's esbuild package, lazy dynamic imports) can't be fetched once confined; pinned by specs::kernel_sandbox::enforce::dynamic_remote_import_not_cached"
       }
     },
-    "node_compat": {},
+    "node_compat": {
+      "node_compat::parallel::test-permission-drop-fs-granted-path.js": {
+        "os": [
+          "linux"
+        ],
+        "reason": "documented gap (same as specs::permission::make_temp_write_perm::reduced_perms): Case 6 passes --allow-fs-write=<nonexistent>/later-dir and calls fs.mkdirSync(later); on Linux Landlock rules attach only to existing objects, so a write grant to a path that does not exist at start covers nothing under enforce"
+      },
+      "node_compat::parallel::test-process-execve-permission-granted.js": {
+        "os": [
+          "linux",
+          "darwin"
+        ],
+        "reason": "documented (item 425, DENO_DIR is read-only inside enforce): the test runs with --permission --allow-fs-read=* --allow-child-process (no write grant) and calls process.execve(process.execPath) inside the confined sandbox, so the exec'd child opens DENO_DIR's node_analysis_cache_v2 read-only and hits SQLITE_READONLY"
+      }
+    },
     "npm_matrix": {},
     "denext_integration": {},
     "denext_e2e": {}

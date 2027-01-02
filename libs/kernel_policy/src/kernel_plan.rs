@@ -899,17 +899,26 @@ pub mod macos {
   ) -> (MacosPlan, Vec<PolicyGap>) {
     let p = &compiled.policy;
     let mut gaps = Vec::new();
-    // the implicit folders that are listed, never read beneath
+    // the implicit folders that are listed, never read beneath: exclude any
+    // path that another implicit need (such as `--cpu-prof` / `--heap-prof`
+    // or `--coverage` writing into `cwd`) grants broader access to, and apply
+    // `listed` only to the read scope — never to write or map_exec.
     let listed: Vec<PathBuf> = compiled
       .implicit
       .entries
       .iter()
       .filter(|e| e.access == crate::kernel_policy::ImplicitAccess::ListDir)
+      .filter(|e| {
+        !compiled.implicit.entries.iter().any(|other| {
+          other.path == e.path
+            && other.access != crate::kernel_policy::ImplicitAccess::ListDir
+        })
+      })
       .map(|e| e.path.clone())
       .collect();
     let read = scope(&p.fs.read, "read", &listed, &mut gaps);
-    let write = scope(&p.fs.write, "write", &listed, &mut gaps);
-    let map_exec = scope(&p.fs.map_exec, "load code", &listed, &mut gaps);
+    let write = scope(&p.fs.write, "write", &[], &mut gaps);
+    let map_exec = scope(&p.fs.map_exec, "load code", &[], &mut gaps);
     let denies = |rules: &[crate::kernel_policy::DenyRule],
                   flag: &str,
                   gaps: &mut Vec<PolicyGap>| {
@@ -1311,5 +1320,57 @@ mod tests {
     assert!(report_gaps(&no_seccomp_compiled, &no_seccomp_ctx).is_empty());
 
     std::fs::remove_dir_all(&wide).unwrap();
+  }
+
+  /// On macOS, `WorkingDir` is added to `implicit` as `ListDir`, which must
+  /// not downgrade a `ReadWrite` implicit entry on the same folder (such as
+  /// `--cpu-prof-dir=.` / `--heap-prof-dir=.` writing into `cwd`) from
+  /// `SbFilter::Subpath` to `SbFilter::Literal`.
+  #[test]
+  fn macos_profile_dir_on_cwd_keeps_subpath_write_filter() {
+    use deno_permissions::PermissionsOptions;
+    use deno_sandbox::plan::SbFilter;
+    use deno_sandbox::plan::SbScope;
+
+    use crate::kernel_policy::Capabilities;
+    use crate::kernel_policy::ImplicitSet;
+    use crate::kernel_policy::KernelPolicy;
+    use crate::kernel_sandbox::KernelSandboxMode;
+
+    let dir = scratch("macos_profile_dir_cwd");
+    let canonical = std::fs::canonicalize(&dir).unwrap();
+    let canonical_str = canonical.to_str().unwrap().to_string();
+    let caps = Capabilities {
+      seatbelt: true,
+      enforcer_built: true,
+      ..Capabilities::none(TargetOs::Macos)
+    };
+    let mut ctx = Context::new(caps, KernelSandboxMode::Enforce, dir.clone());
+    ctx.profile_dirs = vec![dir.join(".")];
+    let options = PermissionsOptions::default();
+    let implicit = ImplicitSet::build(&options, &ctx);
+    let compiled = KernelPolicy::compile(&options, &implicit, &ctx);
+    let (plan, _gaps) = macos::plan(&compiled, &ctx);
+    let SbScope::Filters {
+      filters: write_filters,
+    } = &plan.write
+    else {
+      panic!("expected filtered write scope, got {:?}", plan.write);
+    };
+    assert!(
+      write_filters.contains(&SbFilter::Subpath(canonical_str.clone())),
+      "expected Subpath({canonical_str:?}) in write filters, got {write_filters:?}"
+    );
+    let SbScope::Filters {
+      filters: read_filters,
+    } = &plan.read
+    else {
+      panic!("expected filtered read scope, got {:?}", plan.read);
+    };
+    assert!(
+      read_filters.contains(&SbFilter::Subpath(canonical_str.clone())),
+      "expected Subpath({canonical_str:?}) in read filters, got {read_filters:?}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
   }
 }
