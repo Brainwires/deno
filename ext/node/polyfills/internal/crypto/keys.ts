@@ -724,7 +724,11 @@ function parseKeyEncoding(
           );
         }
       } else if (passphrase !== undefined) {
-        throw new ERR_INVALID_ARG_VALUE(option("cipher", objName), cipher);
+        throw new ERR_INVALID_ARG_VALUE(
+          option("cipher", objName),
+          cipher,
+          "is required when a passphrase is specified",
+        );
       }
     }
 
