@@ -613,12 +613,15 @@ pub enum X509PublicKeyError {
 #[derive(Debug, thiserror::Error, deno_error::JsError)]
 pub enum RsaJwkError {
   #[class(generic)]
+  #[property("code" = "ERR_CRYPTO_INVALID_JWK")]
   #[error(transparent)]
   Base64(#[from] base64::DecodeError),
   #[class(generic)]
+  #[property("code" = "ERR_CRYPTO_INVALID_JWK")]
   #[error(transparent)]
   Rsa(#[from] rsa::Error),
   #[class(type)]
+  #[property("code" = "ERR_CRYPTO_INVALID_JWK")]
   #[error("missing RSA private component")]
   MissingRsaPrivateComponent,
   #[class(type)]
@@ -634,7 +637,7 @@ pub enum EcJwkError {
   #[error(transparent)]
   Ec(#[from] elliptic_curve::Error),
   #[class(type)]
-  #[property("code" = "ERR_CRYPTO_INVALID_JWK")]
+  #[property("code" = "ERR_CRYPTO_INVALID_CURVE")]
   #[error("unsupported curve: {0}")]
   UnsupportedCurve(String),
 }

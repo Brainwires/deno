@@ -281,9 +281,9 @@ pub fn maybe_rewrite_node_arg0(args: Vec<OsString>) -> Vec<OsString> {
 }
 
 fn apply_env_side_effects(result: &node_shim::TranslatedArgs) {
-  if result.use_system_ca {
+  if let Some(ca_store) = result.deno_tls_ca_store() {
     // SAFETY: called before any threads are spawned.
-    unsafe { std::env::set_var("DENO_TLS_CA_STORE", "system") };
+    unsafe { std::env::set_var("DENO_TLS_CA_STORE", ca_store) };
   }
   if !result.node_options.is_empty() {
     let options = result.node_options.join(" ");

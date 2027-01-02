@@ -467,8 +467,8 @@ fn node_shim_command(
       OsStr::new(&translated.node_options.join(" ")),
     );
   }
-  if translated.use_system_ca {
-    state.apply_env_var(OsStr::new("DENO_TLS_CA_STORE"), OsStr::new("system"));
+  if let Some(ca_store) = translated.deno_tls_ca_store() {
+    state.apply_env_var(OsStr::new("DENO_TLS_CA_STORE"), OsStr::new(ca_store));
   }
   state.apply_env_var(
     OsStr::new(USE_PKG_JSON_HIDDEN_ENV_VAR_NAME),

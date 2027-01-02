@@ -347,10 +347,7 @@
       "windows": false,
       "reason": "Passes on macOS (3 isolated runs, debug build); not verified on Windows"
     },
-    "es-module/test-require-module-feature-detect.js": {
-      "ignore": true,
-      "reason": "Tests Node's process.features.require_module flag, which Deno does not expose."
-    },
+    "es-module/test-require-module-feature-detect.js": {},
     "es-module/test-require-module-implicit.js": {
       "windows": false,
       "reason": "Passes on macOS (3 isolated runs, debug build); not verified on Windows"
@@ -1536,10 +1533,7 @@
       "ignore": true,
       "reason": "Requires Node internals (kSupportedAlgorithms from internal/crypto/util with --expose-internals); the ML-DSA keys it builds are KeyObjects now"
     },
-    "parallel/test-crypto-key-objects.js": {
-      "ignore": true,
-      "reason": "Deno does not validate RSA JWK modulus consistency (n == p*q) on import"
-    },
+    "parallel/test-crypto-key-objects.js": {},
     "parallel/test-crypto-keygen-async-dsa-key-object.js": {},
     "parallel/test-crypto-keygen-async-dsa.js": {
       "flaky": true,

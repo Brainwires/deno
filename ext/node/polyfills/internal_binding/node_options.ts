@@ -96,6 +96,8 @@ function createDefaultOptions() {
     ["--permission-audit", { value: false }],
     ["--input-type", { value: "" }],
     ["--unhandled-rejections", { value: "" }],
+    ["--experimental-require-module", { value: true }],
+    ["--no-experimental-require-module", { value: false }],
   ]);
 }
 
@@ -321,6 +323,14 @@ function parseOption(options: Map<string, OptionValue>, rawArg: string) {
       break;
     case "--no-bench":
       options.set("--bench", { value: false });
+      break;
+    case "--experimental-require-module":
+      options.set("--experimental-require-module", { value: true });
+      options.set("--no-experimental-require-module", { value: false });
+      break;
+    case "--no-experimental-require-module":
+      options.set("--experimental-require-module", { value: false });
+      options.set("--no-experimental-require-module", { value: true });
       break;
     case "--pending-deprecation":
       options.set("--pending-deprecation", { value: true });

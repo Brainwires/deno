@@ -44,9 +44,9 @@ fn main() {
   let result = translate_to_deno_args(parsed_args, &options);
 
   // Set DENO_TLS_CA_STORE if needed
-  if result.use_system_ca {
+  if let Some(ca_store) = result.deno_tls_ca_store() {
     // SAFETY: This is set before any threads are spawned.
-    unsafe { std::env::set_var("DENO_TLS_CA_STORE", "system") };
+    unsafe { std::env::set_var("DENO_TLS_CA_STORE", ca_store) };
   }
 
   let mut deno_args = result.deno_args;

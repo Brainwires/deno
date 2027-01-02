@@ -3610,11 +3610,29 @@ pub struct TranslatedArgs {
   pub deno_args: Vec<String>,
   /// Node options that should be added to NODE_OPTIONS env var
   pub node_options: Vec<String>,
-  /// Whether to set DENO_TLS_CA_STORE=system
+  /// Whether to enable system CA certificates (`--use-system-ca` or `--use-openssl-ca`)
   pub use_system_ca: bool,
+  /// Whether `--use-openssl-ca` was selected (system CA store only, without bundled Mozilla roots)
+  pub use_openssl_ca: bool,
   /// Comma-separated trace event categories from --trace-event-categories,
   /// propagated to the spawned process via DENO_NODE_TRACE_EVENT_CATEGORIES.
   pub trace_event_categories: String,
+}
+
+impl TranslatedArgs {
+  /// Returns the `DENO_TLS_CA_STORE` value matching Node.js CA flag semantics:
+  /// `--use-openssl-ca` uses only the system store (`"system"`), while
+  /// `--use-system-ca` appends system roots to bundled Mozilla roots
+  /// (`"mozilla,system"`).
+  pub fn deno_tls_ca_store(&self) -> Option<&'static str> {
+    if self.use_openssl_ca {
+      Some("system")
+    } else if self.use_system_ca {
+      Some("mozilla,system")
+    } else {
+      None
+    }
+  }
 }
 
 /// Wraps eval code for Node.js compatibility.
@@ -4095,7 +4113,10 @@ pub fn translate_to_deno_args(
   }
 
   // Check for system CA usage
-  if opts.use_system_ca || opts.use_openssl_ca {
+  if opts.use_openssl_ca {
+    result.use_openssl_ca = true;
+    result.use_system_ca = true;
+  } else if opts.use_system_ca {
     result.use_system_ca = true;
   }
 
@@ -8338,5 +8359,28 @@ mod tests {
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn test_ca_store_translation() {
+    let opts = TranslateOptions::for_node_cli();
+
+    let parsed = parse_args(svec!["--use-system-ca", "app.js"]).unwrap();
+    let translated = translate_to_deno_args(parsed, &opts);
+    assert!(translated.use_system_ca);
+    assert!(!translated.use_openssl_ca);
+    assert_eq!(translated.deno_tls_ca_store(), Some("mozilla,system"));
+
+    let parsed = parse_args(svec!["--use-openssl-ca", "app.js"]).unwrap();
+    let translated = translate_to_deno_args(parsed, &opts);
+    assert!(translated.use_system_ca);
+    assert!(translated.use_openssl_ca);
+    assert_eq!(translated.deno_tls_ca_store(), Some("system"));
+
+    let parsed = parse_args(svec!["app.js"]).unwrap();
+    let translated = translate_to_deno_args(parsed, &opts);
+    assert!(!translated.use_system_ca);
+    assert!(!translated.use_openssl_ca);
+    assert_eq!(translated.deno_tls_ca_store(), None);
   }
 }
