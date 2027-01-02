@@ -58,7 +58,7 @@ Deno.test("webrtcIdentityAssertion", () => {
   assertThrows(() => getter.call({}), TypeError);
 });
 
-Deno.test("webrtcIdentityMembers", () => {
+Deno.test("webrtcIdentityMembers", async () => {
   const pc = new RTCPeerConnection();
   try {
     assertEquals(pc.idpLoginUrl, null);
@@ -67,7 +67,7 @@ Deno.test("webrtcIdentityMembers", () => {
     assert(pc.peerIdentity instanceof Promise);
     assertEquals(RTCPeerConnection.prototype.setIdentityProvider.length, 1);
     assertEquals(RTCPeerConnection.prototype.getIdentityAssertion.length, 0);
-    assertThrows(
+    await assertRejects(
       () =>
         Object.getOwnPropertyDescriptor(
           RTCPeerConnection.prototype,
