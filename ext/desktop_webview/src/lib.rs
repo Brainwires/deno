@@ -1003,6 +1003,34 @@ fn op_desktop_webview_set_media_playback_suspended(
   }
 }
 
+/// `WebView.downloadURL(url, options?)` (laufey API 74): initiate a
+/// programmatic download of `url` through `webview_id`'s download pipeline.
+#[op2]
+#[serde]
+fn op_desktop_webview_download_url(
+  state: &mut OpState,
+  #[smi] webview_id: u32,
+  #[string] url: &str,
+  #[string] options_json: Option<String>,
+) -> WebViewOutcome {
+  if !webview_url_allowed(url) {
+    return WebViewOutcome::code(WEBVIEW_NOT_ALLOWED_URL);
+  }
+  if options_json.as_deref().is_some_and(|s| s.contains('\0')) {
+    return WebViewOutcome::error(
+      WEBVIEW_INVALID,
+      "download options must not contain NUL bytes",
+    );
+  }
+  let Some(api) = state.try_borrow::<Arc<dyn DesktopApi>>() else {
+    return WebViewOutcome::code(WEBVIEW_UNSUPPORTED);
+  };
+  match api.webview_download_url(webview_id, url, options_json.as_deref()) {
+    Ok(()) => WebViewOutcome::ok(),
+    Err(code) => WebViewOutcome::code(code),
+  }
+}
+
 /// `Deno.desktop.setWebAuthnProvider(handler | null, flags)` (laufey API
 /// 63): become (`enabled`) or stop being the provider; `false` where the
 /// backend has no hook. The handler itself stays in DESKTOP_JS, which
@@ -1522,6 +1550,7 @@ deno_core::extension!(
     op_desktop_webview_set_now_playing,
     op_desktop_webview_pause_all_media_playback,
     op_desktop_webview_set_media_playback_suspended,
+    op_desktop_webview_download_url,
     op_desktop_set_webauthn_provider,
     op_desktop_webauthn_provider_respond,
     op_desktop_authenticator_capabilities,

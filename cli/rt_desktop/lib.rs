@@ -58,7 +58,7 @@ use denort::run::RunOptions;
 /// makes the failure mode obvious instead of "the desktop app silently won't
 /// launch".
 const _: () = assert!(
-  laufey::LAUFEY_API_VERSION == 73,
+  laufey::LAUFEY_API_VERSION == 74,
   "LAUFEY_API_VERSION mismatch: update this assert and the prebuilt backend release pin in cli/tools/desktop.rs when laufey bumps its API version",
 );
 
@@ -1239,6 +1239,11 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
     laufey::Window::from_id(window_id).show();
   }
 
+  fn show_inactive(&self, window_id: u32) {
+    self.initial_reveal.note_app_control(window_id);
+    laufey::Window::from_id(window_id).show_inactive();
+  }
+
   fn hide(&self, window_id: u32) {
     self.initial_reveal.note_app_control(window_id);
     laufey::Window::from_id(window_id).hide();
@@ -1557,6 +1562,8 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
       child_window: c.child_window(),
       // Native OS speech recognition (laufey API 71).
       speech_recognition: c.speech_recognition(),
+      // Show window without activating app or stealing focus (laufey API 74).
+      show_inactive: c.show_inactive(),
     }
   }
 
@@ -2286,6 +2293,7 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
       autoplay_policy: ex.autoplay_policy(),
       background_color: ex.background_color(),
       media_playback_suspension: ex.media_playback_suspension(),
+      download_url: ex.download_url(),
     }
   }
 
@@ -2854,6 +2862,39 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
     laufey::WebView::from_id(webview_id)
       .set_media_playback_suspended(suspended)
       .map_err(|e| e.code())
+  }
+
+  fn is_app_active(&self) -> bool {
+    laufey::is_app_active()
+  }
+
+  fn window_download_url(
+    &self,
+    window_id: u32,
+    url: &str,
+    options_json: Option<&str>,
+  ) -> Result<(), &'static str> {
+    laufey::window_download_url(window_id, url, options_json)
+      .map_err(|e| e.code())
+  }
+
+  fn webview_download_url(
+    &self,
+    webview_id: u32,
+    url: &str,
+    options_json: Option<&str>,
+  ) -> Result<(), &'static str> {
+    laufey::WebView::from_id(webview_id)
+      .download_url(url, options_json)
+      .map_err(|e| e.code())
+  }
+
+  fn get_accessibility_settings(
+    &self,
+  ) -> deno_runtime::ops::desktop::AccessibilitySettingsInfo {
+    laufey::get_accessibility_settings()
+      .and_then(|json| serde_json::from_str(&json).ok())
+      .unwrap_or_default()
   }
 
   fn webview_open_devtools(&self, webview_id: u32) -> Result<(), &'static str> {
@@ -6196,6 +6237,35 @@ async fn run_desktop(
               has_visible_windows,
             },
           );
+        });
+      }
+
+      // `Deno.desktop` "activate" / "deactivate" and onActivate / onDeactivate
+      // (laufey API 74): works even when zero windows are open.
+      {
+        let active_tx = event_tx.0.clone();
+        laufey::on_app_activation(move |active| {
+          let _ = active_tx.try_send(
+            deno_runtime::ops::desktop::DesktopEvent::AppActivation { active },
+          );
+        });
+      }
+
+      // `Deno.desktop` "accessibilitychange" and onAccessibilityChange
+      // (laufey API 74).
+      {
+        let a11y_tx = event_tx.0.clone();
+        laufey::on_accessibility_changed(move |json| {
+          if let Ok(settings) = serde_json::from_str::<
+            deno_runtime::ops::desktop::AccessibilitySettingsInfo,
+          >(json)
+          {
+            let _ = a11y_tx.try_send(
+              deno_runtime::ops::desktop::DesktopEvent::AccessibilityChanged {
+                settings,
+              },
+            );
+          }
         });
       }
 

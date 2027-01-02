@@ -94,6 +94,8 @@ pub const DESKTOP_JS: &str = r#"
     op_desktop_window_order,
     op_desktop_pointer,
     op_desktop_window_capabilities,
+    op_desktop_is_app_active,
+    op_desktop_get_accessibility_settings,
     op_desktop_native_tree_commit,
     op_desktop_tray_capabilities,
     op_desktop_window_level_code,
@@ -158,6 +160,7 @@ pub const DESKTOP_JS: &str = r#"
     op_desktop_webview_set_now_playing,
     op_desktop_webview_pause_all_media_playback,
     op_desktop_webview_set_media_playback_suspended,
+    op_desktop_webview_download_url,
     op_desktop_menu_snapshot,
     op_desktop_webview_set_forward_keys,
     op_desktop_set_webauthn_provider,
@@ -1064,10 +1067,11 @@ pub const DESKTOP_JS: &str = r#"
       throw new TypeError("backdrop options must be an object");
     }
     let state = 0;
-    if (options.state != null) {
-      state = VIBRANCY_STATES[String(options.state)];
+    const rawState = options.state ?? options.vibrancyState;
+    if (rawState != null) {
+      state = VIBRANCY_STATES[String(rawState)];
       if (state === undefined) {
-        throw new TypeError(`Unknown vibrancy state: ${options.state}`);
+        throw new TypeError(`Unknown vibrancy state: ${rawState}`);
       }
     }
     let radius = -1;
@@ -1930,6 +1934,20 @@ pub const DESKTOP_JS: &str = r#"
       );
       if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
     }
+    // API 74: programmatic URL download through this view's download pipeline.
+    downloadURL(url, options = undefined) {
+      if (this.#closed) throw webViewError("closed", "the web view is closed");
+      webViewUrl(url, "url");
+      if (
+        options !== undefined && options !== null &&
+        (typeof options !== "object" || Array.isArray(options))
+      ) {
+        throw webViewInvalid("options must be an object");
+      }
+      const json = options == null ? null : JSON.stringify(options);
+      const outcome = op_desktop_webview_download_url(this.#id, url, json);
+      if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+    }
     // Idempotent; "closed" fires once, when the backend reports it (at once
     // when it no longer knows the view).
     close() {
@@ -1974,6 +1992,25 @@ pub const DESKTOP_JS: &str = r#"
     view.dispatchEvent(new CustomEvent("closed", { detail: {} }));
   }
   Deno.WebView = WebView;
+  const privateDownloadUrl = Symbol.for("Deno_privateDesktopDownloadUrl");
+  BrowserWindowPrototype.downloadURL = function downloadURL(
+    url,
+    options = undefined,
+  ) {
+    if (this.isClosed()) {
+      throw webViewError("closed", "the window is closed");
+    }
+    webViewUrl(url, "url");
+    if (
+      options !== undefined && options !== null &&
+      (typeof options !== "object" || Array.isArray(options))
+    ) {
+      throw webViewInvalid("options must be an object");
+    }
+    const json = options == null ? null : JSON.stringify(options);
+    const outcome = this[privateDownloadUrl](url, json);
+    if (!outcome.ok) throw webViewError(outcome.code, outcome.message);
+  };
   BrowserWindowPrototype.createWebView = function createWebView(options) {
     const checked = webViewOptions(options);
     if (this.isClosed()) {
@@ -4494,6 +4531,10 @@ pub const DESKTOP_JS: &str = r#"
   internals.defineEventHandler(desktop, "beforequit");
   // Application-menu clicks for the app (laufey API 55).
   internals.defineEventHandler(desktop, "menuclick");
+  // App activation & OS accessibility settings (laufey API 74).
+  internals.defineEventHandler(desktop, "activate");
+  internals.defineEventHandler(desktop, "deactivate");
+  internals.defineEventHandler(desktop, "accessibilitychange");
   let quitOnLastWindowClosed = true;
   let quitOnLastWindowClosedSet = false;
   // The OS is waiting on a session end that a listener held: its quit() can
@@ -4601,6 +4642,69 @@ pub const DESKTOP_JS: &str = r#"
     webViewCapabilities: {
       value: function webViewCapabilities() {
         return op_desktop_webview_capabilities();
+      },
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    },
+    // App activation (laufey API 74): works even with zero windows open.
+    isActive: {
+      value: function isActive() {
+        return op_desktop_is_app_active();
+      },
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    },
+    onActivate: {
+      value: function onActivate(listener) {
+        if (typeof listener !== "function") {
+          throw new TypeError("listener must be a function");
+        }
+        const wrapped = () => listener();
+        desktop.addEventListener("activate", wrapped);
+        return () => {
+          desktop.removeEventListener("activate", wrapped);
+        };
+      },
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    },
+    onDeactivate: {
+      value: function onDeactivate(listener) {
+        if (typeof listener !== "function") {
+          throw new TypeError("listener must be a function");
+        }
+        const wrapped = () => listener();
+        desktop.addEventListener("deactivate", wrapped);
+        return () => {
+          desktop.removeEventListener("deactivate", wrapped);
+        };
+      },
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    },
+    // OS accessibility settings (laufey API 74).
+    getAccessibilitySettings: {
+      value: function getAccessibilitySettings() {
+        return op_desktop_get_accessibility_settings();
+      },
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    },
+    onAccessibilityChange: {
+      value: function onAccessibilityChange(listener) {
+        if (typeof listener !== "function") {
+          throw new TypeError("listener must be a function");
+        }
+        const wrapped = (ev) => listener(ev.detail);
+        desktop.addEventListener("accessibilitychange", wrapped);
+        return () => {
+          desktop.removeEventListener("accessibilitychange", wrapped);
+        };
       },
       writable: true,
       configurable: true,
@@ -5785,6 +5889,27 @@ pub const DESKTOP_JS: &str = r#"
             desktop.dispatchEvent(new Event("platformfeatureschanged"));
             break;
           }
+          case "appActivation": {
+            // laufey API 74: application active / foreground state changed.
+            desktop.dispatchEvent(
+              new Event(ev.active ? "activate" : "deactivate"),
+            );
+            break;
+          }
+          case "accessibilityChanged": {
+            // laufey API 74: OS accessibility settings changed.
+            const settings = Object.freeze({
+              reduceMotion: Boolean(ev.settings?.reduceMotion),
+              highContrast: Boolean(ev.settings?.highContrast),
+              invertedColors: Boolean(ev.settings?.invertedColors),
+              reduceTransparency: Boolean(ev.settings?.reduceTransparency),
+              screenReader: Boolean(ev.settings?.screenReader),
+            });
+            desktop.dispatchEvent(
+              new CustomEvent("accessibilitychange", { detail: settings }),
+            );
+            break;
+          }
           case "quitRequested": {
             // laufey API 52: Cmd+Q, the Dock, a logout. quit() answers yes by
             // quitting. A refused plain quit is over (a listener that decides
@@ -6560,6 +6685,7 @@ mod tests {
       applyBackdrop(win, 4, 13, { state: "inactive" });
       applyBackdrop(win, 4, 13, { state: "followsWindow", cornerRadius: 0 });
       applyBackdrop(win, 1, 0, { cornerRadius: 1e9 });
+      applyBackdrop(win, 2, 0, { vibrancyState: "active" });
       eq(calls, [
         ["plain", 4, 13],
         ["options", 4, 13, 1, 12],
@@ -6567,6 +6693,7 @@ mod tests {
         ["options", 4, 13, 2, -1],
         ["options", 4, 13, 0, 0],
         ["options", 1, 0, 0, 1e9],
+        ["options", 2, 0, 1, -1],
       ], "calls");
       calls.length = 0;
       throws(() => applyBackdrop(win, 4, 13, { cornerRadius: -1 }), "negative");
@@ -8067,6 +8194,33 @@ mod tests {
       }
     }
     assert!(checked > 10, "found only {checked} op references");
+  }
+
+  #[test]
+  fn desktop_js_installs_api74_surface() {
+    for needle in [
+      "op_desktop_is_app_active,",
+      "op_desktop_get_accessibility_settings,",
+      "op_desktop_webview_download_url,",
+      "Symbol.for(\"Deno_privateDesktopDownloadUrl\")",
+      "BrowserWindowPrototype.downloadURL = function downloadURL(",
+      "downloadURL(url, options = undefined) {",
+      "internals.defineEventHandler(desktop, \"activate\");",
+      "internals.defineEventHandler(desktop, \"deactivate\");",
+      "internals.defineEventHandler(desktop, \"accessibilitychange\");",
+      "value: function isActive() {",
+      "value: function onActivate(listener) {",
+      "value: function onDeactivate(listener) {",
+      "value: function getAccessibilitySettings() {",
+      "value: function onAccessibilityChange(listener) {",
+      "case \"appActivation\": {",
+      "case \"accessibilityChanged\": {",
+    ] {
+      assert!(
+        DESKTOP_JS.contains(needle),
+        "expected DESKTOP_JS to contain {needle:?}"
+      );
+    }
   }
 
   #[test]

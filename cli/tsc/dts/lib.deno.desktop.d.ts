@@ -668,9 +668,11 @@ declare namespace Deno {
    * window's whole backdrop setup, so an option left out undoes an earlier
    * call's. */
   export interface BackdropOptions {
-    /** macOS vibrancy only (see
+    /** When the backdrop blurs: macOS vibrancy and Windows Acrylic (see
      * {@linkcode Deno.desktop.WindowCapabilities.vibrancyState}). */
     state?: VibrancyState;
+    /** Alias for {@linkcode state}. */
+    vibrancyState?: VibrancyState;
     /** Round the window's corners to this many CSS pixels (0: square); left
      * out, the OS's own corners. A finite number, 0 or more (else a
      * `TypeError`); one larger than half the window's shorter side is
@@ -1340,9 +1342,16 @@ declare namespace Deno {
 
     isVisible(): boolean;
     show(): void;
+    /** Show this window without activating the application or stealing keyboard
+     * focus. Where {@linkcode Deno.desktop.WindowCapabilities.showInactive}. */
+    showInactive(): void;
     hide(): void;
     focus(): void;
     navigate(url: string): void;
+    /** Initiate a programmatic download of an `http:` / `https:` URL through
+     * this window's download pipeline. Throws a {@linkcode WebViewError} on
+     * refusal (`closed`, `invalid`, `not_allowed_url`, `unsupported`). */
+    downloadURL(url: string, options?: Record<string, unknown>): void;
     /** Open a DevTools window.
      *
      * By default both targets are shown. Pass an options object to
@@ -1705,6 +1714,8 @@ declare namespace Deno {
     backgroundColor: boolean;
     /** Per-view media playback pause and suspension (`pauseAllMediaPlayback()`, `setMediaPlaybackSuspended()`). */
     mediaPlaybackSuspension: boolean;
+    /** Programmatic URL download (`BrowserWindow.downloadURL()`, `WebView.downloadURL()`). */
+    downloadURL: boolean;
   }
 
   /** A permission a page in a {@linkcode WebView} asked for
@@ -2419,6 +2430,11 @@ declare namespace Deno {
     /** Suspend (`true`) or resume (`false`) all media playback in this view.
      * Where `webViewCapabilities().mediaPlaybackSuspension`. */
     setMediaPlaybackSuspended(suspended: boolean): void;
+    /** Initiate a programmatic download of an `http:` / `https:` URL through
+     * this view's download pipeline. Where `webViewCapabilities().downloadURL`.
+     * Throws a {@linkcode WebViewError} on refusal (`closed`, `invalid`,
+     * `not_allowed_url`, `unsupported`). */
+    downloadURL(url: string, options?: Record<string, unknown>): void;
     /** Replace the accelerators the view hands to the app as `"key"`
      * events (see {@linkcode WebViewOptions.forwardKeys}). `false` where
      * unsupported (`webViewCapabilities().forwardKeys`) or once closed. */
@@ -3057,6 +3073,11 @@ declare namespace Deno {
       passkeys: "security-keys" | null;
       /** Why not, when `passkeys` is `null` on Linux; otherwise `null`. */
       passkeysReason: string | null;
+      /** Window capability flags echoed on the platform features snapshot. */
+      window?: {
+        showInactive: boolean;
+        visibleOnFullScreen: boolean;
+      };
     }
 
     /** What this backend can do on this OS
@@ -3165,6 +3186,9 @@ declare namespace Deno {
        * is supported on this platform (macOS `SFSpeechRecognizer`, Windows WinRT
        * `SpeechRecognizer`). */
       speechRecognition: boolean;
+      /** {@linkcode BrowserWindow.showInactive} shows a window without
+       * activating the application or stealing keyboard focus. */
+      showInactive: boolean;
       /** **denext extension** (Brainwires/deno, not upstream Deno):
        * {@linkcode BrowserWindow.nativeTree} works, and the batch format
        * version it takes (`1`: "NTB1"); `null` on a backend without a
@@ -3833,7 +3857,31 @@ declare namespace Deno {
       isOpen(window: BrowserWindow<any>): boolean;
     };
 
+    /** OS-level accessibility preferences reported by
+     * {@linkcode getAccessibilitySettings} and
+     * {@linkcode onAccessibilityChange}. */
+    export interface AccessibilitySettings {
+      /** The user prefers reduced motion / animations. */
+      readonly reduceMotion: boolean;
+      /** High-contrast mode / increased contrast is enabled. */
+      readonly highContrast: boolean;
+      /** Display colors are inverted. */
+      readonly invertedColors: boolean;
+      /** The user prefers reduced transparency / translucency. */
+      readonly reduceTransparency: boolean;
+      /** A screen reader (VoiceOver, NVDA/JAWS/Narrator, Orca) is active. */
+      readonly screenReader: boolean;
+    }
+
     export interface DesktopEventMap {
+      /** The application became active / foreground (fires even with zero
+       * windows open). */
+      activate: Event;
+      /** The application became inactive / background (fires even with zero
+       * windows open). */
+      deactivate: Event;
+      /** OS-level accessibility settings changed. */
+      accessibilitychange: CustomEvent<AccessibilitySettings>;
       /** Displays were added, removed, rearranged or rescaled, or a work
        * area changed; read {@linkcode screens} again. */
       displaychanged: Event;
@@ -5136,6 +5184,24 @@ declare namespace Deno {
     /** Whether {@linkcode BrowserWindow.createWebView} works here, the
      * engine, and what its {@linkcode WebView}s can do. */
     export function webViewCapabilities(): WebViewCapabilities;
+    /** Whether this application is currently active / foreground (works even
+     * with zero windows open). */
+    export function isActive(): boolean;
+    /** Register a listener fired when the application becomes active /
+     * foreground (works even with zero windows open). Returns an unsubscribe
+     * function. */
+    export function onActivate(listener: () => void): () => void;
+    /** Register a listener fired when the application becomes inactive /
+     * background (works even with zero windows open). Returns an unsubscribe
+     * function. */
+    export function onDeactivate(listener: () => void): () => void;
+    /** Read the current OS-level accessibility settings. */
+    export function getAccessibilitySettings(): AccessibilitySettings;
+    /** Register a listener fired whenever OS-level accessibility settings
+     * change. Returns an unsubscribe function. */
+    export function onAccessibilityChange(
+      listener: (settings: AccessibilitySettings) => void,
+    ): () => void;
     /** Load an unpacked browser extension into a {@linkcode WebView} partition. */
     export function loadWebViewExtension(
       partition: string | null,

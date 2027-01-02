@@ -69,7 +69,9 @@ op_desktop_query_notification_permission -> "unsupported"
 op_desktop_screens -> []
 op_desktop_window_order -> null
 op_desktop_pointer -> null
-op_desktop_window_capabilities -> {"state":false,"stateEvents":false,"sizeConstraints":false,"screens":false,"displayEvents":false,"titleBarHidden":false,"titleBarHiddenInset":false,"windowButtonPosition":false,"mica":false,"acrylic":false,"tabbed":false,"vibrancy":false,"vibrancyState":false,"vibrancyCornerRadius":false,"normalBounds":false,"keepAlive":false,"setPosition":false,"fileDrop":false,"fileDropEnterPaths":false,"fileDragOut":false,"fileDialogs":false,"fileDialogFilesAndDirectories":false,"fileDialogModal":false,"messageDialogs":false,"blur":false,"clickThrough":false,"clickThroughForward":false,"hitRegion":false,"visibleOnAllWorkspaces":false,"visibleOnFullScreen":false,"skipTaskbar":false,"alwaysOnTopLevels":false,"transparent":false,"layerShell":false,"layerShellEdgeAnchor":false,"activationPolicy":false,"nonActivating":false,"textToSpeech":false,"titleVisibility":false,"toolbarStyle":false,"windowOrder":false,"pointer":false,"nativeTree":null,"childWindow":false,"speechRecognition":false}
+op_desktop_window_capabilities -> {"state":false,"stateEvents":false,"sizeConstraints":false,"screens":false,"displayEvents":false,"titleBarHidden":false,"titleBarHiddenInset":false,"windowButtonPosition":false,"mica":false,"acrylic":false,"tabbed":false,"vibrancy":false,"vibrancyState":false,"vibrancyCornerRadius":false,"normalBounds":false,"keepAlive":false,"setPosition":false,"fileDrop":false,"fileDropEnterPaths":false,"fileDragOut":false,"fileDialogs":false,"fileDialogFilesAndDirectories":false,"fileDialogModal":false,"messageDialogs":false,"blur":false,"clickThrough":false,"clickThroughForward":false,"hitRegion":false,"visibleOnAllWorkspaces":false,"visibleOnFullScreen":false,"skipTaskbar":false,"alwaysOnTopLevels":false,"transparent":false,"layerShell":false,"layerShellEdgeAnchor":false,"activationPolicy":false,"nonActivating":false,"textToSpeech":false,"titleVisibility":false,"toolbarStyle":false,"windowOrder":false,"pointer":false,"nativeTree":null,"childWindow":false,"speechRecognition":false,"showInactive":false}
+op_desktop_is_app_active -> false
+op_desktop_get_accessibility_settings -> {"reduceMotion":false,"highContrast":false,"invertedColors":false,"reduceTransparency":false,"screenReader":false}
 op_desktop_native_tree_commit throws NotSupported: this backend has no native tree (see Deno.desktop.windowCapabilities().nativeTree)
 op_desktop_tray_capabilities -> {"click":false,"doubleClick":false,"rightClick":false,"middleClick":false,"hover":false,"modifiers":false,"position":false,"popUpMenu":false}
 op_desktop_window_level_code -> 2
@@ -87,7 +89,7 @@ op_desktop_close_reply -> null
 op_desktop_set_will_navigate -> false
 op_desktop_answer_will_navigate -> false
 op_desktop_set_app_menu -> false
-op_desktop_webview_capabilities -> {"supported":false,"engine":null,"capture":false,"evaluate":false,"persistentPartitions":false,"permissionPrompts":false,"zOrder":false,"zoom":false,"find":false,"devTools":false,"contextMenu":false,"print":false,"clipboard":false,"menuAccelerators":false,"unhandledKeys":false,"forwardKeys":false,"blur":false,"keyUp":false,"forwardKeysBeforeMenu":false,"downloadEvents":false,"downloadPause":false,"permissionRequests":false,"webauthn":false,"webauthnProvider":false,"popupWindows":false,"clearData":false,"contentBlocking":false,"contentBlockedCount":false,"fileUrl":false,"tlsInfo":false,"certError":false,"processLifecycle":false,"processResponsive":false,"processInfo":false,"thirdPartyCookies":false,"gpcJs":false,"gpcHeader":false,"inspectable":false,"printToPdf":false,"pictureInPicture":false,"mediaControls":false,"mediaSession":false,"cdp":false,"cdpNative":false,"extensions":false,"suspend":false,"captureFullPage":false,"captureClip":false,"cookies":false,"isolatedProcess":false,"autoplayPolicy":false,"backgroundColor":false,"mediaPlaybackSuspension":false}
+op_desktop_webview_capabilities -> {"supported":false,"engine":null,"capture":false,"evaluate":false,"persistentPartitions":false,"permissionPrompts":false,"zOrder":false,"zoom":false,"find":false,"devTools":false,"contextMenu":false,"print":false,"clipboard":false,"menuAccelerators":false,"unhandledKeys":false,"forwardKeys":false,"blur":false,"keyUp":false,"forwardKeysBeforeMenu":false,"downloadEvents":false,"downloadPause":false,"permissionRequests":false,"webauthn":false,"webauthnProvider":false,"popupWindows":false,"clearData":false,"contentBlocking":false,"contentBlockedCount":false,"fileUrl":false,"tlsInfo":false,"certError":false,"processLifecycle":false,"processResponsive":false,"processInfo":false,"thirdPartyCookies":false,"gpcJs":false,"gpcHeader":false,"inspectable":false,"printToPdf":false,"pictureInPicture":false,"mediaControls":false,"mediaSession":false,"cdp":false,"cdpNative":false,"extensions":false,"suspend":false,"captureFullPage":false,"captureClip":false,"cookies":false,"isolatedProcess":false,"autoplayPolicy":false,"backgroundColor":false,"mediaPlaybackSuspension":false,"downloadURL":false}
 op_desktop_webview_set_bounds -> false
 op_desktop_webview_set_visible -> false
 op_desktop_webview_navigate -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
@@ -135,6 +137,7 @@ op_desktop_webview_delete_cookie -> {"ok":false,"code":"unsupported","message":"
 op_desktop_webview_set_now_playing -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
 op_desktop_webview_pause_all_media_playback -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
 op_desktop_webview_set_media_playback_suspended -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
+op_desktop_webview_download_url -> {"ok":false,"code":"unsupported","message":"embedded web views are not supported by this desktop backend"}
 op_desktop_menu_snapshot -> null
 op_desktop_set_webauthn_provider -> false
 op_desktop_webauthn_provider_respond -> false
@@ -170,4 +173,4 @@ BrowserWindow throws NotSupported: BrowserWindow is only available in the main s
 Dock throws NotSupported: Dock is only available in the main scope of a desktop app
 Tray throws NotSupported: Tray is only available in the main scope of a desktop app
 Notification throws NotSupported: Notification is only available in the main scope of a desktop app
-172 exposed, 0 uncovered
+175 exposed, 0 uncovered

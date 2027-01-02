@@ -629,6 +629,14 @@ pub enum DesktopEvent {
   /// Live speech recognition event JSON from the OS engine (laufey API 71).
   #[serde(rename_all = "camelCase")]
   SpeechRecognition { payload: String },
+  /// The application became active or inactive (laufey API 74): `Deno.desktop`
+  /// `"activate"` / `"deactivate"` and `onActivate` / `onDeactivate`.
+  #[serde(rename_all = "camelCase")]
+  AppActivation { active: bool },
+  /// OS accessibility settings changed (laufey API 74): `Deno.desktop`
+  /// `"accessibilitychange"` and `onAccessibilityChange`.
+  #[serde(rename_all = "camelCase")]
+  AccessibilityChanged { settings: AccessibilitySettingsInfo },
 }
 
 /// How many events may wait in the desktop event queue before the ones that
@@ -2098,6 +2106,30 @@ pub struct WindowCapabilitiesInfo {
   /// API 71): `SFSpeechRecognizer` on macOS, WinRT `SpeechRecognizer` on
   /// Windows.
   pub speech_recognition: bool,
+  /// `BrowserWindow.showInactive()` shows a window without activating the app
+  /// or stealing keyboard focus (laufey API 74).
+  pub show_inactive: bool,
+}
+
+/// OS-level accessibility preferences (`Deno.desktop.getAccessibilitySettings()`,
+/// laufey API 74).
+#[derive(
+  Debug,
+  Clone,
+  Copy,
+  Default,
+  PartialEq,
+  Eq,
+  serde::Serialize,
+  serde::Deserialize,
+)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AccessibilitySettingsInfo {
+  pub reduce_motion: bool,
+  pub high_contrast: bool,
+  pub inverted_colors: bool,
+  pub reduce_transparency: bool,
+  pub screen_reader: bool,
 }
 
 /// `setVibrancy` / `setBackgroundMaterial`'s options (laufey API 62's
@@ -2339,6 +2371,10 @@ pub struct WebViewCapabilitiesInfo {
   /// Per-view media playback pause and suspension (`pauseAllMediaPlayback()`,
   /// `setMediaPlaybackSuspended()`, laufey API 73).
   pub media_playback_suspension: bool,
+  /// Programmatic URL download (`BrowserWindow.downloadURL()` /
+  /// `WebView.downloadURL()`, laufey API 74).
+  #[serde(rename = "downloadURL")]
+  pub download_url: bool,
 }
 
 /// `Some(s)` as the string `s`, `None` as `false` (a capability that is
@@ -4261,6 +4297,9 @@ pub trait DesktopApi: Send + Sync + 'static {
     None
   }
   fn show(&self, window_id: u32);
+  /// Show `window_id` without activating the app or stealing keyboard focus
+  /// (laufey API 74).
+  fn show_inactive(&self, _window_id: u32) {}
   fn hide(&self, window_id: u32);
   fn focus(&self, window_id: u32);
 
@@ -4965,6 +5004,35 @@ pub trait DesktopApi: Send + Sync + 'static {
     _suspended: bool,
   ) -> Result<(), &'static str> {
     Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// Whether this application is currently the active / foreground application
+  /// (laufey API 74; works even with zero windows open).
+  fn is_app_active(&self) -> bool {
+    false
+  }
+  /// Initiate a programmatic download of `url` through top-level window
+  /// `window_id`'s download pipeline (laufey API 74).
+  fn window_download_url(
+    &self,
+    _window_id: u32,
+    _url: &str,
+    _options_json: Option<&str>,
+  ) -> Result<(), &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// Initiate a programmatic download of `url` through child web view
+  /// `webview_id`'s download pipeline (laufey API 74).
+  fn webview_download_url(
+    &self,
+    _webview_id: u32,
+    _url: &str,
+    _options_json: Option<&str>,
+  ) -> Result<(), &'static str> {
+    Err(WEBVIEW_UNSUPPORTED)
+  }
+  /// Read the OS-level accessibility settings (laufey API 74).
+  fn get_accessibility_settings(&self) -> AccessibilitySettingsInfo {
+    AccessibilitySettingsInfo::default()
   }
   /// Start live OS speech recognition (laufey API 71).
   fn speech_recognition_start(

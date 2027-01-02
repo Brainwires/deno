@@ -463,9 +463,46 @@ function api73Features(win: Deno.BrowserWindow, view: Deno.WebView) {
   console.log(capsOk, styledView.id);
 }
 
+// API 74: showInactive, app activation, programmatic downloadURL, accessibility settings.
+async function api74Features(win: Deno.BrowserWindow, view: Deno.WebView) {
+  const winCaps = d.windowCapabilities();
+  const wvCaps = d.webViewCapabilities();
+  const pf = await d.platformFeatures();
+  const capsOk: boolean = winCaps.showInactive && wvCaps.downloadURL &&
+    (pf?.window?.showInactive ?? false);
+  win.showInactive();
+  win.downloadURL("https://example.com/archive.zip");
+  win.downloadURL("https://example.com/archive.zip", { filename: "a.zip" });
+  view.downloadURL("https://example.com/file.zip");
+  view.downloadURL("https://example.com/file.zip", { prompt: false });
+  win.setBackgroundMaterial("acrylic", { state: "active" });
+  win.setBackgroundMaterial("acrylic", { vibrancyState: "active" });
+  const active: boolean = d.isActive();
+  const offAct: () => void = d.onActivate(() => {});
+  const offDeact: () => void = d.onDeactivate(() => {});
+  d.addEventListener("activate", (_ev: Event) => {});
+  d.addEventListener("deactivate", (_ev: Event) => {});
+  const a11y: Deno.desktop.AccessibilitySettings = d.getAccessibilitySettings();
+  const a11yOk: boolean = a11y.reduceMotion && a11y.highContrast &&
+    a11y.invertedColors && a11y.reduceTransparency && a11y.screenReader;
+  const offA11y: () => void = d.onAccessibilityChange((settings) => {
+    const rm: boolean = settings.reduceMotion;
+    console.log(rm);
+  });
+  d.addEventListener("accessibilitychange", (ev) => {
+    const sr: boolean = ev.detail.screenReader;
+    console.log(sr);
+  });
+  offAct();
+  offDeact();
+  offA11y();
+  console.log(capsOk, active, a11yOk);
+}
+
 export {
   api72Features,
   api73Features,
+  api74Features,
   authSession,
   autofill,
   backdrop,

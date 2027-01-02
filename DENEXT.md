@@ -26985,6 +26985,44 @@ package job fails if it differs from the hosts' `capi/include/laufey.h`.
        webview probe across all targets.
      - Node tests enabled: none.
 
+680. **`feat(desktop)`: laufey v0.21.0 (API 74) — `showInactive`, app
+     activation, programmatic `downloadURL`, and OS accessibility settings**
+     (runtime; laufey `v0.21.0` at `b13a8abcbf2e`; `cli/rt_desktop/Cargo.toml`,
+     `Cargo.lock`, `cli/laufey_sums.lock`,
+     `.github/workflows/denext_runtime.yml`, `ext/desktop_api/src/lib.rs`,
+     `ext/desktop/src/desktop.rs`, `ext/desktop_webview/src/lib.rs`,
+     `cli/rt/desktop.rs`, `cli/rt_desktop/lib.rs`, `runtime/js/99_main.js`,
+     `cli/tsc/dts/lib.deno.desktop.d.ts`, `tests/unit/ops_test.ts`,
+     `tests/specs/run/desktop_ops_inert/main.js`,
+     `tests/specs/run/desktop_ops_inert/main.out`,
+     `tests/specs/check/desktop_types/valid.ts`).
+     - Non-activating reveal: exposes `BrowserWindow.showInactive()` backed by
+       `laufey::Window::show_inactive()`, plus
+       `Deno.desktop.windowCapabilities().showInactive` and
+       `Deno.desktop.platformFeatures().window.showInactive`.
+     - App activation: exposes `Deno.desktop.isActive()`,
+       `Deno.desktop.onActivate(listener)`,
+       `Deno.desktop.onDeactivate(listener)`, and `"activate"` / `"deactivate"`
+       events on `Deno.desktop` backed by `laufey::is_app_active()` and
+       `laufey::on_app_activation(...)` (works with zero windows open).
+     - Programmatic downloads: exposes
+       `BrowserWindow.downloadURL(url, options?)` and
+       `WebView.downloadURL(url, options?)`, plus
+       `Deno.desktop.webViewCapabilities().downloadURL`, backed by
+       `laufey::window_download_url` and `laufey::WebView::download_url`.
+     - OS accessibility settings: exposes
+       `Deno.desktop.getAccessibilitySettings()`,
+       `Deno.desktop.onAccessibilityChange(listener)`, and
+       `"accessibilitychange"` `CustomEvent` on `Deno.desktop` backed by
+       `laufey::get_accessibility_settings()` and
+       `laufey::on_accessibility_changed(...)`.
+     - Backdrop options: `BackdropOptions` accepts `vibrancyState` alongside
+       `state` so Windows Acrylic active backdrop passes
+       `LAUFEY_VIBRANCY_STATE_*` to `set_window_backdrop_ex` end-to-end.
+     - Ops: +3 desktop ops (`EXPECTED_OP_COUNT = 209`, `desktop_ops_inert` 175
+       exposed).
+     - Node tests enabled: none.
+
 ## Permissions: least-privilege guardrails
 
 The `--allow-*` / `--deny-*` permissions are **least-privilege guardrails**, not

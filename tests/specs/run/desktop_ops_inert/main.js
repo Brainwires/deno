@@ -227,6 +227,10 @@ const cases = {
   op_desktop_window_order: () => ops.op_desktop_window_order(),
   op_desktop_pointer: () => ops.op_desktop_pointer(),
   op_desktop_window_capabilities: () => ops.op_desktop_window_capabilities(),
+  // laufey API 74: app activation & OS accessibility settings.
+  op_desktop_is_app_active: () => ops.op_desktop_is_app_active(),
+  op_desktop_get_accessibility_settings: () =>
+    ops.op_desktop_get_accessibility_settings(),
   // laufey API 61 (the native tree, DENEXT.md item 513).
   op_desktop_native_tree_commit: () =>
     ops.op_desktop_native_tree_commit(1, new Uint8Array(16)),
@@ -347,6 +351,12 @@ const cases = {
     ops.op_desktop_webview_pause_all_media_playback(1),
   op_desktop_webview_set_media_playback_suspended: () =>
     ops.op_desktop_webview_set_media_playback_suspended(1, true),
+  op_desktop_webview_download_url: () =>
+    ops.op_desktop_webview_download_url(
+      1,
+      "https://example.com/file.zip",
+      null,
+    ),
   op_desktop_menu_snapshot: () => ops.op_desktop_menu_snapshot(0, 0),
   // The WebAuthn provider (laufey API 63) and the platform authenticator
   // (laufey API 64): no backend, so no hook, nothing to verify or sign.

@@ -715,6 +715,37 @@ impl BrowserWindow {
     create_webview_outcome(self.api.as_ref(), self.window_id, options)
   }
 
+  /// `BrowserWindow.downloadURL(url, options?)` (laufey API 74): initiate a
+  /// programmatic download through this window's download pipeline.
+  #[serde]
+  #[symbol("Deno_privateDesktopDownloadUrl")]
+  fn download_url(
+    &self,
+    #[string] url: &str,
+    #[string] options_json: Option<String>,
+  ) -> WebViewOutcome {
+    if !webview_url_allowed(url) {
+      return WebViewOutcome::code(WEBVIEW_NOT_ALLOWED_URL);
+    }
+    if options_json.as_deref().is_some_and(|s| s.contains('\0')) {
+      return WebViewOutcome::error(
+        WEBVIEW_INVALID,
+        "download options must not contain NUL bytes",
+      );
+    }
+    if self.api.is_closed(self.window_id) {
+      return WebViewOutcome::error(WEBVIEW_CLOSED, "the window is closed");
+    }
+    match self.api.window_download_url(
+      self.window_id,
+      url,
+      options_json.as_deref(),
+    ) {
+      Ok(()) => WebViewOutcome::ok(),
+      Err(code) => WebViewOutcome::code(code),
+    }
+  }
+
   #[fast]
   #[symbol("Deno_privateDesktopWindowButtonPosition")]
   fn window_button_position(
@@ -860,6 +891,13 @@ impl BrowserWindow {
   #[fast]
   fn show(&self) {
     self.api.show(self.window_id);
+  }
+
+  /// Show this window without activating the application or stealing keyboard
+  /// focus (laufey API 74).
+  #[fast]
+  fn show_inactive(&self) {
+    self.api.show_inactive(self.window_id);
   }
 
   #[fast]
@@ -2089,6 +2127,29 @@ fn op_desktop_window_capabilities(
     .unwrap_or_default()
 }
 
+/// `Deno.desktop.isActive()` (laufey API 74): whether this application is
+/// currently active / foreground (works even with zero windows open).
+#[op2(fast)]
+fn op_desktop_is_app_active(state: &mut OpState) -> bool {
+  state
+    .try_borrow::<Arc<dyn DesktopApi>>()
+    .is_some_and(|api| api.is_app_active())
+}
+
+/// `Deno.desktop.getAccessibilitySettings()` (laufey API 74): reads OS-level
+/// accessibility settings (`reduceMotion`, `highContrast`, `invertedColors`,
+/// `reduceTransparency`, `screenReader`).
+#[op2]
+#[serde]
+fn op_desktop_get_accessibility_settings(
+  state: &mut OpState,
+) -> AccessibilitySettingsInfo {
+  state
+    .try_borrow::<Arc<dyn DesktopApi>>()
+    .map(|api| api.get_accessibility_settings())
+    .unwrap_or_default()
+}
+
 /// `BrowserWindow.nativeTree.commit(batch)` (laufey API 61): one "NTB1"
 /// batch for the window's native tree. Throws `NotSupported` where the
 /// backend has none (and outside a desktop app), a `TypeError` for a
@@ -3167,6 +3228,7 @@ async fn op_desktop_platform_features(
   };
   let api = api?;
   let kernel_sandbox = api.kernel_sandbox();
+  let window_caps = api.window_capabilities();
   let json = deno_core::unsync::spawn_blocking(move || api.platform_features())
     .await
     .ok()??;
@@ -3184,6 +3246,17 @@ async fn op_desktop_platform_features(
     };
     obj.insert("kernelSandbox".to_string(), sandbox);
     obj.insert("kernelSandboxReason".to_string(), reason);
+    let win_obj = obj
+      .entry("window".to_string())
+      .or_insert_with(|| serde_json::json!({}));
+    if let Some(w) = win_obj.as_object_mut() {
+      w.entry("showInactive".to_string())
+        .or_insert_with(|| serde_json::Value::Bool(window_caps.show_inactive));
+      w.entry("visibleOnFullScreen".to_string())
+        .or_insert_with(|| {
+          serde_json::Value::Bool(window_caps.visible_on_full_screen)
+        });
+    }
   }
   Some(features)
 }
@@ -4346,6 +4419,8 @@ deno_core::extension!(
     op_desktop_window_order,
     op_desktop_pointer,
     op_desktop_window_capabilities,
+    op_desktop_is_app_active,
+    op_desktop_get_accessibility_settings,
     op_desktop_native_tree_commit,
     op_desktop_tray_capabilities,
     op_desktop_window_level_code,
@@ -8824,7 +8899,8 @@ mod tests {
         "isolatedProcess": false,
         "autoplayPolicy": false,
         "backgroundColor": false,
-        "mediaPlaybackSuspension": false
+        "mediaPlaybackSuspension": false,
+        "downloadURL": false
       }"#,
     )
     .unwrap();
@@ -8850,6 +8926,7 @@ mod tests {
       autoplay_policy: true,
       background_color: true,
       media_playback_suspension: true,
+      download_url: true,
       ..Default::default()
     };
     let v = serde_json::to_value(caps).unwrap();
@@ -8858,6 +8935,7 @@ mod tests {
     assert_eq!(v["autoplayPolicy"], true);
     assert_eq!(v["backgroundColor"], true);
     assert_eq!(v["mediaPlaybackSuspension"], true);
+    assert_eq!(v["downloadURL"], true);
     assert_eq!(v["popupWindows"], true);
     assert_eq!(v["clearData"], true);
     assert_eq!(v["forwardKeysBeforeMenu"], true);
@@ -9608,6 +9686,80 @@ mod tests {
         ("suspend", 7, Some(false)),
         ("suspend", 0, Some(true)),
       ]
+    );
+  }
+
+  #[test]
+  fn api74_wire_format_and_default_backend() {
+    use super::AccessibilitySettingsInfo;
+    use super::DesktopEvent;
+    use super::WindowCapabilitiesInfo;
+
+    // WindowCapabilitiesInfo.showInactive wire shape.
+    let def_win =
+      serde_json::to_value(WindowCapabilitiesInfo::default()).unwrap();
+    assert_eq!(def_win["showInactive"], json!(false));
+    let cap_win = serde_json::to_value(WindowCapabilitiesInfo {
+      show_inactive: true,
+      ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(cap_win["showInactive"], json!(true));
+
+    // AccessibilitySettingsInfo camelCase JSON round-trip & defaults.
+    let default_a11y = AccessibilitySettingsInfo::default();
+    assert_eq!(
+      serde_json::to_value(default_a11y).unwrap(),
+      json!({
+        "reduceMotion": false,
+        "highContrast": false,
+        "invertedColors": false,
+        "reduceTransparency": false,
+        "screenReader": false,
+      })
+    );
+    let parsed: AccessibilitySettingsInfo = serde_json::from_str(
+      r#"{"reduceMotion":true,"highContrast":false,"invertedColors":true,"reduceTransparency":true,"screenReader":true}"#,
+    )
+    .unwrap();
+    assert!(parsed.reduce_motion);
+    assert!(!parsed.high_contrast);
+    assert!(parsed.inverted_colors);
+    assert!(parsed.reduce_transparency);
+    assert!(parsed.screen_reader);
+
+    // Partial JSON fills missing booleans with false.
+    let partial: AccessibilitySettingsInfo =
+      serde_json::from_str(r#"{"screenReader":true}"#).unwrap();
+    assert!(partial.screen_reader);
+    assert!(!partial.reduce_motion);
+
+    // DesktopEvent::AppActivation & DesktopEvent::AccessibilityChanged wire shape.
+    assert_eq!(
+      serde_json::to_value(DesktopEvent::AppActivation { active: true })
+        .unwrap(),
+      json!({ "kind": "appActivation", "active": true })
+    );
+    assert_eq!(
+      serde_json::to_value(DesktopEvent::AppActivation { active: false })
+        .unwrap(),
+      json!({ "kind": "appActivation", "active": false })
+    );
+    assert_eq!(
+      serde_json::to_value(DesktopEvent::AccessibilityChanged {
+        settings: parsed,
+      })
+      .unwrap(),
+      json!({
+        "kind": "accessibilityChanged",
+        "settings": {
+          "reduceMotion": true,
+          "highContrast": false,
+          "invertedColors": true,
+          "reduceTransparency": true,
+          "screenReader": true,
+        }
+      })
     );
   }
 }
