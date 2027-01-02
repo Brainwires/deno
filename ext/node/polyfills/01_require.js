@@ -46,6 +46,7 @@ import {
   op_require_resolve_lookup_paths,
   op_require_stat,
   op_require_try_self,
+  op_require_user_conditions,
   op_v8_cached_data_version_tag,
   op_zlib_crc32,
 } from "ext:core/ops";
@@ -824,6 +825,32 @@ const kSourceURL = Symbol("kSourceURL");
 const kHookConditions = Symbol("kHookConditions");
 const kHookConditionsImport = Symbol("kHookConditionsImport");
 
+// Build a fresh `context.conditions` array for module resolve/load hooks,
+// including any custom conditions passed via CLI `--conditions` / `-C`.
+function getDefaultHookConditions(isImport) {
+  const userConditions = op_require_user_conditions();
+  const base = isImport
+    ? ["node", "import", "module-sync", "node-addons"]
+    : ["node", "require"];
+  if (!userConditions || userConditions.length === 0) {
+    return base;
+  }
+  const result = [];
+  for (let i = 0; i < userConditions.length; i++) {
+    const cond = userConditions[i];
+    if (!ArrayPrototypeIncludes(result, cond)) {
+      ArrayPrototypePush(result, cond);
+    }
+  }
+  for (let i = 0; i < base.length; i++) {
+    const cond = base[i];
+    if (!ArrayPrototypeIncludes(result, cond)) {
+      ArrayPrototypePush(result, cond);
+    }
+  }
+  return result;
+}
+
 // The conditions a resolve hook left on its context, for the default resolve:
 // `undefined` (or the untouched defaults) keeps the defaults, an array
 // replaces them (Node's `defaultResolve` in `lib/internal/modules/cjs/loader.js`
@@ -1103,16 +1130,31 @@ function executeEsmResolveHookChain(specifier, context) {
           format: getEsmDefaultFormat(resolved),
           shortCircuit: true,
         };
-      } catch {
-        // Last-ditch fallback so hooks can still observe purely synthetic
-        // specifiers that Deno's resolver rejects (e.g. ad-hoc URLs invented
-        // by user code).
-        try {
-          const resolved = new URL(spec, currentContext.parentURL).href;
-          return { url: resolved, shortCircuit: true };
-        } catch {
-          return { url: null, shortCircuit: true };
+      } catch (resolveErr) {
+        // Only fall back to URL resolution for explicit URLs or relative/path
+        // specifiers (e.g. ad-hoc schemes like `byop://...` or unresolved
+        // relative URLs in `import.meta.resolve`). A missing bare package
+        // specifier must not silently resolve as a sibling file URL.
+        const isRelativeOrPath = StringPrototypeStartsWith(spec, "/") ||
+          StringPrototypeStartsWith(spec, "./") ||
+          StringPrototypeStartsWith(spec, "../") ||
+          spec === "." || spec === "..";
+        if (isRelativeOrPath || URL.canParse(spec)) {
+          try {
+            const resolved = new URL(spec, currentContext.parentURL).href;
+            return { url: resolved, shortCircuit: true };
+          } catch {
+            return { url: null, shortCircuit: true };
+          }
         }
+        if (resolveErr && typeof resolveErr.code === "string") {
+          throw resolveErr;
+        }
+        const parentForErr = typeof currentContext.parentURL === "string" &&
+            StringPrototypeStartsWith(currentContext.parentURL, "file:")
+          ? url.fileURLToPath(currentContext.parentURL)
+          : (currentContext.parentURL ?? "");
+        throw new internalErrors.ERR_MODULE_NOT_FOUND(spec, parentForErr);
       } finally {
         insideResolveHook = false;
       }
@@ -1145,10 +1187,10 @@ function esmResolveWithConditions(specifier, parentURL, conditions) {
   if (
     typeof parentURL !== "string" ||
     !StringPrototypeStartsWith(parentURL, "file:") ||
-    specifier[0] === "#" ||
     nativeModuleCanBeRequiredByUsers(specifier) ||
-    !RegExpPrototypeTest(EXPORTS_PATTERN, specifier) ||
-    RegExpPrototypeTest(RE_URL_SCHEME, specifier)
+    (specifier[0] !== "#" &&
+      (!RegExpPrototypeTest(EXPORTS_PATTERN, specifier) ||
+        RegExpPrototypeTest(RE_URL_SCHEME, specifier)))
   ) {
     return undefined;
   }
@@ -1219,7 +1261,7 @@ function esmResolveHookCallback(specifier, referrer, importAttributes) {
     }
   }
   const context = {
-    conditions: ["node", "import", "module-sync", "node-addons"],
+    conditions: getDefaultHookConditions(true),
     importAttributes: attrs,
     parentURL: normalizeHookParentURL(referrer),
   };
@@ -2579,10 +2621,14 @@ Module._resolveFilename = function (
     // observable.
     request !== parent?.filename
   ) {
-    const parentURL = parent?.[kSourceURL] ??
-      (parent?.filename ? url.pathToFileURL(parent.filename).href : undefined);
+    const parentURL = normalizeHookParentURL(
+      parent?.[kSourceURL] ??
+        (parent?.filename
+          ? url.pathToFileURL(parent.filename).href
+          : undefined),
+    );
     const context = {
-      conditions: ["node", "require"],
+      conditions: getDefaultHookConditions(false),
       importAttributes: { __proto__: null },
       parentURL,
     };
@@ -2733,6 +2779,8 @@ Module._resolveFilename = function (
       const maybeResolved = op_require_package_imports_resolve(
         parent.filename,
         request,
+        options?.[kHookConditions],
+        !!options?.[kHookConditionsImport],
       );
       if (maybeResolved) {
         return maybeResolved;
@@ -2744,7 +2792,12 @@ Module._resolveFilename = function (
   const parentPath = trySelfParentPath(parent);
   const selfResolved = parentPath != null &&
       !(vfsHandlers !== null && vfsHandlers.isVfsPath(parentPath))
-    ? op_require_try_self(parentPath, request)
+    ? op_require_try_self(
+      parentPath,
+      request,
+      options?.[kHookConditions],
+      !!options?.[kHookConditionsImport],
+    )
     : undefined;
   if (selfResolved) {
     const cacheKey = request + "\x00" +
@@ -2904,7 +2957,7 @@ Module.prototype.load = function (filename) {
       }
       const context = {
         format: getLoadHookFormat(this.filename),
-        conditions: ["node", "require"],
+        conditions: getDefaultHookConditions(false),
         importAttributes: { __proto__: null },
       };
       insideLoadHook = true;
@@ -4345,9 +4398,9 @@ function preloadHookedEsmDeps(parentUrl, source, seen) {
     let resolvedUrl;
     try {
       const res = executeEsmResolveHookChain(depSpec, {
-        conditions: ["node", "import", "module-sync", "node-addons"],
+        conditions: getDefaultHookConditions(true),
         importAttributes: { __proto__: null },
-        parentURL: parentUrl,
+        parentURL: normalizeHookParentURL(parentUrl),
       });
       resolvedUrl = res?.url ?? null;
     } catch {

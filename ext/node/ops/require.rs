@@ -569,6 +569,27 @@ pub fn op_require_path_basename(
   }
 }
 
+#[op2]
+#[serde]
+pub fn op_require_user_conditions<
+  TInNpmPackageChecker: InNpmPackageChecker + 'static,
+  TNpmPackageFolderResolver: NpmPackageFolderResolver + 'static,
+  TSys: ExtNodeSys + 'static,
+>(
+  state: &mut OpState,
+) -> Vec<String> {
+  let node_resolver = state.borrow::<NodeResolverRc<
+    TInNpmPackageChecker,
+    TNpmPackageFolderResolver,
+    TSys,
+  >>();
+  node_resolver
+    .user_conditions()
+    .iter()
+    .map(|c| c.to_string())
+    .collect()
+}
+
 #[op2(stack_trace)]
 #[string]
 pub fn op_require_try_self<
@@ -579,6 +600,8 @@ pub fn op_require_try_self<
   state: &mut OpState,
   #[string] parent_path: &str,
   #[string] request: &str,
+  #[serde] conditions: Option<Vec<String>>,
+  is_import: bool,
 ) -> Result<Option<String>, RequireError> {
   // Reading package.json by walking up from `parent_path` touches the
   // filesystem at a caller-controlled location, so require read permission
@@ -620,6 +643,17 @@ pub fn op_require_try_self<
       TSys,
     >>();
     let referrer = UrlOrPathRef::from_path(&pkg.path);
+    let custom_conditions = conditions.map(|conditions| {
+      conditions
+        .into_iter()
+        .map(Cow::Owned)
+        .collect::<Vec<Cow<'static, str>>>()
+    });
+    let resolution_mode = if is_import {
+      ResolutionMode::Import
+    } else {
+      ResolutionMode::Require
+    };
     // invalidate the resolution cache in case things have changed
     NodeResolutionThreadLocalCache::clear();
     let r = node_resolver.package_exports_resolve(
@@ -627,8 +661,10 @@ pub fn op_require_try_self<
       &expansion,
       exports,
       Some(&referrer),
-      ResolutionMode::Require,
-      node_resolver.require_conditions(),
+      resolution_mode,
+      custom_conditions
+        .as_deref()
+        .unwrap_or_else(|| node_resolver.require_conditions()),
       NodeResolutionKind::Execution,
     )?;
     Ok(Some(url_or_path_to_string(r)?))
@@ -817,6 +853,8 @@ pub fn op_require_package_imports_resolve<
   state: &mut OpState,
   #[string] referrer_filename: &str,
   #[string] request: &str,
+  #[serde] conditions: Option<Vec<String>>,
+  is_import: bool,
 ) -> Result<Option<String>, RequireError> {
   let referrer_path = Cow::Borrowed(Path::new(referrer_filename));
   let referrer_path = ensure_read_permission(state, referrer_path)
@@ -833,14 +871,36 @@ pub fn op_require_package_imports_resolve<
       TNpmPackageFolderResolver,
       TSys,
     >>();
+    let custom_conditions = conditions.map(|conditions| {
+      conditions
+        .into_iter()
+        .map(Cow::Owned)
+        .collect::<Vec<Cow<'static, str>>>()
+    });
+    let resolution_mode = if is_import {
+      ResolutionMode::Import
+    } else {
+      ResolutionMode::Require
+    };
     NodeResolutionThreadLocalCache::clear();
-    let url = node_resolver.resolve_package_import(
-      request,
-      Some(&UrlOrPathRef::from_path(&referrer_path)),
-      Some(&pkg),
-      ResolutionMode::Require,
-      NodeResolutionKind::Execution,
-    )?;
+    let url = if let Some(custom_conditions) = custom_conditions.as_deref() {
+      node_resolver.resolve_package_import_with_conditions(
+        request,
+        Some(&UrlOrPathRef::from_path(&referrer_path)),
+        Some(&pkg),
+        resolution_mode,
+        custom_conditions,
+        NodeResolutionKind::Execution,
+      )?
+    } else {
+      node_resolver.resolve_package_import(
+        request,
+        Some(&UrlOrPathRef::from_path(&referrer_path)),
+        Some(&pkg),
+        resolution_mode,
+        NodeResolutionKind::Execution,
+      )?
+    };
     Ok(Some(url_or_path_to_string(url)?))
   } else {
     Ok(None)

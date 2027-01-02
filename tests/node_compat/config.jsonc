@@ -237,6 +237,8 @@
     "es-module/test-esm-import-json-named-export.mjs": {},
     "es-module/test-esm-import-meta-main-eval.mjs": {},
     "es-module/test-esm-import-meta-main.mjs": {},
+    "es-module/test-esm-import-meta-resolve-hooks.mjs": {},
+    "es-module/test-esm-import-meta-resolve.mjs": {},
     "es-module/test-esm-import-meta.mjs": {},
     "es-module/test-esm-import-text-disabled.mjs": {
       "ignore": true,
@@ -287,6 +289,7 @@
     "es-module/test-esm-process.mjs": {},
     "es-module/test-esm-prototype-pollution.mjs": {},
     "es-module/test-esm-recursive-cjs-dependencies.mjs": {},
+    "es-module/test-esm-register-deprecation.mjs": {},
     "es-module/test-esm-repl-imports.js": {},
     "es-module/test-esm-repl.js": {},
     "es-module/test-esm-require-cache.mjs": {},

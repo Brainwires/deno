@@ -1603,18 +1603,26 @@ fn maybe_add_import_meta_filename_dirname<'s, 'i>(
   meta.create_data_property(scope, filename_key.into(), filename_val.into());
 }
 
+fn throw_node_coded_type_error(
+  scope: &mut v8::PinScope,
+  code: &str,
+  message: &str,
+) {
+  let msg = v8::String::new(scope, message).unwrap();
+  let exc = v8::Exception::type_error(scope, msg);
+  if let Ok(obj) = v8::Local::<v8::Object>::try_from(exc) {
+    let code_key = v8::String::new(scope, "code").unwrap();
+    let code_val = v8::String::new(scope, code).unwrap();
+    obj.set(scope, code_key.into(), code_val.into());
+  }
+  scope.throw_exception(exc);
+}
+
 fn import_meta_resolve(
   scope: &mut v8::PinScope,
   args: v8::FunctionCallbackArguments,
   mut rv: v8::ReturnValue,
 ) {
-  if args.length() > 1 {
-    return crate::error::throw_js_error_class(
-      scope,
-      &JsErrorBox::type_error("Invalid arguments"),
-    );
-  }
-
   let maybe_arg_str = args.get(0).to_string(scope);
   if maybe_arg_str.is_none() {
     return crate::error::throw_js_error_class(
@@ -1625,7 +1633,51 @@ fn import_meta_resolve(
   let specifier = maybe_arg_str.unwrap();
   let mut referrer_buf: [std::mem::MaybeUninit<u8>; 1024] =
     [std::mem::MaybeUninit::uninit(); 1024];
-  let referrer = {
+  let referrer = if args.length() >= 2 && !args.get(1).is_undefined() {
+    let parent_arg = args.get(1);
+    if let Ok(parent_str) = v8::Local::<v8::String>::try_from(parent_arg) {
+      let s = parent_str.to_rust_cow_lossy(scope, &mut referrer_buf);
+      if Url::parse(&s).is_err() {
+        throw_node_coded_type_error(
+          scope,
+          "ERR_INVALID_URL",
+          &format!("Invalid URL: {s}"),
+        );
+        return;
+      }
+      s
+    } else {
+      let url_href =
+        if let Ok(arg_obj) = v8::Local::<v8::Object>::try_from(parent_arg) {
+          let global = scope.get_current_context().global(scope);
+          let url_key = v8::String::new(scope, "URL").unwrap();
+          let is_url = global
+            .get(scope, url_key.into())
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+            .and_then(|url_ctor| arg_obj.instance_of(scope, url_ctor))
+            .unwrap_or(false);
+          if is_url {
+            let href_key = v8::String::new(scope, "href").unwrap();
+            arg_obj
+              .get(scope, href_key.into())
+              .and_then(|v| v8::Local::<v8::String>::try_from(v).ok())
+          } else {
+            None
+          }
+        } else {
+          None
+        };
+      let Some(href_str) = url_href else {
+        throw_node_coded_type_error(
+          scope,
+          "ERR_INVALID_ARG_TYPE",
+          "The \"parent\" argument must be of type string or an instance of URL.",
+        );
+        return;
+      };
+      href_str.to_rust_cow_lossy(scope, &mut referrer_buf)
+    }
+  } else {
     let url_prop: v8::Local<v8::String> = args.data().try_cast().unwrap();
     url_prop.to_rust_cow_lossy(scope, &mut referrer_buf)
   };
@@ -1649,14 +1701,18 @@ fn import_meta_resolve(
     Err(err) => {
       // Per the HTML spec, `import.meta.resolve()` throws a `TypeError` when
       // the specifier can't be resolved, whatever the underlying loader error
-      // class is (e.g. a URL parse error surfaces as a `URIError`). Coerce to
-      // `TypeError` to match the spec. This used to happen implicitly because
-      // `throw_js_error_class` always built a `TypeError`; now that it faithfully
-      // rebuilds the registered class, the coercion has to be explicit.
-      crate::error::throw_js_error_class(
-        scope,
-        &JsErrorBox::type_error(err.get_message().into_owned()),
-      );
+      // class is (e.g. a URL parse error surfaces as a `URIError`). Preserve
+      // errors that are already `TypeError` (including Node coded errors like
+      // `ERR_MODULE_NOT_FOUND` and `ERR_UNSUPPORTED_RESOLVE_REQUEST`) so their
+      // `code` property survives, and coerce any other class to `TypeError`.
+      if err.get_class() == deno_error::builtin_classes::TYPE_ERROR {
+        crate::error::throw_js_error_class(scope, &err);
+      } else {
+        crate::error::throw_js_error_class(
+          scope,
+          &JsErrorBox::type_error(err.get_message().into_owned()),
+        );
+      }
     }
   };
 }

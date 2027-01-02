@@ -4250,8 +4250,16 @@ pub fn translate_to_deno_args(
       }
     }
 
+    // Get the eval code from either the explicit eval_string or the first remaining arg (for -p)
+    let raw_eval_code = eval_string_for_print
+      .as_ref()
+      .unwrap_or(&env_opts.eval_string);
+
     let input_is_module =
-      matches!(env_opts.input_type.as_str(), "module" | "module-typescript");
+      matches!(env_opts.input_type.as_str(), "module" | "module-typescript")
+        || (env_opts.input_type.is_empty()
+          && !env_opts.print_eval
+          && raw_eval_code.contains("import.meta"));
     let use_node_print_wrapper =
       env_opts.print_eval && options.wrap_eval_code && !input_is_module;
 
@@ -4268,11 +4276,6 @@ pub fn translate_to_deno_args(
     add_inspector_flags(deno_args, env_opts);
     add_profiler_flags(deno_args, env_opts);
     add_preload_flags(deno_args, env_opts, options);
-
-    // Get the eval code from either the explicit eval_string or the first remaining arg (for -p)
-    let raw_eval_code = eval_string_for_print
-      .as_ref()
-      .unwrap_or(&env_opts.eval_string);
 
     // When `--inspect-port=N` is passed without `--inspect[-brk|-wait]`,
     // Node updates `process.debugPort` to N but does not start the
@@ -4301,7 +4304,9 @@ pub fn translate_to_deno_args(
     // `import` for CommonJS, which has no file to load: the module
     // extensions keep it an ES module.
     if !env_opts.permission {
-      if env_opts.input_type == "module" {
+      if env_opts.input_type == "module"
+        || (env_opts.input_type.is_empty() && input_is_module)
+      {
         deno_args.push("--ext=mjs".to_string());
       } else if env_opts.input_type == "module-typescript" {
         deno_args.push("--ext=mts".to_string());
@@ -4615,6 +4620,46 @@ pub fn translate_to_deno_args(
       parsed_args.remaining_args,
       parsed_args.had_double_dash,
     );
+    return result;
+  }
+
+  // Handle stdin execution with explicit `--input-type` (e.g.
+  // `node --input-type=module` reading a module from piped stdin).
+  if parsed_args.remaining_args.is_empty()
+    && !env_opts.force_repl
+    && !env_opts.input_type.is_empty()
+  {
+    if options.use_node_subcommand {
+      deno_args.push("node".to_string());
+    }
+    deno_args.push("run".to_string());
+    push_permission_flags(deno_args, node_options, env_opts);
+    if options.add_unstable_flags {
+      deno_args.push("--unstable-node-errors".to_string());
+      deno_args.push("--unstable-bare-node-builtins".to_string());
+      deno_args.push("--unstable-detect-cjs".to_string());
+      deno_args.push("--unstable-unsafe-proto".to_string());
+    }
+    if options.add_standalone_config {
+      deno_args.push("--node-modules-dir=manual".to_string());
+      deno_args.push("--no-config".to_string());
+    }
+    if !env_opts.warnings {
+      if !env_opts.debug_options.inspector_enabled {
+        deno_args.push("--quiet".to_string());
+      }
+      node_options.push("--no-warnings".to_string());
+    }
+    add_common_flags(deno_args, &parsed_args, env_opts, options);
+    let ext = match env_opts.input_type.as_str() {
+      "module" => "mjs",
+      "module-typescript" => "mts",
+      "commonjs" => "cjs",
+      "commonjs-typescript" => "cts",
+      _ => "mjs",
+    };
+    deno_args.push(format!("--ext={ext}"));
+    deno_args.push("-".to_string());
     return result;
   }
 
@@ -8382,5 +8427,34 @@ mod tests {
     assert!(!translated.use_system_ca);
     assert!(!translated.use_openssl_ca);
     assert_eq!(translated.deno_tls_ca_store(), None);
+  }
+
+  #[test]
+  fn test_input_type_module_stdin_runs_as_module() {
+    let opts = TranslateOptions::for_child_process();
+    let parsed = parse_args(svec!["--input-type=module"]).unwrap();
+    let translated = translate_to_deno_args(parsed, &opts);
+    assert!(translated.deno_args.contains(&"run".to_string()));
+    assert!(translated.deno_args.contains(&"--ext=mjs".to_string()));
+    assert_eq!(translated.deno_args.last().map(String::as_str), Some("-"));
+  }
+
+  #[test]
+  fn test_eval_import_meta_runs_as_esm() {
+    let opts = TranslateOptions::for_child_process();
+    let parsed = parse_args(svec![
+      "--eval",
+      "import.meta.resolve('foo', 'http://example.com/bar.js')"
+    ])
+    .unwrap();
+    let translated = translate_to_deno_args(parsed, &opts);
+    assert!(translated.deno_args.contains(&"eval".to_string()));
+    assert!(translated.deno_args.contains(&"--ext=mjs".to_string()));
+    assert!(
+      translated
+        .deno_args
+        .iter()
+        .any(|a| a == "import.meta.resolve('foo', 'http://example.com/bar.js')")
+    );
   }
 }

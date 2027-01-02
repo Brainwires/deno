@@ -833,7 +833,6 @@ impl CliModuleLoaderFactory {
               false,
             )
             .map(|s| s.to_string())
-            .map_err(|e| JsErrorBox::generic(e.to_string()))
         },
       ));
     }
@@ -1683,12 +1682,73 @@ impl<TGraphContainer: ModuleGraphContainer>
               // todo(dsherret): why do we have a newline here? Document it.
               let msg = format!("{}\n", err.to_string_with_range());
               if is_import_meta {
+                if matches!(referrer.scheme(), "http" | "https")
+                  && !raw_specifier.starts_with('/')
+                  && !raw_specifier.starts_with("./")
+                  && !raw_specifier.starts_with("../")
+                  && raw_specifier != "."
+                  && raw_specifier != ".."
+                  && ModuleSpecifier::parse(raw_specifier).is_err()
+                {
+                  return Err(JsErrorBox::from_err(NodeCodedTypeError {
+                    code: "ERR_INVALID_URL_SCHEME",
+                    message: format!(
+                      "The URL must be of scheme file (got '{referrer}')"
+                    ),
+                  }));
+                }
                 return Err(JsErrorBox::from_err(NodeCodedTypeError {
                   code: "ERR_MODULE_NOT_FOUND",
                   message: msg,
                 }));
               }
               return Err(JsErrorBox::type_error(msg));
+            }
+            ResolveWithGraphErrorKind::Resolve(err) if is_import_meta => {
+              if referrer.scheme() == "file"
+                && raw_specifier.ends_with('/')
+                && !raw_specifier.starts_with('/')
+                && !raw_specifier.starts_with("./")
+                && !raw_specifier.starts_with("../")
+                && let Ok(referrer_path) =
+                  deno_path_util::url_to_file_path(&referrer)
+              {
+                let start_dir = if referrer.as_str().ends_with('/') {
+                  referrer_path.as_path()
+                } else {
+                  referrer_path.parent().unwrap_or(referrer_path.as_path())
+                };
+                for ancestor in start_dir.ancestors() {
+                  let candidate = ancestor
+                    .join("node_modules")
+                    .join(raw_specifier.trim_end_matches('/'));
+                  if self.shared.sys.fs_is_dir_no_err(&candidate)
+                    && let Ok(url) =
+                      deno_path_util::url_from_directory_path(&candidate)
+                  {
+                    return Ok(url);
+                  }
+                }
+              }
+              if matches!(referrer.scheme(), "http" | "https")
+                && !raw_specifier.starts_with('/')
+                && !raw_specifier.starts_with("./")
+                && !raw_specifier.starts_with("../")
+                && raw_specifier != "."
+                && raw_specifier != ".."
+                && ModuleSpecifier::parse(raw_specifier).is_err()
+              {
+                return Err(JsErrorBox::from_err(NodeCodedTypeError {
+                  code: "ERR_INVALID_URL_SCHEME",
+                  message: format!(
+                    "The URL must be of scheme file (got '{referrer}')"
+                  ),
+                }));
+              }
+              return Err(JsErrorBox::from_err(NodeCodedTypeError {
+                code: "ERR_MODULE_NOT_FOUND",
+                message: err.to_string(),
+              }));
             }
             err => return Err(JsErrorBox::from_err(err)),
           }

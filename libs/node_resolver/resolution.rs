@@ -143,6 +143,7 @@ pub struct NodeConditionOptions {
 
 #[derive(Debug, Clone)]
 struct ConditionResolver {
+  user_conditions: Vec<Cow<'static, str>>,
   import_conditions: Cow<'static, [Cow<'static, str>]>,
   require_conditions: Cow<'static, [Cow<'static, str>]>,
   deno_condition: DenoConditionPolicy,
@@ -174,17 +175,19 @@ impl ConditionResolver {
       }
     }
 
+    let user_conditions = options.conditions;
     Self {
       import_conditions: combine_conditions(
-        Cow::Borrowed(&options.conditions),
+        Cow::Borrowed(&user_conditions),
         options.import_conditions_override,
         IMPORT_CONDITIONS,
       ),
       require_conditions: combine_conditions(
-        Cow::Owned(options.conditions),
+        Cow::Borrowed(&user_conditions),
         options.require_conditions_override,
         REQUIRE_CONDITIONS,
       ),
+      user_conditions,
       deno_condition: options.deno_condition,
     }
   }
@@ -201,6 +204,10 @@ impl ConditionResolver {
 
   pub fn require_conditions(&self) -> &[Cow<'static, str>] {
     &self.require_conditions
+  }
+
+  pub fn user_conditions(&self) -> &[Cow<'static, str>] {
+    &self.user_conditions
   }
 }
 
@@ -450,6 +457,10 @@ impl<
 
   pub fn require_conditions(&self) -> &[Cow<'static, str>] {
     self.condition_resolver.require_conditions()
+  }
+
+  pub fn user_conditions(&self) -> &[Cow<'static, str>] {
+    self.condition_resolver.user_conditions()
   }
 
   /// Updates whether the resolver should treat resolutions as occurring
@@ -1380,13 +1391,32 @@ impl<
     resolution_mode: ResolutionMode,
     resolution_kind: NodeResolutionKind,
   ) -> Result<UrlOrPath, PackageImportsResolveError> {
+    self.resolve_package_import_with_conditions(
+      name,
+      maybe_referrer,
+      referrer_pkg_json,
+      resolution_mode,
+      self.condition_resolver.resolve(resolution_mode),
+      resolution_kind,
+    )
+  }
+
+  pub fn resolve_package_import_with_conditions(
+    &self,
+    name: &str,
+    maybe_referrer: Option<&UrlOrPathRef>,
+    referrer_pkg_json: Option<&PackageJson>,
+    resolution_mode: ResolutionMode,
+    conditions: &[Cow<'static, str>],
+    resolution_kind: NodeResolutionKind,
+  ) -> Result<UrlOrPath, PackageImportsResolveError> {
     self
       .package_imports_resolve_internal(
         name,
         maybe_referrer,
         resolution_mode,
         referrer_pkg_json,
-        self.condition_resolver.resolve(resolution_mode),
+        conditions,
         resolution_kind,
       )
       .map(|url| url.0.into_url_or_path())
