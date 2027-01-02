@@ -383,3 +383,84 @@ fn op_pty_tty_name(
   let resource = state.resource_table.get::<PtyMasterResource>(rid)?;
   Ok(resource.pty.tty_name())
 }
+
+/// ETX (Ctrl+C) written to the ConPTY input pipe for `SIGINT`.
+#[cfg(any(windows, test))]
+pub(crate) const WINDOWS_CTRL_C_BYTE: u8 = 0x03;
+
+/// Grace period after `ClosePseudoConsole` on `SIGHUP` before falling back to
+/// terminating the child/job if it has not exited on its own.
+#[cfg(any(windows, test))]
+pub(crate) const WINDOWS_SIGHUP_GRACE_MS: u32 = 250;
+
+/// How Windows ConPTY delivers a signal sent via `Killer::kill`.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowsSignalAction {
+  /// `signal == 0`: liveness check only.
+  LivenessCheck,
+  /// `SIGINT` (2): write ETX (`\x03` / Ctrl+C) to the ConPTY input pipe so
+  /// the foreground program is interrupted without terminating the shell.
+  CtrlC,
+  /// `SIGHUP` (1): call `ClosePseudoConsole` (delivering `CTRL_CLOSE_EVENT`)
+  /// and fall back to terminating the process/job after a short grace period.
+  CloseConsoleWithFallback,
+  /// All other signals (`SIGTERM`, `SIGKILL`, etc.): terminate immediately.
+  Terminate,
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn classify_windows_signal(signal: i32) -> WindowsSignalAction {
+  const SIGHUP: i32 = 1;
+  const SIGINT: i32 = 2;
+  match signal {
+    0 => WindowsSignalAction::LivenessCheck,
+    SIGINT => WindowsSignalAction::CtrlC,
+    SIGHUP => WindowsSignalAction::CloseConsoleWithFallback,
+    _ => WindowsSignalAction::Terminate,
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn windows_signal_classification() {
+    assert_eq!(
+      classify_windows_signal(0),
+      WindowsSignalAction::LivenessCheck
+    );
+    assert_eq!(
+      classify_windows_signal(1),
+      WindowsSignalAction::CloseConsoleWithFallback
+    );
+    assert_eq!(classify_windows_signal(2), WindowsSignalAction::CtrlC);
+    assert_eq!(classify_windows_signal(9), WindowsSignalAction::Terminate);
+    assert_eq!(classify_windows_signal(15), WindowsSignalAction::Terminate);
+    assert_eq!(classify_windows_signal(21), WindowsSignalAction::Terminate);
+  }
+
+  #[test]
+  fn windows_signal_names_map_to_expected_actions() {
+    let sighup = SignalArg::String("SIGHUP".to_string()).number().unwrap();
+    let sigint = SignalArg::String("SIGINT".to_string()).number().unwrap();
+    let sigterm = SignalArg::String("SIGTERM".to_string()).number().unwrap();
+    let sigkill = SignalArg::String("SIGKILL".to_string()).number().unwrap();
+    assert_eq!(
+      classify_windows_signal(sighup),
+      WindowsSignalAction::CloseConsoleWithFallback
+    );
+    assert_eq!(classify_windows_signal(sigint), WindowsSignalAction::CtrlC);
+    assert_eq!(
+      classify_windows_signal(sigterm),
+      WindowsSignalAction::Terminate
+    );
+    assert_eq!(
+      classify_windows_signal(sigkill),
+      WindowsSignalAction::Terminate
+    );
+    assert_eq!(WINDOWS_CTRL_C_BYTE, b'\x03');
+    assert_eq!(WINDOWS_SIGHUP_GRACE_MS, 250);
+  }
+}

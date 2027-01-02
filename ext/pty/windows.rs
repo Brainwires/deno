@@ -23,6 +23,7 @@
 //! whose own job refuses nesting) the child still runs, and a kill ends the
 //! child alone, as before.
 
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::ffi::c_void;
@@ -35,6 +36,7 @@ use std::os::windows::io::FromRawHandle;
 use std::os::windows::io::IntoRawHandle;
 use std::os::windows::io::OwnedHandle;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
@@ -55,6 +57,7 @@ use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Foundation::TRUE;
+use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
 use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use windows_sys::Win32::Security::Authorization::SDDL_REVISION_1;
 use windows_sys::Win32::Security::PSECURITY_DESCRIPTOR;
@@ -103,9 +106,14 @@ use windows_sys::Win32::System::Threading::UnregisterWaitEx;
 use windows_sys::Win32::System::Threading::UpdateProcThreadAttribute;
 use windows_sys::Win32::System::Threading::WT_EXECUTEINWAITTHREAD;
 use windows_sys::Win32::System::Threading::WT_EXECUTEONLYONCE;
+use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
 use crate::Exit;
 use crate::PtyError;
+use crate::WINDOWS_CTRL_C_BYTE;
+use crate::WINDOWS_SIGHUP_GRACE_MS;
+use crate::WindowsSignalAction;
+use crate::classify_windows_signal;
 use crate::foreground::Foreground;
 
 /// `ProcThreadAttributeValue(22, FALSE, TRUE, FALSE)`.
@@ -234,23 +242,29 @@ pub struct Pty {
   /// The program the terminal started; the handle keeps its id from being
   /// reused for as long as the terminal is open.
   pid: u32,
-  process: Rc<OwnedHandle>,
+  process: Arc<OwnedHandle>,
 }
 
 pub struct ReadHalf(NamedPipeServer);
-pub struct WriteHalf(NamedPipeServer);
+pub struct WriteHalf(Arc<NamedPipeServer>);
 
 pub struct Waiter {
-  process: Rc<OwnedHandle>,
+  process: Arc<OwnedHandle>,
   console: Rc<PseudoConsole>,
   waiting: Option<Waiting>,
 }
 
 pub struct Killer {
-  process: Rc<OwnedHandle>,
+  process: Arc<OwnedHandle>,
   /// The job the child runs in (none where it could not be put in one);
   /// closed with the killer, which does not end what is still in it.
-  job: Option<OwnedHandle>,
+  job: Option<Arc<OwnedHandle>>,
+  /// Shared ConPTY handle so `SIGHUP` can call `ClosePseudoConsole` cleanly.
+  console: Rc<PseudoConsole>,
+  /// Shared ConPTY input pipe so `SIGINT` can write ETX (`\x03` / Ctrl+C).
+  input: Arc<NamedPipeServer>,
+  /// Ensures repeated `SIGHUP` calls only arm one grace-fallback timer.
+  sighup_fallback_armed: Cell<bool>,
 }
 
 pub struct Spawned {
@@ -692,11 +706,11 @@ pub fn spawn(
   }
   // SAFETY: CreateProcessW gave this process the handle; owned from here.
   let process =
-    Rc::new(unsafe { OwnedHandle::from_raw_handle(info.hProcess as _) });
+    Arc::new(unsafe { OwnedHandle::from_raw_handle(info.hProcess as _) });
   let pid = info.dwProcessId;
   // denext: in its job before it runs a single instruction, so nothing it
   // starts can be outside it.
-  let job = job_for(&process);
+  let job = job_for(&process).map(Arc::new);
   // SAFETY: the primary thread's handle CreateProcessW gave this process.
   let resumed = unsafe { ResumeThread(info.hThread) };
   // SAFETY: as above; not needed past the resume.
@@ -705,7 +719,7 @@ pub fn spawn(
   }
   if resumed == u32::MAX {
     let err = io::Error::last_os_error();
-    terminate(&process, job.as_ref());
+    terminate(&process, job.as_deref());
     return Err(
       ProcessError::SpawnFailed {
         command: run.argv0.to_string_lossy().into_owned(),
@@ -715,7 +729,7 @@ pub fn spawn(
     );
   }
   run.verify_after_spawn(|| {
-    terminate(&process, job.as_ref());
+    terminate(&process, job.as_deref());
   })?;
 
   // SAFETY: both are the overlapped server ends created above, handed over
@@ -723,8 +737,9 @@ pub fn spawn(
   let reader =
     unsafe { NamedPipeServer::from_raw_handle(output_ours.into_raw_handle())? };
   // SAFETY: as above.
-  let writer =
-    unsafe { NamedPipeServer::from_raw_handle(input_ours.into_raw_handle())? };
+  let writer = Arc::new(unsafe {
+    NamedPipeServer::from_raw_handle(input_ours.into_raw_handle())?
+  });
   Ok(Spawned {
     pid,
     pty: Pty {
@@ -733,13 +748,19 @@ pub fn spawn(
       process: process.clone(),
     },
     reader: ReadHalf(reader),
-    writer: WriteHalf(writer),
+    writer: WriteHalf(writer.clone()),
     waiter: Waiter {
       process: process.clone(),
-      console,
+      console: console.clone(),
       waiting: None,
     },
-    killer: Killer { process, job },
+    killer: Killer {
+      process,
+      job,
+      console,
+      input: writer,
+      sighup_fallback_armed: Cell::new(false),
+    },
   })
 }
 
@@ -844,18 +865,26 @@ impl tokio::io::AsyncRead for ReadHalf {
 
 impl tokio::io::AsyncWrite for WriteHalf {
   fn poll_write(
-    mut self: std::pin::Pin<&mut Self>,
+    self: std::pin::Pin<&mut Self>,
     cx: &mut std::task::Context<'_>,
     buf: &[u8],
   ) -> std::task::Poll<io::Result<usize>> {
-    std::pin::Pin::new(&mut self.0).poll_write(cx, buf)
+    loop {
+      match self.0.try_write(buf) {
+        Ok(n) => return std::task::Poll::Ready(Ok(n)),
+        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+          std::task::ready!(self.0.poll_write_ready(cx))?;
+        }
+        Err(err) => return std::task::Poll::Ready(Err(err)),
+      }
+    }
   }
 
   fn poll_flush(
-    mut self: std::pin::Pin<&mut Self>,
-    cx: &mut std::task::Context<'_>,
+    self: std::pin::Pin<&mut Self>,
+    _cx: &mut std::task::Context<'_>,
   ) -> std::task::Poll<io::Result<()>> {
-    std::pin::Pin::new(&mut self.0).poll_flush(cx)
+    std::task::Poll::Ready(Ok(()))
   }
 
   fn poll_shutdown(
@@ -955,27 +984,102 @@ impl Waiter {
 }
 
 impl Killer {
-  /// Ends the child and the processes it started (any signal but 0, which
-  /// only checks that it runs), with the exit code `Deno.kill` gives on
-  /// Windows.
+  /// Delivers a signal to the ConPTY child:
+  /// - `0`: liveness check only.
+  /// - `SIGINT` (`2`): writes ETX (`\x03` / Ctrl+C) to the ConPTY input pipe
+  ///   so the foreground program is interrupted without killing the shell.
+  /// - `SIGHUP` (`1`): closes the pseudoconsole (`ClosePseudoConsole`, which
+  ///   delivers `CTRL_CLOSE_EVENT` to attached processes) and falls back to
+  ///   terminating the process/job after `WINDOWS_SIGHUP_GRACE_MS` if it is
+  ///   still running.
+  /// - All other signals (`SIGTERM`, `SIGKILL`, etc.): terminate immediately,
+  ///   with the exit code `Deno.kill` gives on Windows.
   pub fn kill(&self, signal: i32) -> Result<(), PtyError> {
     if exit_code(&self.process)?.is_some() {
       return Err(
         io::Error::new(io::ErrorKind::NotFound, "No such process").into(),
       );
     }
-    if signal == 0 {
-      return Ok(());
+    match classify_windows_signal(signal) {
+      WindowsSignalAction::LivenessCheck => Ok(()),
+      WindowsSignalAction::CtrlC => self.send_ctrl_c(),
+      WindowsSignalAction::CloseConsoleWithFallback => {
+        self.close_console_with_fallback();
+        Ok(())
+      }
+      WindowsSignalAction::Terminate => {
+        if !terminate(&self.process, self.job.as_deref()) {
+          return Err(io::Error::last_os_error().into());
+        }
+        Ok(())
+      }
     }
-    if !terminate(&self.process, self.job.as_ref()) {
-      return Err(io::Error::last_os_error().into());
+  }
+
+  fn send_ctrl_c(&self) -> Result<(), PtyError> {
+    const CTRL_C: [u8; 1] = [WINDOWS_CTRL_C_BYTE];
+    match self.input.try_write(&CTRL_C) {
+      Ok(n) if n > 0 => Ok(()),
+      Ok(_) => {
+        self.spawn_ctrl_c_write();
+        Ok(())
+      }
+      Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+        self.spawn_ctrl_c_write();
+        Ok(())
+      }
+      Err(err) => Err(err.into()),
     }
-    Ok(())
+  }
+
+  fn spawn_ctrl_c_write(&self) {
+    const CTRL_C: [u8; 1] = [WINDOWS_CTRL_C_BYTE];
+    let input = self.input.clone();
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+      handle.spawn(async move {
+        loop {
+          if input.writable().await.is_err() {
+            return;
+          }
+          match input.try_write(&CTRL_C) {
+            Ok(0) => continue,
+            Ok(_) => return,
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(_) => return,
+          }
+        }
+      });
+    }
+  }
+
+  fn close_console_with_fallback(&self) {
+    self.console.close();
+    if self.sighup_fallback_armed.replace(true) {
+      return;
+    }
+    let process = self.process.clone();
+    let job = self.job.clone();
+    std::thread::spawn(move || {
+      // Wait up to the grace period for the process to exit cleanly after
+      // `ClosePseudoConsole` delivers `CTRL_CLOSE_EVENT`. If the process
+      // exits sooner, `WaitForSingleObject` wakes immediately without
+      // terminating or holding the handles open.
+      // SAFETY: `process` is an open process handle owned by the `Arc`.
+      let waited = unsafe {
+        WaitForSingleObject(
+          process.as_raw_handle() as HANDLE,
+          WINDOWS_SIGHUP_GRACE_MS,
+        )
+      };
+      if waited == WAIT_TIMEOUT && matches!(exit_code(&process), Ok(None)) {
+        terminate(&process, job.as_deref());
+      }
+    });
   }
 
   pub fn kill_on_drop(&self) {
     // best effort: the runtime is ending with the child running
-    terminate(&self.process, self.job.as_ref());
+    terminate(&self.process, self.job.as_deref());
   }
 }
 
