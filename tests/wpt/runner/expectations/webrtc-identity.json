@@ -14,9 +14,5 @@
     ]
   },
   "RTCPeerConnection-peerIdentity.https.html": false,
-  "idlharness.https.window.html": {
-    "expectedFailures": [
-      "RTCPeerConnection interface: attribute peerIdentity"
-    ]
-  }
+  "idlharness.https.window.html": true
 }

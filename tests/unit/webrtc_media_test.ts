@@ -697,3 +697,45 @@ Deno.test("scriptTransformGeneratesKeyFrames", async () => {
     stream.getTracks().forEach((t) => t.stop());
   }
 });
+
+Deno.test("webrtcSourceLevelMsidFallback", async () => {
+  const sdpBase = [
+    "v=0",
+    "o=- 5511237691691746 2 IN IP4 127.0.0.1",
+    "s=-",
+    "t=0 0",
+    "a=group:BUNDLE 0",
+    "a=ice-options:trickle",
+    "a=ice-lite",
+    "a=msid-semantic:WMS *",
+    "m=audio 9 UDP/TLS/RTP/SAVPF 0",
+    "c=IN IP6 ::",
+    "a=rtcp:9 IN IP6 ::",
+    "a=rtcp-mux",
+    "a=mid:0",
+    "a=sendrecv",
+    "a=ice-ufrag:z0i8R3C9C4hPRWls",
+    "a=ice-pwd:O7bPpOFAqasqoidV4yxnFVbc",
+    "a=ice-lite",
+    "a=fingerprint:sha-256 B7:9C:0D:C9:D1:42:57:97:82:4D:F9:B7:93:75:49:C3:42:21:5A:DD:9C:B5:ED:53:53:F0:B4:C8:AE:88:7A:E7",
+    "a=setup:actpass",
+    "a=rtpmap:0 PCMU/8000",
+  ].join("\r\n");
+
+  const pc = new RTCPeerConnection();
+  try {
+    const trackPromise = new Promise<readonly MediaStream[]>((resolve) => {
+      pc.ontrack = (e) => resolve(e.streams);
+    });
+    await pc.setRemoteDescription({
+      type: "offer",
+      sdp:
+        `${sdpBase}\r\na=ssrc:3 cname:4\r\na=ssrc:3 msid:stream-src track-src\r\n`,
+    });
+    const streams = await trackPromise;
+    assertEquals(streams.length, 1);
+    assertEquals(streams[0].id, "stream-src");
+  } finally {
+    pc.close();
+  }
+});

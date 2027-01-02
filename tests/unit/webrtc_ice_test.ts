@@ -193,3 +193,40 @@ Deno.test("webrtcRollbackOfFirstOfferResetsGathering", async () => {
     pc.close();
   }
 });
+
+Deno.test(
+  "webrtcRenegotiationClosingAllTransportsResetsGatheringState",
+  async () => {
+    const pc1 = new RTCPeerConnection();
+    const pc2 = new RTCPeerConnection();
+    try {
+      pc1.addTransceiver("audio", { direction: "recvonly" });
+      await pc1.setLocalDescription(await pc1.createOffer());
+      await pc2.setRemoteDescription(pc1.localDescription!);
+      await pc2.setLocalDescription(await pc2.createAnswer());
+      await pc1.setRemoteDescription(pc2.localDescription!);
+      while (pc1.iceGatheringState !== "complete") {
+        await once(pc1, "icegatheringstatechange");
+      }
+      while (pc2.iceGatheringState !== "complete") {
+        await once(pc2, "icegatheringstatechange");
+      }
+      const pc1ToNew = once(pc1, "icegatheringstatechange");
+      const pc2ToNew = once(pc2, "icegatheringstatechange");
+      pc1.getTransceivers()[0].stop();
+      await pc1.setLocalDescription(await pc1.createOffer());
+      await pc2.setRemoteDescription(pc1.localDescription!);
+      await pc2.setLocalDescription(await pc2.createAnswer());
+      assertEquals(pc2.getTransceivers().length, 0);
+      assertEquals(pc2.iceGatheringState, "new");
+      await pc2ToNew;
+      await pc1.setRemoteDescription(pc2.localDescription!);
+      assertEquals(pc1.getTransceivers().length, 0);
+      assertEquals(pc1.iceGatheringState, "new");
+      await pc1ToNew;
+    } finally {
+      pc1.close();
+      pc2.close();
+    }
+  },
+);

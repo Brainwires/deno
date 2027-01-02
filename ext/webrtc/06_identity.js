@@ -1252,7 +1252,8 @@ function createIdentity(transport, env) {
       },
 
       get peerIdentity() {
-        webidl.assertBranded(this, RTCPeerConnectionPrototype);
+        const branded = brandError(this, RTCPeerConnectionPrototype);
+        if (branded !== null) return PromiseReject(branded);
         return peerRecord(identityOf(this)).promise;
       },
 

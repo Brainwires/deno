@@ -103,6 +103,19 @@ Deno.test("webrtcSetIdentityProviderArguments", () => {
   );
 });
 
+Deno.test("webrtcPeerIdentityGetterRejectsOnInvalidReceiver", async () => {
+  // WebIDL 3.7.4: Promise-typed attribute getters reject with TypeError on
+  // brand-check failure instead of throwing synchronously.
+  const desc = Object.getOwnPropertyDescriptor(
+    RTCPeerConnection.prototype,
+    "peerIdentity",
+  );
+  assert(desc?.get !== undefined, "expected peerIdentity getter");
+  const rejected = desc.get.call({});
+  assert(rejected instanceof Promise, "expected Promise rejection");
+  await assertRejects(() => rejected, TypeError);
+});
+
 Deno.test("webrtcGetIdentityAssertionWithoutProvider", async () => {
   const pc = new RTCPeerConnection();
   try {

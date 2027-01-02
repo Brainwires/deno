@@ -2737,19 +2737,38 @@ function createWebRtc(transport, env) {
           // leaves a remote candidate's empty (the 0.22 engine filled it);
           // it is the ufrag of the remote description in use, the one every
           // remote candidate of this connection belongs to (one bundled
-          // transport).
-          if (
-            stats.type === "remote-candidate" &&
-            (stats.usernameFragment === undefined ||
-              stats.usernameFragment === "")
-          ) {
+          // transport). For a peer-reflexive remote candidate (webrtc-stats
+          // 8.13), never expose a remote ufrag that is not known via signaling.
+          if (stats.type === "remote-candidate") {
             const slots = op_webrtc_pc_descriptions(pc[_rid]);
             const remote = slots.currentRemote ?? slots.pendingRemote;
-            const ufrag = remote === null
-              ? null
-              : mediaSectionsOf(remote[1])[0]?.ufrag ?? null;
-            if (ufrag === null) delete stats.usernameFragment;
-            else stats.usernameFragment = ufrag;
+            const remoteSections = remote === null
+              ? []
+              : mediaSectionsOf(remote[1]);
+            const remoteUfrag = remoteSections[0]?.ufrag ?? null;
+            if (stats.candidateType === "prflx") {
+              if (remoteUfrag === null) {
+                delete stats.usernameFragment;
+              } else if (
+                stats.usernameFragment === undefined ||
+                stats.usernameFragment === ""
+              ) {
+                stats.usernameFragment = remoteUfrag;
+              } else if (
+                !ArrayPrototypeSome(
+                  remoteSections,
+                  (sec) => sec.ufrag === stats.usernameFragment,
+                )
+              ) {
+                delete stats.usernameFragment;
+              }
+            } else if (
+              stats.usernameFragment === undefined ||
+              stats.usernameFragment === ""
+            ) {
+              if (remoteUfrag === null) delete stats.usernameFragment;
+              else stats.usernameFragment = remoteUfrag;
+            }
           }
           // wpt100:ice: a peer-reflexive remote candidate's address came from
           // the network, not from the application: webrtc-stats 8.13 leaves it
@@ -5386,7 +5405,13 @@ function createWebRtc(transport, env) {
           );
           const state = this[_state];
           if (type === "rollback") discardGathering(this);
-          else if (state.gatheringDiscarded) resumeGathering(this);
+          else if (
+            state.gatheringDiscarded &&
+            typeof sdp === "string" &&
+            hasActiveMediaSection(sdp)
+          ) {
+            resumeGathering(this);
+          }
           if (type === "answer" || type === "pranswer") {
             state.iceRole ??= "controlled";
             readChannelIds(this);
@@ -5397,6 +5422,7 @@ function createWebRtc(transport, env) {
           if (type === "answer") headerExtensionsNegotiated(this, sdp, false);
           setSignalingState(this, nextSignalingState(signaling, true, type));
           updateSctpTransport(this, type);
+          resetGatheringIfNoTransports(this, type);
           setTransportStates(this);
           negotiationSettled(this);
         });
@@ -5503,13 +5529,18 @@ function createWebRtc(transport, env) {
           // The transceivers are in place (a remote offer's new ones included)
           // when signalingstatechange fires; track events come after it
           // (webrtc-pc 4.4.1.6).
-          const trackEvents = syncTransceivers(this, { remote: true, type });
+          const trackEvents = syncTransceivers(this, {
+            remote: true,
+            type,
+            sdp,
+          });
           // wpt100:hdrext
           if (type === "answer") headerExtensionsNegotiated(this, sdp, true);
           setSignalingState(this, nextSignalingState(now, false, type));
           if (type === "rollback") restoreRemoteTracks(this);
           fireTrackEvents(this, trackEvents);
           updateSctpTransport(this, type);
+          resetGatheringIfNoTransports(this, type);
           setTransportStates(this);
           negotiationSettled(this);
         };
@@ -6653,7 +6684,10 @@ function createWebRtc(transport, env) {
           ts.direction === "recvonly";
         const receiver = ts.receiver;
         if (remoteSends && receptive) {
-          const streams = ArrayPrototypeMap(remote.streams, (id) => {
+          const streamIds = (phase.sdp !== undefined && ts.mid !== null
+            ? sourceLevelMsidStreams(phase.sdp, ts.mid)
+            : null) ?? remote.streams;
+          const streams = ArrayPrototypeMap(streamIds, (id) => {
             let stream = MapPrototypeGet(state.streams, id);
             if (stream === undefined) {
               stream = new MediaStream(illegalConstructorKey, id);
@@ -6683,7 +6717,9 @@ function createWebRtc(transport, env) {
           if (!rstate.receiving || added) {
             // Received again after a remote pause: what arrived (or was
             // queued) while it was not received can't unmute it.
-            if (!rstate.receiving) rearmUnmute(receiver);
+            if (!rstate.receiving) {
+              rearmUnmute(receiver);
+            }
             rstate.receiving = true;
             ArrayPrototypePush(trackEvents, [t, streams]);
           }
@@ -7419,6 +7455,81 @@ function createWebRtc(transport, env) {
       state.pending = null;
       if (!state.closed) dispatchEngineEvents(pc, events, from + 1);
     });
+  }
+
+  // Legacy source-level `a=ssrc:<id> msid:<streamId> [trackId]` fallback
+  // (RFC 8829 section 5.10 / WPT RTCTrackEvent-fire): used only when the
+  // m-section has no media-level `a=msid:` line at all. Returns `null` when a
+  // media-level `a=msid:` is present (including `a=msid:-`) or when no
+  // source-level `msid` is found.
+  function sourceLevelMsidStreams(sdp, mid) {
+    const lines = StringPrototypeSplit(sdp, "\n");
+    let inSection = false;
+    let matched = false;
+    let sectionLines = null;
+    for (let i = 0; i < lines.length; ++i) {
+      const line = StringPrototypeTrim(lines[i]);
+      if (StringPrototypeStartsWith(line, "m=")) {
+        if (matched) break;
+        inSection = true;
+        sectionLines = [];
+      } else if (inSection) {
+        if (line === `a=mid:${mid}`) matched = true;
+        ArrayPrototypePush(sectionLines, line);
+      }
+    }
+    if (!matched || sectionLines === null) return null;
+    const streamIds = [];
+    for (let i = 0; i < sectionLines.length; ++i) {
+      const line = sectionLines[i];
+      if (StringPrototypeStartsWith(line, "a=msid:")) {
+        return null;
+      }
+      if (StringPrototypeStartsWith(line, "a=ssrc:")) {
+        const rest = StringPrototypeTrim(StringPrototypeSlice(line, 7));
+        const parts = ArrayPrototypeFilter(
+          StringPrototypeSplit(rest, " "),
+          (part) => part !== "",
+        );
+        if (
+          parts.length >= 2 &&
+          StringPrototypeStartsWith(parts[1], "msid:")
+        ) {
+          const streamId = StringPrototypeSlice(parts[1], 5);
+          if (
+            streamId !== "" &&
+            streamId !== "-" &&
+            !ArrayPrototypeIncludes(streamIds, streamId)
+          ) {
+            ArrayPrototypePush(streamIds, streamId);
+          }
+        }
+      }
+    }
+    return streamIds.length > 0 ? streamIds : null;
+  }
+
+  function hasActiveMediaSection(sdp) {
+    const sections = mediaSectionsOf(sdp);
+    for (let i = 0; i < sections.length; ++i) {
+      if (sections[i].port !== 0) return true;
+    }
+    return false;
+  }
+
+  // W3C webrtc-pc 4.4.2 / 4.4.4 ("update the ICE gathering state"): when an
+  // answer settles and leaves the connection with no active transports at all
+  // (every transceiver stopped & retired, and no SCTP transport), the ICE
+  // gathering state returns to "new".
+  function resetGatheringIfNoTransports(pc, type) {
+    if (type !== "answer") return;
+    const state = pc[_state];
+    if (state.transceivers.length > 0 || state.sctp !== null) return;
+    if (state.iceGatheringState === "new") return;
+    state.gatheringDiscarded = true;
+    state.iceGatheringState = "new";
+    setTransportStates(pc);
+    fire(pc, new Event("icegatheringstatechange"));
   }
 
   // setLocalDescription(rollback) of the first offer leaves no local

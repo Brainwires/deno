@@ -135,11 +135,7 @@
     ]
   },
   "RTCPeerConnection-iceConnectionState.https.html": true,
-  "RTCPeerConnection-iceGatheringState.html?interop-2026": {
-    "expectedFailures": [
-      "renegotiation that closes all transports should result in ICE gathering state \"new\""
-    ]
-  },
+  "RTCPeerConnection-iceGatheringState.html?interop-2026": true,
   "RTCPeerConnection-iceGatheringState.html?rest": true,
   "RTCPeerConnection-mandatory-getStats.https.html": {
     "expectedFailures": [
@@ -289,11 +285,7 @@
   "RTCSctpTransport-maxChannels.html?rest": true,
   "RTCSctpTransport-maxMessageSize.html": true,
   "RTCTrackEvent-constructor.html": true,
-  "RTCTrackEvent-fire.html": {
-    "expectedFailures": [
-      "Source-level msid should be parsed if media-level msid is absent"
-    ]
-  },
+  "RTCTrackEvent-fire.html": true,
   "RollbackEvents.https.html": true,
   "back-forward-cache-with-closed-webrtc-connection-ccns.https.tentative.window.html": false,
   "back-forward-cache-with-closed-webrtc-connection.https.window.html": false,
