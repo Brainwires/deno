@@ -383,7 +383,12 @@ fn op_webrtc_pc_create(
   }
   let peer = Peer::new(
     PeerOptions {
-      ice_servers: specs,
+      // `ice_server_specs` already validated every server per W3C WebRTC-PC
+      // (including empty TURN usernames and up to 513-byte usernames) and
+      // `rtci-host` gathers from `options.ice_servers` itself; hand them in
+      // via `set_ice_servers` so `rtci`'s stricter constructor check doesn't
+      // reject spec-valid TURN credentials.
+      ice_servers: Vec::new(),
       relay_only: config.relay_only(),
       tls,
       certificates,
@@ -397,6 +402,9 @@ fn op_webrtc_pc_create(
     permissions_gate(state),
     Rc::new(RoutedNetIo),
   )?;
+  if !specs.is_empty() {
+    peer.set_ice_servers(specs, config.relay_only(), None);
+  }
   Ok(state.resource_table.add(PeerResource(peer)))
 }
 

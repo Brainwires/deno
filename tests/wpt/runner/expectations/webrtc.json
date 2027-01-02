@@ -18,13 +18,7 @@
   "RTCConfiguration-certificates.html": true,
   "RTCConfiguration-iceCandidatePoolSize.html": true,
   "RTCConfiguration-iceServers.html?interop-2026": true,
-  "RTCConfiguration-iceServers.html?rest": {
-    "expectedFailures": [
-      "new RTCPeerConnection(config) - with turns server and empty string username should succeed",
-      "new RTCPeerConnection(config) - with turn server and empty string username should succeed",
-      "new RTCPeerConnection(config) - with a turn server and a username of 509 characters should succeed"
-    ]
-  },
+  "RTCConfiguration-iceServers.html?rest": true,
   "RTCConfiguration-iceTransportPolicy.html?interop-2026": true,
   "RTCConfiguration-iceTransportPolicy.html?rest": true,
   "RTCConfiguration-rtcpMuxPolicy.html": true,
@@ -72,8 +66,7 @@
   "RTCIceTransport.html?interop-2026": true,
   "RTCIceTransport.html?rest": {
     "expectedFailures": [
-      "Two connected iceTransports should have matching local/remote candidates returned",
-      "RTCIceTransport should transition to \"closed\" if the underlying transport is closed because the answer used bundle"
+      "Two connected iceTransports should have matching local/remote candidates returned"
     ]
   },
   "RTCPeerConnection-GC.https.html": {
@@ -101,11 +94,7 @@
   "RTCPeerConnection-candidate-in-sdp.https.html": true,
   "RTCPeerConnection-capture-video.https.html": false,
   "RTCPeerConnection-certificateStats.https.html": false,
-  "RTCPeerConnection-connectionState.https.html": {
-    "expectedFailures": [
-      "when adding a datachannel to an existing unbundled connected PC, it should go through a connecting state"
-    ]
-  },
+  "RTCPeerConnection-connectionState.https.html": true,
   "RTCPeerConnection-constructor.html": true,
   "RTCPeerConnection-createAnswer.html": true,
   "RTCPeerConnection-createDataChannel.html?interop-2026": true,
@@ -235,11 +224,7 @@
   "RTCRtpReceiver-track-settings.tentative.html": false,
   "RTCRtpReceiver-video-anyCodec.html": false,
   "RTCRtpReceiver-video-jitterBufferTarget-stats.html": false,
-  "RTCRtpReceiver.https.html": {
-    "expectedFailures": [
-      "RTCRtpReceivers that do not necessarily share a bundle transport should not have the same transport object"
-    ]
-  },
+  "RTCRtpReceiver.https.html": true,
   "RTCRtpSender-encode-same-track-twice.https.html": false,
   "RTCRtpSender-getCapabilities.html": true,
   "RTCRtpSender-getParameters.html": true,
@@ -253,19 +238,8 @@
   "RTCRtpSender-setParameters.html?interop-2026": true,
   "RTCRtpSender-setParameters.html?rest": true,
   "RTCRtpSender-setStreams.https.html": true,
-  "RTCRtpSender-transport.https.html": {
-    "expectedFailures": [
-      "RTCRtpSender/receiver.transport at the right time, with bundle policy balanced",
-      "RTCRtpSender/receiver/SCTP transport at the right time, with bundle policy balanced",
-      "RTCRtpSender/receiver.transport at the right time, with bundle policy max-compat",
-      "RTCRtpSender/receiver/SCTP transport at the right time, with bundle policy max-compat"
-    ]
-  },
-  "RTCRtpSender.https.html": {
-    "expectedFailures": [
-      "RTCRtpSenders that do not necessarily share a bundle transport should not have the same transport object"
-    ]
-  },
+  "RTCRtpSender-transport.https.html": true,
+  "RTCRtpSender.https.html": true,
   "RTCRtpTransceiver-direction.html": true,
   "RTCRtpTransceiver-setCodecPreferences.html?interop-2026": true,
   "RTCRtpTransceiver-setCodecPreferences.html?rest": {

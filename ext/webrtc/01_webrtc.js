@@ -973,7 +973,7 @@ function createWebRtc(transport, env) {
 
     get transport() {
       webidl.assertBranded(this, RTCSctpTransportPrototype);
-      return dtlsTransportOf(this[_pc]);
+      return this[_pc][_state].sctpDtls ?? dtlsTransportOf(this[_pc]);
     }
   }
   defineHandler(RTCSctpTransport.prototype, "statechange");
@@ -2497,16 +2497,252 @@ function createWebRtc(transport, env) {
     let dtlsState = dtls[_transportState].state;
     // The peer's close_notify closes the DTLS transport itself (the engine
     // says so) while the connection, by its own rules, stays connected.
+    const pcState = s.engineConnectionState;
     if (
-      s.closed || s.connectionState === "closed" || s.dtlsState === "closed"
+      s.closed || pcState === "closed" || s.dtlsState === "closed"
     ) dtlsState = "closed";
-    else if (s.connectionState === "failed") dtlsState = "failed";
-    else if (s.connectionState === "connected") dtlsState = "connected";
-    else if (s.connectionState === "connecting") dtlsState = "connecting";
+    else if (pcState === "failed") dtlsState = "failed";
+    else if (pcState === "connected") dtlsState = "connected";
+    else if (pcState === "connecting") dtlsState = "connecting";
     if (dtls[_transportState].state !== dtlsState) {
       dtls[_transportState].state = dtlsState;
       notify(dtls);
     }
+  }
+
+  function createExtraDtls(pc) {
+    const dtls = new RTCDtlsTransport(illegalConstructorKey, pc);
+    ArrayPrototypePush(pc[_state].extraDtls, dtls);
+    return dtls;
+  }
+
+  // Parses `a=group:BUNDLE` mids and each m= section's kind, mid, rejected,
+  // and bundle-only status.
+  function parseBundleInfo(sdp) {
+    const bundleMids = [];
+    const sections = [];
+    const parts = StringPrototypeSplit(sdp, "\nm=");
+    const sessionLines = StringPrototypeSplit(parts[0], "\n");
+    for (let i = 0; i < sessionLines.length; ++i) {
+      const line = StringPrototypeTrim(sessionLines[i]);
+      if (StringPrototypeStartsWith(line, "a=group:BUNDLE ")) {
+        const mids = ArrayPrototypeFilter(
+          StringPrototypeSplit(
+            StringPrototypeTrim(StringPrototypeSlice(line, 15)),
+            " ",
+          ),
+          (m) => m !== "",
+        );
+        for (let j = 0; j < mids.length; ++j) {
+          ArrayPrototypePush(bundleMids, mids[j]);
+        }
+      }
+    }
+    for (let i = 1; i < parts.length; ++i) {
+      const lines = StringPrototypeSplit(parts[i], "\n");
+      const fields = StringPrototypeSplit(StringPrototypeTrim(lines[0]), " ");
+      const kind = fields[0];
+      const portZero = fields[1] === "0";
+      let mid = null;
+      let bundleOnly = false;
+      for (let j = 1; j < lines.length; ++j) {
+        const line = StringPrototypeTrim(lines[j]);
+        if (StringPrototypeStartsWith(line, "a=mid:")) {
+          mid = StringPrototypeTrim(StringPrototypeSlice(line, 6));
+        } else if (line === "a=bundle-only") {
+          bundleOnly = true;
+        }
+      }
+      ArrayPrototypePush(sections, {
+        kind,
+        mid,
+        bundleOnly,
+        rejected: portZero && !bundleOnly,
+      });
+    }
+    return { bundleMids, sections };
+  }
+
+  function closeBundledTransport(pc, dtls) {
+    if (pc[_state].closed) return;
+    const ice = dtls[_transportState].ice;
+    if (ice[_transportState].state !== "closed") {
+      ice[_transportState].state = "closed";
+      fire(ice, new Event("statechange"));
+    }
+    if (dtls[_transportState].state !== "closed") {
+      dtls[_transportState].state = "closed";
+      fire(dtls, new Event("statechange"));
+    }
+  }
+
+  function hasPendingUnbundledTransport(pc) {
+    const state = pc[_state];
+    if (
+      state.sctpDtls !== null && state.sctpDtls !== state.dtls &&
+      state.sctpDtls !== state.sctpStableDtls
+    ) {
+      return true;
+    }
+    const transceivers = state.transceivers;
+    for (let i = 0; i < transceivers.length; ++i) {
+      const ts = transceivers[i][_state];
+      if (
+        !ts.stopped && ts.dtls !== null && ts.dtls !== state.dtls &&
+        ts.dtls !== ts.stableDtls
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function updateConnectionState(pc) {
+    const state = pc[_state];
+    const next = state.closed
+      ? "closed"
+      : state.engineConnectionState === "connected" &&
+          hasPendingUnbundledTransport(pc)
+      ? "connecting"
+      : state.engineConnectionState;
+    if (state.connectionState === next) return;
+    state.connectionState = next;
+    setTransportStates(pc);
+    fire(pc, new Event("connectionstatechange"));
+  }
+
+  // Assigns per-m-section RTCDtlsTransports according to bundlePolicy on a
+  // local offer and collapses bundled sections onto the bundle transport on
+  // an answer (queueing closure of replaced unbundled transports).
+  function syncTransports(pc, phase) {
+    const state = pc[_state];
+    if (phase.type === "rollback") {
+      for (let i = 0; i < state.transceivers.length; ++i) {
+        const ts = state.transceivers[i][_state];
+        ts.dtls = ts.stableDtls;
+      }
+      state.sctpDtls = state.sctpStableDtls;
+      updateConnectionState(pc);
+      return;
+    }
+    if (phase.remote && phase.type === "offer") {
+      // W3C webrtc-pc 4.4.1.6: setRemoteDescription(offer) does not set
+      // sender/receiver transports.
+      return;
+    }
+    const sdp = phase.sdp ?? "";
+    if (sdp === "") return;
+    const { bundleMids, sections } = parseBundleInfo(sdp);
+    const primary = dtlsTransportOf(pc);
+    if (primary === null) return;
+    const byMid = new SafeMap();
+    for (let i = 0; i < state.transceivers.length; ++i) {
+      const t = state.transceivers[i];
+      if (t[_state].mid !== null) MapPrototypeSet(byMid, t[_state].mid, t);
+    }
+
+    if (!phase.remote && phase.type === "offer") {
+      const policy = state.config.bundlePolicy;
+      const bundleTag = bundleMids.length > 0 ? bundleMids[0] : null;
+      const seenKinds = new SafeSet();
+      let primaryUsed = state.sctpDtls === primary;
+      if (!primaryUsed) {
+        for (let i = 0; i < state.transceivers.length; ++i) {
+          if (state.transceivers[i][_state].dtls === primary) {
+            primaryUsed = true;
+            break;
+          }
+        }
+      }
+      let firstActive = true;
+      for (let i = 0; i < sections.length; ++i) {
+        const sec = sections[i];
+        if (sec.rejected) continue;
+        const isApp = sec.kind === "application";
+        const t = isApp ? undefined : MapPrototypeGet(byMid, sec.mid);
+        const existing = isApp ? state.sctpDtls : (t?.[_state].dtls ?? null);
+        let assigned = existing;
+        if (assigned === null) {
+          if (
+            !primaryUsed &&
+            (firstActive || (bundleTag !== null && sec.mid === bundleTag))
+          ) {
+            assigned = primary;
+            primaryUsed = true;
+          } else if (policy === "max-bundle" || sec.bundleOnly) {
+            assigned = primary;
+            primaryUsed = true;
+          } else if (policy === "balanced") {
+            if (SetPrototypeHas(seenKinds, sec.kind)) {
+              assigned = primary;
+              primaryUsed = true;
+            } else {
+              assigned = createExtraDtls(pc);
+            }
+          } else {
+            // max-compat
+            assigned = createExtraDtls(pc);
+          }
+        }
+        firstActive = false;
+        SetPrototypeAdd(seenKinds, sec.kind);
+        if (isApp) state.sctpDtls = assigned;
+        else if (t !== undefined) t[_state].dtls = assigned;
+      }
+      updateConnectionState(pc);
+      return;
+    }
+
+    // Answer or pranswer (local or remote).
+    const settled = phase.type === "answer";
+    const bundleSet = new SafeSet(bundleMids);
+    const bundleTag = bundleMids.length > 0 ? bundleMids[0] : null;
+    let bundleTarget = primary;
+    if (bundleTag !== null) {
+      const tagT = MapPrototypeGet(byMid, bundleTag);
+      if (tagT !== undefined && tagT[_state].dtls !== null) {
+        bundleTarget = tagT[_state].dtls;
+      }
+    }
+    const replaced = new SafeSet();
+    let firstActive = true;
+    for (let i = 0; i < sections.length; ++i) {
+      const sec = sections[i];
+      if (sec.rejected) continue;
+      const isApp = sec.kind === "application";
+      const t = isApp ? undefined : MapPrototypeGet(byMid, sec.mid);
+      const prev = isApp ? state.sctpDtls : (t?.[_state].dtls ?? null);
+      let target;
+      if (sec.mid !== null && SetPrototypeHas(bundleSet, sec.mid)) {
+        target = bundleTarget;
+      } else {
+        target = prev ?? (firstActive ? primary : createExtraDtls(pc));
+      }
+      firstActive = false;
+      if (prev !== null && prev !== target) {
+        SetPrototypeAdd(replaced, prev);
+      }
+      if (isApp) {
+        state.sctpDtls = target;
+        if (settled) state.sctpStableDtls = target;
+      } else if (t !== undefined) {
+        t[_state].dtls = target;
+        if (settled) t[_state].stableDtls = target;
+      }
+    }
+    // Check which replaced unbundled transports are no longer referenced.
+    const stillUsed = new SafeSet();
+    SetPrototypeAdd(stillUsed, state.dtls);
+    if (state.sctpDtls !== null) SetPrototypeAdd(stillUsed, state.sctpDtls);
+    for (let i = 0; i < state.transceivers.length; ++i) {
+      const d = state.transceivers[i][_state].dtls;
+      if (d !== null) SetPrototypeAdd(stillUsed, d);
+    }
+    SetPrototypeForEach(replaced, (oldDtls) => {
+      if (SetPrototypeHas(stillUsed, oldDtls)) return;
+      core.createSystemTimer(() => closeBundledTransport(pc, oldDtls), 0, true);
+    });
+    updateConnectionState(pc);
   }
 
   // The candidate of `list` (signalled or received by the application) at a
@@ -4043,6 +4279,8 @@ function createWebRtc(transport, env) {
         // values at the last stable state, which a rollback restores.
         transport: false,
         stableTransport: false,
+        dtls: null,
+        stableDtls: null,
       };
       initHeaderExtensions(this, pc, init.kind);
       this[_state].sender = new RTCRtpSender(illegalConstructorKey, pc, this);
@@ -4300,9 +4538,9 @@ function createWebRtc(transport, env) {
   // rollback takes it back. The engine bundles everything on its one DTLS
   // transport, which is the object every transceiver shares.
   function rtpTransportOf(transceiver) {
-    return transceiver[_state].transport
-      ? dtlsTransportOf(transceiver[_pc])
-      : null;
+    const ts = transceiver[_state];
+    if (!ts.transport) return null;
+    return ts.dtls ?? dtlsTransportOf(transceiver[_pc]);
   }
 
   function stopSending(transceiver) {
@@ -5118,10 +5356,14 @@ function createWebRtc(transport, env) {
         iceGatheringState: "new",
         iceConnectionState: "new",
         connectionState: "new",
+        engineConnectionState: "new",
         sctp: null,
         sctpState: null,
+        sctpDtls: null,
+        sctpStableDtls: null,
         dtlsState: null,
         dtls: null,
+        extraDtls: [],
         transceivers: [],
         // wpt100:transceiver: keys of the stopped transceivers that left
         // `transceivers` (the engine keeps them).
@@ -5418,10 +5660,14 @@ function createWebRtc(transport, env) {
           }
           activate(this);
           descriptionApplied(this, true, type);
-          syncTransceivers(this, { remote: false, type });
+          const localSdp = type === "rollback"
+            ? ""
+            : (this.localDescription?.sdp ?? sdp ?? "");
+          syncTransceivers(this, { remote: false, type, sdp: localSdp });
           if (type === "answer") headerExtensionsNegotiated(this, sdp, false);
           setSignalingState(this, nextSignalingState(signaling, true, type));
           updateSctpTransport(this, type);
+          syncTransports(this, { remote: false, type, sdp: localSdp });
           resetGatheringIfNoTransports(this, type);
           setTransportStates(this);
           negotiationSettled(this);
@@ -5540,6 +5786,7 @@ function createWebRtc(transport, env) {
           if (type === "rollback") restoreRemoteTracks(this);
           fireTrackEvents(this, trackEvents);
           updateSctpTransport(this, type);
+          syncTransports(this, { remote: true, type, sdp });
           resetGatheringIfNoTransports(this, type);
           setTransportStates(this);
           negotiationSettled(this);
@@ -5561,6 +5808,7 @@ function createWebRtc(transport, env) {
               op_webrtc_pc_set_local_description(this[_rid], "rollback", "");
               descriptionApplied(this, true, "rollback");
               syncTransceivers(this, { remote: false, type: "rollback" });
+              syncTransports(this, { remote: false, type: "rollback" });
               setSignalingState(this, "stable");
             }),
             () => inTask(this, applyRemote),
@@ -6208,9 +6456,15 @@ function createWebRtc(transport, env) {
         }
       }
       // The transports report closed (no events after close()).
+      state.engineConnectionState = "closed";
       if (state.dtls !== null) {
         state.dtls[_transportState].state = "closed";
         state.dtls[_transportState].ice[_transportState].state = "closed";
+      }
+      for (let i = 0; i < state.extraDtls.length; ++i) {
+        const d = state.extraDtls[i];
+        d[_transportState].state = "closed";
+        d[_transportState].ice[_transportState].state = "closed";
       }
       // Every channel is closed at once; like browsers, each still reports
       // `close` (in a later task, after close() returns).
@@ -7691,10 +7945,8 @@ function createWebRtc(transport, env) {
         fire(pc, new Event("iceconnectionstatechange"));
         break;
       case "connectionstatechange":
-        if (state.connectionState === event.state) break;
-        state.connectionState = event.state;
-        setTransportStates(pc);
-        fire(pc, new Event("connectionstatechange"));
+        state.engineConnectionState = event.state;
+        updateConnectionState(pc);
         if (event.state === "failed" || event.state === "closed") {
           deactivate(pc);
         }
