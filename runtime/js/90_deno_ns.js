@@ -254,6 +254,9 @@ const denoNs = {
   env: os.env,
   exit: os.exit,
   execPath: os.execPath,
+  // denext: Deno.which() / Deno.whichSync()
+  which: os.which,
+  whichSync: os.whichSync,
   SeekMode: io.SeekMode,
   FsFile: fs.FsFile,
   open: fs.open,

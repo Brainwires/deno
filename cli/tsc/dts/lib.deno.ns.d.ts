@@ -2008,6 +2008,80 @@ declare namespace Deno {
   export function execPath(): string;
 
   /**
+   * Options for {@linkcode Deno.which} and {@linkcode Deno.whichSync}.
+   *
+   * @category Runtime
+   */
+  export interface WhichOptions {
+    /**
+     * Custom `PATH` search string to use instead of the `PATH` environment
+     * variable.
+     */
+    path?: string;
+    /**
+     * Working directory used to resolve relative command paths and relative
+     * `PATH` entries. Defaults to the current working directory.
+     */
+    cwd?: string | URL;
+    /**
+     * Custom `PATHEXT` extension list (used on Windows, e.g.
+     * `".EXE;.CMD;.BAT;.COM"`). Defaults to the `PATHEXT` environment variable
+     * (or `".COM;.EXE;.BAT;.CMD"` if unset).
+     */
+    pathExt?: string;
+  }
+
+  /**
+   * Resolves the path to an executable command by searching `PATH` (or the
+   * custom `options.path`), returning `undefined` if no matching executable is
+   * found.
+   *
+   * If `command` contains a path separator, `PATH` is not searched and the
+   * command is resolved directly (relative to `options.cwd` or the current
+   * working directory if relative).
+   *
+   * ```ts
+   * const gitPath = await Deno.which("git");
+   * ```
+   *
+   * Requires `allow-env` permission (for `PATH`, and `PATHEXT` on Windows,
+   * unless overridden via `options`) and `allow-read` permission for the
+   * inspected paths.
+   *
+   * @tags allow-env, allow-read
+   * @category Runtime
+   */
+  export function which(
+    command: string,
+    options?: WhichOptions,
+  ): Promise<string | undefined>;
+
+  /**
+   * Synchronously resolves the path to an executable command by searching
+   * `PATH` (or the custom `options.path`), returning `undefined` if no matching
+   * executable is found.
+   *
+   * If `command` contains a path separator, `PATH` is not searched and the
+   * command is resolved directly (relative to `options.cwd` or the current
+   * working directory if relative).
+   *
+   * ```ts
+   * const gitPath = Deno.whichSync("git");
+   * ```
+   *
+   * Requires `allow-env` permission (for `PATH`, and `PATHEXT` on Windows,
+   * unless overridden via `options`) and `allow-read` permission for the
+   * inspected paths.
+   *
+   * @tags allow-env, allow-read
+   * @category Runtime
+   */
+  export function whichSync(
+    command: string,
+    options?: WhichOptions,
+  ): string | undefined;
+
+  /**
    * Change the current working directory to the specified path.
    *
    * ```ts

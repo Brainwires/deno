@@ -170,6 +170,7 @@ pub struct WatcherExited;
 
 deno_core::extension!(
   deno_os,
+  deps = [ deno_fs ],
   ops = [
     op_env,
     op_env_process_local_keys,
@@ -195,6 +196,8 @@ deno_core::extension!(
     ops::signal::op_signal_unbind,
     ops::signal::op_signal_poll,
     ops::signal::op_signal_dispatched,
+    ops::which::op_which_sync,
+    ops::which::op_which_async,
   ],
   lazy_loaded_js = ["30_os.js", "40_signals.js"],
   options = {
@@ -224,6 +227,9 @@ pub enum OsError {
   #[class(type)]
   #[error("Value contains invalid characters: {0:?}")]
   EnvInvalidValue(String),
+  #[class(type)]
+  #[error("Invalid which argument: {0}")]
+  InvalidWhichInput(String),
   #[class(inherit)]
   #[error(transparent)]
   Var(#[from] env::VarError),
@@ -523,7 +529,7 @@ fn op_set_env(
   Ok(())
 }
 
-fn check_env_with_maybe_exit(
+pub(crate) fn check_env_with_maybe_exit(
   state: &mut OpState,
   key: &str,
 ) -> Result<ControlFlow<()>, PermissionCheckError> {

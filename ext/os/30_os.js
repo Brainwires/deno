@@ -19,6 +19,8 @@ const {
   op_set_exit_code,
   op_system_memory_info,
   op_uid,
+  op_which_async,
+  op_which_sync,
 } = core.ops;
 const {
   Error,
@@ -30,6 +32,7 @@ const {
 } = primordials;
 
 const { Event, EventTarget } = core.loadExtScript("ext:deno_web/02_event.js");
+const { pathFromURL } = core.loadExtScript("ext:deno_web/00_infra.js");
 
 const windowDispatchEvent = FunctionPrototypeBind(
   EventTarget.prototype.dispatchEvent,
@@ -145,6 +148,49 @@ function execPath() {
   return op_exec_path();
 }
 
+function parseWhichArgs(command, options) {
+  if (typeof command !== "string") {
+    throw new TypeError(
+      `Command must be a string, got: ${typeof command}`,
+    );
+  }
+  if (options === undefined) {
+    return [undefined, undefined, undefined];
+  }
+  if (options === null || typeof options !== "object") {
+    throw new TypeError("Which options must be an object");
+  }
+  const path = options.path;
+  if (path !== undefined && typeof path !== "string") {
+    throw new TypeError(
+      `options.path must be a string, got: ${typeof path}`,
+    );
+  }
+  const cwd = options.cwd !== undefined ? pathFromURL(options.cwd) : undefined;
+  if (cwd !== undefined && typeof cwd !== "string") {
+    throw new TypeError(
+      `options.cwd must be a string or URL, got: ${typeof cwd}`,
+    );
+  }
+  const pathExt = options.pathExt;
+  if (pathExt !== undefined && typeof pathExt !== "string") {
+    throw new TypeError(
+      `options.pathExt must be a string, got: ${typeof pathExt}`,
+    );
+  }
+  return [path, cwd, pathExt];
+}
+
+async function which(command, options) {
+  const { 0: path, 1: cwd, 2: pathExt } = parseWhichArgs(command, options);
+  return (await op_which_async(command, path, cwd, pathExt)) ?? undefined;
+}
+
+function whichSync(command, options) {
+  const { 0: path, 1: cwd, 2: pathExt } = parseWhichArgs(command, options);
+  return op_which_sync(command, path, cwd, pathExt) ?? undefined;
+}
+
 return {
   env,
   execPath,
@@ -160,5 +206,7 @@ return {
   setExitHandler,
   systemMemoryInfo,
   uid,
+  which,
+  whichSync,
 };
 })();
