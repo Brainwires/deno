@@ -860,8 +860,10 @@ async function ensureNoNewTopLevelEntries() {
     "rust-toolchain.toml",
     "flake.nix",
     "flake.lock",
-    // denext fork (Brainwires/deno): what the fork patches and why.
+    // denext fork (Brainwires/deno): what the fork patches and why, plus
+    // the fork's security policy and kernel-sandbox vulnerability boundary.
     "DENEXT.md",
+    "SECURITY.md",
   ]);
 
   const newEntries = currentEntries.filter((e) => !allowed.has(e));
