@@ -98,7 +98,7 @@ jobs:
       - id: pick
         uses: Brainwires/.github/actions/pick-runners@8a0cb356b969132668442f9539b75d3173d59b3e # pick-runners (ETA overflow)
         with:
-          jobs: build_linux=linux-x64@ubuntu-24.04 build_macos=macos-arm64@macos-15 specs=linux-x64@ubuntu-24.04 node_compat=linux-x64@ubuntu-24.04 npm_matrix=linux-x64-docker@ubuntu-22.04 denext=linux-x64@ubuntu-24.04 specs_macos=macos-arm64@macos-15 node_compat_macos=macos-arm64@macos-15
+          jobs: build_linux=linux-x64@ubuntu-24.04 build_macos=macos-arm64@macos-15 specs=linux-x64@ubuntu-24.04 node_compat=linux-x64@ubuntu-24.04 npm_matrix=linux-x64-docker@ubuntu-24.04 denext=linux-x64@ubuntu-24.04 specs_macos=macos-arm64@macos-15 node_compat_macos=macos-arm64@macos-15
           vars: ${{ toJSON(vars) }}
 
   build:
@@ -289,8 +289,8 @@ jobs:
     needs: [runners, build]
     if: ${{ !cancelled() && needs.build.result == 'success' && (inputs.force == 'none') != (inputs.stage == 'none') && contains(format(',{0},', inputs.suites), ',npm_matrix,') }}
     # The docker-enabled Linux pool (services.sh starts its registries with
-    # Docker), else GitHub's ubuntu-22.04.
-    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').npm_matrix || 'ubuntu-22.04' }}
+    # Docker), else GitHub's ubuntu-24.04 (matching build_linux's glibc).
+    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').npm_matrix || 'ubuntu-24.04' }}
     timeout-minutes: 300
     defaults:
       run:

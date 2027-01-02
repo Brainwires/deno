@@ -386,8 +386,15 @@ Deno.test(
     const settled = status;
     assert(settled !== undefined);
     if (isWindows) {
-      // a kill on Windows ends the child's job, each process with exit code 1
-      assertEquals(settled.code, 1);
+      // SIGHUP closes ConPTY (CTRL_CLOSE_EVENT: STATUS_CONTROL_C_EXIT /
+      // STATUS_DLL_INIT_FAILED) with a TerminateJobObject (exit code 1)
+      // fallback after the grace window.
+      assert(
+        settled.code === 1 ||
+          settled.code === -1073741510 ||
+          settled.code === -1073741502,
+        `unexpected Windows SIGHUP exit code: ${settled.code}`,
+      );
       assertEquals(settled.signal, null);
     } else {
       assertEquals(settled.signal, "SIGHUP");
@@ -646,7 +653,12 @@ Deno.test(
     assert(windowsProcessRuns(grandchild, "ping.exe"));
     pty.kill();
     const status = await pty.status;
-    assertEquals(status.code, 1);
+    assert(
+      status.code === 1 ||
+        status.code === -1073741510 ||
+        status.code === -1073741502,
+      `unexpected Windows SIGHUP exit code: ${status.code}`,
+    );
     await drained;
     // the job's processes are ended together; wait for the system to have
     // removed the grandchild, which takes a moment on a loaded machine
