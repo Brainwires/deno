@@ -16,7 +16,7 @@ Deno.test("napi instanceof", function () {
 
 Deno.test("napi get_version", function () {
   const version = lib.test_get_version();
-  assert(version >= 1);
+  assertEquals(version, 10);
 });
 
 Deno.test("napi run_script", function () {

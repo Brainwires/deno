@@ -364,6 +364,67 @@ extern "C" fn test_external_finalizer_calls_js(
   result
 }
 
+static POST_FINALIZER_RAN: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" fn post_finalize_cb(
+  _env: napi_env,
+  data: *mut ::std::os::raw::c_void,
+  hint: *mut ::std::os::raw::c_void,
+) {
+  assert_eq!(data as usize, 0x1234);
+  assert_eq!(hint as usize, 0x5678);
+  POST_FINALIZER_RAN.store(true, Ordering::SeqCst);
+}
+
+extern "C" fn test_post_finalizer(
+  env: napi_env,
+  _: napi_callback_info,
+) -> napi_value {
+  POST_FINALIZER_RAN.store(false, Ordering::SeqCst);
+  assert_napi_ok!(node_api_post_finalizer(
+    env,
+    Some(post_finalize_cb),
+    0x1234 as *mut ::std::os::raw::c_void,
+    0x5678 as *mut ::std::os::raw::c_void,
+  ));
+  let mut result = ptr::null_mut();
+  assert_napi_ok!(napi_get_boolean(
+    env,
+    POST_FINALIZER_RAN.load(Ordering::SeqCst),
+    &mut result
+  ));
+  result
+}
+
+extern "C" fn test_post_finalizer_check(
+  env: napi_env,
+  _: napi_callback_info,
+) -> napi_value {
+  let mut result = ptr::null_mut();
+  assert_napi_ok!(napi_get_boolean(
+    env,
+    POST_FINALIZER_RAN.load(Ordering::SeqCst),
+    &mut result
+  ));
+  result
+}
+
+extern "C" fn test_post_finalizer_null_cb(
+  env: napi_env,
+  _: napi_callback_info,
+) -> napi_value {
+  let status = unsafe {
+    node_api_post_finalizer(env, None, ptr::null_mut(), ptr::null_mut())
+  };
+  let mut result = ptr::null_mut();
+  assert_napi_ok!(napi_get_boolean(
+    env,
+    status == napi_sys::Status::napi_invalid_arg,
+    &mut result
+  ));
+  result
+}
+
 pub fn init(env: napi_env, exports: napi_value) {
   let properties = &[
     napi_new_property!(
@@ -405,6 +466,17 @@ pub fn init(env: napi_env, exports: napi_value) {
       env,
       "test_shared_data_double_count",
       test_shared_data_double_count
+    ),
+    napi_new_property!(env, "test_post_finalizer", test_post_finalizer),
+    napi_new_property!(
+      env,
+      "test_post_finalizer_check",
+      test_post_finalizer_check
+    ),
+    napi_new_property!(
+      env,
+      "test_post_finalizer_null_cb",
+      test_post_finalizer_null_cb
     ),
   ];
 

@@ -867,5 +867,11 @@ generate!(
       result: *mut napi_value,
       copied: *mut bool,
     ) -> napi_status;
+    fn node_api_post_finalizer(
+      env: napi_env,
+      finalize_cb: napi_finalize,
+      finalize_data: *mut c_void,
+      finalize_hint: *mut c_void,
+    ) -> napi_status;
   }
 );

@@ -11,7 +11,6 @@ use std::ptr::NonNull;
 const INT_MAX: std::ffi::c_int = std::ffi::c_int::MAX;
 use napi_sym::napi_sym;
 
-use super::util::SendPtr;
 use super::util::check_new_from_utf8;
 use super::util::check_new_from_utf8_len;
 use super::util::get_array_buffer_ptr;
@@ -4321,29 +4320,26 @@ fn napi_add_finalizer(
 
 #[napi_sym]
 fn node_api_post_finalizer(
-  env: *mut Env,
-  finalize_cb: napi_finalize,
+  env_ptr: *mut Env,
+  finalize_cb: Option<napi_finalize>,
   finalize_data: *mut c_void,
   finalize_hint: *mut c_void,
 ) -> napi_status {
-  let env = check_env!(env);
+  let env = check_env!(env_ptr);
+  let Some(finalize_cb) = finalize_cb else {
+    return napi_set_last_error(env, napi_invalid_arg);
+  };
 
-  // Schedule the finalizer to run on the next event loop tick,
-  // matching Node.js behavior. This is the public API equivalent
-  // of the internal deferred-finalizer mechanism.
-  let sender = env.async_work_sender.clone();
-  let env_send = SendPtr(env as *mut Env);
-  let data_send = SendPtr(finalize_data);
-  let hint_send = SendPtr(finalize_hint);
-  sender.spawn(move |_scope| unsafe {
-    finalize_cb(
-      env_send.take() as _,
-      data_send.take() as *mut c_void,
-      hint_send.take() as *mut c_void,
-    );
-  });
-
-  napi_clear_last_error(env)
+  let status = napi_clear_last_error(env);
+  // Schedule the finalizer to run on the next JS-safe event loop tick (or on
+  // env shutdown), matching Node.js behavior.
+  // SAFETY: `env_ptr` is non-null (verified by `check_env!`) and owned by the
+  // current isolate thread; `env` is no longer accessed after clearing last
+  // error above.
+  unsafe {
+    Env::defer_gc_finalizer(env_ptr, finalize_cb, finalize_data, finalize_hint);
+  }
+  status
 }
 
 #[napi_sym]

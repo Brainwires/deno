@@ -34,8 +34,8 @@ extern "C" fn test_get_version(
   let mut version: u32 = 0;
   assert_napi_ok!(napi_get_version(env, &mut version));
 
-  // NAPI version should be at least 1
-  assert!(version >= 1);
+  // Node-API v10 conformance
+  assert_eq!(version, 10);
 
   let mut result: napi_value = ptr::null_mut();
   assert_napi_ok!(napi_create_uint32(env, version, &mut result));

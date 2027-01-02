@@ -68,3 +68,13 @@ Deno.test("napi finalizer that throws does not poison the env", async () => {
   // Any napi call on the same env: this aborts on a napi_pending_exception.
   assertEquals(typeof lib.test_deferred_finalizer_check(), "boolean");
 });
+
+Deno.test("node_api_post_finalizer defers callback and validates null", async () => {
+  assertEquals(lib.test_post_finalizer_null_cb(), true);
+  // Must be deferred to a later event-loop turn, not invoked synchronously.
+  assertEquals(lib.test_post_finalizer(), false);
+  for (let i = 0; i < 100 && !lib.test_post_finalizer_check(); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  assertEquals(lib.test_post_finalizer_check(), true);
+});
